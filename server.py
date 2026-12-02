@@ -1,4 +1,6 @@
-"""Local-only SENTINEL simulator. No serial device or subprocess access."""
+"""SENTINEL simulator. No serial device or subprocess access."""
+import argparse
+from ipaddress import IPv4Address, IPv4Network
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -8,6 +10,7 @@ from runtime import Runtime
 
 
 ROOT = Path(__file__).parent / "web"
+LAN_NETWORKS = tuple(map(IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
 ASSETS = {
     "/": ("index.html", "text/html"),
     "/index.html": ("index.html", "text/html"),
@@ -17,11 +20,14 @@ ASSETS = {
 
 
 class Simulator(ThreadingHTTPServer):
-    def __init__(self, port=8080):
+    def __init__(self, port=8080, bind="127.0.0.1"):
+        address = IPv4Address(bind)
+        if not (address.is_loopback or any(address in net for net in LAN_NETWORKS)):
+            raise ValueError("Nur Loopback oder eine konkrete private IPv4-Adresse verwenden.")
         self.runtime = Runtime()
         self.lock = threading.Lock()
         self.done = threading.Event()
-        super().__init__(("127.0.0.1", port), Handler)
+        super().__init__((str(address), port), Handler)
         self.clock = threading.Thread(target=self.cycle, daemon=True)
         self.clock.start()
 
@@ -52,11 +58,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def local(self):
         port = self.server.server_port
-        hosts = {f"localhost:{port}", f"127.0.0.1:{port}"}
+        address = self.server.server_address[0]
+        hosts = {f"{address}:{port}"}
+        if address == "127.0.0.1":
+            hosts.add(f"localhost:{port}")
         host = self.headers.get("Host", "")
         origin = self.headers.get("Origin")
         if host not in hosts or (origin is not None and origin != "http://" + host):
-            self.send(403, {"error": "Nur lokale Anfragen sind erlaubt."})
+            self.send(403, {"error": "Host oder Origin nicht erlaubt."})
             return False
         return True
 
@@ -108,8 +117,11 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    with Simulator() as server:
-        print("SENTINEL Simulator: http://127.0.0.1:8080", flush=True)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--bind", default="127.0.0.1", help="Konkrete Heimnetz-IP oder Loopback")
+    args = parser.parse_args()
+    with Simulator(bind=args.bind) as server:
+        print(f"SENTINEL Simulator: http://{server.server_address[0]}:{server.server_port}", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

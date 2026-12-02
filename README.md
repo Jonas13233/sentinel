@@ -18,7 +18,11 @@ Python 3, keine Zusatzpakete. Im Projektverzeichnis:
 
 Im Pi-Browser http://127.0.0.1:8080 öffnen. Von einem anderen Rechner:
 `ssh -N -L 8080:127.0.0.1:8080 BENUTZER@PI`, dann dieselbe lokale URL öffnen.
-Der Entwicklungsserver bindet nur an Loopback; nicht als öffentlich erreichbare Steuerung betreiben.
+Standard ist Loopback. Für direkten Zugriff von Geräten im **vertrauenswürdigen Heimnetz**
+stattdessen `python3 server.py --bind <IPv4-Adresse-des-Pi>` starten und
+`http://<IPv4-Adresse-des-Pi>:8080` öffnen (kein Tunnel nötig). Der Simulator hat
+keine Benutzeranmeldung: Erreichbare Clients können den Simulationszustand ändern.
+Keine Portweiterleitung am Router einrichten.
 
 ## Ein Programm ausprobieren
 
