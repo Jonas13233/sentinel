@@ -4,11 +4,40 @@ SENTINEL soll einen Raspberry Pi 4 zur programmierbaren Steuerung für dezentral
 
 ## Geplanter Aufbau
 
-- **Browser:** Projektbaum für Geräte, E/A-Zuordnung, Variablen und Programmbausteine. Programme sollen sich im Browser bearbeiten und zunächst ohne Hardware testen lassen. Die erste Editorsprache ist noch offen.
+- **Browser:** Projektbaum, ST-Texteditor und Stationsstatus. Weitere Editoren und symbolische Variablen sind Ausbaustufen.
 - **Laufzeit auf dem Pi:** Eingänge einlesen, Steuerprogramm ausführen, Ausgänge übertragen. Der Zyklus soll unabhängig vom Browser laufen.
 - **Mehrere Stationen:** Jede Station erhält eine eindeutige Busadresse. Symbolische Variablen werden einer Station, einem Byte und einem Bit zugeordnet.
 - **Diagnose:** RUN/STOP, Zykluszeit und Busstatus je Station anzeigen. Ein befohlener Ausgangswert ist keine physische Rückmeldung eines Aktors.
 
-## Stand
+## Simulator starten
 
-Dieses Repository enthält zunächst nur den Projektentwurf, keinen Webserver und keine SPS-Laufzeit. Am separaten Prüfstand wurde der Datenaustausch mit einer einzelnen ET 200L bereits erprobt. Der nächste Entwicklungsschritt ist ein simulierter E/A-Zyklus, damit Editor und Statusanzeige ohne angeschlossene Ausgänge getestet werden können.
+Python 3, keine Zusatzpakete. Im Projektverzeichnis:
+
+    python3 -m unittest -v
+    python3 server.py
+
+Im Pi-Browser http://127.0.0.1:8080 öffnen. Von einem anderen Rechner:
+`ssh -N -L 8080:127.0.0.1:8080 BENUTZER@PI`, dann dieselbe lokale URL öffnen.
+Der Entwicklungsserver bindet nur an Loopback; nicht als öffentlich erreichbare Steuerung betreiben.
+
+## Ein Programm ausprobieren
+
+In STOP dieses Programm in den Editor übernehmen und speichern:
+
+    S5.Q0 := S5.I0;
+    S6.Q1 := NOT S5.I0;
+
+RUN wählen und den simulierten Eingang S5.I0 umschalten. Im nächsten Zyklus
+folgt S5.Q0 dem Eingang, S6.Q1 verhält sich umgekehrt. STOP setzt alle
+Sollausgänge auf null. Die Anzeige in ms misst die Rechenzeit eines Durchlaufs;
+die Laufzeit taktet ungefähr alle 50 ms, unabhängig von geöffneten Browsern.
+
+Der Editor unterstützt boolesche Zuweisungen mit Semikolon, Eingänge I0–I15,
+Ausgänge Q0–Q15, TRUE, FALSE und NOT. Das ist **kein vollständiges IEC‑61131‑3‑ST**.
+Speichern übernimmt das Programm in den Arbeitsspeicher; ein Serverneustart
+verwirft Programm und Zustand. Ein Browser-Reload stoppt den Server nicht.
+
+**Keine Hardwareanbindung:** S5 und S6 sind virtuelle Stationen. Diese Anwendung
+öffnet weder serielle Schnittstellen noch PROFIBUS-Geräte. Kommunikation mit
+einer realen ET 200L wurde separat am Prüfstand erprobt; das ist kein Nachweis
+für die Steuerung mehrerer realer Stationen durch diese Website.

@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SENTINEL · ET 200L Simulator</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="masthead">
+    <div>
+      <h1>SENTINEL <span>ET 200L</span></h1>
+      <p>Browser-IDE · Simulation ohne Hardware</p>
+    </div>
+    <div class="runtime" aria-label="Simulationsbetrieb">
+      <span id="mode" class="badge">Modus: —</span>
+      <span id="cycle">Zyklus: —</span>
+      <div class="actions">
+        <button id="run" type="button" disabled>RUN</button>
+        <button id="stop" type="button" disabled>STOP</button>
+      </div>
+    </div>
+  </header>
+  <div class="layout">
+    <nav aria-label="Projektbaum" class="panel tree">
+      <h2>Projektbaum</h2>
+      <ul>
+        <li><details open>
+          <summary>SENTINEL</summary>
+          <ul>
+            <li><a href="#programm">Programm (ST)</a></li>
+            <li><details open>
+              <summary>ET 200L-Stationen</summary>
+              <ul id="station-links"><li>Warte auf Zustand …</li></ul>
+            </details></li>
+          </ul>
+        </details></li>
+      </ul>
+    </nav>
+    <main>
+      <div class="messages">
+        <p id="connection" role="status">Lade Simulationszustand …</p>
+        <p id="feedback" role="status"></p>
+      </div>
+      <section id="programm" class="panel" aria-labelledby="program-title">
+        <h2 id="program-title">Programm</h2>
+        <label for="editor">Strukturierter Text (ST)</label>
+        <textarea id="editor" rows="10" spellcheck="false" autocomplete="off" autocapitalize="off" aria-describedby="example" disabled></textarea>
+        <p id="example">Beispiel: <code>S5.Q0 := S5.I0;</code></p>
+        <div class="actions">
+          <button id="save" type="button" disabled>Programm speichern</button>
+          <button id="discard" type="button" disabled>Serverstand laden</button>
+          <span id="draft" role="status"></span>
+        </div>
+      </section>
+      <section id="stationen" class="panel" aria-labelledby="stations-title">
+        <h2 id="stations-title">Stationsstatus</h2>
+        <p>Ausgänge sind simulierte Sollwerte, keine physische Rückmeldung.</p>
+        <p id="station-summary">Warte auf Zustand …</p>
+        <div id="station-cards"></div>
+      </section>
+    </main>
+  </div>
+</body>
+</html>
