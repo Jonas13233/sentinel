@@ -76,21 +76,46 @@ main, #station-cards { display: grid; gap: 1rem; }
 .tree ul { padding-inline-start: 1rem; margin-block: .35rem; list-style: none; }
 .tree li + li { margin-top: .35rem; }
 summary { cursor: pointer; }
-.messages, #example, #draft, #station-summary, .station-status, .masthead p { color: var(--muted); }
+.messages, .hint, #draft, #station-summary, .station-status, .masthead p { color: var(--muted); }
 .messages { overflow-wrap: anywhere; }
 
-textarea {
+textarea, #addresses {
   display: block;
   width: 100%;
-  min-height: 10rem;
-  resize: vertical;
-  padding: .75rem;
   border: 1px solid var(--edge);
   border-radius: .35rem;
   background: #0e1621;
   color: inherit;
   font: 1rem/1.5 ui-monospace, monospace;
+}
+
+textarea {
+  min-height: 10rem;
+  resize: vertical;
+  padding: .75rem;
   tab-size: 4;
+}
+
+#addresses { max-width: 32rem; padding: .35rem .65rem; }
+#addresses:disabled { opacity: .7; }
+#addresses[aria-invalid="true"] { border-color: #ffaf92; }
+
+.project-transfer {
+  border-top: 1px solid var(--edge);
+  padding-top: .65rem;
+}
+
+.diagnosis {
+  border-inline-start: .25rem solid #829dc2;
+  font-size: .9rem;
+  overflow-wrap: anywhere;
+}
+
+#hardware-stations {
+  margin: .4rem 0 0;
+  max-height: 12rem;
+  overflow: auto;
+  white-space: pre-wrap;
 }
 
 button, .bit {

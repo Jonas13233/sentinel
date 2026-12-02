@@ -3,10 +3,11 @@ import argparse
 from ipaddress import IPv4Address, IPv4Network
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from runtime import Runtime
+from project_store import build_runtime, load_project, project_of, save_project
 
 
 ROOT = Path(__file__).parent / "web"
@@ -15,16 +16,19 @@ ASSETS = {
     "/": ("index.html", "text/html"),
     "/index.html": ("index.html", "text/html"),
     "/app.js": ("app.js", "text/javascript"),
+    "/logic-builder.js": ("logic-builder.js", "text/javascript"),
     "/style.css": ("style.css", "text/css"),
 }
 
 
 class Simulator(ThreadingHTTPServer):
-    def __init__(self, port=8080, bind="127.0.0.1"):
+    def __init__(self, port=8080, bind="127.0.0.1", project=None, hardware_status=None):
         address = IPv4Address(bind)
         if not (address.is_loopback or any(address in net for net in LAN_NETWORKS)):
             raise ValueError("Nur Loopback oder eine konkrete private IPv4-Adresse verwenden.")
-        self.runtime = Runtime()
+        self.project = project
+        self.hardware_status = hardware_status
+        self.runtime = load_project(project)
         self.lock = threading.Lock()
         self.done = threading.Event()
         super().__init__((str(address), port), Handler)
@@ -44,6 +48,12 @@ class Simulator(ThreadingHTTPServer):
 
 
 class Handler(BaseHTTPRequestHandler):
+    def log_request(self, code="-", size="-"):
+        # Frequent status reads from open tabs should not fill the Pi's journal.
+        if code == 200 and self.command == "GET" and self.path in ("/api/state", "/api/hardware"):
+            return
+        super().log_request(code, size)
+
     def send(self, code, body, mime="application/json"):
         if mime == "application/json":
             body = json.dumps(body, allow_nan=False).encode()
@@ -76,6 +86,25 @@ class Handler(BaseHTTPRequestHandler):
             with self.server.lock:
                 state = self.server.runtime.state()
             return self.send(200, state)
+        if self.path == "/api/hardware":
+            empty = {"active": False, "stations": [], "timestamp": None}
+            try:
+                path = self.server.hardware_status
+                if path is None or not path.exists():
+                    return self.send(200, {**empty, "message": "Kein lokaler PROFIBUS-Lauf gemeldet."})
+                with path.open("rb") as f:
+                    buf = f.read(65537)
+                if len(buf) > 65536:
+                    raise ValueError()
+                hw = json.loads(buf)
+                stamp = hw["timestamp"]
+                if type(stamp) not in (int, float) or not 0 <= time.time() - stamp <= 3:
+                    return self.send(200, {**empty, "message": "Keine aktuelle Busmeldung."})
+                if not isinstance(hw["stations"], list) or type(hw["active"]) is not bool:
+                    raise ValueError()
+                return self.send(200, {k: hw[k] for k in ("active", "stations", "message", "timestamp")})
+            except (OSError, ValueError, TypeError, KeyError):
+                return self.send(200, {**empty, "message": "Busmeldung nicht lesbar."})
         if self.path in ASSETS:
             name, mime = ASSETS[self.path]
             return self.send(200, (ROOT / name).read_bytes(), mime)
@@ -85,6 +114,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.local():
             return
         routes = {"/api/mode": ("set_mode", ("mode",)),
+                  "/api/project": ("set_project", ("addresses", "program", "expected")),
                   "/api/program": ("set_program", ("program", "expected")),
                   "/api/input": ("set_input", ("address", "bit", "value"))}
         if self.path not in routes:
@@ -93,7 +123,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(415, {"error": "JSON erforderlich."})
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            if not 0 < length <= 16384:
+            # Two serialized projects (expected + draft), including JSON escapes.
+            if not 0 < length <= 1024 * 1024:
                 return self.send(413, {"error": "Ungültige Anfragegröße."})
             self.connection.settimeout(3)
             data = json.loads(self.rfile.read(length))
@@ -102,25 +133,40 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Unerwartete Felder.")
             with self.server.lock:
                 runtime = self.server.runtime
-                if method == "set_program":
-                    if data["expected"] != runtime.state()["program"]:
-                        return self.send(409, {"error": "Serverprogramm wurde inzwischen geändert."})
-                    if not isinstance(data["program"], str):
-                        raise ValueError("Programm muss Text sein.")
-                    runtime.set_program(data["program"].replace("\r\n", "\n").replace("\r", "\n"))
+                if method in ("set_program", "set_project"):
+                    current = project_of(runtime)
+                    if data["expected"] != (current if method == "set_project" else current["program"]):
+                        return self.send(409, {"error": "Serverprojekt wurde inzwischen geändert."})
+                    if runtime.state()["mode"] != "STOP":
+                        raise ValueError("Projektänderungen sind nur in STOP erlaubt.")
+                    replacement = build_runtime({"addresses": data.get("addresses", current["addresses"]),
+                                                 "program": data["program"]})
+                    # Preserve simulated inputs for unchanged stations.
+                    keep = set(project_of(replacement)["addresses"])
+                    for station in runtime.state()["stations"]:
+                        if station["address"] in keep:
+                            for bit in range(16):
+                                if station["inputs"] & (1 << bit):
+                                    replacement.set_input(station["address"], bit, True)
+                    save_project(self.server.project, replacement)
+                    self.server.runtime = runtime = replacement
                 else:
                     getattr(runtime, method)(*(data[k] for k in keys))
                 state = runtime.state()
         except (ValueError, TypeError, RecursionError, TimeoutError) as exc:
             return self.send(400, {"error": str(exc)})
+        except OSError:
+            return self.send(503, {"error": "Projekt konnte nicht gespeichert werden."})
         self.send(200, state)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bind", default="127.0.0.1", help="Konkrete Heimnetz-IP oder Loopback")
+    parser.add_argument("--project", type=Path, default=ROOT.parent / "data/project.json")
+    parser.add_argument("--hardware-status", type=Path, default=ROOT.parent / "data/hardware.json")
     args = parser.parse_args()
-    with Simulator(bind=args.bind) as server:
+    with Simulator(bind=args.bind, project=args.project, hardware_status=args.hardware_status) as server:
         print(f"SENTINEL Simulator: http://{server.server_address[0]}:{server.server_port}", flush=True)
         try:
             server.serve_forever()

@@ -1,0 +1,15 @@
+[Unit]
+Description=SENTINEL Web-IDE und Simulator (kein Hardware-Autostart)
+
+[Service]
+WorkingDirectory=%h/SENTINEL
+Environment=SENTINEL_BIND=127.0.0.1
+EnvironmentFile=-%h/.config/sentinel/web.env
+ExecStart=/usr/bin/python3 -u %h/SENTINEL/server.py --bind ${SENTINEL_BIND}
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target

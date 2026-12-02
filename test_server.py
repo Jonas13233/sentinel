@@ -1,6 +1,8 @@
 import http.client
 import json
 import threading
+import tempfile
+from pathlib import Path
 import time
 import unittest
 
@@ -60,3 +62,28 @@ class SimulatorHTTPTest(unittest.TestCase):
                                   {"Origin": "http://example.invalid"})[0], 403)
         self.assertEqual(self.req("/api/mode", {"mode": "RUN", "extra": 0})[0], 400)
         self.assertEqual(self.req("/api/state")[1]["mode"], "STOP")
+
+    def test_large_existing_program_can_be_replaced(self):
+        baseline = self.req("/api/state")[1]["program"]
+        large = "(*" + "ü" * 12000 + "*)"
+        self.assertEqual(self.req("/api/program", {"program": large, "expected": baseline})[0], 200)
+        self.assertEqual(self.req("/api/program", {"program": baseline, "expected": large})[0], 200)
+
+    def test_project_and_read_only_hardware(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.server.project = Path(tmp) / "project.json"
+            self.server.hardware_status = Path(tmp) / "hardware.json"
+            prior = {"addresses": [5, 6], "program": self.req("/api/state")[1]["program"]}
+            next_ = {"addresses": [7], "program": "S7.Q0 := TRUE;"}
+            status, state = self.req("/api/project", {**next_, "expected": prior})
+            self.assertEqual(status, 200, state)
+            self.assertEqual([s["address"] for s in state["stations"]], [7])
+            self.assertEqual(self.req("/api/project", {**next_, "expected": prior})[0], 409)
+            self.assertEqual(json.loads(self.server.project.read_text()), {"version": 1, **next_})
+            self.assertEqual(self.req("/api/hardware", {})[0], 404)
+            self.assertFalse(self.req("/api/hardware")[1]["active"])
+            self.server.hardware_status.write_text(json.dumps({"active": True, "message": "Test",
+                "stations": [], "timestamp": time.time()}))
+            self.assertTrue(self.req("/api/hardware")[1]["active"])
+            self.server.hardware_status.write_text(json.dumps({"active": True, "timestamp": 1}))
+            self.assertFalse(self.req("/api/hardware")[1]["active"])

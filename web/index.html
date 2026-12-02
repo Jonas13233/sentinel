@@ -6,18 +6,19 @@
   <title>SENTINEL · ET 200L Simulator</title>
   <link rel="stylesheet" href="style.css">
   <script src="app.js" defer></script>
+  <script src="logic-builder.js" defer></script>
 </head>
 <body>
   <header class="masthead">
     <div>
       <h1>SENTINEL <span>ET 200L</span></h1>
-      <p>Browser-IDE · Simulation ohne Hardware</p>
+      <p>Browser-IDE · RUN, STOP und Eingänge steuern nur den Simulator</p>
     </div>
     <div class="runtime" aria-label="Simulationsbetrieb">
       <span id="mode" class="badge">Modus: —</span>
       <span id="cycle">Zyklus: —</span>
       <div class="actions">
-        <button id="run" type="button" disabled>RUN</button>
+        <button id="run" type="button" disabled>RUN (Start)</button>
         <button id="stop" type="button" disabled>STOP</button>
       </div>
     </div>
@@ -29,11 +30,12 @@
         <li><details open>
           <summary>SENTINEL</summary>
           <ul>
-            <li><a href="#programm">Programm (ST)</a></li>
+            <li><a href="#programm">Projekteditor (ST und Stationen)</a></li>
             <li><details open>
               <summary>ET 200L-Stationen</summary>
               <ul id="station-links"><li>Warte auf Zustand …</li></ul>
             </details></li>
+            <li><a href="#hardware">Hardwarediagnose</a></li>
           </ul>
         </details></li>
       </ul>
@@ -44,15 +46,43 @@
         <p id="feedback" role="status"></p>
       </div>
       <section id="programm" class="panel" aria-labelledby="program-title">
-        <h2 id="program-title">Programm</h2>
+        <h2 id="program-title">Projekteditor</h2>
+        <p>STOP hält die Programmausführung an und setzt die simulierten Sollausgänge auf 0.
+          In STOP lassen sich Programm und Stationen gemeinsam speichern. RUN startet die
+          zyklische Ausführung des gespeicherten Projekts.</p>
+        <label for="addresses">Simulierte Stationsadressen</label>
+        <input id="addresses" type="text" spellcheck="false" autocomplete="off" placeholder="z. B. 5, 6" aria-describedby="addresses-help" disabled>
+        <p id="addresses-help" class="hint">Ganze Zahlen von 0 bis 125, außer 2; durch Komma oder Leerzeichen trennen.
+          Mindestens eine Station ist erforderlich. Passen Sie die ST-Referenzen beim Entfernen von Stationen mit an.</p>
         <label for="editor">Strukturierter Text (ST)</label>
         <textarea id="editor" rows="10" spellcheck="false" autocomplete="off" autocapitalize="off" aria-describedby="example" disabled></textarea>
-        <p id="example">Beispiel: <code>S5.Q0 := S5.I0;</code></p>
+        <p id="example" class="hint"><code>:=</code> weist einen Wert zu; <code>TRUE</code> und <code>FALSE</code>
+          stehen für 1 und 0. <code>NOT</code> kehrt den Wert um, z. B. <code>S5.Q0 := NOT S5.I0;</code>.
+          In ST bedeutet <code>AND</code> „beide wahr“, <code>OR</code> „mindestens einer wahr“
+          und <code>XOR</code> „genau einer wahr“ (bei zwei Operanden).
+          Welche Ausdrücke akzeptiert werden, hängt vom ST-Parser des Simulators ab.</p>
         <div class="actions">
-          <button id="save" type="button" disabled>Programm speichern</button>
+          <button id="save" type="button" disabled>Projekt speichern</button>
           <button id="discard" type="button" disabled>Serverstand laden</button>
-          <span id="draft" role="status"></span>
         </div>
+        <p id="draft" role="status"></p>
+        <details><summary>Grafischer Logik-Assistent</summary><div id="logic-builder"></div></details>
+        <div class="actions project-transfer">
+          <button id="export" type="button" disabled>Entwurf als JSON exportieren</button>
+          <button id="import" type="button" disabled>JSON als Entwurf importieren</button>
+          <input id="project-file" type="file" accept=".json,application/json" hidden>
+        </div>
+      </section>
+      <section id="hardware" class="panel diagnosis" aria-labelledby="hardware-title">
+        <h2 id="hardware-title">Hardwarediagnose · Nur Anzeige</h2>
+        <p>Getrennt vom Simulator. Hardware lässt sich hier weder starten noch steuern.</p>
+        <p id="hardware-status" role="status">Lade Hardwarediagnose …</p>
+        <p id="hardware-message"></p>
+        <p id="hardware-timestamp" class="hint"></p>
+        <details id="hardware-details" hidden>
+          <summary id="hardware-summary">Diagnosedaten der Hardwarestationen</summary>
+          <pre id="hardware-stations"></pre>
+        </details>
       </section>
       <section id="stationen" class="panel" aria-labelledby="stations-title">
         <h2 id="stations-title">Stationsstatus</h2>

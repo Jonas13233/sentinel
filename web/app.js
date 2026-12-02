@@ -2,18 +2,51 @@
 
 const byId = (id) => document.getElementById(id);
 const editor = byId("editor");
+const addressesField = byId("addresses");
+const projectFile = byId("project-file");
 const bits = 16;
 const stationViews = new Map();
 let state = null;
-let baseline = "";
-let editorRevision = 0;
+let baseline = null;
 let online = false;
 let reading = null;
 let writing = null;
+let importing = false;
+let hardwareReading = false;
 
-const dirty = () => editor.value !== baseline;
 const bitSet = (mask, bit) => (mask & (1 << bit)) !== 0;
 const normalizeProgram = (program) => program.replace(/\r\n?/g, "\n");
+const sameAddresses = (a, b) => a.length === b.length && a.every((value, i) => value === b[i]);
+const sameProject = (a, b) => a.program === b.program && sameAddresses(a.addresses, b.addresses);
+const projectOf = (snapshot) => ({
+  addresses: snapshot.stations.map((station) => station.address),
+  program: snapshot.program,
+});
+
+function validAddresses(addresses) {
+  return Array.isArray(addresses) && addresses.length > 0 && addresses.every((address) =>
+    Number.isInteger(address) && address >= 0 && address <= 125 && address !== 2)
+    && new Set(addresses).size === addresses.length;
+}
+
+function readAddresses() {
+  const value = addressesField.value.trim();
+  if (!value) return null;
+  const parts = value.split(/\s*,\s*|\s+/);
+  if (!parts.every((part) => /^[0-9]+$/.test(part))) return null;
+  const addresses = parts.map(Number);
+  return validAddresses(addresses) ? addresses : null;
+}
+
+function dirty(addresses = readAddresses()) {
+  return baseline !== null && (editor.value !== normalizeProgram(baseline.program)
+    || addresses === null || !sameAddresses(addresses, baseline.addresses));
+}
+
+function warnBeforeUnload(event) {
+  event.preventDefault();
+  event.returnValue = "";
+}
 
 function setText(node, value) {
   if (node.textContent !== value) node.textContent = value;
@@ -28,13 +61,26 @@ function element(tag, label, className) {
 
 function updateControls() {
   const enabled = online && !writing;
+  const addresses = readAddresses();
+  const changed = dirty(addresses);
+  const conflict = state && !sameProject(baseline, projectOf(state));
   editor.disabled = state === null;
-  byId("run").disabled = !enabled || state.mode === "RUN" || dirty();
+  addressesField.disabled = state?.mode !== "STOP";
+  addressesField.setAttribute("aria-invalid", String(addresses === null));
+  byId("run").disabled = !enabled || importing || state.mode === "RUN" || changed || conflict;
   byId("stop").disabled = !enabled || state.mode === "STOP";
-  const conflict = state && baseline !== normalizeProgram(state.program);
-  byId("save").disabled = !enabled || state.mode !== "STOP" || !dirty() || conflict;
-  byId("discard").disabled = !enabled || (!dirty() && !conflict);
-  setText(byId("draft"), !state ? "" : conflict ? "Programm in anderem Tab geändert. Entwurf kopieren oder verwerfen." : dirty() ? "Ungespeicherte Änderungen" : "Im Simulator übernommen");
+  byId("save").disabled = !enabled || importing || state.mode !== "STOP"
+    || !changed || conflict || addresses === null;
+  byId("discard").disabled = !enabled || importing || (!changed && !conflict);
+  byId("export").disabled = !state || addresses === null;
+  byId("import").disabled = !state || importing;
+  setText(byId("draft"), !state ? "" : conflict
+    ? "Serverprojekt geändert. Der Entwurf bleibt erhalten. Sichern Sie ihn vor dem Laden des Serverstands."
+      + (addresses === null ? " Die Adressliste muss für den JSON-Export gültig sein." : "")
+    : addresses === null ? "Ungültige Adressliste: nur eindeutige ganze Zahlen von 0 bis 125, außer 2."
+      : changed ? "Ungespeicherte Änderungen" : "Entspricht dem zuletzt gelesenen Simulatorprojekt");
+  if (changed) window.addEventListener("beforeunload", warnBeforeUnload);
+  else window.removeEventListener("beforeunload", warnBeforeUnload);
   for (const view of stationViews.values()) {
     for (const button of view.inputs) button.disabled = !enabled;
     setText(view.status, online ? "Im Simulator vorhanden" : "Letzter bekannter Stand");
@@ -119,13 +165,23 @@ function renderStations(stations) {
     : "Keine Stationen im Simulationszustand.");
 }
 
-function applyState(next, preserveDraft) {
-  const keepDraft = preserveDraft ?? dirty();
-  state = next;
-  if (!keepDraft) {
-    baseline = normalizeProgram(next.program);
-    if (editor.value !== baseline) editor.value = baseline;
+function showDraft(project) {
+  editor.value = normalizeProgram(project.program);
+  addressesField.value = project.addresses.join(", ");
+}
+
+function applyState(next, { discard = false, savedDraft = null } = {}) {
+  const project = projectOf(next);
+  if (savedDraft) {
+    // Nach dem Absenden bearbeitete Felder nicht durch die Antwort ersetzen.
+    if (editor.value === savedDraft.program) editor.value = normalizeProgram(project.program);
+    if (addressesField.value === savedDraft.addressText) addressesField.value = project.addresses.join(", ");
+    baseline = project;
+  } else if (discard || (writing !== "project" && !dirty() && (!baseline || !sameProject(baseline, project)))) {
+    baseline = project;
+    showDraft(project);
   }
+  state = next;
   online = true;
   const mode = byId("mode");
   mode.dataset.mode = state.mode;
@@ -136,7 +192,7 @@ function applyState(next, preserveDraft) {
   updateControls();
 }
 
-async function request(path, payload) {
+async function requestJSON(path, payload) {
   const response = await fetch("/api/" + path, {
     method: payload === undefined ? "GET" : "POST",
     headers: payload === undefined ? undefined : { "Content-Type": "application/json" },
@@ -145,12 +201,21 @@ async function request(path, payload) {
     signal: AbortSignal.timeout(5000),
   });
   const data = await response.json().catch(() => null);
+  if (response.status === 404 && (path === "project" || path === "hardware")) {
+    throw new Error("/api/" + path + " auf diesem Server nicht verfügbar (HTTP 404).");
+  }
   if (typeof data?.error === "string") throw new Error(data.error);
   if (!response.ok) throw new Error("HTTP " + response.status);
+  return data;
+}
+
+async function requestState(path, payload) {
+  const data = await requestJSON(path, payload);
   if (!data || !["RUN", "STOP"].includes(data.mode) || !Number.isFinite(data.cycle_ms)
       || typeof data.program !== "string" || !Array.isArray(data.stations)
-      || !data.stations.every((station) => station && Number.isInteger(station.address)
-        && Number.isInteger(station.inputs) && Number.isInteger(station.outputs))) {
+      || !data.stations.every((station) => station
+        && Number.isInteger(station.inputs) && Number.isInteger(station.outputs))
+      || !validAddresses(data.stations.map((station) => station.address))) {
     throw new Error("Ungültige Zustandsantwort");
   }
   return data;
@@ -164,8 +229,8 @@ function errorText(error) {
 
 function poll() {
   if (reading || writing) return;
-  reading = request("state")
-    .then((next) => applyState(next, writing === "program" || dirty()))
+  reading = requestState("state")
+    .then((next) => applyState(next))
     .catch((error) => {
       online = false;
       const prefix = state ? "Zustand nicht aktuell: " : "Zustand nicht verfügbar: ";
@@ -175,19 +240,23 @@ function poll() {
     .finally(() => { reading = null; });
 }
 
-async function write(path, payload) {
+async function write(path, payload, savedDraft = null) {
   if (writing || !online) return;
-  const savedRevision = editorRevision;
+  const startProject = baseline;
   writing = path;
   updateControls();
   setText(byId("feedback"), "Übertrage Änderung …");
   try {
     // Ein älterer GET darf eine bestätigte Änderung nicht überschreiben.
     await reading;
-    const next = await request(path, payload);
-    if (path === "program") baseline = normalizeProgram(next.program);
-    applyState(next, path === "program" ? editorRevision !== savedRevision : undefined);
-    setText(byId("feedback"), path === "program" ? "Programm gespeichert." : "Änderung übernommen.");
+    if (path === "mode" && payload.mode === "RUN"
+        && (!online || dirty() || importing || !sameProject(startProject, projectOf(state)))) {
+      setText(byId("feedback"), "Start abgebrochen: Prüfen Sie den aktuellen Projektstand.");
+      return;
+    }
+    const next = await requestState(path, payload);
+    applyState(next, { savedDraft });
+    setText(byId("feedback"), savedDraft ? "Projekt gespeichert." : "Änderung übernommen.");
   } catch (error) {
     online = false;
     setText(byId("connection"), "Zustand unbestätigt – erneute Abfrage");
@@ -199,15 +268,86 @@ async function write(path, payload) {
   }
 }
 
-editor.addEventListener("input", () => {
-  editorRevision++;
-  updateControls();
-});
+editor.addEventListener("input", updateControls);
+addressesField.addEventListener("input", updateControls);
 byId("save").addEventListener("click", () => {
-  if (dirty()) void write("program", { program: editor.value, expected: baseline });
+  if (byId("save").disabled) return;
+  const program = editor.value;
+  void write("project", { addresses: readAddresses(), program, expected: baseline },
+    { program, addressText: addressesField.value });
 });
-byId("discard").addEventListener("click", () => { if (state) applyState(state, false); });
+byId("discard").addEventListener("click", () => {
+  if (!state || (dirty() && !window.confirm("Entwurf verwerfen und Serverstand laden?"))) return;
+  applyState(state, { discard: true });
+  setText(byId("feedback"), "Serverstand geladen.");
+});
 byId("run").addEventListener("click", () => void write("mode", { mode: "RUN" }));
 byId("stop").addEventListener("click", () => void write("mode", { mode: "STOP" }));
+
+byId("export").addEventListener("click", () => {
+  const addresses = readAddresses();
+  if (!addresses) return;
+  const project = { version: 1, addresses, program: editor.value };
+  const url = URL.createObjectURL(new Blob([JSON.stringify(project, null, 2) + "\n"], {
+    type: "application/json",
+  }));
+  const link = element("a");
+  link.href = url;
+  link.download = "sentinel-projekt.json";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+});
+
+byId("import").addEventListener("click", () => projectFile.click());
+projectFile.addEventListener("change", async () => {
+  const file = projectFile.files[0];
+  projectFile.value = "";
+  if (!file || importing) return;
+  importing = true;
+  updateControls();
+  try {
+    const project = JSON.parse(await file.text());
+    if (project?.version !== 1 || !validAddresses(project.addresses) || typeof project.program !== "string") {
+      throw new Error("Erwartet: Version 1, gültige Stationsadressen und Programmtext.");
+    }
+    if (dirty() && !window.confirm("Ungespeicherten Entwurf durch die importierte Datei ersetzen?")) return;
+    showDraft(project);
+    setText(byId("feedback"), "Nur als Entwurf importiert. Zum Übernehmen in STOP speichern.");
+  } catch (error) {
+    setText(byId("feedback"), "Import fehlgeschlagen: " + errorText(error));
+  } finally {
+    importing = false;
+    updateControls();
+  }
+});
+
+async function pollHardware() {
+  if (hardwareReading) return;
+  hardwareReading = true;
+  try {
+    const data = await requestJSON("hardware");
+    if (typeof data?.active !== "boolean" || !Array.isArray(data.stations)
+        || typeof data.message !== "string"
+        || (data.timestamp !== null && !Number.isFinite(data.timestamp))) {
+      throw new Error("Ungültige Diagnoseantwort");
+    }
+    setText(byId("hardware-status"), data.active ? "Hardware aktiv" : "Hardware inaktiv");
+    setText(byId("hardware-message"), data.message);
+    setText(byId("hardware-timestamp"), "Zeitstempel: " + (data.timestamp ?? "—"));
+    setText(byId("hardware-summary"), "Diagnosedaten · Stationen: " + data.stations.length);
+    setText(byId("hardware-stations"), data.stations.length ? JSON.stringify(data.stations, null, 2) : "Keine Stationen gemeldet.");
+    byId("hardware-details").hidden = false;
+  } catch (error) {
+    setText(byId("hardware-status"), "Hardwarediagnose nicht verfügbar: " + errorText(error));
+    setText(byId("hardware-message"), "");
+    setText(byId("hardware-timestamp"), "");
+    byId("hardware-details").hidden = true;
+  } finally {
+    hardwareReading = false;
+  }
+}
+
 poll();
 setInterval(poll, 750);
+pollHardware();
+setInterval(pollHardware, 3000);

@@ -37,11 +37,53 @@ Sollausgänge auf null. Die Anzeige in ms misst die Rechenzeit eines Durchlaufs;
 die Laufzeit taktet ungefähr alle 50 ms, unabhängig von geöffneten Browsern.
 
 Der Editor unterstützt boolesche Zuweisungen mit Semikolon, Eingänge I0–I15,
-Ausgänge Q0–Q15, TRUE, FALSE und NOT. Das ist **kein vollständiges IEC‑61131‑3‑ST**.
-Speichern übernimmt das Programm in den Arbeitsspeicher; ein Serverneustart
-verwirft Programm und Zustand. Ein Browser-Reload stoppt den Server nicht.
+Ausgänge Q0–Q15, TRUE, FALSE, NOT, AND, XOR, OR, Klammern und Kommentare
+wie `(* Freigabe *)`. Beispiel: `S6.Q0 := S5.I0 AND NOT S6.I1;`.
+Das ist **kein vollständiges IEC‑61131‑3‑ST**.
+Der grafische Logik-Assistent verknüpft zwei Eingänge mit einem Gatter,
+zeigt die Vorschau und fügt die daraus erzeugte Anweisung ausschließlich
+dem Entwurf hinzu. Er startet keine Steuerung.
 
-**Keine Hardwareanbindung:** S5 und S6 sind virtuelle Stationen. Diese Anwendung
-öffnet weder serielle Schnittstellen noch PROFIBUS-Geräte. Kommunikation mit
-einer realen ET 200L wurde separat am Prüfstand erprobt; das ist kein Nachweis
-für die Steuerung mehrerer realer Stationen durch diese Website.
+## Projektverwaltung und Neustart
+
+Stationen haben eindeutige Adressen von 0 bis 125; die 2 ist für den Master
+reserviert. Geräte und Programm werden gemeinsam in STOP gespeichert.
+Eine erfolgreiche Speicherung ersetzt atomar `data/project.json` (alternativ:
+`--project PFAD`). Export und Import verwenden dasselbe JSON-Format. Nach einem
+Serverneustart bleibt das Projekt erhalten, der Simulator startet in STOP mit
+leeren E/A-Abbildern. Ein Browser-Reload stoppt den Zyklus nicht.
+
+## Heimnetz-Betrieb als Benutzerdienst
+
+Für einen Checkout unter `~/SENTINEL`, ohne Root-Rechte:
+
+    mkdir -p ~/.config/systemd/user ~/.config/sentinel
+    cp deploy/sentinel-web.service ~/.config/systemd/user/
+    echo SENTINEL_BIND=192.168.1.130 > ~/.config/sentinel/web.env
+    systemctl --user daemon-reload
+    systemctl --user enable --now sentinel-web.service
+
+IP vorab an die eigene Netzwerkkarte anpassen. DHCP-Reservierung empfohlen.
+Status und Protokoll: `systemctl --user status sentinel-web` und
+`journalctl --user -u sentinel-web`. Ohne systemd-Linger startet der Dienst
+mit der Benutzer-Sitzung, nicht zwingend schon beim Booten ohne Anmeldung.
+Zum Abschalten: `systemctl --user disable --now sentinel-web`.
+
+## Simulation und realer Bus
+
+RUN im Browser startet **nur die Simulation**. Die Webseite öffnet keine
+seriellen Geräte; sie zeigt Hardwaremeldungen eines separat gestarteten
+lokalen Busprozesses an. Ohne aktuelle Meldung gibt es keine Livewerte.
+Kein Internet-Portforwarding, kein Hardware-Autostart und keine Eignung als
+sicherheitsgerichtete Steuerung. Vorgehen am Prüfstand: [PROFIBUS.md](PROFIBUS.md).
+
+## Abnahmetests
+
+- `python3 -m unittest -v`: Parser, E/A-Zyklen, STOP, Projektdateien,
+  Konfliktbehandlung und Runner-Fehlerpfade. Mit pyprofibus 1.13 und pySerial
+  im Interpreter zusätzlich DPM1 mit zwei virtuellen ET 200L auf einer
+  rein emulierten seriellen Leitung (keine echten Geräte).
+- `node --test logic-builder.test.cjs`: grafischer Assistent.
+- Optional `node browser-smoke.cjs` mit installiertem jsdom 26 im Node-Modulpfad:
+  headless DOM-Test gegen einen temporären Loopback-Server, ohne Schreibzugriff
+  auf das laufende Webprojekt.
