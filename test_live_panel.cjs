@@ -65,9 +65,9 @@ function fixture({ mounted = true, ready = true } = {}) {
     assert.equal(f.calls.length, 0);
     document.dispatchEvent(new Event("DOMContentLoaded"));
   }
-  const [duration, token] = root.children.filter((node) => node.tag === "label").map((label) => label.children[0]);
+  const [duration] = root.children.filter((node) => node.tag === "label").map((label) => label.children[0]);
   const [start, stop] = root.children.filter((node) => node.tag === "button");
-  return Object.assign(f, { duration, token, start, stop, posts: () => f.calls.filter((call) => call.method === "POST") });
+  return Object.assign(f, { duration, start, stop, posts: () => f.calls.filter((call) => call.method === "POST") });
 }
 
 test("optional; beim Laden nur GET, mit Datum, Scan-Alter und Ident/Typ", async () => {
@@ -84,9 +84,7 @@ test("optional; beim Laden nur GET, mit Datum, Scan-Alter und Ident/Typ", async 
   assert.ok(f.root.text.includes("Letzter Scan: " + new Date(EPOCH * 1000).toLocaleString("de-DE") + " · Aktuell"));
   assert.match(f.root.text, /Adresse 2: Ident 0x0017 · ET 200L/);
   assert.match(f.root.text, /Adresse 3: Ident 0xABCD · Unbekannter Typ/);
-  f.token.value = "synthetisch";
   f.window.dispatchEvent(new Event("pagehide"));
-  assert.equal(f.token.value, "");
   assert.equal(f.start.disabled, true);
   f.window.dispatchEvent(Object.assign(new Event("pageshow"), { persisted: true }));
   await flush();
@@ -122,37 +120,28 @@ test("pollt weiter und sperrt den Start ohne frischen, fehlerfreien und freigege
   assert.equal(f.posts().length, 0);
 });
 
-test("Start nur explizit bestätigt, 1–5 Sekunden, Token ausschließlich im Pulse-Header", async () => {
+test("Start nur explizit bestätigt, 1–5 Sekunden, ohne Passwort oder Authorization-Header", async () => {
   const f = fixture();
   await flush();
-  assert.equal(f.token.type, "password");
-  assert.equal(f.token.attributes.autocomplete, "off");
-  assert.equal(f.token.attributes.name, undefined);
-  f.start.click();
-  assert.equal(f.confirmations.length, 0);
+  assert.equal(f.root.text.includes("Live-Token"), false);
   for (const value of ["0", "6", "1.5"]) {
     f.duration.value = value;
-    f.token.value = "test-token";
     f.start.click();
   }
   assert.equal(f.confirmations.length, 0);
   f.duration.value = "5";
-  f.token.value = "test-token";
   f.start.click();
   assert.equal(f.posts().length, 0);
-  assert.equal(f.token.value, "");
   assert.match(f.confirmations[0], /5 s[\s\S]*S2\.Q0[\s\S]*S3\.I1/);
   f.approve = () => true;
   for (const seconds of [1, 5]) {
     f.duration.value = String(seconds);
-    f.token.value = "test-token";
     f.start.click();
     f.start.click();
-    assert.equal(f.token.value, "");
     await flush();
     const post = f.posts().at(-1);
     assert.equal(post.path, "/api/live/pulse");
-    assert.equal(post.headers.Authorization, "Bearer test-token");
+    assert.equal(post.headers.Authorization, undefined);
     assert.equal(post.redirect, "error");
     assert.deepEqual(JSON.parse(post.body), { seconds, ticket: "status-version", confirmed: true });
   }
@@ -164,7 +153,6 @@ test("Langsame Bestätigung prüft das Ticket erneut und sendet bei Änderung ke
   const f = fixture();
   await flush();
   f.approve = () => { f.advance(7000); f.state.ticket = "neu"; return true; };
-  f.token.value = "test-token";
   f.start.click();
   assert.equal(f.posts().length, 0);
   await flush();
@@ -180,7 +168,6 @@ test("Abweichende Browseruhr und langsame Bestätigung bei unverändertem Ticket
   await f.tick();
   assert.equal(f.start.disabled, false);
   f.approve = () => { f.advance(7000); return true; };
-  f.token.value = "test-token";
   f.start.click();
   await flush();
   assert.equal(f.posts().length, 1);
@@ -191,7 +178,6 @@ test("Stopp ist eine getrennte Anforderung ohne Token, auch bei verlorener Pulse
   await flush();
   f.approve = () => true;
   f.post = () => Promise.reject(new Error("Antwort verloren"));
-  f.token.value = "test-token";
   f.start.click();
   f.state = { ...f.state, busy: "pulse" };
   await flush();
@@ -199,10 +185,8 @@ test("Stopp ist eine getrennte Anforderung ohne Token, auch bei verlorener Pulse
   assert.equal(f.start.disabled, true);
   assert.match(f.root.text, /Test kann trotzdem laufen/);
   f.post = () => ({ ok: true });
-  f.token.value = "nicht-senden";
   f.stop.click();
   f.stop.click();
-  assert.equal(f.token.value, "");
   await flush();
   const stop = f.posts()[1];
   assert.equal(f.posts().length, 2);

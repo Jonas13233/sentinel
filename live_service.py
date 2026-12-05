@@ -1,6 +1,5 @@
 """HTTPS-only control panel for the commissioned bench; isolated from simulator code."""
 import argparse
-import hmac
 import json
 import secrets
 import signal
@@ -97,7 +96,7 @@ class Bench:
                             self.expires = time.monotonic() + self.interval + 5
                             self.scan_error = None
                     elif not self.cancel.is_set():
-                        # Only reached for the explicitly confirmed authenticated POST.
+                        # Only reached for an explicitly confirmed request with a fresh ticket.
                         wire.confirm_isolated_bench()
                         wire.pulse(seconds, self.cancel.is_set, self.note)
             except Exception as exc:
@@ -162,9 +161,8 @@ class LiveHandler(BaseHTTPRequestHandler):
             return self.reply(404, {"error":"Unbekannter Pfad."})
         if self.headers.get_content_type() != "application/json":
             return self.reply(415, {"error":"JSON erforderlich."})
-        if self.path.endswith("/pulse") and not hmac.compare_digest(
-                self.headers.get("Authorization", "").encode(), self.server.auth):
-            return self.reply(403, {"error":"Bedientoken fehlt oder ist falsch."})
+        if self.path.endswith("/pulse") and self.headers.get("Origin") != "https://" + self.headers["Host"]:
+            return self.reply(403, {"error":"Start nur von der HTTPS-Bedienseite."})
         try:
             size = int(self.headers.get("Content-Length", 0))
             if not 0 < size <= 128:
@@ -201,12 +199,8 @@ def main():
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     ctx.load_cert_chain(cfg/"live.crt", cfg/"live.key")
-    token = (cfg/"live.token").read_bytes().strip()
-    if len(token) < 32:
-        p.error("Bedientoken zu kurz")
     with ThreadingHTTPServer((str(args.bind), 8443), LiveHandler) as server:
         server.socket = ctx.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
-        server.auth = b"Bearer " + token
         server.bench = Bench(lambda: Wire(args.adapter))
         server.timeout = .25
         stop = threading.Event()

@@ -44,12 +44,6 @@
     }
     duration.value = "1";
     durationLabel.append(duration);
-    const tokenLabel = element("label", "Live-Token (einmalig eingeben): ");
-    const token = element("input");
-    token.type = "password";
-    token.setAttribute("autocomplete", "off");
-    token.setAttribute("spellcheck", "false");
-    tokenLabel.append(token);
     const start = element("button", "Live-Test starten …");
     const stop = element("button", "Laufenden Live-Test stoppen");
     start.type = stop.type = "button";
@@ -62,7 +56,7 @@
       element("p", "Fester Prüfpfad: " + PATH + ". Der Test schaltet einen realen Ausgang. Lasten vorher trennen."),
       element("p", "Impulsdauer 1–5 Sekunden. Danach fordert der Pi AUS an und prüft den Kontakt; bei Busfehler ist das Abschalten nicht garantiert. "
         + "Der Stopp fordert nur das Herunterfahren eines bereits laufenden Tests an; er ist kein Not-Aus."),
-      status, scan, details, stations, durationLabel, tokenLabel, start, stop, startResult, stopResult,
+      status, scan, details, stations, durationLabel, start, stop, startResult, stopResult,
     );
 
     let data = null;
@@ -147,13 +141,7 @@
     start.addEventListener("click", async () => {
       startResult.textContent = "";
       const seconds = Number(duration.value);
-      const secret = token.value.trim();
-      token.value = "";
       if (blockReason() || !Number.isInteger(seconds) || seconds < 1 || seconds > 5) return;
-      if (!/^[A-Za-z0-9._~+\/-]+=*$/.test(secret)) {
-        startResult.textContent = "Bitte einen gültigen Live-Token eingeben.";
-        return;
-      }
       const ticket = data.ticket;
       if (!window.confirm("Realen Live-Test für " + seconds + " s starten?\n" + PATH
         + "\nIch bestätige: isolierter Prüfstand ohne zweiten Master; nur das Schütz an S2.Q0, Hilfskontakt an S3.I1. Lastkreise getrennt, S3.I0 AUS und physische Abschaltung griffbereit.")) return;
@@ -172,12 +160,12 @@
         }
         await request(API + "/pulse", {
           method: "POST",
-          headers: { "Content-Type": "application/json", Authorization: "Bearer " + secret },
+          headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ seconds, ticket, confirmed: true }),
         });
         startResult.textContent = "Testanforderung bestätigt. Maßgeblich ist der aktuelle Live-Status.";
       } catch (error) {
-        startResult.textContent = error.message === "HTTP 403" ? "Zugriff verweigert. Bedientoken und Adresse prüfen."
+        startResult.textContent = error.message === "HTTP 403" ? "Zugriff verweigert. HTTPS-Adresse prüfen."
           : error.message === "HTTP 409" ? "Kein Start: Bus belegt oder Freigabe inzwischen geändert."
           : "Testanforderung nicht bestätigt. Der Test kann trotzdem laufen; Live-Status prüfen.";
       } finally {
@@ -190,7 +178,6 @@
     stop.addEventListener("click", async () => {
       if (stopping) return;
       stopping = true;
-      token.value = "";
       invalidateStatus();
       stopResult.textContent = "Stopp wird angefordert …";
       try {
@@ -210,12 +197,10 @@
     });
 
     window.addEventListener("pagehide", () => {
-      token.value = "";
       invalidateStatus();
     });
     window.addEventListener("pageshow", (event) => {
       if (!event.persisted) return;
-      token.value = "";
       void poll();
     });
     void poll();

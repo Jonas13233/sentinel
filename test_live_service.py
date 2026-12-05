@@ -40,7 +40,6 @@ class LiveTest(unittest.TestCase):
         bench = Bench(lambda: wire)
         self.addCleanup(bench.close)
         with ThreadingHTTPServer(("127.0.0.1", 0), LiveHandler) as server:
-            server.auth = b"Bearer test"
             server.bench = bench
             t = threading.Thread(target=server.serve_forever)
             t.start()
@@ -60,9 +59,9 @@ class LiveTest(unittest.TestCase):
                     time.sleep(.01)
                 self.assertTrue(bench.state()["enabled"])
                 self.assertFalse(wire.started.is_set())
-                good = {"Authorization": "Bearer test"}
+                good = {"Origin": "https://%s:%s" % server.server_address}
                 self.assertEqual(post("pulse", {"seconds": 1}), 403)
-                self.assertEqual(post("pulse", {"seconds": 1}, Origin="http://foreign", **good), 403)
+                self.assertEqual(post("pulse", {"seconds": 1}, Origin="http://foreign"), 403)
                 for data in ({"seconds": 10}, {"seconds": True}, {"address": 3, "seconds": 1}):
                     self.assertEqual(post("pulse", data, **good), 400)
                 self.assertFalse(wire.started.is_set())
