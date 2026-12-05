@@ -46,7 +46,7 @@ function fixture({ mounted = true, ready = true } = {}) {
     },
     get: () => ({ ok: true, json: async () => f.state }),
     post: () => ({ ok: true, status: 204 }),
-    tick: async () => { f.timers.forEach((timer) => timer()); await flush(); },
+    tick: async (ms = 2000) => { now += ms; f.timers.forEach((timer) => timer()); await flush(); },
     advance: (ms) => { now += ms; },
   };
   const window = f.window = Object.assign(new EventTarget(), {
@@ -65,9 +65,8 @@ function fixture({ mounted = true, ready = true } = {}) {
     assert.equal(f.calls.length, 0);
     document.dispatchEvent(new Event("DOMContentLoaded"));
   }
-  const [duration] = root.children.filter((node) => node.tag === "label").map((label) => label.children[0]);
   const [start, stop] = root.children.filter((node) => node.tag === "button");
-  return Object.assign(f, { duration, start, stop, posts: () => f.calls.filter((call) => call.method === "POST") });
+  return Object.assign(f, { start, stop, posts: () => f.calls.filter((call) => call.method === "POST") });
 }
 
 test("optional; beim Laden nur GET, mit Datum, Scan-Alter und Ident/Typ", async () => {
@@ -117,12 +116,27 @@ test("Hardware-Editor überträgt nur den explizit bestätigten ST-Schnappschuss
   assert.deepEqual(JSON.parse(f.posts()[0].body), {source: editor.value, ticket:"status-version", confirmed:true});
 });
 
+test("RUN: Änderungsabfrage zeigt Rückmeldewechsel und getrennte Buszeitpunkte", async () => {
+  const f = fixture();
+  await flush();
+  f.state = {...f.state, busy:"program", enabled:false, cycle_ms:42.5, peak_ms:55, edge_revision:3, edges:[]};
+  await f.tick();
+  const before = f.calls.length;
+  f.state.edges = [[80,1,1,0,0,80,100],[122,1,1,1,0,122,142],[164,0,0,1,0,164,184]];
+  await f.tick(50);
+  assert.equal(f.calls.length, before+1);
+  assert.match(f.root.text, /42.5 ms/);
+  assert.equal(f.calls.at(-1).path,"/api/live/wait?after=3");
+  assert.match(f.root.text, /\+80 ms.*Kontakt=0.*Busquittung \+100 ms\n\+122 ms.*Kontakt=1.*\n\+164 ms/);
+  assert.equal(f.posts().length,0);
+});
+
 test("pollt weiter und sperrt den Start ohne frischen, fehlerfreien und freigegebenen Leerlauf", async () => {
   const f = fixture();
   await flush();
   for (const [changes, text] of [
     [{ busy: "scan" }, /Stationsscan läuft/],
-    [{ busy: "pulse" }, /Live-Test läuft/],
+    [{ busy: "program" }, /Hardwareprogramm läuft/],
     [{ enabled: false }, /nicht freigegeben/],
     [{ scanned_at: null }, /Kein Scan vorhanden/],
     [{ scanned_at: EPOCH - 61 }, /Veraltet \(stale\)/],
@@ -145,33 +159,19 @@ test("pollt weiter und sperrt den Start ohne frischen, fehlerfreien und freigege
   assert.equal(f.posts().length, 0);
 });
 
-test("Start nur explizit bestätigt, 1–5 Sekunden, ohne Passwort oder Authorization-Header", async () => {
+test("Tab schließen bei RUN sendet kein STOP; nach Wiederöffnen bleibt STOP verfügbar", async () => {
   const f = fixture();
+  f.state = { ...f.state, busy: "program", enabled:false };
   await flush();
-  assert.equal(f.root.text.includes("Live-Token"), false);
-  for (const value of ["0", "6", "1.5"]) {
-    f.duration.value = value;
-    f.start.click();
-  }
-  assert.equal(f.confirmations.length, 0);
-  f.duration.value = "5";
-  f.start.click();
-  assert.equal(f.posts().length, 0);
-  assert.match(f.confirmations[0], /5 s[\s\S]*S2\.Q0[\s\S]*S3\.I1/);
-  f.approve = () => true;
-  for (const seconds of [1, 5]) {
-    f.duration.value = String(seconds);
-    f.start.click();
-    f.start.click();
-    await flush();
-    const post = f.posts().at(-1);
-    assert.equal(post.path, "/api/live/pulse");
-    assert.equal(post.headers.Authorization, undefined);
-    assert.equal(post.redirect, "error");
-    assert.deepEqual(JSON.parse(post.body), { seconds, ticket: "status-version", confirmed: true });
-  }
-  assert.equal(f.posts().length, 2);
-  assert.equal(f.root.text.includes("test-token"), false);
+  f.window.dispatchEvent(new Event("pagehide"));
+  f.window.dispatchEvent(Object.assign(new Event("pageshow"), {persisted:true}));
+  await flush();
+  assert.equal(f.start.disabled,true);
+  assert.equal(f.posts().length,0);
+  assert.match(f.root.text,/Hardwareprogramm läuft/);
+  f.stop.click();
+  await flush();
+  assert.equal(f.posts()[0].path,"/api/live/stop");
 });
 
 test("Langsame Bestätigung prüft das Ticket erneut und sendet bei Änderung keinen Impuls", async () => {
@@ -204,11 +204,11 @@ test("Stopp ist eine getrennte Anforderung ohne Token, auch bei verlorener Pulse
   f.approve = () => true;
   f.post = () => Promise.reject(new Error("Antwort verloren"));
   f.start.click();
-  f.state = { ...f.state, busy: "pulse" };
+  f.state = { ...f.state, busy: "program" };
   await flush();
   assert.equal(f.posts().length, 1);
   assert.equal(f.start.disabled, true);
-  assert.match(f.root.text, /Test kann trotzdem laufen/);
+  assert.match(f.root.text, /Programm kann trotzdem laufen/);
   f.post = () => ({ ok: true });
   f.stop.click();
   f.stop.click();

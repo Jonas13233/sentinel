@@ -1,7 +1,7 @@
 """Use real frame codecs but never a serial port."""
 import unittest
 from unittest.mock import patch
-from live_wire import Wire, WireError
+from live_wire import Wire, WireError, _Stop
 
 
 class BenchMedium:
@@ -60,23 +60,65 @@ class BenchMedium:
 
 
 class ProgramCycleTests(unittest.TestCase):
-    def test_switch_and_time_limit(self):
+    def test_bus_time_counts_towards_cycle_and_short_edges_are_reported(self):
+        w = Wire("virtual")
+        clock, output, records = [0.], [False], []
+        def io(addr, value=0, **kwargs):
+            clock[0] += .02
+            if addr == 3:
+                return int(len(records) == 1) | (int(output[0]) << 1)
+            output[0] = bool(value)
+        with patch("live_wire.monotonic", lambda: clock[0]), patch.object(w,"_io",io), \
+                patch("live_wire.sleep", side_effect=AssertionError("unnötige Pause")):
+            with self.assertRaises(_Stop):
+                w._program_cycles(lambda s: bool(s&1), lambda: len(records)>=4, lambda _: None,
+                                  lambda *r: records.append(r))
+        self.assertAlmostEqual(records[1][1],40.)
+        self.assertEqual([r[2][0] for r in records], [False,True,False,False])
+        self.assertEqual([r[2][2] for r in records], [False,False,True,False])
+        for sampled, _, _, submitted, acknowledged in records:
+            self.assertLessEqual(sampled, submitted)
+            self.assertAlmostEqual(acknowledged - submitted, .02)
+
+    def test_fast_switches_delay_only_on_and_do_not_queue_a_pulse(self):
+        # Erster kurzer EIN-Wunsch bei abfallendem Schütz wird nicht gespeichert.
+        # Zweiter gehaltener Wunsch schaltet bei der zweiten offenen Rückmeldung.
+        w = Wire("virtual")
+        tick, out, changes = [0], [False], []
+        def io(addr, value=0, **kwargs):
+            n = tick[0]
+            if addr == 3:
+                switch = n in (1, 3) or 12 <= n < 16 or n >= 17
+                feedback = out[0] or n in (3, 4, 17)
+                return int(switch) | (int(feedback) << 1)
+            if bool(value) != out[0]:
+                changes.append((n, bool(value)))
+                out[0] = bool(value)
+        with patch("live_wire.monotonic", lambda: tick[0]/100), patch.object(w,"_io",io), \
+                patch("live_wire.sleep", lambda _: tick.__setitem__(0, tick[0]+1)):
+            with self.assertRaises(_Stop):
+                w._program_cycles(lambda s: bool(s & 1), lambda: tick[0]>=250, lambda _: None)
+        self.assertEqual(changes, [(1,True),(2,False),(12,True),(16,False),(19,True)])
+
+    def test_switch_holds_output_for_120_seconds_then_releases(self):
         from runtime import compile_bench_program
         w = Wire("virtual")
         clock, output, writes = [0.], [0], []
         def io(addr, value=0, **kwargs):
             if addr == 2:
+                self.assertGreater(kwargs["latest"], clock[0])
                 output[0] = value
                 writes.append((clock[0],value))
-            return (int(1 <= clock[0] < 2) | output[0] << 1) if addr == 3 else 0
+            return (int(1 <= clock[0] < 121) | output[0] << 1) if addr == 3 else 0
         def advance(delta):
             clock[0] += delta
         with patch("live_wire.monotonic", lambda: clock[0]), patch("live_wire.sleep", advance), patch.object(w,"_io",io):
-            w._program_cycles(compile_bench_program("S2.Q0 := S3.I0;"), lambda: False, lambda s: None)
-        self.assertGreaterEqual(clock[0], 60.)
-        self.assertLess(clock[0], 60.02)
+            with self.assertRaises(_Stop):
+                w._program_cycles(compile_bench_program("S2.Q0 := S3.I0;"), lambda: clock[0]>=125., lambda s: None)
+        self.assertGreaterEqual(clock[0], 125.)
+        self.assertLess(clock[0], 125.02)
         self.assertTrue(any(v for t,v in writes))
-        self.assertTrue(all(v == int(1 <= t < 2) for t,v in writes))
+        self.assertTrue(all(v == int(1 <= t < 121) for t,v in writes))
 
 
 class WireTests(unittest.TestCase):
@@ -89,30 +131,6 @@ class WireTests(unittest.TestCase):
         p = patch.object(serial, "Serial", return_value=self.medium)
         p.start()
         self.addCleanup(p.stop)
-
-    def exercise(self, cancel):
-        log = []
-        with Wire("virtual") as w:
-            w.confirm_isolated_bench()
-            w.pulse(1, cancel, log.append)
-        return log
-
-    def test_authenticated_workflow_on_fake_wire(self):
-        log = self.exercise(lambda:False)
-        self.assertIn(1, self.medium.history)
-        self.assertEqual(self.medium.history[-2:], [0,0])
-        self.assertIn("AUS", log[-1])
-
-    def test_cancel_after_first_on(self):
-        log = self.exercise(lambda:bool(self.medium.out))
-        self.assertIn("STOP", log[-1])
-        self.assertEqual(self.medium.history[-2:], [0,0])
-
-    def test_no_feedback_aborts_and_clears(self):
-        self.medium.relay_works = False
-        with self.assertRaises(WireError):
-            self.exercise(lambda:False)
-        self.assertEqual(self.medium.history[-2:], [0,0])
 
     def test_program_real_codec_stop_and_feedback_fault(self):
         from runtime import compile_bench_program
@@ -131,3 +149,16 @@ class WireTests(unittest.TestCase):
                         run()
             self.assertEqual(self.medium.history[-2:], [0,0])
             self.assertIn(1, self.medium.history)
+
+    def test_reset_only_reads_input_and_rejects_closed_feedback(self):
+        for feedback in (0, 1):
+            self.medium.out = feedback
+            with Wire("virtual") as w:
+                w.confirm_isolated_bench()
+                if feedback:
+                    with self.assertRaisesRegex(WireError, "S3.I1"):
+                        w.verify_reset(lambda: False)
+                else:
+                    w.verify_reset(lambda: False)
+            self.assertEqual(self.medium.history, [])
+            self.assertEqual(self.medium.configured, {3})

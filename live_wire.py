@@ -6,7 +6,6 @@ unabhängige Abschaltung vor Ort sicherstellen.
 """
 
 from contextlib import contextmanager
-from math import isfinite
 from threading import Lock
 from time import monotonic, sleep
 
@@ -22,7 +21,6 @@ _WATCH = .300
 _SETTLE = .300
 _FOLLOW = .700
 _CYCLE = .010
-_PROGRAM_SECONDS = 60
 _MAX_CYCLE_GAP = .350  # keine neue Freigabe mit einem alten Prozessabbild
 _FEEDBACK = 0x02
 _SWITCH = 0x01
@@ -266,6 +264,34 @@ class Wire:
         self._accepted(q)
         return f.du[0]
 
+    def verify_reset(self, cancel):
+        """Nur die Eingangsstation parametrieren/lesen; kein Ausgangsabbild senden."""
+        with self._exclusive():
+            self._open()
+            if not self._confirmed or self._contended or self._faulted:
+                raise WireError("Keine Freigabe zur Prüfung.")
+            self._confirmed = False
+            self._start(cancel)
+            self._identify(cancel)
+            self._configure(3, cancel)
+            d = self._diag(3)
+            if (not d or d.identNumber != _IDS[3] or d.masterAddr != _MASTER
+                    or d.b0 or d.b2 or d.b1 != (d.B1_ONE | d.B1_WD)):
+                raise WireError("Eingangsstation S3 nicht betriebsbereit.")
+            start = monotonic()
+            samples = 0
+            while True:
+                self._stop(cancel)
+                sample = self._io(3)
+                if sample & _SWITCH:
+                    raise WireError("Schalter S3.I0 ist EIN.")
+                if sample & _FEEDBACK:
+                    raise WireError("Hilfskontakt S3.I1 ist nicht offen.")
+                samples += 1
+                if samples >= 3 and monotonic() - start >= _SETTLE:
+                    return
+                sleep(_CYCLE)
+
     def _baseline(self, cancel):
         start = None
         samples = 0
@@ -281,33 +307,6 @@ class Wire:
             if samples >= 3 and now - start >= _SETTLE:
                 return
             sleep(_CYCLE)
-
-    def _energize(self, seconds, cancel):
-        self._stop(cancel)
-        start = monotonic()
-        end = start + seconds
-        # Keinen neuen EIN-Transfer anfangen, wenn der nächste volle Zyklus
-        # nicht mehr in die Frist passt. Ein Timeout führt direkt zu AUS.
-        budget = _WRITE + _REPLY + _READ
-        closed = False
-        try:
-            while monotonic() < end - budget:
-                self._stop(cancel)
-                if monotonic() < end - 2 * budget:
-                    self._io(2, 1, latest=end - 2 * budget)
-                self._stop(cancel)
-                sample = self._io(3, latest=end - budget)
-                if sample & _SWITCH:
-                    raise WireError("Ruheeingang S3.I0 während des Tests gesetzt.")
-                if not sample & _FEEDBACK and (closed or monotonic() - start >= _FOLLOW):
-                    raise WireError("Kontakt S3.I1 folgt EIN nicht oder ist abgefallen.")
-                closed = bool(sample & _FEEDBACK)
-                sleep(_CYCLE)
-        except _Deadline:
-            pass
-        if not closed:
-            raise WireError("EIN wurde durch S3.I1 nicht bestätigt.")
-        self._quiet(end - monotonic(), cancel)
 
     def _off(self, uncertain):
         # Bei einer unbeantworteten Anforderung kann eine späte Antwort
@@ -339,62 +338,59 @@ class Wire:
             sleep(_CYCLE)
         raise WireError("Kontakt S3.I1 hat AUS nicht stabil bestätigt.")
 
-    def _program_cycles(self, evaluate, cancel, notify):
+    def _program_cycles(self, evaluate, cancel, notify, record=None):
         begin = monotonic()
-        end = begin + _PROGRAM_SECONDS
         last, changed = begin, begin
         command, followed = False, True  # Nullphase ist bereits bestätigt
-        last_off = None
-        next_report = begin
-        while monotonic() < end:
+        open_samples = 2  # _baseline hat die Ruhelage bereits stabil bestätigt
+        previous = None
+        while True:
             self._stop(cancel)
+            cycle_start = monotonic()
             sample = self._io(3)
             now = monotonic()
-            if now >= end:
-                break
             if now - last >= _MAX_CYCLE_GAP:
                 raise WireError("Programmzyklus verspätet.")
             actual = bool(sample & _FEEDBACK)
             target = evaluate(sample)
             if type(target) is not bool:
                 raise WireError("Ungültiges Ausgangsabbild.")
+            open_samples = min(2, open_samples + 1) if not command and not actual else 0
+            waiting = target and not command and open_samples < 2
+            if waiting:
+                target = False  # kein gespeicherter Impuls: im nächsten Zyklus neu auswerten
             if actual == command:
                 followed = True
-            elif followed or now - changed >= _FOLLOW or target != command:
+            elif followed or now - changed >= _FOLLOW:
                 raise WireError("S3.I1 folgt dem Programmausgang nicht.")
             if target != command:
-                if target and end - now < _FOLLOW + _MAX_CYCLE_GAP:
-                    break  # keinen neuen EIN-Vorgang im letzten unprüfbaren Zyklus
-                if target and last_off is not None and now - last_off < 1:
-                    raise WireError("Wiedereinschalten zu schnell; Schütz bleibt AUS.")
-                if not target:
-                    last_off = now
                 command, changed, followed = target, now, False
             self._stop(cancel)
             try:
-                self._io(2, int(command), latest=min(last + _MAX_CYCLE_GAP, end))
+                latest = last + _MAX_CYCLE_GAP
+                submitted = monotonic()
+                self._io(2, int(command), latest=latest)
+                acknowledged = monotonic()
             except _Deadline:
-                if monotonic() >= end:
-                    break
                 raise WireError("Programmzyklus verspätet.")
-            last = now
-            if now >= next_report:
+            bits = (bool(sample & _SWITCH), command, actual, bool(waiting))
+            if record is not None:
+                record(now - begin, (now - last) * 1000 if previous is not None else None,
+                       bits, submitted - begin, acknowledged - begin)
+            elif bits != previous:
                 notify(f"Programm-RUN · S3.I0={int(bool(sample & _SWITCH))} · "
-                       f"S2.Q0 Soll={int(command)} · S3.I1 Rückmeldung={int(actual)}")
-                next_report = now + .5
-            sleep(_CYCLE)
+                       f"S2.Q0 Soll={int(command)} · S3.I1 Rückmeldung={int(actual)}"
+                       + (" · Warte auf stabil offenen S3.I1" if waiting else ""))
+            previous, last = bits, now
+            # Busantworten und deren Schutzfristen zählen zur Zykluszeit.
+            remaining = _CYCLE - (monotonic() - cycle_start)
+            if remaining > 0:
+                sleep(remaining)
 
-    def pulse(self, seconds, cancel, notify):
-        """Zeitbegrenzter Einmaltest S2.Q0 an S3.I1. STOP endet mit AUS-Prüfung."""
-        if (type(seconds) not in (int, float) or not 1 <= seconds <= 5
-                or not isfinite(seconds)):
-            raise ValueError("Die Impulsdauer muss zwischen 1 und 5 Sekunden liegen.")
-        self._operate(lambda: self._energize(seconds, cancel), cancel, notify)
-
-    def run_program(self, evaluate, cancel, notify):
+    def run_program(self, evaluate, cancel, notify, record=None):
         def cycles():
-            notify("Hardwareprogramm läuft · maximal 60 Sekunden.")
-            self._program_cycles(evaluate, cancel, notify)
+            notify("Hardwareprogramm läuft bis STOP oder Schutzabschaltung.")
+            self._program_cycles(evaluate, cancel, notify, record)
         self._operate(cycles, cancel, notify)
 
     def _operate(self, cycles, cancel, notify):

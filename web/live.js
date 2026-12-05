@@ -2,10 +2,11 @@
   "use strict";
 
   const POLL_MS = 2000;
+  const RUN_POLL_MS = 200;
   const STALE_MS = 60000;
   const API = "/api/live";
   const PATH = "Ausgang S2.Q0 → Eingang S3.I1";
-  const BUSY = { idle: "Bereit", scan: "Stationsscan läuft", pulse: "Live-Test läuft", program: "Hardwareprogramm läuft" };
+  const BUSY = { idle: "Bereit", scan: "Stationsscan läuft", program: "Hardwareprogramm läuft", reset: "Ruhelage wird geprüft" };
   const ET200L = 0x0017;
 
   function validStatus(data) {
@@ -33,19 +34,15 @@
     status.setAttribute("role", "status");
     const scan = element("p");
     const details = element("p");
+    const cycle = element("p");
+    const history = element("details");
+    const trace = element("pre");
+    history.append(element("summary", "Letzte 32 erfasste E/A-Wechsel (seit RUN)"), trace);
     const stations = element("ul");
     stations.setAttribute("aria-label", "Reale PROFIBUS-Stationen");
-    const durationLabel = element("label", "Testdauer: ");
-    const duration = element("select");
-    for (let seconds = 1; seconds <= 5; seconds++) {
-      const option = element("option", seconds === 1 ? "1 Sekunde" : seconds + " Sekunden");
-      option.value = String(seconds);
-      duration.append(option);
-    }
-    duration.value = "1";
-    durationLabel.append(duration);
-    const start = element("button", "Live-Test starten …");
-    const stop = element("button", "Hardware stoppen (Test oder Programm)");
+    const stop = element("button", "Programm stoppen");
+    const reset = element("button", "Sperre zurücksetzen");
+    reset.type = "button";
     const editorLabel = element("label", "ST-Programm für die reale Hardware:");
     const editor = element("textarea");
     editor.rows = 6;
@@ -82,21 +79,19 @@
     });
     const deploy = element("button", "Programm auf Hardware starten …");
     deploy.type = "button";
-    start.type = stop.type = "button";
+    stop.type = "button";
     const startResult = element("p");
     const stopResult = element("p");
     startResult.setAttribute("role", "status");
     stopResult.setAttribute("role", "status");
     root.replaceChildren(
-      element("h2", "Live-Test · Reale Hardware (kein Simulator)"),
-      element("p", "Fester Prüfpfad: " + PATH + ". Der Test schaltet einen realen Ausgang. Lasten vorher trennen."),
-      element("p", "Impulsdauer 1–5 Sekunden. Danach fordert der Pi AUS an und prüft den Kontakt; bei Busfehler ist das Abschalten nicht garantiert. "
-        + "Der Stopp fordert nur das Herunterfahren eines bereits laufenden Tests an; er ist kein Not-Aus."),
-      status, scan, details, stations, durationLabel, start, stop, startResult, stopResult,
+      element("h2", "Programmsteuerung · Reale Hardware (kein Simulator)"),
+      element("p", "Verdrahtung: " + PATH + ". Der Web-Stopp ersetzt keinen Not-Halt."),
+      status, scan, details, cycle, history, stations,
       element("h2", "Hardware programmieren · Structured Text"),
       element("p", "Eine Zuweisung an S2.Q0; Eingänge: S3.I0 (Schalter) und S3.I1 (Hilfskontakt). AND, OR, XOR, NOT, TRUE, FALSE und Klammern sind möglich. Der Entwurf startet nicht automatisch."),
-      importLabel, importResult, editorLabel, deploy,
-      element("p", "Der Pi führt den bestätigten Programmstand zyklisch bis STOP oder maximal 60 s aus, auch wenn der Browser geschlossen wird. Zum Start muss der Schalter AUS sein."),
+      importLabel, importResult, editorLabel, deploy, stop, reset, startResult, stopResult,
+      element("p", "Der Pi führt den bestätigten Programmstand auch bei geschlossenem Browser aus. Der Ausgang kann ohne Zeitlimit EIN bleiben. STOP und Fehlerüberwachung bleiben wirksam. Kein automatischer Wiederanlauf. Schalter zum Start AUS."),
     );
 
     let data = null;
@@ -107,6 +102,8 @@
     let starting = false;
     let stopping = false;
     let generation = 0;
+    let lastQuery = -Infinity;
+    let stationVersion = "";
 
     function scanState(now) {
       if (data?.scanned_at == null) return "Kein Scan vorhanden";
@@ -118,8 +115,8 @@
     function blockReason(now = Date.now()) {
       if (starting || stopping) return "Anfrage läuft";
       if (!data || connection || now - received > POLL_MS * 3) return "Kein aktueller Live-Status";
-      if (!data.enabled) return "Live-Test nicht freigegeben";
       if (data.busy !== "idle") return BUSY[data.busy];
+      if (!data.enabled) return "Programmstart nicht freigegeben";
       if (data.scan_error !== null || scanState(now) !== "Aktuell") return "Kein aktueller, fehlerfreier Scan";
       return "";
     }
@@ -129,9 +126,11 @@
       const label = connection || (BUSY[data.busy] + (reason ? " · Start gesperrt: " + reason : ""));
       if (status.textContent !== label) status.textContent = label;
       const stamp = data?.scanned_at == null ? "—" : new Date(data.scanned_at * 1000).toLocaleString("de-DE");
-      scan.textContent = "Letzter Scan: " + stamp + " · " + scanState(Date.now());
-      start.disabled = Boolean(reason);
+      scan.textContent = data?.busy === "program" ? "Stationsscan pausiert während RUN." : "Letzter Scan: " + stamp + " · " + scanState(Date.now());
       deploy.disabled = Boolean(reason);
+      reset.hidden = !data?.locked;
+      reset.disabled = !data?.can_reset || data.busy !== "idle" || starting || stopping
+        || !!connection || scanState(Date.now()) !== "Aktuell";
       stop.disabled = stopping;
     }
 
@@ -155,9 +154,11 @@
       render();
       if (reading) return;
       reading = true;
+      lastQuery = Date.now();
       const version = generation;
       try {
-        const response = await request(API, { method: "GET" });
+        const wait = data?.busy === "program" && Number.isSafeInteger(data.edge_revision) && !connection;
+        const response = await request(wait ? API + "/wait?after=" + data.edge_revision : API, { method: "GET" });
         const next = await response.json();
         if (version !== generation) return;
         if (!validStatus(next)) throw new Error("ungültiger Status");
@@ -167,11 +168,26 @@
         serverTime = Date.parse(response.headers?.get("Date") || "") || received;
         details.textContent = [data.message, data.scan_error === null ? "" : "Scanfehler: " + data.scan_error]
           .filter(Boolean).join(" · ");
-        stations.replaceChildren(...data.stations.map(({ address, ident }) => element("li",
+        cycle.textContent = data.busy === "program" && Number.isFinite(data.cycle_ms)
+          ? "Letzter gemessener Eingangszyklus: " + data.cycle_ms + " ms"
+            + (Number.isFinite(data.peak_ms) ? " · Maximum seit RUN: " + data.peak_ms + " ms" : "") : "";
+        history.hidden = !Array.isArray(data.edges) || !data.edges.length;
+        if (!history.hidden) {
+          const shown = data.edges.map(([ms,i,q,fb,wait,tx,ack]) => "+" + ms + " ms   I0=" + i
+            + "   I1 Kontakt=" + fb + "   Q0 Soll=" + q
+            + (Number.isFinite(ack) ? "   Auftrag +" + tx + " ms · Busquittung +" + ack + " ms" : "")
+            + (wait ? "   Wiedereinschalten wartet" : "")).join("\n");
+          if (trace.textContent !== shown) trace.textContent = shown;
+        }
+        const versionKey = JSON.stringify(data.stations);
+        if (versionKey !== stationVersion) {
+          stationVersion = versionKey;
+          stations.replaceChildren(...data.stations.map(({ address, ident }) => element("li",
           "Adresse " + address + ": Ident 0x" + ident.toString(16).padStart(4, "0").toUpperCase()
           + " · " + (ident === ET200L ? "ET 200L · 16 DI / 16 DO" :
             ident === 0x0015 ? "ET 200L · 32 DI" : "Unbekannter Typ"))));
-        if (!data.stations.length) stations.append(element("li", "Keine Stationen gemeldet."));
+          if (!data.stations.length) stations.append(element("li", "Keine Stationen gemeldet."));
+        }
       } catch {
         if (version === generation) connection = "Live-Status nicht verfügbar · Start gesperrt";
       } finally {
@@ -186,22 +202,19 @@
       render();
     }
 
-    start.addEventListener("click", () => submit(false));
-    deploy.addEventListener("click", () => submit(true));
-    async function submit(program) {
+    deploy.addEventListener("click", submit);
+    async function submit() {
       startResult.textContent = "";
-      const seconds = Number(duration.value);
       const source = editor.value;
-      if (blockReason() || (!program && (!Number.isInteger(seconds) || seconds < 1 || seconds > 5))) return;
+      if (blockReason()) return;
       const ticket = data.ticket;
-      const question = program ? "Diesen ST-Stand auf dem Pi ausführen? S2.Q0 kann sofort anziehen. Bis STOP oder 60 s."
-        : "Realen Live-Test für " + seconds + " s starten?";
+      const question = "Programm starten? S2.Q0 kann sofort anziehen. Der Pi läuft auch ohne Browser bis STOP oder Schutzabschaltung.";
       if (!window.confirm(question + "\n" + PATH
         + "\nIch bestätige: isolierter Prüfstand ohne zweiten Master; nur das Schütz an S2.Q0, Hilfskontakt an S3.I1. Lastkreise getrennt, S3.I0 AUS und physische Abschaltung griffbereit.")) return;
       const refresh = Boolean(blockReason());
       starting = true;
       invalidateStatus();
-      startResult.textContent = "Live-Test wird angefordert …";
+      startResult.textContent = "Programmstart wird angefordert …";
       try {
         if (refresh) {
           const latest = await (await request(API, { method: "GET" })).json();
@@ -211,23 +224,41 @@
             return;
           }
         }
-        await request(API + (program ? "/program" : "/pulse"), {
+        await request(API + "/program", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(program ? { source, ticket, confirmed: true } : { seconds, ticket, confirmed: true }),
+          body: JSON.stringify({ source, ticket, confirmed: true }),
         });
-        startResult.textContent = "Testanforderung bestätigt. Maßgeblich ist der aktuelle Live-Status.";
+        startResult.textContent = "Programmstart angefordert. Maßgeblich ist der aktuelle Live-Status.";
       } catch (error) {
         startResult.textContent = error.message === "HTTP 400" ? "Kein Start: " + error.detail
           : error.message === "HTTP 403" ? "Zugriff verweigert. HTTPS-Adresse prüfen."
           : error.message === "HTTP 409" ? "Kein Start: Bus belegt oder Freigabe inzwischen geändert."
-          : "Testanforderung nicht bestätigt. Der Test kann trotzdem laufen; Live-Status prüfen.";
+          : "Programmstart nicht bestätigt. Das Programm kann trotzdem laufen; Live-Status prüfen.";
       } finally {
         starting = false;
         invalidateStatus();
         void poll();
       }
     }
+
+    reset.addEventListener("click", async () => {
+      if (reset.disabled || !window.confirm("Prüfstand vor Ort kontrolliert, Fehlerursache behoben, Schalter AUS und Schütz abgefallen? Der Pi prüft die Ruhelage. Es wird kein Programm gestartet.")) return;
+      const ticket = data.ticket;
+      starting = true;
+      invalidateStatus();
+      try {
+        await request(API + "/reset", {method:"POST", headers:{"Content-Type":"application/json"},
+          body:JSON.stringify({ticket, confirmed:true})});
+        stopResult.textContent = "Reset angefordert. Das Ergebnis steht im Hardwarestatus.";
+      } catch {
+        stopResult.textContent = "Reset nicht bestätigt. Aktuellen Status prüfen.";
+      } finally {
+        starting = false;
+        invalidateStatus();
+        void poll();
+      }
+    });
 
     stop.addEventListener("click", async () => {
       if (stopping) return;
@@ -258,7 +289,12 @@
       void poll();
     });
     void poll();
-    setInterval(poll, POLL_MS);
+    setInterval(() => {
+      if (reading || document.hidden) return;
+      const interval = data?.busy !== "program" ? POLL_MS
+        : Number.isSafeInteger(data.edge_revision) && !connection ? 50 : RUN_POLL_MS;
+      if (Date.now() < lastQuery || Date.now() - lastQuery >= interval) void poll();
+    }, 50);
   }
 
   if (document.readyState === "loading") {

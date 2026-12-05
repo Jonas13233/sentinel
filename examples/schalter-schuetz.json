@@ -1,0 +1,5 @@
+{
+  "version": 1,
+  "addresses": [2, 3],
+  "program": "(* Schalter S3.I0 steuert das Schütz. S3.I1 ist die separate Rückmeldung. *)\nS2.Q0 := S3.I0;\n"
+}

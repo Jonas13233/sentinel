@@ -6,6 +6,7 @@ import signal
 import ssl
 import threading
 import time
+from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ipaddress import IPv4Address
 from pathlib import Path
@@ -13,9 +14,10 @@ from pathlib import Path
 from server import LAN_NETWORKS, ROOT
 from runtime import compile_bench_program
 
+_RESET = object()
 
 class Bench:
-    def __init__(self, factory, interval=30):
+    def __init__(self, factory, interval=30, lockfile=None):
         self.factory = factory
         self.interval = interval
         self.lock = threading.Condition()
@@ -26,58 +28,111 @@ class Bench:
         self.scanned_at = None
         self.expires = 0
         self.scan_error = None
-        self.lockout = False
-        self.message = "Warte auf Diagnose."
+        self.lockfile = lockfile
+        self.lockout = lockfile is not None and lockfile.exists()
+        self.message = ("Schalten gesperrt: " + lockfile.read_text()[:300]
+                        if self.lockout else "Warte auf Diagnose.")
         self.next_scan = 0
         self.pending = None
+        self.edges = deque(maxlen=32)
+        self.edge_revision = 0
+        self.waiters = threading.BoundedSemaphore(4)
+        self.last_bits = None
+        self.cycle_ms = None
+        self.peak_ms = None
         self.ticket = secrets.token_hex(16)
         self.thread = threading.Thread(target=self.worker)
         self.thread.start()
 
-    def enabled(self):
-        return (not self.closed and not self.lockout and self.busy == "idle" and self.scan_error is None
+    def ready(self):
+        return (not self.closed and self.busy == "idle" and self.scan_error is None
                 and time.monotonic() < self.expires and self.stations.get(2) == 0x17
                 and self.stations.get(3) == 0x15
                 and self.stations in ({2: 23, 3: 21}, {1: 23, 2: 23, 3: 21}))
 
+    def enabled(self):
+        return not self.lockout and self.ready()
+
     def state(self):
         with self.lock:
             return {"enabled": self.enabled(), "busy": self.busy, "message": self.message,
+                    "edges": list(self.edges), "cycle_ms": self.cycle_ms, "peak_ms": self.peak_ms,
+                    "edge_revision": self.edge_revision,
+                    "locked": self.lockout, "can_reset": self.lockout and self.ready(),
                     "scanned_at": self.scanned_at, "scan_error": self.scan_error, "ticket": self.ticket,
                     "stations": [{"address": a, "ident": i} for a, i in sorted(self.stations.items())]}
 
-    def pulse(self, seconds, ticket, confirmed):
-        if type(seconds) is not int or not 1 <= seconds <= 5:
-            raise ValueError("Nur 1 bis 5 ganze Sekunden.")
-        self._queue("pulse", seconds, ticket, confirmed)
-
     def program(self, source, ticket, confirmed):
-        self._queue("program", compile_bench_program(source), ticket, confirmed)
-
-    def _queue(self, kind, payload, ticket, confirmed):
         if confirmed is not True:
             raise ValueError("Isolierten Prüfstand ausdrücklich bestätigen.")
+        evaluate = compile_bench_program(source)
         with self.lock:
             if not self.enabled() or ticket != self.ticket:
                 raise RuntimeError("Kein frischer passender Scan oder Bus belegt.")
-            self.pending = (kind, payload)
+            self.pending = evaluate
+            self.edges.clear()
+            self.last_bits = self.cycle_ms = None
+            self.peak_ms = None
+            self.edge_revision += 1
             self.expires = 0
             self.ticket = secrets.token_hex(16)
-            self.busy = kind
+            self.busy = "program"
             self.message = "Prüfe Identität und Ausgangszustand."
             self.cancel.clear()
+            self.lock.notify_all()
+
+    def reset(self, ticket, confirmed):
+        if confirmed is not True:
+            raise ValueError("Prüfung vor Ort bestätigen.")
+        with self.lock:
+            if not self.lockout or not self.ready() or ticket != self.ticket:
+                raise RuntimeError("Kein Reset möglich; neuen Status abwarten.")
+            self.pending = _RESET
+            self.busy = "reset"
+            self.ticket = secrets.token_hex(16)
+            self.expires = 0
+            self.cancel.clear()
+            self.message = "Reset prüft die Ruhelage an S3."
             self.lock.notify_all()
 
     def stop(self):
         with self.lock:
             self.ticket = secrets.token_hex(16)
-            if self.busy in ("pulse", "program"):
+            if self.busy in ("program", "reset"):
                 self.cancel.set()
                 self.message = "Abbruch angefordert."
 
     def note(self, message):
         with self.lock:
             self.message = str(message)[:400]
+
+    def wait_state(self, revision):
+        # Keine Netzwerkoperation im Bus-Thread. Auch langsame Clients
+        # dürfen dessen Zyklus nicht blockieren.
+        if self.waiters.acquire(blocking=False):
+            try:
+                with self.lock:
+                    self.lock.wait_for(lambda: self.edge_revision != revision or self.closed
+                                       or self.busy != "program" or self.cancel.is_set(), timeout=.8)
+            finally:
+                self.waiters.release()
+        return self.state()
+
+    def record(self, elapsed, cycle_ms, bits, submitted, acknowledged):
+        with self.lock:
+            self.cycle_ms = None if cycle_ms is None else round(cycle_ms, 1)
+            if self.cycle_ms is not None:
+                self.peak_ms = max(self.peak_ms or 0, self.cycle_ms)
+            if bits != self.last_bits:
+                self.edges.append((round(elapsed * 1000), *map(int, bits),
+                                   round(submitted * 1000), round(acknowledged * 1000)))
+                self.last_bits = bits
+                if not self.cancel.is_set():
+                    i, q, fb, waiting = bits
+                    self.message = (f"Programm-RUN · S3.I0={int(i)} · S2.Q0 Soll={int(q)} · "
+                                    f"S3.I1 Rückmeldung={int(fb)}" + (" · Warte auf stabil offenen S3.I1" if waiting else ""))
+                self.edge_revision += 1
+                self.lock.notify_all()
 
     def worker(self):
         while True:
@@ -102,24 +157,46 @@ class Bench:
                             self.scanned_at = time.time()
                             self.expires = time.monotonic() + self.interval + 5
                             self.scan_error = None
+                    elif job is _RESET:
+                        wire.confirm_isolated_bench()
+                        wire.verify_reset(self.cancel.is_set)
                     elif not self.cancel.is_set():
                         # Only reached for an explicitly confirmed request with a fresh ticket.
                         wire.confirm_isolated_bench()
-                        kind, payload = job
-                        run = wire.pulse if kind == "pulse" else wire.run_program
-                        run(payload, self.cancel.is_set, self.note)
+                        if self.lockfile is not None:
+                            with self.lockfile.open("x") as marker:
+                                marker.write("Vorheriger Programmlauf nicht sauber beendet. Prüfstand kontrollieren.")
+                        wire.run_program(job, self.cancel.is_set, self.note, self.record)
+                        if self.lockfile is not None:
+                            self.lockfile.unlink()
+                if job is _RESET:
+                    with self.lock:
+                        if self.closed or self.cancel.is_set():
+                            raise RuntimeError("Reset abgebrochen.")
+                        if self.lockfile is not None:
+                            self.lockfile.unlink(missing_ok=True)
+                        self.lockout = False
+                        self.message = "Ruhelage bestätigt. Sperre zurückgesetzt; Programm bleibt gestoppt."
             except Exception as exc:
                 with self.lock:
                     if job is None:
                         self.scan_error = str(exc)[:400]
                         self.stations = {}
+                    elif job is _RESET:
+                        self.message = "Sperre bleibt bestehen: " + (str(exc) or "Reset abgebrochen.")[:300]
                     else:
                         self.lockout = True
-                        self.message = f"Schalten gesperrt: {exc}. Prüfstand kontrollieren, dann Dienst neu starten."[:400]
+                        self.message = f"Schalten gesperrt: {exc} Prüfstand vor Freigabe kontrollieren."[:400]
+                        if self.lockfile is not None:
+                            try:
+                                self.lockfile.write_text(str(exc)[:300])
+                            except OSError:
+                                pass  # aktuelle Instanz bleibt gesperrt
                     self.expires = 0
             finally:
                 with self.lock:
                     self.busy = "idle"
+                    self.lock.notify_all()
                     self.next_scan = time.monotonic() + (self.interval if job is None else 0)
 
     def close(self):
@@ -156,6 +233,12 @@ class LiveHandler(BaseHTTPRequestHandler):
             return
         if self.path == "/api/live":
             return self.reply(200, self.server.bench.state())
+        prefix = "/api/live/wait?after="
+        if self.path.startswith(prefix):
+            value = self.path[len(prefix):]
+            if not (1 <= len(value) <= 16 and value.isascii() and value.isdigit()):
+                return self.reply(400, {"error":"Ungültige E/A-Version."})
+            return self.reply(200, self.server.bench.wait_state(int(value)))
         assets = {"/": ("live.html", "text/html"), "/live.js": ("live.js", "text/javascript"),
                   "/style.css": ("style.css", "text/css")}
         if self.path not in assets:
@@ -166,7 +249,7 @@ class LiveHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.local():
             return
-        if self.path not in ("/api/live/stop", "/api/live/pulse", "/api/live/program"):
+        if self.path not in ("/api/live/stop", "/api/live/program", "/api/live/reset"):
             return self.reply(404, {"error":"Unbekannter Pfad."})
         if self.headers.get_content_type() != "application/json":
             return self.reply(415, {"error":"JSON erforderlich."})
@@ -180,8 +263,8 @@ class LiveHandler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(size))
             if self.path.endswith("/stop") and data == {}:
                 self.server.bench.stop()
-            elif self.path.endswith("/pulse") and isinstance(data, dict) and set(data) == {"seconds","ticket","confirmed"}:
-                self.server.bench.pulse(data["seconds"], data["ticket"], data["confirmed"])
+            elif self.path.endswith("/reset") and isinstance(data, dict) and set(data) == {"ticket","confirmed"}:
+                self.server.bench.reset(data["ticket"], data["confirmed"])
             elif self.path.endswith("/program") and isinstance(data, dict) and set(data) == {"source","ticket","confirmed"}:
                 self.server.bench.program(data["source"], data["ticket"], data["confirmed"])
             else:
@@ -212,7 +295,7 @@ def main():
     ctx.load_cert_chain(cfg/"live.crt", cfg/"live.key")
     with ThreadingHTTPServer((str(args.bind), 8443), LiveHandler) as server:
         server.socket = ctx.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
-        server.bench = Bench(lambda: Wire(args.adapter))
+        server.bench = Bench(lambda: Wire(args.adapter), lockfile=cfg/"live.lockout")
         server.timeout = .25
         stop = threading.Event()
         for sig in (signal.SIGTERM, signal.SIGINT):

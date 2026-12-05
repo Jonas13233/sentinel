@@ -5,9 +5,9 @@ Der HTTP-Simulator auf Port 8080 und die TLS-Bedienseite auf 8443 sind getrennte
 ## Bedienung
 
 1. Über den Link im Simulator oder direkt per HTTPS zur IP des Pi auf Port 8443 wechseln. Beim selbstsignierten Zertifikat den SHA-256-Fingerabdruck **am Pi** vergleichen: `openssl x509 -in ~/.config/sentinel/live.crt -noout -fingerprint -sha256`. Keine Router-Portfreigabe einrichten.
-2. Der aktuelle Prüfpfad ist fest: S2 (Kennung 0x0017) erster Ausgang Q0 → Schütz → S3 (Kennung 0x0015) zweiter Eingang I1. S1 mit Kennung 0x0017 ist zusätzlich zulässig. Keine frei wählbaren Hardware-Adressen oder Bitmasken. Beim Parametrieren und Schalten wird **das gesamte Ausgangsabbild von S2** geschrieben; alle anderen Bits bleiben null. S3.I0 muss aus sein.
-3. Einziger Master, Schütz-Lastkreise getrennt, keine anderen angeschlossenen Verbraucher an S2, unabhängige physische Abschaltung in Reichweite. Es gibt keine Anmeldung: Jeder mit Netzwerkzugriff kann den Schütztest auslösen. Nur im vertrauenswürdigen Heimnetz betreiben, ohne Portweiterleitung. Impulsdauer wählen und vor Ort bestätigen.
-4. Bei regulärem Ablauf verifiziert der Pi das Öffnen des Hilfskontakts nach AUS. Auf STOP wird die Nullphase angefordert. Der Gerätewatchdog ist auf eine Sekunde parametriert. Busfehler, Betriebssystempausen und klebende Kontakte können eine bestätigte Abschaltung verhindern; ein Softwarestopp ersetzt keinen Not-Halt. Bei unklarem AUS physisch abschalten. Nach einem Testfehler bleibt die Bedienfreigabe bis zur Kontrolle und zum Neustart des Live-Dienstes gesperrt.
+2. Der aktuelle Prüfpfad ist fest: S2 (Kennung 0x0017) erster Ausgang Q0 → Schütz → S3 (Kennung 0x0015) zweiter Eingang I1. S1 mit Kennung 0x0017 ist zusätzlich zulässig. Keine frei wählbaren Hardware-Adressen oder Bitmasken. Beim Parametrieren und Schalten wird **das gesamte Ausgangsabbild von S2** geschrieben; alle anderen Bits bleiben null. S3.I0 muss beim Start aus sein.
+3. Einziger Master, Schütz-Lastkreise getrennt, keine anderen angeschlossenen Verbraucher an S2, unabhängige physische Abschaltung in Reichweite. Es gibt keine Anmeldung: Jeder mit Netzwerkzugriff kann das Hardwareprogramm starten und stoppen. Nur im vertrauenswürdigen Heimnetz betreiben, ohne Portweiterleitung. Programm prüfen und Start vor Ort bestätigen.
+4. Bei regulärem Ablauf verifiziert der Pi das Öffnen des Hilfskontakts nach AUS. Auf STOP wird die Nullphase angefordert. Der Gerätewatchdog ist auf eine Sekunde parametriert. Busfehler, Betriebssystempausen und klebende Kontakte können eine bestätigte Abschaltung verhindern; ein Softwarestopp ersetzt keinen Not-Halt. Bei unklarem AUS physisch abschalten. Nach einem Fehler oder unsauberen Abbruch bleibt die Freigabe über Neustarts hinweg gesperrt. Kein automatischer Wiederanlauf. Nach Behebung der Ursache am Prüfstand „Sperre zurücksetzen“ bestätigen. Der Pi prüft die Stationsidentitäten und liest S3.I0 und S3.I1 mehrfach; beide müssen stabil AUS sein. Der Reset schreibt keine Ausgänge und startet kein Programm. Danach den nächsten Diagnosescan abwarten.
 
 ## Hardware im Browser programmieren
 
@@ -24,10 +24,26 @@ und keine automatische Adressumsetzung vom Simulator.
 Ruhelage vor RUN: Schalter AUS, Hilfskontakt offen. Danach liest der Pi S3,
 wertet den Ausdruck aus und schreibt das Ausgangsabbild von S2 zyklisch.
 Auch konstantes TRUE kann sofort anziehen. Die Anzeige trennt Sollwert und
-Hilfskontakt. STOP oder spätestens 60 s Programmlauf fordern AUS an und
-prüfen den Kontakt. **Schließen des Tabs ist kein STOP.** Fehlende Rückmeldung,
-verspäteter Zyklus oder zu schnelles Wiedereinschalten (<1 s nach AUS) sperren
-weitere Aufträge bis zur Kontrolle. Es gelten dieselben Prüfstandsbedingungen wie oben.
+Hilfskontakt. Der Pi führt das Programm ohne Browser bis STOP oder Fehler weiter.
+Bei STOP fordert er AUS an und prüft den Kontakt. Ein dauerhafter EIN-Befehl
+hat im Web-Programmbetrieb kein Zeitlimit. Rückmeldeprüfung, Zyklusüberwachung
+und Gerätewatchdog bleiben aktiv.
+**Schließen des Tabs ist kein STOP.** AUS wird ohne absichtliche Verzögerung angefordert.
+Es gibt keine feste Wiedereinschaltzeit. Nach AUS muss S3.I1 in zwei aufeinanderfolgenden
+Abtastungen offen sein. Dann zählt der aktuelle Programmwert; kurze EIN-Wünsche werden
+nicht zum späteren Schalten gespeichert. Schnelle Schalterwechsel
+sperren das Programm nicht; Rückmeldefehler und verspätete Zyklen weiterhin schon.
+
+Im RUN wartet eine HTTP-Anfrage auf den nächsten erfassten Zustandswechsel
+(max. 800 ms bei Stillstand; höchstens vier wartende Clients). Ohne diese Funktion
+im Dienst fragt die Seite im RUN alle 200 ms ab. Keine Anfragen im Hintergrundtab
+nach Abschluss der laufenden Anfrage; die Steuerung läuft unabhängig davon weiter.
+Angezeigt werden der letzte Eingangszyklus und dessen Maximum seit RUN.
+Die letzten 32 erfassten Wechsel zeigen relativ zum Programmzyklusbeginn die
+Abtastzeit von S3 (Schalter und tatsächliche Rückmeldung), den Beginn des S2-Auftrags
+und den Empfang der geprüften Busantwort. Das sind Beobachtungszeitpunkte am Pi,
+keine exakten mechanischen Schaltzeitpunkte. Busquittung ist keine Rückmeldung.
+Impulse vollständig zwischen zwei PROFIBUS-Abtastungen werden nicht erfasst.
 
 ## Dienstbetrieb
 
