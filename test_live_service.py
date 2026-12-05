@@ -60,6 +60,16 @@ class LiveTest(unittest.TestCase):
                 self.assertTrue(bench.state()["enabled"])
                 self.assertFalse(wire.started.is_set())
                 good = {"Origin": "https://%s:%s" % server.server_address}
+                conn = http.client.HTTPConnection(*server.server_address, timeout=1)
+                try:
+                    conn.request("GET", "/")
+                    page = conn.getresponse()
+                    self.assertEqual(page.status, 200)
+                    self.assertEqual(page.getheader("Referrer-Policy"), "same-origin")
+                    page.read()
+                finally:
+                    conn.close()
+                self.assertEqual(post("pulse", {"seconds": 1}, Origin="null"), 403)
                 self.assertEqual(post("pulse", {"seconds": 1}), 403)
                 self.assertEqual(post("pulse", {"seconds": 1}, Origin="http://foreign"), 403)
                 for data in ({"seconds": 10}, {"seconds": True}, {"address": 3, "seconds": 1}):

@@ -129,7 +129,7 @@ class LiveHandler(BaseHTTPRequestHandler):
         self.send_response(status)
         for k, v in (("Content-Type", mime+"; charset=utf-8"), ("Content-Length", str(len(body))),
                      ("Cache-Control", "no-store"), ("X-Frame-Options", "DENY"),
-                     ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "no-referrer"),
+                     ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "same-origin"),
                      ("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; form-action 'none'")):
             self.send_header(k,v)
         self.end_headers()
