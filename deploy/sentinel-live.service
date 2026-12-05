@@ -1,0 +1,16 @@
+[Unit]
+Description=SENTINEL Hardwareerkennung und zeitbegrenzter Prüfstand (HTTPS)
+
+[Service]
+WorkingDirectory=%h/SENTINEL
+EnvironmentFile=%h/.config/sentinel/web.env
+EnvironmentFile=%h/.config/sentinel/live.env
+ExecStart=%h/ET200L-PROFIBUS/.venv/bin/python -u %h/SENTINEL/live_service.py --bind ${SENTINEL_BIND} --adapter ${SENTINEL_ADAPTER}
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target

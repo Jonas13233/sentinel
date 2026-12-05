@@ -1,0 +1,399 @@
+"""Lokaler ET-200L-Prüfstand, kein Mehrmasterbetrieb und keine Sicherheitssteuerung.
+
+Stiller Empfang beweist keine Busisolation. Kurzquittungen sind unadressiert,
+DX-Antworten haben keine Transaktions-ID. Der Bediener muss Isolation und
+unabhängige Abschaltung vor Ort sicherstellen.
+"""
+
+from contextlib import contextmanager
+from math import isfinite
+from threading import Lock
+from time import monotonic, sleep
+
+
+_MASTER = 0
+_IDS = {2: 0x0017, 3: 0x0015}
+_CFG = {2: (0x21, 0x11), 3: (0x00, 0x13)}
+_READ = .005
+_WRITE = .040
+_REPLY = .055
+_GUARD = .010
+_WATCH = .300
+_SETTLE = .300
+_FOLLOW = .700
+_CYCLE = .010
+_FEEDBACK = 0x02
+_SWITCH = 0x01
+
+
+class WireError(RuntimeError):
+    """Busfehler oder keine eindeutige Bestätigung."""
+
+
+class _Stop(Exception):
+    pass
+
+
+class _Deadline(Exception):
+    pass
+
+
+class Wire:
+    """Exklusiver serieller Zugang. cancel() meldet STOP per True.
+
+    cancel muss schnell und nicht blockierend sein. notify erhält Statusmeldungen
+    außerhalb der EIN-Phase. Alle Zeiten sind Softwarefristen, keine Echtzeitgarantie.
+    """
+
+    def __init__(self, port):
+        self.port = port
+        self._serial = None
+        self._lock = Lock()
+        self._confirmed = False
+        self._contended = False
+        self._faulted = False
+        self._fc = {}
+
+    @contextmanager
+    def _exclusive(self):
+        if not self._lock.acquire(blocking=False):
+            raise WireError("Wire ist bereits in Benutzung.")
+        try:
+            yield
+        finally:
+            self._lock.release()
+
+    def __enter__(self):
+        with self._exclusive():
+            if self._serial is not None:
+                raise WireError("Port ist bereits offen.")
+            import serial
+            from pyprofibus import dp, fdl
+
+            self._dp, self._fdl = dp, fdl
+            self._serial = serial.Serial(
+                self.port, baudrate=19200, bytesize=8, parity="E", stopbits=1,
+                timeout=_READ, write_timeout=_WRITE, exclusive=True,
+                xonxoff=False, rtscts=False, dsrdtr=False,
+            )
+            self._contended = False
+            return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        with self._exclusive():
+            self._confirmed = False
+            port, self._serial = self._serial, None
+            if port is not None:
+                port.close()
+
+    def _open(self):
+        if self._serial is None:
+            raise WireError("Wire muss im with-Block geöffnet sein.")
+
+    def confirm_isolated_bench(self):
+        """Einmalfreigabe durch den Bediener im offenen Kontext.
+
+        Bestätigt vor Ort: physisch isolierter Bus ohne weitere Master,
+        S2.Q0 über den Prüfling auf S3.I1 (offen bei AUS), keine anderen
+        Lasten/Aktoren, unabhängige physische Abschaltung griffbereit.
+        Nicht automatisch aus einem Scan ableiten.
+        """
+        with self._exclusive():
+            self._open()
+            if self._faulted or self._contended:
+                raise WireError("Nach Bus-/Testfehler gesperrt; Prüfstand vor Ort prüfen.")
+            self._confirmed = True
+
+    def _activity(self, detail):
+        self._contended = True
+        self._confirmed = False
+        raise WireError(f"{detail} Bus nicht eindeutig exklusiv; keine weiteren Telegramme.")
+
+    @staticmethod
+    def _stop(cancel):
+        if cancel():
+            raise _Stop()
+
+    def _quiet(self, duration, cancel=None):
+        end = monotonic() + duration
+        while monotonic() < end:
+            if cancel is not None:
+                self._stop(cancel)
+            if self._serial.read(1):
+                self._activity("Empfang ohne offenen Request (möglicher Fremdmaster).")
+
+    def _start(self, cancel):
+        self._open()
+        if self._contended:
+            raise WireError("Bus nach Fremdaktivität gesperrt.")
+        self._fc.clear()
+        self._quiet(_WATCH, cancel)
+
+    def _frames(self, raw, address):
+        """Prüft auch nachgestellte Frames; genau eine Antwort ist zulässig."""
+        fdl = self._fdl.FdlTelegram
+        frames = []
+        while raw:
+            size = fdl.getSizeFromRaw(raw)
+            if not 0 < size <= len(raw):
+                raise WireError(f"S{address}: Antwort verstümmelt oder mehrdeutig.")
+            part, raw = raw[:size], raw[size:]
+            try:
+                frame = fdl.fromRawData(part)
+            except self._fdl.FdlError as exc:
+                raise WireError(f"S{address}: Ungültiger FDL-Rahmen.") from exc
+            if frame.sd == fdl.SD4 or (frame.fc is not None and
+                    (frame.fc & (fdl.FC_REQ | fdl.FC_STYPE_MASK)
+                     or (frame.da, frame.sa) != (_MASTER, address))):
+                self._activity(f"S{address}: Token, Master-Frame oder fremde Adressen.")
+            frames.append(frame)
+        if len(frames) != 1:
+            raise WireError(f"S{address}: Mehrere Antworten; Zuordnung mehrdeutig.")
+        return frames[0]
+
+    def _exchange(self, request, *, diagnostic=False, latest=None):
+        if self._contended or self._serial.in_waiting:
+            self._activity("Unerwarteter Empfang vor dem Senden.")
+        address = request.da
+        request.fc = self._fc.get(address, 0x6D)
+        raw = request.toFdlTelegram().getRawData()
+        if latest is not None and monotonic() >= latest:
+            raise _Deadline()
+        if self._serial.write(raw) != len(raw):
+            raise WireError(f"S{address}: Unvollständiger Schreibvorgang.")
+        # Kein potentiell unbeschränktes tcdrain()/flush(). Empfang und
+        # Wartefrist schließen die Übertragung auf der Leitung mit ein.
+        end = monotonic() + _REPLY
+        data = bytearray()
+        # Nur Diagnose kann bis zu 255 Bytes übertragen (~146 ms bei 8E1).
+        # Verlängern nur bei begonnenem, noch nicht vollständigem SD2-Frame.
+        hard_end = end + (.150 if diagnostic else 0)
+        fdl = self._fdl.FdlTelegram
+        while monotonic() < end:
+            chunk = self._serial.read(min(256, max(1, self._serial.in_waiting)))
+            if chunk:
+                data.extend(chunk)
+                if len(data) > 256:
+                    self._activity("Zu viel Empfang für eine einzelne Antwort.")
+                size = fdl.getSizeFromRaw(data)
+                if diagnostic and data[0] == fdl.SD2 and (len(data) < 3 or size > len(data)):
+                    end = hard_end
+                else:
+                    end = min(hard_end, monotonic() + _GUARD)
+        return self._frames(data, address) if data else None
+
+    def _accepted(self, request):
+        self._fc[request.da] = 0x5D if request.fc in (0x6D, 0x7D) else 0x7D
+
+    def _diag(self, address):
+        dp = self._dp
+        q = dp.DpTelegram_SlaveDiag_Req(address, _MASTER)
+        f = self._exchange(q, diagnostic=True)
+        if f is None:
+            return None
+        if (f.fc != 0x08 or bytes(f.dae) != b"\x3e"
+                or bytes(f.sae) != b"\x3c" or len(f.du) < 6
+                or not f.du[1] & dp.DpTelegram_SlaveDiag_Con.B1_ONE):
+            raise WireError(f"S{address}: keine eindeutige Diagnoseantwort.")
+        d = dp.DpTelegram_SlaveDiag_Con.fromFdlTelegram(f)
+        if d.masterAddr not in (_MASTER, 255) or d.masterLock():
+            self._activity(f"S{address}: Fremde Masterbindung (Master {d.masterAddr}).")
+        self._accepted(q)
+        return d
+
+    def discover(self, cancel:callable) -> dict[int, int]:
+        """Nur Slave_Diag. Bei STOP bereits bestätigte IDs zurückgeben."""
+        with self._exclusive():
+            found = {}
+            try:
+                self._start(cancel)
+                # AutoBaud: bekannte Adressen zuerst mehrfach ansprechen,
+                # danach den vollständigen Adressbereich abfragen.
+                for a in (1, 2, 3) * 5 + tuple(range(1, 126)):
+                    self._stop(cancel)
+                    d = self._diag(a)
+                    if d is not None:
+                        if found.setdefault(a, d.identNumber) != d.identNumber:
+                            raise WireError(f"S{a}: Wechselnde Identnummer, Adresse mehrdeutig.")
+            except _Stop:
+                pass
+            return found
+
+    def _identify(self, cancel):
+        pending = set(_IDS)
+        for _ in range(10):
+            for a in _IDS:
+                self._stop(cancel)
+                d = self._diag(a)
+                if d is not None:
+                    if d.identNumber != _IDS[a]:
+                        raise WireError(f"S{a}: Unerwartete Identnummer 0x{d.identNumber:04X}.")
+                    pending.discard(a)
+            if not pending:
+                return
+        raise WireError(f"Prüfstand nicht re-identifiziert, fehlende Diagnose: {sorted(pending)}.")
+
+    def _ack(self, q):
+        f = self._exchange(q)
+        if f is None or f.sd != self._fdl.FdlTelegram.SC:
+            raise WireError(f"S{q.da}: Kurzquittung fehlt oder ist nicht eindeutig.")
+        self._accepted(q)
+
+    def _configure(self, a, cancel):
+        dp = self._dp
+        p = dp.DpTelegram_SetPrm_Req(a, _MASTER)
+        p.identNumber = _IDS[a]
+        p.stationStatus |= p.STA_WD
+        p.wdFact1, p.wdFact2, p.minTSDR = 100, 1, 30  # 100 × 10 ms
+        p.addUserPrmData(bytes(5))
+        self._stop(cancel)
+        self._ack(p)
+        self._stop(cancel)
+        c = dp.DpTelegram_ChkCfg_Req(a, _MASTER)
+        for value in _CFG[a]:
+            c.addCfgDataElement(dp.DpCfgDataElement(value))
+        self._ack(c)
+
+    def _io(self, a, value=0, *, latest=None):
+        q = self._dp.DpTelegram_DataExchange_Req(
+            a, _MASTER, du=bytes((value, 0)) if a == 2 else b"")
+        f = self._exchange(q, latest=latest)
+        if (f is None or f.fc != 0x08 or f.dae or f.sae
+                or len(f.du or b"") != (2 if a == 2 else 4)):
+            raise WireError(f"S{a}: Data_Exchange fehlt oder ist nicht eindeutig.")
+        self._accepted(q)
+        return f.du[0]
+
+    def _baseline(self, cancel):
+        start = None
+        samples = 0
+        while True:
+            self._stop(cancel)
+            self._io(2, 0)
+            self._stop(cancel)
+            if self._io(3) & (_FEEDBACK | _SWITCH):
+                raise WireError("Ruhelage fehlt: S3.I0 nicht Null oder Kontakt S3.I1 nicht offen.")
+            now = monotonic()
+            start = now if start is None else start
+            samples += 1
+            if samples >= 3 and now - start >= _SETTLE:
+                return
+            sleep(_CYCLE)
+
+    def _energize(self, seconds, cancel):
+        self._stop(cancel)
+        start = monotonic()
+        end = start + seconds
+        # Keinen neuen EIN-Transfer anfangen, wenn der nächste volle Zyklus
+        # nicht mehr in die Frist passt. Ein Timeout führt direkt zu AUS.
+        budget = _WRITE + _REPLY + _READ
+        closed = False
+        try:
+            while monotonic() < end - budget:
+                self._stop(cancel)
+                if monotonic() < end - 2 * budget:
+                    self._io(2, 1, latest=end - 2 * budget)
+                self._stop(cancel)
+                sample = self._io(3, latest=end - budget)
+                if sample & _SWITCH:
+                    raise WireError("Ruheeingang S3.I0 während des Tests gesetzt.")
+                if not sample & _FEEDBACK and (closed or monotonic() - start >= _FOLLOW):
+                    raise WireError("Kontakt S3.I1 folgt EIN nicht oder ist abgefallen.")
+                closed = bool(sample & _FEEDBACK)
+                sleep(_CYCLE)
+        except _Deadline:
+            pass
+        if not closed:
+            raise WireError("EIN wurde durch S3.I1 nicht bestätigt.")
+        self._quiet(end - monotonic(), cancel)
+
+    def _off(self, uncertain):
+        # Bei einer unbeantworteten Anforderung kann eine späte Antwort
+        # eintreffen. Nicht wegwerfen und anschließend fälschlich bestätigen.
+        if uncertain and not self._contended:
+            self._quiet(_REPLY)
+        self._fc.pop(2, None)
+        errors = []
+        for _ in range(2):
+            try:
+                self._io(2, 0)
+            except Exception as exc:
+                errors.append(exc)
+                if self._contended:
+                    raise
+                self._quiet(_REPLY)
+        if errors:
+            raise errors[0]
+        end = monotonic() + _FOLLOW
+        opened = None
+        while monotonic() < end:
+            now = monotonic()
+            if self._io(3) & _FEEDBACK:
+                opened = None
+            elif opened is None:
+                opened = now
+            elif now - opened >= .020:
+                return
+            sleep(_CYCLE)
+        raise WireError("Kontakt S3.I1 hat AUS nicht stabil bestätigt.")
+
+    def pulse(self, seconds, cancel, notify):
+        """Zeitbegrenzter Einmaltest S2.Q0 an S3.I1. STOP endet mit AUS-Prüfung."""
+        with self._exclusive():
+            self._open()
+            if not self._confirmed or self._faulted or self._contended:
+                raise WireError("Keine Einmalfreigabe für den isolierten Prüfstand.")
+            self._confirmed = False
+            if (type(seconds) not in (int, float) or not 1 <= seconds <= 5
+                    or not isfinite(seconds)):
+                raise ValueError("Die Impulsdauer muss zwischen 1 und 5 Sekunden liegen.")
+            touched = stopped = uncertain = off_verified = False
+            try:
+                try:
+                    notify("Prüfe Busruhe und Identnummern von S2/S3.")
+                    self._start(cancel)
+                    self._identify(cancel)
+                    self._stop(cancel)
+                    notify("Parametriere S3 und S2 mit Watchdog; prüfe Nullphase.")
+                    self._stop(cancel)
+                    touched = True
+                    for a in (3, 2):
+                        self._configure(a, cancel)
+                    for a, ident in _IDS.items():
+                        self._stop(cancel)
+                        d = self._diag(a)
+                        if (d is None or d.identNumber != ident or d.masterAddr != _MASTER
+                                or d.b0 != 0 or d.b2 != 0 or d.b1 != (d.B1_ONE | d.B1_WD)):
+                            raise WireError(f"S{a}: Betriebsbereitschaft/Watchdog nicht bestätigt.")
+                    # Nach notify erneut Null und offenen Kontakt prüfen.
+                    notify("Prüfe stabile Nullwerte und offenen Kontakt vor EIN.")
+                    self._baseline(cancel)
+                    self._energize(seconds, cancel)
+                except _Stop:
+                    stopped = True
+                except BaseException:
+                    uncertain = True
+                    raise
+                finally:
+                    if touched:
+                        try:
+                            self._off(uncertain)
+                            off_verified = True
+                        except BaseException as exc:
+                            raise WireError(
+                                "AUS nicht eindeutig verifiziert! Unabhängig physisch abschalten; "
+                                f"keine weitere Freigabe. Ursache: {exc}"
+                            ) from exc
+            except BaseException as exc:
+                self._faulted = True
+                status = " AUS über S3.I1 verifiziert." if off_verified else ""
+                try:
+                    notify(f"Testfehler: {exc}{status}")
+                except Exception:
+                    pass  # Fehler im Meldekanal darf die Ursache nicht verdecken.
+                raise
+            if touched:
+                notify("STOP: AUS über S3.I1 verifiziert." if stopped
+                       else "Test beendet: AUS über S3.I1 verifiziert.")
+            elif stopped:
+                notify("STOP vor Parametrierung, kein EIN gesendet.")

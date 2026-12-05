@@ -1,6 +1,7 @@
 "use strict";
 
 const byId = (id) => document.getElementById(id);
+byId("open-live").href = "https://" + location.hostname + ":8443/";
 const editor = byId("editor");
 const addressesField = byId("addresses");
 const projectFile = byId("project-file");

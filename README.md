@@ -71,9 +71,11 @@ Zum Abschalten: `systemctl --user disable --now sentinel-web`.
 
 ## Simulation und realer Bus
 
-RUN im Browser startet **nur die Simulation**. Die Webseite öffnet keine
-seriellen Geräte; sie zeigt Hardwaremeldungen eines separat gestarteten
-lokalen Busprozesses an. Ohne aktuelle Meldung gibt es keine Livewerte.
+RUN im Projekteditor startet **nur die Simulation**. Über den Link
+**Hardware-Bedienseite** ist der separat laufende HTTPS-Dienst auf Port 8443
+erreichbar. Er erkennt reale Stationen per PROFIBUS-Diagnose und kann am
+bestätigten Prüfstand genau einen Schütztest ausführen. Editorprogramme werden
+nicht automatisch auf den Bus übertragen. Details: [LIVE.md](LIVE.md).
 Kein Internet-Portforwarding, kein Hardware-Autostart und keine Eignung als
 sicherheitsgerichtete Steuerung. Vorgehen am Prüfstand: [PROFIBUS.md](PROFIBUS.md).
 

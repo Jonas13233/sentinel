@@ -1,0 +1,204 @@
+const assert = require("node:assert/strict");
+const { readFileSync } = require("node:fs");
+const { join } = require("node:path");
+const { test } = require("node:test");
+const { runInNewContext } = require("node:vm");
+
+const source = readFileSync(join(__dirname, "web", "live.js"), "utf8");
+const flush = () => new Promise(setImmediate);
+const EPOCH = 1733150000;
+
+class Element extends EventTarget {
+  constructor(tag) {
+    super();
+    this.tag = tag;
+    this.children = [];
+    this.attributes = {};
+    this.textContent = this.value = "";
+    this.disabled = false;
+  }
+  append(...children) { this.children.push(...children); }
+  replaceChildren(...children) { this.children = children; }
+  setAttribute(name, value) { this.attributes[name] = value; }
+  click() { if (!this.disabled) this.dispatchEvent(new Event("click")); }
+  get text() { return [this.textContent, ...this.children.map((node) => node.text)].join("\n"); }
+}
+
+function fixture({ mounted = true, ready = true } = {}) {
+  const root = new Element("section");
+  const document = Object.assign(new EventTarget(), {
+    getElementById: (id) => mounted && id === "live-control" ? root : null,
+    createElement: (tag) => new Element(tag),
+    readyState: ready ? "complete" : "loading",
+  });
+  let now = EPOCH * 1000;
+  const f = {
+    root, document, calls: [], timers: [], confirmations: [],
+    approve: () => false,
+    state: {
+      stations: [{ address: 2, ident: 0x0017 }, { address: 3, ident: 0xabcd }],
+      scanned_at: EPOCH,
+      ticket: "status-version",
+      busy: "idle",
+      enabled: true,
+      message: "Stationsscan abgeschlossen.",
+      scan_error: null,
+    },
+    get: () => ({ ok: true, json: async () => f.state }),
+    post: () => ({ ok: true, status: 204 }),
+    tick: async () => { f.timers.forEach((timer) => timer()); await flush(); },
+    advance: (ms) => { now += ms; },
+  };
+  const window = f.window = Object.assign(new EventTarget(), {
+    confirm: (message) => { f.confirmations.push(message); return f.approve(); },
+  });
+  runInNewContext(source, {
+    document, window, AbortSignal,
+    Date: class extends Date { static now() { return now; } },
+    setInterval(callback, ms) { assert.ok(ms > 0); f.timers.push(callback); },
+    async fetch(path, options) {
+      f.calls.push({ path, ...options });
+      return options.method === "GET" ? f.get() : f.post();
+    },
+  });
+  if (!ready) {
+    assert.equal(f.calls.length, 0);
+    document.dispatchEvent(new Event("DOMContentLoaded"));
+  }
+  const [duration, token] = root.children.filter((node) => node.tag === "label").map((label) => label.children[0]);
+  const [start, stop] = root.children.filter((node) => node.tag === "button");
+  return Object.assign(f, { duration, token, start, stop, posts: () => f.calls.filter((call) => call.method === "POST") });
+}
+
+test("optional; beim Laden nur GET, mit Datum, Scan-Alter und Ident/Typ", async () => {
+  const absent = fixture({ mounted: false });
+  assert.equal(absent.calls.length, 0);
+  assert.equal(absent.timers.length, 0);
+  const f = fixture({ ready: false });
+  assert.equal(f.start.disabled, true);
+  await flush();
+  assert.equal(f.start.disabled, false);
+  assert.deepEqual(f.calls.map(({ path, method }) => [method, path]), [["GET", "/api/live"]]);
+  assert.match(f.root.text, /Reale Hardware \(kein Simulator\)/);
+  assert.match(f.root.text, /S2\.Q0 → Eingang S3\.I1/);
+  assert.ok(f.root.text.includes("Letzter Scan: " + new Date(EPOCH * 1000).toLocaleString("de-DE") + " · Aktuell"));
+  assert.match(f.root.text, /Adresse 2: Ident 0x0017 · ET 200L/);
+  assert.match(f.root.text, /Adresse 3: Ident 0xABCD · Unbekannter Typ/);
+  f.token.value = "synthetisch";
+  f.window.dispatchEvent(new Event("pagehide"));
+  assert.equal(f.token.value, "");
+  assert.equal(f.start.disabled, true);
+  f.window.dispatchEvent(Object.assign(new Event("pageshow"), { persisted: true }));
+  await flush();
+  assert.equal(f.start.disabled, false);
+  assert.equal(f.posts().length, 0);
+});
+
+test("pollt weiter und sperrt den Start ohne frischen, fehlerfreien und freigegebenen Leerlauf", async () => {
+  const f = fixture();
+  await flush();
+  for (const [changes, text] of [
+    [{ busy: "scan" }, /Stationsscan läuft/],
+    [{ busy: "pulse" }, /Live-Test läuft/],
+    [{ enabled: false }, /nicht freigegeben/],
+    [{ scanned_at: null }, /Kein Scan vorhanden/],
+    [{ scanned_at: EPOCH - 61 }, /Veraltet \(stale\)/],
+    [{ scan_error: "<b>Busfehler</b>" }, /Scanfehler: <b>Busfehler<\/b>/],
+    [{ stations: null }, /Live-Status nicht verfügbar/],
+  ]) {
+    const healthy = f.state;
+    f.state = { ...healthy, ...changes };
+    await f.tick();
+    assert.match(f.root.text, text);
+    assert.equal(f.start.disabled, true);
+    f.state = healthy;
+  }
+  await f.tick();
+  assert.equal(f.start.disabled, false);
+  f.get = () => Promise.reject(new Error("offline"));
+  await f.tick();
+  assert.equal(f.start.disabled, true);
+  assert.match(f.root.text, /Veraltet \(stale\)/);
+  assert.equal(f.posts().length, 0);
+});
+
+test("Start nur explizit bestätigt, 1–5 Sekunden, Token ausschließlich im Pulse-Header", async () => {
+  const f = fixture();
+  await flush();
+  assert.equal(f.token.type, "password");
+  assert.equal(f.token.attributes.autocomplete, "off");
+  assert.equal(f.token.attributes.name, undefined);
+  f.start.click();
+  assert.equal(f.confirmations.length, 0);
+  for (const value of ["0", "6", "1.5"]) {
+    f.duration.value = value;
+    f.token.value = "test-token";
+    f.start.click();
+  }
+  assert.equal(f.confirmations.length, 0);
+  f.duration.value = "5";
+  f.token.value = "test-token";
+  f.start.click();
+  assert.equal(f.posts().length, 0);
+  assert.equal(f.token.value, "");
+  assert.match(f.confirmations[0], /5 s[\s\S]*S2\.Q0[\s\S]*S3\.I1/);
+  f.approve = () => true;
+  for (const seconds of [1, 5]) {
+    f.duration.value = String(seconds);
+    f.token.value = "test-token";
+    f.start.click();
+    f.start.click();
+    assert.equal(f.token.value, "");
+    await flush();
+    const post = f.posts().at(-1);
+    assert.equal(post.path, "/api/live/pulse");
+    assert.equal(post.headers.Authorization, "Bearer test-token");
+    assert.equal(post.redirect, "error");
+    assert.deepEqual(JSON.parse(post.body), { seconds, ticket: "status-version", confirmed: true });
+  }
+  assert.equal(f.posts().length, 2);
+  assert.equal(f.root.text.includes("test-token"), false);
+});
+
+test("Bestätigung mit inzwischen veraltetem Status sendet nichts; hängender GET überlappt nicht", async () => {
+  const f = fixture();
+  await flush();
+  f.approve = () => { f.advance(7000); return true; };
+  f.token.value = "test-token";
+  f.start.click();
+  assert.equal(f.posts().length, 0);
+  assert.equal(f.start.disabled, true);
+  f.get = () => new Promise(() => {});
+  const count = f.calls.length;
+  await f.tick();
+  await f.tick();
+  assert.equal(f.calls.length, count + 1);
+});
+
+test("Stopp ist eine getrennte Anforderung ohne Token, auch bei verlorener Pulse-Antwort", async () => {
+  const f = fixture();
+  await flush();
+  f.approve = () => true;
+  f.post = () => Promise.reject(new Error("Antwort verloren"));
+  f.token.value = "test-token";
+  f.start.click();
+  f.state = { ...f.state, busy: "pulse" };
+  await flush();
+  assert.equal(f.posts().length, 1);
+  assert.equal(f.start.disabled, true);
+  assert.match(f.root.text, /Test kann trotzdem laufen/);
+  f.post = () => ({ ok: true });
+  f.token.value = "nicht-senden";
+  f.stop.click();
+  f.stop.click();
+  assert.equal(f.token.value, "");
+  await flush();
+  const stop = f.posts()[1];
+  assert.equal(f.posts().length, 2);
+  assert.equal(f.confirmations.length, 1);
+  assert.equal(stop.path, "/api/live/stop");
+  assert.equal(stop.credentials, "omit");
+  assert.deepEqual(Object.keys(stop.headers), ["Content-Type"]);
+  assert.equal(stop.body, "{}");
+  assert.match(f.root.text, /keine physische Abschaltung/);
+});
