@@ -68,6 +68,7 @@
     let data = null;
     let connection = "Lade Live-Status …";
     let received = 0;
+    let serverTime = 0;
     let reading = false;
     let starting = false;
     let stopping = false;
@@ -75,8 +76,8 @@
 
     function scanState(now) {
       if (data?.scanned_at == null) return "Kein Scan vorhanden";
-      const age = now - data.scanned_at * 1000;
-      return age < 0 || age > STALE_MS || connection || now - received > POLL_MS * 3
+      const age = serverTime - data.scanned_at * 1000 + (now - received);
+      return age < -1000 || age > STALE_MS || connection || now - received > POLL_MS * 3
         ? "Veraltet (stale)" : "Aktuell";
     }
 
@@ -114,12 +115,14 @@
       reading = true;
       const version = generation;
       try {
-        const next = await (await request(API, { method: "GET" })).json();
+        const response = await request(API, { method: "GET" });
+        const next = await response.json();
         if (version !== generation) return;
         if (!validStatus(next)) throw new Error("ungültiger Status");
         data = next;
         connection = "";
         received = Date.now();
+        serverTime = Date.parse(response.headers?.get("Date") || "") || received;
         details.textContent = [data.message, data.scan_error === null ? "" : "Scanfehler: " + data.scan_error]
           .filter(Boolean).join(" · ");
         stations.replaceChildren(...data.stations.map(({ address, ident }) => element("li",
@@ -151,26 +154,32 @@
         startResult.textContent = "Bitte einen gültigen Live-Token eingeben.";
         return;
       }
+      const ticket = data.ticket;
       if (!window.confirm("Realen Live-Test für " + seconds + " s starten?\n" + PATH
         + "\nIch bestätige: isolierter Prüfstand ohne zweiten Master; nur das Schütz an S2.Q0, Hilfskontakt an S3.I1. Lastkreise getrennt, S3.I0 AUS und physische Abschaltung griffbereit.")) return;
-      // Das Bestätigungsfenster kann länger offen gewesen sein als der Status gültig ist.
-      if (blockReason()) {
-        render();
-        startResult.textContent = "Status nicht mehr aktuell · Test nicht angefordert.";
-        return;
-      }
+      const refresh = Boolean(blockReason());
       starting = true;
       invalidateStatus();
       startResult.textContent = "Live-Test wird angefordert …";
       try {
+        if (refresh) {
+          const latest = await (await request(API, { method: "GET" })).json();
+          if (!validStatus(latest) || !latest.enabled || latest.busy !== "idle"
+              || latest.scan_error !== null || latest.ticket !== ticket) {
+            startResult.textContent = "Freigabe inzwischen geändert. Kein Start; aktuellen Scan abwarten.";
+            return;
+          }
+        }
         await request(API + "/pulse", {
           method: "POST",
           headers: { "Content-Type": "application/json", Authorization: "Bearer " + secret },
-          body: JSON.stringify({ seconds, ticket: data.ticket, confirmed: true }),
+          body: JSON.stringify({ seconds, ticket, confirmed: true }),
         });
         startResult.textContent = "Testanforderung bestätigt. Maßgeblich ist der aktuelle Live-Status.";
-      } catch {
-        startResult.textContent = "Testanforderung nicht bestätigt. Der Test kann trotzdem laufen; Live-Status prüfen.";
+      } catch (error) {
+        startResult.textContent = error.message === "HTTP 403" ? "Zugriff verweigert. Bedientoken und Adresse prüfen."
+          : error.message === "HTTP 409" ? "Kein Start: Bus belegt oder Freigabe inzwischen geändert."
+          : "Testanforderung nicht bestätigt. Der Test kann trotzdem laufen; Live-Status prüfen.";
       } finally {
         starting = false;
         invalidateStatus();

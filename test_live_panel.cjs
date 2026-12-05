@@ -160,19 +160,30 @@ test("Start nur explizit bestätigt, 1–5 Sekunden, Token ausschließlich im Pu
   assert.equal(f.root.text.includes("test-token"), false);
 });
 
-test("Bestätigung mit inzwischen veraltetem Status sendet nichts; hängender GET überlappt nicht", async () => {
+test("Langsame Bestätigung prüft das Ticket erneut und sendet bei Änderung keinen Impuls", async () => {
   const f = fixture();
   await flush();
-  f.approve = () => { f.advance(7000); return true; };
+  f.approve = () => { f.advance(7000); f.state.ticket = "neu"; return true; };
   f.token.value = "test-token";
   f.start.click();
   assert.equal(f.posts().length, 0);
-  assert.equal(f.start.disabled, true);
-  f.get = () => new Promise(() => {});
-  const count = f.calls.length;
+  await flush();
+  assert.equal(f.posts().length, 0);
+  assert.match(f.root.text, /Freigabe inzwischen geändert/);
+});
+
+test("Abweichende Browseruhr und langsame Bestätigung bei unverändertem Ticket", async () => {
+  const f = fixture();
+  await flush();
+  f.advance(86400000);
+  f.get = () => ({ok:true, headers:{get:()=>new Date(EPOCH * 1000).toUTCString()}, json:async()=>f.state});
   await f.tick();
-  await f.tick();
-  assert.equal(f.calls.length, count + 1);
+  assert.equal(f.start.disabled, false);
+  f.approve = () => { f.advance(7000); return true; };
+  f.token.value = "test-token";
+  f.start.click();
+  await flush();
+  assert.equal(f.posts().length, 1);
 });
 
 test("Stopp ist eine getrennte Anforderung ohne Token, auch bei verlorener Pulse-Antwort", async () => {
