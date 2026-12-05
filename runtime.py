@@ -147,6 +147,19 @@ def _evaluate(steps, inputs):
     return stack[0]
 
 
+def compile_bench_program(source):
+    """Gleiche ST-Grammatik, physische statt simulierter Stationsadressen."""
+    if not isinstance(source, str) or len(source) > 4096:
+        raise ValueError("Hardwareprogramm: höchstens 4096 Zeichen.")
+    instructions = _Parser(source, (2, 3)).compile()
+    if len(instructions) != 1 or instructions[0][:2] != (2, 1):
+        raise ValueError("Genau eine Zuweisung an den verdrahteten Ausgang S2.Q0 erforderlich.")
+    steps = instructions[0][2]
+    if any(isinstance(s, tuple) and s not in ((3, 1), (3, 2)) for s in steps):
+        raise ValueError("Nur die verdrahteten Eingänge S3.I0 und S3.I1 sind freigegeben.")
+    return lambda sample: _evaluate(steps, {3: sample})
+
+
 class Runtime:
     """Konfigurierbare Stationen mit je 16 Bits. Leere Programme schalten nichts.
 

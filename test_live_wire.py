@@ -59,6 +59,26 @@ class BenchMedium:
         return len(raw)
 
 
+class ProgramCycleTests(unittest.TestCase):
+    def test_switch_and_time_limit(self):
+        from runtime import compile_bench_program
+        w = Wire("virtual")
+        clock, output, writes = [0.], [0], []
+        def io(addr, value=0, **kwargs):
+            if addr == 2:
+                output[0] = value
+                writes.append((clock[0],value))
+            return (int(1 <= clock[0] < 2) | output[0] << 1) if addr == 3 else 0
+        def advance(delta):
+            clock[0] += delta
+        with patch("live_wire.monotonic", lambda: clock[0]), patch("live_wire.sleep", advance), patch.object(w,"_io",io):
+            w._program_cycles(compile_bench_program("S2.Q0 := S3.I0;"), lambda: False, lambda s: None)
+        self.assertGreaterEqual(clock[0], 60.)
+        self.assertLess(clock[0], 60.02)
+        self.assertTrue(any(v for t,v in writes))
+        self.assertTrue(all(v == int(1 <= t < 2) for t,v in writes))
+
+
 class WireTests(unittest.TestCase):
     def setUp(self):
         try:
@@ -93,3 +113,21 @@ class WireTests(unittest.TestCase):
         with self.assertRaises(WireError):
             self.exercise(lambda:False)
         self.assertEqual(self.medium.history[-2:], [0,0])
+
+    def test_program_real_codec_stop_and_feedback_fault(self):
+        from runtime import compile_bench_program
+        for works in (True, False):
+            self.medium.relay_works = works
+            log = []
+            with Wire("virtual") as w:
+                w.confirm_isolated_bench()
+                run = lambda: w.run_program(compile_bench_program("S2.Q0 := TRUE;"),
+                                            lambda: works and bool(self.medium.out), log.append)
+                if works:
+                    run()
+                    self.assertIn("STOP", log[-1])
+                else:
+                    with self.assertRaisesRegex(WireError, "folgt"):
+                        run()
+            self.assertEqual(self.medium.history[-2:], [0,0])
+            self.assertIn(1, self.medium.history)

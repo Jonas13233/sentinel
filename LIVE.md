@@ -9,6 +9,26 @@ Der HTTP-Simulator auf Port 8080 und die TLS-Bedienseite auf 8443 sind getrennte
 3. Einziger Master, Schütz-Lastkreise getrennt, keine anderen angeschlossenen Verbraucher an S2, unabhängige physische Abschaltung in Reichweite. Es gibt keine Anmeldung: Jeder mit Netzwerkzugriff kann den Schütztest auslösen. Nur im vertrauenswürdigen Heimnetz betreiben, ohne Portweiterleitung. Impulsdauer wählen und vor Ort bestätigen.
 4. Bei regulärem Ablauf verifiziert der Pi das Öffnen des Hilfskontakts nach AUS. Auf STOP wird die Nullphase angefordert. Der Gerätewatchdog ist auf eine Sekunde parametriert. Busfehler, Betriebssystempausen und klebende Kontakte können eine bestätigte Abschaltung verhindern; ein Softwarestopp ersetzt keinen Not-Halt. Bei unklarem AUS physisch abschalten. Nach einem Testfehler bleibt die Bedienfreigabe bis zur Kontrolle und zum Neustart des Live-Dienstes gesperrt.
 
+## Hardware im Browser programmieren
+
+Auf Port 8443 im Feld **ST-Programm für die reale Hardware** schreiben, z. B.
+`S2.Q0 := S3.I0;`. **Programm auf Hardware starten** überträgt nach Bestätigung
+genau diesen Stand. Der Pi kompiliert vor dem Buszugriff; falsche Adressen oder Syntax
+werden abgelehnt. Kein Python, kein Shellcode: eine boolesche ST-Zuweisung an S2.Q0,
+mit S3.I0, S3.I1, TRUE/FALSE, NOT, AND, XOR, OR und Klammern.
+Ein Editorentwurf wird nach Möglichkeit nur im selben Browser wiederhergestellt.
+Mit „Entwurf als JSON exportieren“ im Simulator lässt sich der ST-Text auf
+der Hardwareseite als Entwurf importieren. Es gibt keinen automatischen Start
+und keine automatische Adressumsetzung vom Simulator.
+
+Ruhelage vor RUN: Schalter AUS, Hilfskontakt offen. Danach liest der Pi S3,
+wertet den Ausdruck aus und schreibt das Ausgangsabbild von S2 zyklisch.
+Auch konstantes TRUE kann sofort anziehen. Die Anzeige trennt Sollwert und
+Hilfskontakt. STOP oder spätestens 60 s Programmlauf fordern AUS an und
+prüfen den Kontakt. **Schließen des Tabs ist kein STOP.** Fehlende Rückmeldung,
+verspäteter Zyklus oder zu schnelles Wiedereinschalten (<1 s nach AUS) sperren
+weitere Aufträge bis zur Kontrolle. Es gelten dieselben Prüfstandsbedingungen wie oben.
+
 ## Dienstbetrieb
 
 Auf diesem Pi läuft `deploy/sentinel-live.service` als Benutzerdienst mit der bestehenden pyprofibus-Umgebung. Konfiguration in `~/.config/sentinel` außerhalb des Git-Verzeichnisses: Bind-IP in web.env, exakter by-id-Adapterpfad als SENTINEL_ADAPTER in live.env, live.crt und live.key (Dateien mit privaten Daten nur für den Besitzer lesbar). Niemals einen anderen Busmaster oder manuellen Runner parallel betreiben. Vor Umverdrahtung Ausgänge und Lasten vor Ort sichern.

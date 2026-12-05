@@ -11,6 +11,7 @@ from ipaddress import IPv4Address
 from pathlib import Path
 
 from server import LAN_NETWORKS, ROOT
+from runtime import compile_bench_program
 
 
 class Bench:
@@ -28,7 +29,7 @@ class Bench:
         self.lockout = False
         self.message = "Warte auf Diagnose."
         self.next_scan = 0
-        self.seconds = None
+        self.pending = None
         self.ticket = secrets.token_hex(16)
         self.thread = threading.Thread(target=self.worker)
         self.thread.start()
@@ -46,17 +47,23 @@ class Bench:
                     "stations": [{"address": a, "ident": i} for a, i in sorted(self.stations.items())]}
 
     def pulse(self, seconds, ticket, confirmed):
-        if confirmed is not True:
-            raise ValueError("Isolierten Prüfstand ausdrücklich bestätigen.")
         if type(seconds) is not int or not 1 <= seconds <= 5:
             raise ValueError("Nur 1 bis 5 ganze Sekunden.")
+        self._queue("pulse", seconds, ticket, confirmed)
+
+    def program(self, source, ticket, confirmed):
+        self._queue("program", compile_bench_program(source), ticket, confirmed)
+
+    def _queue(self, kind, payload, ticket, confirmed):
+        if confirmed is not True:
+            raise ValueError("Isolierten Prüfstand ausdrücklich bestätigen.")
         with self.lock:
             if not self.enabled() or ticket != self.ticket:
                 raise RuntimeError("Kein frischer passender Scan oder Bus belegt.")
-            self.seconds = seconds
+            self.pending = (kind, payload)
             self.expires = 0
             self.ticket = secrets.token_hex(16)
-            self.busy = "pulse"
+            self.busy = kind
             self.message = "Prüfe Identität und Ausgangszustand."
             self.cancel.clear()
             self.lock.notify_all()
@@ -64,7 +71,7 @@ class Bench:
     def stop(self):
         with self.lock:
             self.ticket = secrets.token_hex(16)
-            if self.busy == "pulse":
+            if self.busy in ("pulse", "program"):
                 self.cancel.set()
                 self.message = "Abbruch angefordert."
 
@@ -75,18 +82,18 @@ class Bench:
     def worker(self):
         while True:
             with self.lock:
-                while not self.closed and self.seconds is None and time.monotonic() < self.next_scan:
+                while not self.closed and self.pending is None and time.monotonic() < self.next_scan:
                     self.lock.wait(max(0, self.next_scan - time.monotonic()))
                 if self.closed:
                     return
-                seconds, self.seconds = self.seconds, None
-                if seconds is None:
+                job, self.pending = self.pending, None
+                if job is None:
                     self.ticket = secrets.token_hex(16)
                     self.busy = "scan"
                     self.cancel.clear()
             try:
                 with self.factory() as wire:
-                    if seconds is None:
+                    if job is None:
                         found = wire.discover(self.cancel.is_set)
                         with self.lock:
                             self.stations = dict(found)
@@ -98,10 +105,12 @@ class Bench:
                     elif not self.cancel.is_set():
                         # Only reached for an explicitly confirmed request with a fresh ticket.
                         wire.confirm_isolated_bench()
-                        wire.pulse(seconds, self.cancel.is_set, self.note)
+                        kind, payload = job
+                        run = wire.pulse if kind == "pulse" else wire.run_program
+                        run(payload, self.cancel.is_set, self.note)
             except Exception as exc:
                 with self.lock:
-                    if seconds is None:
+                    if job is None:
                         self.scan_error = str(exc)[:400]
                         self.stations = {}
                     else:
@@ -111,7 +120,7 @@ class Bench:
             finally:
                 with self.lock:
                     self.busy = "idle"
-                    self.next_scan = time.monotonic() + (self.interval if seconds is None else 0)
+                    self.next_scan = time.monotonic() + (self.interval if job is None else 0)
 
     def close(self):
         with self.lock:
@@ -157,15 +166,15 @@ class LiveHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.local():
             return
-        if self.path not in ("/api/live/stop", "/api/live/pulse"):
+        if self.path not in ("/api/live/stop", "/api/live/pulse", "/api/live/program"):
             return self.reply(404, {"error":"Unbekannter Pfad."})
         if self.headers.get_content_type() != "application/json":
             return self.reply(415, {"error":"JSON erforderlich."})
-        if self.path.endswith("/pulse") and self.headers.get("Origin") != "https://" + self.headers["Host"]:
+        if not self.path.endswith("/stop") and self.headers.get("Origin") != "https://" + self.headers["Host"]:
             return self.reply(403, {"error":"Start nur von der HTTPS-Bedienseite."})
         try:
             size = int(self.headers.get("Content-Length", 0))
-            if not 0 < size <= 128:
+            if not 0 < size <= (32768 if self.path.endswith("/program") else 128):
                 raise ValueError("Unzulässige Größe.")
             self.connection.settimeout(2)
             data = json.loads(self.rfile.read(size))
@@ -173,6 +182,8 @@ class LiveHandler(BaseHTTPRequestHandler):
                 self.server.bench.stop()
             elif self.path.endswith("/pulse") and isinstance(data, dict) and set(data) == {"seconds","ticket","confirmed"}:
                 self.server.bench.pulse(data["seconds"], data["ticket"], data["confirmed"])
+            elif self.path.endswith("/program") and isinstance(data, dict) and set(data) == {"source","ticket","confirmed"}:
+                self.server.bench.program(data["source"], data["ticket"], data["confirmed"])
             else:
                 raise ValueError("Ungültige Parameter.")
         except (ValueError, TimeoutError) as exc:

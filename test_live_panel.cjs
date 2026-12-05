@@ -92,6 +92,31 @@ test("optional; beim Laden nur GET, mit Datum, Scan-Alter und Ident/Typ", async 
   assert.equal(f.posts().length, 0);
 });
 
+test("Hardware-Editor überträgt nur den explizit bestätigten ST-Schnappschuss", async () => {
+  const f = fixture();
+  await flush();
+  const editor = f.root.children.flatMap(n => n.children).find(n => n.tag === "textarea");
+  const run = f.root.children.find(n => n.textContent.startsWith("Programm auf Hardware starten"));
+  const file = f.root.children.flatMap(n => n.children).find(n => n.type === "file");
+  file.files = [{size:100, text:async () => JSON.stringify({version:1, addresses:[5], program:"S5.Q0 := S5.I0;"})}];
+  f.approve = () => true;
+  file.dispatchEvent(new Event("change"));
+  await flush();
+  assert.equal(editor.value, "S5.Q0 := S5.I0;");
+  assert.equal(f.posts().length, 0);
+  f.approve = () => false;
+  editor.value = "S2.Q0 := NOT S3.I0;";
+  editor.dispatchEvent(new Event("input"));
+  run.click(); // Abbrechen
+  assert.equal(f.posts().length, 0);
+  f.approve = () => true;
+  run.click();
+  await flush();
+  assert.equal(f.posts().length, 1);
+  assert.equal(f.posts()[0].path, "/api/live/program");
+  assert.deepEqual(JSON.parse(f.posts()[0].body), {source: editor.value, ticket:"status-version", confirmed:true});
+});
+
 test("pollt weiter und sperrt den Start ohne frischen, fehlerfreien und freigegebenen Leerlauf", async () => {
   const f = fixture();
   await flush();

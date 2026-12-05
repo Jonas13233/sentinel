@@ -22,6 +22,8 @@ _WATCH = .300
 _SETTLE = .300
 _FOLLOW = .700
 _CYCLE = .010
+_PROGRAM_SECONDS = 60
+_MAX_CYCLE_GAP = .350  # keine neue Freigabe mit einem alten Prozessabbild
 _FEEDBACK = 0x02
 _SWITCH = 0x01
 
@@ -337,16 +339,70 @@ class Wire:
             sleep(_CYCLE)
         raise WireError("Kontakt S3.I1 hat AUS nicht stabil bestätigt.")
 
+    def _program_cycles(self, evaluate, cancel, notify):
+        begin = monotonic()
+        end = begin + _PROGRAM_SECONDS
+        last, changed = begin, begin
+        command, followed = False, True  # Nullphase ist bereits bestätigt
+        last_off = None
+        next_report = begin
+        while monotonic() < end:
+            self._stop(cancel)
+            sample = self._io(3)
+            now = monotonic()
+            if now >= end:
+                break
+            if now - last >= _MAX_CYCLE_GAP:
+                raise WireError("Programmzyklus verspätet.")
+            actual = bool(sample & _FEEDBACK)
+            target = evaluate(sample)
+            if type(target) is not bool:
+                raise WireError("Ungültiges Ausgangsabbild.")
+            if actual == command:
+                followed = True
+            elif followed or now - changed >= _FOLLOW or target != command:
+                raise WireError("S3.I1 folgt dem Programmausgang nicht.")
+            if target != command:
+                if target and end - now < _FOLLOW + _MAX_CYCLE_GAP:
+                    break  # keinen neuen EIN-Vorgang im letzten unprüfbaren Zyklus
+                if target and last_off is not None and now - last_off < 1:
+                    raise WireError("Wiedereinschalten zu schnell; Schütz bleibt AUS.")
+                if not target:
+                    last_off = now
+                command, changed, followed = target, now, False
+            self._stop(cancel)
+            try:
+                self._io(2, int(command), latest=min(last + _MAX_CYCLE_GAP, end))
+            except _Deadline:
+                if monotonic() >= end:
+                    break
+                raise WireError("Programmzyklus verspätet.")
+            last = now
+            if now >= next_report:
+                notify(f"Programm-RUN · S3.I0={int(bool(sample & _SWITCH))} · "
+                       f"S2.Q0 Soll={int(command)} · S3.I1 Rückmeldung={int(actual)}")
+                next_report = now + .5
+            sleep(_CYCLE)
+
     def pulse(self, seconds, cancel, notify):
         """Zeitbegrenzter Einmaltest S2.Q0 an S3.I1. STOP endet mit AUS-Prüfung."""
+        if (type(seconds) not in (int, float) or not 1 <= seconds <= 5
+                or not isfinite(seconds)):
+            raise ValueError("Die Impulsdauer muss zwischen 1 und 5 Sekunden liegen.")
+        self._operate(lambda: self._energize(seconds, cancel), cancel, notify)
+
+    def run_program(self, evaluate, cancel, notify):
+        def cycles():
+            notify("Hardwareprogramm läuft · maximal 60 Sekunden.")
+            self._program_cycles(evaluate, cancel, notify)
+        self._operate(cycles, cancel, notify)
+
+    def _operate(self, cycles, cancel, notify):
         with self._exclusive():
             self._open()
             if not self._confirmed or self._faulted or self._contended:
                 raise WireError("Keine Einmalfreigabe für den isolierten Prüfstand.")
             self._confirmed = False
-            if (type(seconds) not in (int, float) or not 1 <= seconds <= 5
-                    or not isfinite(seconds)):
-                raise ValueError("Die Impulsdauer muss zwischen 1 und 5 Sekunden liegen.")
             touched = stopped = uncertain = off_verified = False
             try:
                 try:
@@ -368,7 +424,7 @@ class Wire:
                     # Nach notify erneut Null und offenen Kontakt prüfen.
                     notify("Prüfe stabile Nullwerte und offenen Kontakt vor EIN.")
                     self._baseline(cancel)
-                    self._energize(seconds, cancel)
+                    cycles()
                 except _Stop:
                     stopped = True
                 except BaseException:

@@ -5,7 +5,7 @@
   const STALE_MS = 60000;
   const API = "/api/live";
   const PATH = "Ausgang S2.Q0 → Eingang S3.I1";
-  const BUSY = { idle: "Bereit", scan: "Stationsscan läuft", pulse: "Live-Test läuft" };
+  const BUSY = { idle: "Bereit", scan: "Stationsscan läuft", pulse: "Live-Test läuft", program: "Hardwareprogramm läuft" };
   const ET200L = 0x0017;
 
   function validStatus(data) {
@@ -45,7 +45,43 @@
     duration.value = "1";
     durationLabel.append(duration);
     const start = element("button", "Live-Test starten …");
-    const stop = element("button", "Laufenden Live-Test stoppen");
+    const stop = element("button", "Hardware stoppen (Test oder Programm)");
+    const editorLabel = element("label", "ST-Programm für die reale Hardware:");
+    const editor = element("textarea");
+    editor.rows = 6;
+    editor.maxLength = 4096;
+    editor.spellcheck = false;
+    editor.value = "S2.Q0 := S3.I0;";
+    try { editor.value = window.localStorage.getItem("sentinel.live.st") ?? editor.value; } catch {}
+    editor.addEventListener("input", () => {
+      try { window.localStorage.setItem("sentinel.live.st", editor.value); } catch {}
+    });
+    editorLabel.append(editor);
+    const importLabel = element("label", "Simulator-Export als ST-Entwurf laden (JSON): ");
+    const file = element("input");
+    file.type = "file";
+    file.accept = ".json,application/json";
+    importLabel.append(file);
+    const importResult = element("p");
+    file.addEventListener("change", async () => {
+      const selected = file.files?.[0];
+      file.value = "";
+      if (!selected) return;
+      try {
+        if (selected.size > 65536) throw new Error();
+        const project = JSON.parse(await selected.text());
+        if (project?.version !== 1 || !Array.isArray(project.addresses)
+            || typeof project.program !== "string" || project.program.length > editor.maxLength) throw new Error();
+        if (!window.confirm("Aktuellen ST-Entwurf durch den Import ersetzen? Es wird nichts geschaltet.")) return;
+        editor.value = project.program;
+        try { window.localStorage.setItem("sentinel.live.st", editor.value); } catch {}
+        importResult.textContent = "Nur Entwurf geladen. Simulierte Adressen an die reale Verdrahtung anpassen.";
+      } catch {
+        importResult.textContent = "Kein gültiger SENTINEL-Projektexport (ST maximal 4096 Zeichen).";
+      }
+    });
+    const deploy = element("button", "Programm auf Hardware starten …");
+    deploy.type = "button";
     start.type = stop.type = "button";
     const startResult = element("p");
     const stopResult = element("p");
@@ -57,6 +93,10 @@
       element("p", "Impulsdauer 1–5 Sekunden. Danach fordert der Pi AUS an und prüft den Kontakt; bei Busfehler ist das Abschalten nicht garantiert. "
         + "Der Stopp fordert nur das Herunterfahren eines bereits laufenden Tests an; er ist kein Not-Aus."),
       status, scan, details, stations, durationLabel, start, stop, startResult, stopResult,
+      element("h2", "Hardware programmieren · Structured Text"),
+      element("p", "Eine Zuweisung an S2.Q0; Eingänge: S3.I0 (Schalter) und S3.I1 (Hilfskontakt). AND, OR, XOR, NOT, TRUE, FALSE und Klammern sind möglich. Der Entwurf startet nicht automatisch."),
+      importLabel, importResult, editorLabel, deploy,
+      element("p", "Der Pi führt den bestätigten Programmstand zyklisch bis STOP oder maximal 60 s aus, auch wenn der Browser geschlossen wird. Zum Start muss der Schalter AUS sein."),
     );
 
     let data = null;
@@ -91,6 +131,7 @@
       const stamp = data?.scanned_at == null ? "—" : new Date(data.scanned_at * 1000).toLocaleString("de-DE");
       scan.textContent = "Letzter Scan: " + stamp + " · " + scanState(Date.now());
       start.disabled = Boolean(reason);
+      deploy.disabled = Boolean(reason);
       stop.disabled = stopping;
     }
 
@@ -99,7 +140,14 @@
         cache: "no-store", credentials: "omit", redirect: "error", mode: "same-origin",
         signal: AbortSignal.timeout(5000), ...options,
       });
-      if (!response.ok) throw new Error("HTTP " + response.status);
+      if (!response.ok) {
+        if (response.status === 400) {
+          const error = new Error("HTTP 400");
+          error.detail = (await response.json()).error;
+          throw error;
+        }
+        throw new Error("HTTP " + response.status);
+      }
       return response;
     }
 
@@ -138,12 +186,17 @@
       render();
     }
 
-    start.addEventListener("click", async () => {
+    start.addEventListener("click", () => submit(false));
+    deploy.addEventListener("click", () => submit(true));
+    async function submit(program) {
       startResult.textContent = "";
       const seconds = Number(duration.value);
-      if (blockReason() || !Number.isInteger(seconds) || seconds < 1 || seconds > 5) return;
+      const source = editor.value;
+      if (blockReason() || (!program && (!Number.isInteger(seconds) || seconds < 1 || seconds > 5))) return;
       const ticket = data.ticket;
-      if (!window.confirm("Realen Live-Test für " + seconds + " s starten?\n" + PATH
+      const question = program ? "Diesen ST-Stand auf dem Pi ausführen? S2.Q0 kann sofort anziehen. Bis STOP oder 60 s."
+        : "Realen Live-Test für " + seconds + " s starten?";
+      if (!window.confirm(question + "\n" + PATH
         + "\nIch bestätige: isolierter Prüfstand ohne zweiten Master; nur das Schütz an S2.Q0, Hilfskontakt an S3.I1. Lastkreise getrennt, S3.I0 AUS und physische Abschaltung griffbereit.")) return;
       const refresh = Boolean(blockReason());
       starting = true;
@@ -158,14 +211,15 @@
             return;
           }
         }
-        await request(API + "/pulse", {
+        await request(API + (program ? "/program" : "/pulse"), {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ seconds, ticket, confirmed: true }),
+          body: JSON.stringify(program ? { source, ticket, confirmed: true } : { seconds, ticket, confirmed: true }),
         });
         startResult.textContent = "Testanforderung bestätigt. Maßgeblich ist der aktuelle Live-Status.";
       } catch (error) {
-        startResult.textContent = error.message === "HTTP 403" ? "Zugriff verweigert. HTTPS-Adresse prüfen."
+        startResult.textContent = error.message === "HTTP 400" ? "Kein Start: " + error.detail
+          : error.message === "HTTP 403" ? "Zugriff verweigert. HTTPS-Adresse prüfen."
           : error.message === "HTTP 409" ? "Kein Start: Bus belegt oder Freigabe inzwischen geändert."
           : "Testanforderung nicht bestätigt. Der Test kann trotzdem laufen; Live-Status prüfen.";
       } finally {
@@ -173,7 +227,7 @@
         invalidateStatus();
         void poll();
       }
-    });
+    }
 
     stop.addEventListener("click", async () => {
       if (stopping) return;

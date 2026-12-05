@@ -35,6 +35,35 @@ class WireDouble:
 
 
 class LiveTest(unittest.TestCase):
+    def test_program_mapping_and_job_dispatch(self):
+        from runtime import compile_bench_program
+        for text in ("", "S2.Q1 := TRUE;", "S3.Q0 := TRUE;", "S2.Q0 := S2.I0;",
+                     "S2.Q0 := S3.I2;", "S2.Q0 := TRUE; S2.Q0 := FALSE;"):
+            with self.assertRaises(ValueError):
+                compile_bench_program(text)
+        program = "S2.Q0 := S3.I0 XOR S3.I1;"
+        wire = WireDouble()
+        def execute(evaluate, cancel, notify):
+            wire.results = [evaluate(i) for i in range(4)]
+            wire.pulse(None, cancel, notify)
+        wire.run_program = execute
+        bench = Bench(lambda: wire)
+        self.addCleanup(bench.close)
+        for _ in range(100):
+            if bench.state()["enabled"]: break
+            time.sleep(.005)
+        ticket = bench.state()["ticket"]
+        with self.assertRaises(ValueError):
+            bench.program(program, ticket, False)
+        with self.assertRaises(RuntimeError):
+            bench.program(program, "stale", True)
+        bench.program(program, ticket, True)
+        self.assertTrue(wire.started.wait(1))
+        self.assertEqual(wire.results, [False, True, True, False])
+        self.assertEqual(bench.state()["busy"], "program")
+        bench.stop()
+        self.assertTrue(wire.stopped.wait(1))
+
     def test_api_and_single_owner(self):
         wire = WireDouble()
         bench = Bench(lambda: wire)
