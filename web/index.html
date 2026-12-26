@@ -14,6 +14,8 @@
   <script src="gsd-panel.js" defer></script>
   <script src="dp-diagnosis.js" defer></script>
   <script src="dp-diagnosis-panel.js" defer></script>
+  <script src="io-map.js" defer></script>
+  <script src="io-map-panel.js" defer></script>
 </head>
 <body class="simulator">
   <a class="skip-link" href="#workspace">Zum Arbeitsbereich</a>
@@ -58,6 +60,7 @@
             <li><a href="#gsd-catalog">GSD-Gerätekatalog</a></li>
             <li><a href="#bus-plan">PROFIBUS-Busentwurf</a></li>
             <li><a href="#dp-diagnosis">Diagnoseaufzeichnung</a></li>
+            <li><a href="#io-map">Virtuelle E/A-Zuordnung</a></li>
             <li><details open>
               <summary>ET 200L-Stationen</summary>
               <ul id="station-links"><li>Warte auf Zustand …</li></ul>
@@ -453,6 +456,79 @@ S5.Q0 := M.Aktiv;</code></pre>
           </section>
         </div>
         <noscript>Für die passive Dateiauswertung muss JavaScript aktiviert sein.</noscript>
+      </section>
+      <section id="io-map" class="panel" aria-labelledby="iomap-title" tabindex="-1">
+        <header class="module-head">
+          <div>
+            <p class="eyebrow">Offline-Engineering / Lernstation</p>
+            <h2 id="iomap-title">Virtuelle E/A-Zuordnung</h2>
+          </div>
+        </header>
+        <p>Nur für das virtuelle Profil <code>lernstation-v1</code>. Wählen Sie den gültigen
+          <a href="#bus-plan">Busentwurf</a> und den aktuellen <a href="#programm">ST-Entwurf</a>
+          mit gültigen <a href="#symbols">V2-Symbolen</a> bewusst als gemeinsamen Stand aus.
+          Ordnen Sie BOOL-Kanäle manuell zu: DI zu I, DO zu Q. Bus- und Simulatoradressen müssen nicht übereinstimmen.</p>
+        <p class="hint">Die Zuordnung ändert weder den Busentwurf noch das Simulatorprojekt. Sie ersetzt nicht
+          „ST prüfen“ oder die serverseitige Prüfung beim Speichern und ist keine Freigabe.
+          Mit vorhandenen Entwürfen können Sie die Zuordnung auch ohne Signalwerte bearbeiten.</p>
+        <p id="iomap-source" class="hint" role="status" aria-atomic="true">Warte auf die lokalen Entwürfe …</p>
+        <div class="actions">
+          <button id="iomap-couple" type="button" disabled>Aktuellen Bus- und ST-Entwurf koppeln</button>
+        </div>
+        <p id="iomap-status" role="status" aria-atomic="true"></p>
+        <div id="iomap-locked" class="iomap-card" hidden>
+          <p id="iomap-rescue-help">Alter Stand: Die vollständige Zuordnungsdatei enthält den ursprünglichen ST-Quelltext
+            und Busplan. Der Download gleicht die Datei nicht mit dem neuen Stand ab und übernimmt oder reaktiviert nichts.</p>
+          <button id="iomap-rescue" type="button" aria-describedby="iomap-rescue-help">Alten Stand als JSON herunterladen</button>
+          <p id="iomap-rescue-status" role="status" aria-atomic="true"></p>
+        </div>
+        <div id="iomap-work" hidden>
+          <p id="iomap-coverage" role="status" aria-atomic="true"></p>
+          <div class="iomap-fields">
+            <label for="iomap-station">Busstation<select id="iomap-station"></select></label>
+            <label for="iomap-slot">Bestückter Steckplatz<select id="iomap-slot"></select></label>
+          </div>
+          <div id="iomap-channels" aria-label="Kanäle am ausgewählten Steckplatz"></div>
+          <div id="iomap-editor" class="iomap-card" hidden>
+            <label for="iomap-symbol" id="iomap-symbol-label">BOOL-Symbol</label>
+            <select id="iomap-symbol"></select>
+            <div class="actions">
+              <button id="iomap-assign" type="button" disabled>Zuordnen</button>
+              <button id="iomap-unlink" type="button" disabled>Zuordnung lösen</button>
+            </div>
+          </div>
+          <details class="iomap-card">
+            <summary>Nicht zugeordnete ST-Symbole</summary>
+            <div id="iomap-unused"></div>
+          </details>
+          <details id="iomap-probe" class="iomap-card" open>
+            <summary>Signalprobe · Nur Anzeige</summary>
+            <p class="hint">Werte stammen aus dem vorhandenen Simulator-Abbild und beziehen sich auf die
+              virtuelle Symboladresse. Simulierte Eingänge und Sollausgänge sind keine physische Rückmeldung.</p>
+            <p id="iomap-probe-status" class="hint"></p>
+            <div id="iomap-probe-items"></div>
+          </details>
+          <div class="iomap-card">
+            <h3>Zuordnungsdatei</h3>
+            <p class="hint" id="iomap-file-help">Der Download enthält vollständige Kopien des ausgewählten Busentwurfs und
+              des ST-Entwurfs einschließlich Quelltext, Stationsadressen und Symbolen. Auch Teilstände sind speicherbar.
+              Die Zuordnung bleibt im Browser nur bis zum Verlassen der Seite erhalten. Ein gestarteter Download
+              bestätigt nicht, dass die Datei gespeichert wurde.</p>
+            <p class="hint">Datei <code>sentinel-io-map.json</code> (UTF-8-JSON, max. 2 MiB). Import nur bei exakt
+              passendem Plan und ST-Entwurf. Der eingebettete ST-Text wird nicht ausgeführt oder übernommen.</p>
+            <div class="actions">
+              <button id="iomap-save" type="button" aria-describedby="iomap-file-help">Zuordnung als JSON herunterladen</button>
+              <button id="iomap-choose" type="button">Zuordnungsdatei wählen</button>
+              <input id="iomap-file" type="file" accept=".json,application/json" hidden>
+            </div>
+            <p id="iomap-file-status" role="status" aria-atomic="true"></p>
+            <div id="iomap-file-actions" class="actions" hidden>
+              <button id="iomap-accept" type="button" disabled>Geprüfte Datei übernehmen und bisherige Zuordnung ersetzen</button>
+              <button id="iomap-cancel" type="button">Dateiauswahl verwerfen</button>
+            </div>
+          </div>
+        </div>
+        <noscript>Für die lokale E/A-Zuordnung muss JavaScript aktiviert sein.</noscript>
       </section>
       <section id="stationen" class="panel" aria-labelledby="stations-title" tabindex="-1">
         <header class="module-head">

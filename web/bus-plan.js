@@ -5,6 +5,7 @@
   const FORMAT = "sentinel-dp-plan";
   const VERSION = 1;
   const MAX_BYTES = 1024 * 1024;
+  const MAX_BYTES_MESSAGE = "Die Busentwurfsdatei überschreitet die Grenze von 1 MiB (1.048.576 UTF-8-Bytes).";
   const MAX_STATIONS = 32;
   const MAX_TYPES = 32;
   const MAX_SLOTS = 64;
@@ -49,7 +50,7 @@
   }
 
   function tooLarge() {
-    fail("Die Busentwurfsdatei überschreitet die Grenze von 1 MiB (1.048.576 UTF-8-Bytes).");
+    fail(MAX_BYTES_MESSAGE);
   }
 
   function empty() {
@@ -240,12 +241,12 @@
 
   // JSON.parse allein würde doppelte (auch unterschiedlich maskierte) Schlüssel
   // überschreiben. Vorab die Struktur begrenzt ablaufen, bevor Objekte entstehen.
-  function checkJson(text) {
+  function checkJson(text, maxDepth, subject) {
     const atom = /(?:true|false|null|-?(0|[1-9][0-9]*)(?:\.([0-9]+))?(?:[eE]([+-]?[0-9]+))?)/y;
     let offset = 0;
 
     function syntax() {
-      fail(`Ungültiges JSON im Busentwurf (Zeichen ${offset + 1}).`);
+      fail(`Ungültiges JSON im ${subject} (Zeichen ${offset + 1}).`);
     }
 
     function space() {
@@ -268,7 +269,7 @@
       if (first === '"') {
         string();
       } else if (first === "{" || first === "[") {
-        if (depth >= MAX_DEPTH) fail(`Das JSON ist zu tief verschachtelt (höchstens ${MAX_DEPTH} Ebenen).`);
+        if (depth >= maxDepth) fail(`Das JSON ist zu tief verschachtelt (höchstens ${maxDepth} Ebenen).`);
         const keys = first === "{" ? new Set() : null;
         const end = keys ? "}" : "]";
         offset++;
@@ -288,13 +289,13 @@
             } catch {
               syntax();
             }
-            if (keys.has(key)) fail(`Doppelter JSON-Schlüssel im Busentwurf (Zeichen ${start + 1}).`);
+            if (keys.has(key)) fail(`Doppelter JSON-Schlüssel im ${subject} (Zeichen ${start + 1}).`);
             keys.add(key);
-            if (keys.size > TYPE_KEYS.length) fail("Ein JSON-Objekt enthält zu viele Felder für einen Busentwurf.");
+            if (keys.size > TYPE_KEYS.length) fail(`Ein JSON-Objekt enthält zu viele Felder für einen ${subject}.`);
             space();
             if (text[offset++] !== ":") syntax();
           } else if (++count > MAX_MODULE_DEFINITIONS) {
-            fail("Eine JSON-Liste enthält zu viele Einträge für einen Busentwurf.");
+            fail(`Eine JSON-Liste enthält zu viele Einträge für einen ${subject}.`);
           }
           value(depth + 1);
           space();
@@ -315,7 +316,7 @@
           let end = whole.length + decimal.length;
           while (end > 0 && (end > whole.length ? decimal[end - whole.length - 1] : whole[end - 1]) === "0") end--;
           if (end > 0 && end > whole.length + Number(exponent)) {
-            fail(`Der Zahlenwert im Busentwurf muss ganzzahlig sein (Zeichen ${offset + 1}).`);
+            fail(`Der Zahlenwert im ${subject} muss ganzzahlig sein (Zeichen ${offset + 1}).`);
           }
         }
         offset = atom.lastIndex;
@@ -327,25 +328,29 @@
     if (offset !== text.length) syntax();
   }
 
-  function decode(bytes) {
+  // Auch das E/A-Zuordnungspaket enthält nur Ganzzahlen und einen Busentwurf.
+  function readStrictJson(bytes, { maxBytes = MAX_BYTES, maxDepth = MAX_DEPTH, subject = "Busentwurf",
+    file = "Busentwurfsdatei", sizeMessage = MAX_BYTES_MESSAGE } = {}) {
     if (typedArrayKind.call(bytes) !== "Uint8Array") {
-      fail("Zum Laden des Busentwurfs werden Dateibytes (Uint8Array) benötigt.");
+      fail(`Zum Laden des ${subject}s werden Dateibytes (Uint8Array) benötigt.`);
     }
-    if (typedArrayByteLength.call(bytes) > MAX_BYTES) tooLarge();
+    if (typedArrayByteLength.call(bytes) > maxBytes) fail(sizeMessage);
     let text;
     try {
       text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
     } catch {
-      fail("Die Busentwurfsdatei ist kein gültiger UTF-8-Text.");
+      fail(`Die ${file} ist kein gültiger UTF-8-Text.`);
     }
-    checkJson(text);
-    let plan;
+    checkJson(text, maxDepth, subject);
     try {
-      plan = JSON.parse(text);
+      return JSON.parse(text);
     } catch {
-      fail("Die Busentwurfsdatei enthält ungültiges JSON.");
+      fail(`Die ${file} enthält ungültiges JSON.`);
     }
-    return validate(plan);
+  }
+
+  function decode(bytes) {
+    return validate(readStrictJson(bytes));
   }
 
   function addStation(plan, model, address) {
@@ -381,7 +386,7 @@
     return copy;
   }
 
-  const api = Object.freeze({ MAX_BYTES, empty, validate, encode, decode, addStation, removeStation });
+  const api = Object.freeze({ MAX_BYTES, empty, validate, encode, decode, addStation, removeStation, readStrictJson });
   if (typeof module === "object" && module?.exports) module.exports = api;
   if (typeof window !== "undefined") window.SentinelBusPlan = api;
 })();

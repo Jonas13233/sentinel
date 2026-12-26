@@ -185,6 +185,26 @@ noch Live-Konfiguration. Kein Scan, kein FDL- oder Buszugriff; alle Aussagen
 beziehen sich nur auf die Aufzeichnung, nicht auf den physischen Zustand.
 Siehe [Diagnoseaufzeichnung: Bedienung, Dateiformat und Diagnoseauslegung](DIAGNOSE.md).
 
+## Virtuelle E/A-Zuordnung (Lernstation)
+
+[`examples/lernstation.bus.json`](examples/lernstation.bus.json) im
+**PROFIBUS-Busentwurf** laden und übernehmen; [`examples/symbolik.json`](examples/symbolik.json)
+über **JSON als Entwurf importieren** öffnen. Dann im Projektbaum
+**Virtuelle E/A-Zuordnung → Aktuellen Bus- und ST-Entwurf koppeln** wählen.
+An **Station 2 · Busadresse 9**, **Steckplatz 2** lassen sich `DI3` mit
+`Start` und `DO5` mit `Lampe` verbinden. Alternativ
+[`examples/lernstation.io.json`](examples/lernstation.io.json) über
+**Zuordnungsdatei wählen** prüfen lassen und ausdrücklich übernehmen.
+
+Nur für das virtuelle Profil `lernstation-v1`: keine automatische Zuordnung,
+keine Steuerungs- oder Buszugriffe und keine Änderung am Plan, ST oder Modus.
+Die Signalprobe zeigt nur Werte aus einem frischen, passenden Simulator-Abbild;
+der Zuordnungseditor benötigt bei vorhandenen gültigen Entwürfen keine Signalwerte.
+Der lokale Download enthält **den vollständigen Bus- und ST-Entwurf samt Quelltext
+und Symbolen**, auch bei Teilständen. Eine Zuordnung ist keine Freigabe und
+ersetzt weder **ST prüfen** noch die serverseitige Prüfung beim Speichern.
+Siehe [E/A-Zuordnung: Bedienung, Profil, Dateiformat und Prüfungen](EA-ZUORDNUNG.md).
+
 ## Offline-Prüfstandsentwurf ausprobieren
 
 1. Im Simulator [`examples/symbolik.json`](examples/symbolik.json) über
@@ -801,6 +821,9 @@ nicht öffnen. Einzelheiten und Grenzen: [LIVE.md](LIVE.md).
   (Node.js, ohne Server oder Geräte). Bedienfolge und Fehlerfälle: [BUSPLAN.md](BUSPLAN.md).
 - `node --test dp-diagnosis.test.cjs`: Offline-Dateiformat, Soll-Ist-Abgleich,
   Diagnoseblöcke und Verlauf mit synthetischen Daten, ohne Server oder Geräte.
+- `node --test io-map.test.cjs`: Modell, Kanalprofil und Dateiformat der
+  virtuellen E/A-Zuordnung, ohne Server oder Geräte. Bedien- und Fehlerprüfungen:
+  [EA-ZUORDNUNG.md](EA-ZUORDNUNG.md).
 - Prüfstandsentwurf: Browser-Ablauf oben im Simulator auf Loopback prüfen;
   für Regressionen `python3 -B -m unittest -v test_engineering test_st_program`
   und `node --test engineering-ui.test.cjs test_live_panel.cjs`.

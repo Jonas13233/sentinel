@@ -41,10 +41,18 @@ let writing = null;
 let importing = false;
 let hardwareReading = false;
 let validationDraft = null;
+const simulatorFreshnessMs = 1500;
+const simulatorListeners = new Set();
+let simulatorDeadline = null;
+let simulatorExpiryTimer = null;
+let simulatorPageActive = true;
+let simulatorEpoch = 0;
+let simulatorDraft = null;
 
 const bitSet = (mask, bit) => (mask & (1 << bit)) !== 0;
 const normalizeProgram = (program) => program.replace(/\r\n?/g, "\n");
-const sameAddresses = (a, b) => a.length === b.length && a.every((value, i) => value === b[i]);
+const sameAddresses = (a, b) => a === b || (a !== null && b !== null
+  && a.length === b.length && a.every((value, i) => value === b[i]));
 const sameSymbol = (a, b) => a.name === b.name && a.address === b.address && a.port === b.port && a.bit === b.bit;
 const sameSymbols = (a, b) => a.length === b.length && a.every((symbol, i) => sameSymbol(symbol, b[i]));
 const sameProject = (a, b) => a.program === b.program && sameAddresses(a.addresses, b.addresses)
@@ -118,6 +126,89 @@ function readDraft() {
   return { addresses: readAddresses(), program: normalizeProgram(editor.value), symbols: readSymbols() };
 }
 
+function getSimulatorSnapshot() {
+  if (importing) return {
+    project: null, error: "ST-Projektdatei wird importiert. Warten Sie, bis der Import abgeschlossen ist.",
+    stations: null, mode: null,
+  };
+  const draft = readDraft();
+  const error = !validAddresses(draft.addresses) ? addressMessage
+    : draft.symbols.length === 0 || draft.symbols.length > 256 ? "Für das Mapping sind 1 bis 256 Symbole erforderlich."
+    : symbolProblem(draft.symbols, draft.addresses)?.message ?? null;
+  const project = error === null ? draft : null;
+  let stations = null;
+  let mode = null;
+  if (project && state && baseline && online && !writing && !state.scan_error
+      && simulatorPageVisible() && simulatorDeadline !== null && performance.now() < simulatorDeadline) {
+    const confirmed = projectOf(state);
+    if (sameProject(baseline, confirmed) && sameProject(project, confirmed)) {
+      stations = state.stations.map(({ address, inputs, outputs }) => ({ address, inputs, outputs }));
+      mode = state.mode;
+    }
+  }
+  return { project, error, stations, mode };
+}
+
+window.SentinelSimulatorSnapshot = {
+  get: getSimulatorSnapshot,
+  subscribe(listener) {
+    if (typeof listener !== "function") throw new TypeError("Ein Listener muss eine Funktion sein.");
+    const subscription = { listener };
+    simulatorListeners.add(subscription);
+    return () => { simulatorListeners.delete(subscription); };
+  },
+};
+
+function notifySimulatorSnapshot() {
+  for (const subscription of [...simulatorListeners]) {
+    if (!simulatorListeners.has(subscription)) continue;
+    try {
+      const listener = subscription.listener;
+      const result = listener();
+      if (result?.then) void Promise.resolve(result).catch(() => {});
+    } catch {
+      // A mapping listener must not interrupt state handling or other listeners.
+    }
+  }
+}
+
+function clearSimulatorConfirmation() {
+  simulatorDeadline = null;
+  if (simulatorExpiryTimer !== null) clearTimeout(simulatorExpiryTimer);
+  simulatorExpiryTimer = null;
+}
+
+function simulatorPageVisible() {
+  return simulatorPageActive && !document.hidden;
+}
+
+function confirmSimulatorRead({ started, epoch }) {
+  clearSimulatorConfirmation();
+  const deadline = started + simulatorFreshnessMs;
+  if (!simulatorPageVisible() || importing || epoch !== simulatorEpoch || performance.now() >= deadline) return;
+  simulatorDeadline = deadline;
+  function expire() {
+    const remaining = deadline - performance.now();
+    if (remaining > 0) {
+      simulatorExpiryTimer = setTimeout(expire, Math.ceil(remaining));
+      return;
+    }
+    clearSimulatorConfirmation();
+    notifySimulatorSnapshot();
+  }
+  simulatorExpiryTimer = setTimeout(expire, Math.ceil(deadline - performance.now()));
+}
+
+function invalidateSimulatorConfirmation() {
+  simulatorEpoch++;
+  clearSimulatorConfirmation();
+}
+
+function invalidateSimulatorPage() {
+  invalidateSimulatorConfirmation();
+  notifySimulatorSnapshot();
+}
+
 function dirty(draft = readDraft()) {
   return baseline !== null && (draft.program !== normalizeProgram(baseline.program)
     || draft.addresses === null || !sameAddresses(draft.addresses, baseline.addresses)
@@ -143,6 +234,9 @@ function element(tag, label, className) {
 function updateControls() {
   const enabled = online && !writing;
   const draft = readDraft();
+  // Reverting an edit must not revive values from a GET started before the revert.
+  if (simulatorDraft && !sameProject(simulatorDraft, draft)) invalidateSimulatorConfirmation();
+  simulatorDraft = draft;
   const { addresses } = draft;
   const problem = symbolProblem(draft.symbols, addresses);
   const invalid = (addresses === null ? addressMessage : problem?.message) ?? "";
@@ -173,6 +267,7 @@ function updateControls() {
   if (validationDraft && (!online || !validationIsCurrent(validationDraft, draft))) clearValidation();
   bench?.sync(draft);
   library?.sync(draft);
+  notifySimulatorSnapshot();
 }
 
 function setInputValue(field, value) {
@@ -418,7 +513,7 @@ function showDraft(project) {
   setDraftSymbols(project.symbols, project.addresses);
 }
 
-function applyState(next, { discard = false, savedDraft = null } = {}) {
+function applyState(next, { discard = false, savedDraft = null, simulatorRead = null } = {}) {
   const project = projectOf(next);
   if (savedDraft) {
     // Nach dem Absenden bearbeitete Felder nicht durch die Antwort ersetzen.
@@ -429,11 +524,14 @@ function applyState(next, { discard = false, savedDraft = null } = {}) {
   } else if (discard || (writing !== "project" && (!baseline || (!sameProject(baseline, project) && !dirty())))) {
     baseline = project;
     showDraft(project);
+    // Adopting this GET's own project is not a local draft change.
+    if (simulatorRead) simulatorDraft = readDraft();
   }
   state = next;
   online = true;
   setText(byId("connection"), "Simulator verbunden");
   renderRuntime();
+  if (simulatorRead) confirmSimulatorRead(simulatorRead);
   updateControls();
 }
 
@@ -453,6 +551,7 @@ function renderRuntime() {
 
 function markOffline(message) {
   online = false;
+  clearSimulatorConfirmation();
   setText(byId("connection"), message);
   renderRuntime();
 }
@@ -497,8 +596,13 @@ function errorText(error) {
 
 function poll() {
   if (reading || writing) return;
+  // Count the whole GET, including parsing, and bind it to the current page and draft.
+  const simulatorRead = {
+    started: performance.now(),
+    epoch: simulatorPageVisible() && !importing ? simulatorEpoch : null,
+  };
   reading = requestState("state")
-    .then((next) => applyState(next))
+    .then((next) => applyState(next, { simulatorRead }))
     .catch((error) => {
       const prefix = state ? "Zustand nicht aktuell: " : "Zustand nicht verfügbar: ";
       markOffline(prefix + errorText(error));
@@ -529,6 +633,8 @@ async function write(path, payload, savedDraft = null) {
       setText(byId("feedback"), "Änderung abgebrochen: Aktueller Zustand nicht verfügbar.");
       return;
     }
+    // A write may change the observed values. Only the next fresh GET confirms them again.
+    clearSimulatorConfirmation();
     const next = await requestState(path, payload);
     applyState(next, { savedDraft });
     const failedStart = path === "mode" && payload.mode === "RUN" && next.mode === "STOP" && next.scan_error;
@@ -1067,6 +1173,7 @@ projectFile.addEventListener("change", async () => {
   projectFile.value = "";
   if (!file || importing) return;
   importing = true;
+  invalidateSimulatorConfirmation();
   bench?.invalidateDraft();
   updateControls();
   try {
@@ -1123,6 +1230,14 @@ async function pollHardware() {
 
 const bench = byId("bench-transfer") ? mountBenchTransfer() : null;
 const library = byId("library") ? mountLibrary() : null;
+window.addEventListener("pagehide", () => {
+  simulatorPageActive = false;
+  invalidateSimulatorPage();
+});
+window.addEventListener("pageshow", () => { simulatorPageActive = true; });
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) invalidateSimulatorPage();
+});
 updateControls();
 poll();
 setInterval(poll, 750);

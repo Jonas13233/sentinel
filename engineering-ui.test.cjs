@@ -104,14 +104,15 @@ function deferred() {
 async function fixture(state = stateOf()) {
   const nodes = new Map();
   const downloads = [];
-  const document = {
+  const document = Object.assign(new EventTarget(), {
+    hidden: false,
     getElementById: (id) => nodes.get(id) ?? null,
     createElement(tag) {
       const node = new Element(tag, document);
       if (tag === "a") node.addEventListener("click", () => downloads.push({ href: node.href, filename: node.download }));
       return node;
     },
-  };
+  });
   for (const [tag, ids] of Object.entries({
     a: "open-live", textarea: "editor", input: "addresses project-file bench-confirm library-file",
     tbody: "symbol-rows local-rows bench-truth", section: "local-observation bench-result library library-result",
@@ -132,6 +133,9 @@ async function fixture(state = stateOf()) {
   const calls = [];
   const locations = [];
   const intervals = [];
+  const timers = new Map();
+  let now = 0;
+  let nextTimer = 0;
   const exports = [];
   const replies = new Map([
     ["GET /api/state", async () => {
@@ -146,8 +150,14 @@ async function fixture(state = stateOf()) {
   });
   runInNewContext(source, {
     document, window, location: { hostname: "sentinel.invalid" },
+    performance: { now: () => now },
     setInterval: (callback) => intervals.push(callback),
-    setTimeout: (callback) => callback(),
+    setTimeout(callback, delay) {
+      const id = ++nextTimer;
+      timers.set(id, { callback, at: now + delay });
+      return id;
+    },
+    clearTimeout: (id) => timers.delete(id),
     Blob, TextDecoder,
     URL: {
       createObjectURL(blob) { exports.push(blob); return "blob:sentinel.invalid/test"; },
@@ -166,7 +176,22 @@ async function fixture(state = stateOf()) {
   await flush();
   assert.equal($("connection").textContent, "Simulator verbunden");
   return {
-    $, document, locations, exports, downloads, calls,
+    $, document, window, locations, exports, downloads, calls,
+    snapshot: window.SentinelSimulatorSnapshot,
+    advance(ms, runTimers = true) {
+      now += ms;
+      if (runTimers) {
+        for (const [id, { callback, at }] of timers) {
+          if (at > now) continue;
+          timers.delete(id);
+          callback();
+        }
+      }
+    },
+    startStatePoll(next) {
+      state = next;
+      intervals[0]();
+    },
     localRows: () => $("local-rows").children.map((row) => row.children.map((cell) => cell.textContent)),
     row(index) {
       const [name, address, port, bit, value, remove] = $("symbol-rows").children[index].children
@@ -198,6 +223,258 @@ function edit(control, value) {
   assert.equal(control.value, value);
   control.dispatchEvent(new Event(control.tag === "select" ? "change" : "input"));
 }
+
+test("Mapping-Snapshot stellt Kopien ohne Requests bereit und isoliert Listenerfehler", async () => {
+  const f = await fixture(stateOf(BASE, { io: { 5: { inputs: 3, outputs: 9, ignored: true } } }));
+  const { snapshot } = f;
+  const observed = [];
+  const unsubscribeThrowing = snapshot.subscribe(() => { throw new Error("Listenerfehler"); });
+  const unsubscribeRejecting = snapshot.subscribe(async () => { throw new Error("Async-Listenerfehler"); });
+  const unsubscribe = snapshot.subscribe((...args) => observed.push([args, snapshot.get().mode]));
+  const calls = f.calls.length;
+  const expected = { project: BASE, error: null, mode: "STOP", stations: [
+    { address: 5, inputs: 3, outputs: 9 }, { address: 6, inputs: 0, outputs: 0 },
+  ] };
+  assert.deepEqual(structuredClone(snapshot.get()), expected);
+  const copy = snapshot.get();
+  copy.project.addresses.push(42);
+  copy.project.symbols[0].name = "Mutiert";
+  copy.project.program = "(* mutiert *)";
+  copy.stations[0].inputs = 0;
+  copy.stations.pop();
+  assert.deepEqual(structuredClone(snapshot.get()), expected);
+  assert.equal(f.calls.length, calls);
+  assert.deepEqual(observed, []);
+
+  const serverProject = { ...BASE, program: "S5.Q0 := NOT Start;" };
+  await f.poll(stateOf(serverProject, { mode: "RUN", io: { 5: { inputs: 4, outputs: 8 } } }));
+  assert.deepEqual(observed, [[[], "RUN"]]);
+  assert.equal(snapshot.get().project.program, serverProject.program);
+  assert.equal(snapshot.get().stations[0].outputs, 8);
+  unsubscribe();
+  unsubscribe();
+  unsubscribeThrowing();
+  unsubscribeRejecting();
+  await f.poll(new Error("Offline"));
+  assert.deepEqual(observed, [[[], "RUN"]]);
+});
+
+test("Mapping-Snapshot prüft Entwurfsdaten und gibt Runtime-Daten nur für den exakten Entwurf frei", async () => {
+  const f = await fixture();
+  const { $, snapshot } = f;
+  const observed = [];
+  snapshot.subscribe(() => {
+    const { project, mode } = snapshot.get();
+    observed.push([project?.program, mode]);
+  });
+  const program = "S5.Q0 := NOT Start;";
+  edit($("editor"), program);
+  assert.deepEqual(observed.at(-1), [program, null]);
+  assert.deepEqual(structuredClone(snapshot.get()), {
+    project: { ...BASE, program }, error: null, stations: null, mode: null,
+  });
+  edit($("editor"), BASE.program);
+  assert.deepEqual(observed.at(-1), [BASE.program, null]);
+  await f.poll(stateOf());
+  assert.deepEqual(observed.at(-1), [BASE.program, "STOP"]);
+  edit($("addresses"), "6, 5");
+  assert.equal(snapshot.get().stations, null);
+  edit($("addresses"), "6, 2");
+  assert.equal(snapshot.get().project, null);
+  assert.match(snapshot.get().error, /Adressliste/);
+  edit($("addresses"), "5, 6");
+  assert.equal(snapshot.get().stations, null);
+  await f.poll(stateOf());
+  assert.equal(snapshot.get().stations.length, 2);
+  const row = f.row(0);
+  edit(row.bit, "1");
+  assert.equal(snapshot.get().project.symbols[0].bit, 1);
+  assert.equal(snapshot.get().mode, null);
+  edit(row.name, "TRUE");
+  assert.equal(snapshot.get().project, null);
+  assert.match(snapshot.get().error, /reserviert/);
+  edit(row.name, START.name);
+  edit(row.bit, "0");
+  assert.equal(snapshot.get().stations, null);
+  await f.poll(stateOf());
+  assert.equal(snapshot.get().stations.length, 2);
+  row.remove.click();
+  assert.equal(snapshot.get().project, null);
+  assert.match(snapshot.get().error, /1 bis 256/);
+
+  const addresses = Array.from({ length: 9 }, (_, i) => i + 5);
+  const symbols = Array.from({ length: 257 }, (_, i) => ({
+    name: `Signal_${i}`, address: addresses[Math.floor(i / 32)], port: i % 32 < 16 ? "I" : "Q", bit: i % 16,
+  }));
+  await f.importProject({ version: 2, addresses, symbols: symbols.slice(0, 256), program: "" });
+  assert.equal(snapshot.get().project.symbols.length, 256);
+  await f.importProject({ version: 2, addresses, symbols, program: "" });
+  assert.equal($("symbol-rows").children.length, 257);
+  assert.equal(snapshot.get().project, null);
+  assert.match(snapshot.get().error, /1 bis 256/);
+});
+
+for (const [field, change] of [
+  ["ST-Text", (f, changed) => edit(f.$("editor"), changed ? "S5.Q0 := NOT Start;" : BASE.program)],
+  ["Symbol", (f, changed) => edit(f.row(0).bit, changed ? "1" : "0")],
+]) {
+  test(`Mapping-Snapshot ignoriert nach Rückkehr alte GETs: ${field}`, async () => {
+    const f = await fixture();
+    const { snapshot } = f;
+    for (const beforeEdit of [true, false]) {
+      const pending = deferred();
+      const calls = f.calls.length;
+      if (beforeEdit) f.startStatePoll(pending.promise);
+      change(f, true);
+      assert.equal(snapshot.get().stations, null);
+      if (!beforeEdit) f.startStatePoll(pending.promise);
+      change(f, false);
+      assert.deepEqual(structuredClone(snapshot.get()), { project: BASE, error: null, stations: null, mode: null });
+      pending.resolve(stateOf(BASE, { mode: "RUN", io: { 5: { outputs: 1 } } }));
+      await flush();
+      assert.equal(f.$("mode").textContent, "Modus: RUN");
+      assert.equal(snapshot.get().stations, null);
+      assert.equal(f.calls.length, calls + 1);
+      await f.poll(stateOf(BASE, { io: { 5: { outputs: 8 } } }));
+      assert.equal(snapshot.get().mode, "STOP");
+      assert.equal(snapshot.get().stations[0].outputs, 8);
+    }
+  });
+}
+
+test("Mapping-Snapshot entwertet hängende GETs und zählt die Anfragedauer zur Frische", async () => {
+  const f = await fixture();
+  const { snapshot } = f;
+  const modes = [];
+  snapshot.subscribe(() => modes.push(snapshot.get().mode));
+  f.advance(750);
+  const slow = deferred();
+  f.startStatePoll(slow.promise);
+  f.advance(749);
+  assert.equal(snapshot.get().mode, "STOP");
+  f.advance(1, false); // Throttled timer cannot bypass the synchronous deadline check.
+  assert.equal(snapshot.get().mode, null);
+  assert.deepEqual(modes, []);
+  f.advance(0);
+  assert.deepEqual(modes, [null]);
+  f.advance(700);
+  slow.resolve(stateOf(BASE, { mode: "RUN" })); // 1450 ms of this GET's budget elapsed.
+  await flush();
+  assert.equal(snapshot.get().mode, "RUN");
+  f.advance(49);
+  assert.equal(snapshot.get().mode, "RUN");
+  f.advance(1);
+  assert.deepEqual(modes, [null, "RUN", null]);
+
+  const late = deferred();
+  f.startStatePoll(late.promise);
+  f.advance(1501);
+  late.resolve(stateOf());
+  await flush();
+  assert.equal(f.$("mode").textContent, "Modus: STOP");
+  assert.equal(snapshot.get().stations, null);
+  assert.deepEqual(modes, [null, "RUN", null, null]);
+  await f.poll(stateOf());
+  assert.equal(snapshot.get().mode, "STOP");
+});
+
+test("Mapping-Snapshot blendet Schreiben, Konflikt, Scanfehler und Offline aus", async () => {
+  const f = await fixture();
+  const { $, snapshot } = f;
+  const modes = [];
+  snapshot.subscribe(() => modes.push(snapshot.get().mode));
+  const writing = deferred();
+  f.reply("mode", () => writing.promise);
+  $("run").click();
+  assert.equal(modes.at(-1), null);
+  assert.equal(snapshot.get().stations, null);
+  await flush();
+  writing.resolve(stateOf(BASE, { mode: "RUN" }));
+  await flush();
+  assert.equal(snapshot.get().mode, null); // POST is not a fresh GET confirmation.
+  await f.poll(stateOf());
+  assert.equal(snapshot.get().mode, "STOP");
+
+  const changed = { ...BASE, program: "S5.Q0 := NOT Start;" };
+  edit($("editor"), changed.program);
+  await f.poll(stateOf(changed));
+  assert.match($("draft").textContent, /Serverprojekt geändert/);
+  assert.equal(snapshot.get().project.program, changed.program);
+  assert.equal(modes.at(-1), null); // Even though the draft matches the new server project.
+  $("discard").click();
+  assert.equal(modes.at(-1), "STOP");
+  await f.poll(stateOf(changed, { scanError: "Scan fehlgeschlagen." }));
+  assert.equal(snapshot.get().stations, null);
+  assert.equal(modes.at(-1), null);
+  await f.poll(stateOf(changed));
+  assert.equal(modes.at(-1), "STOP");
+  await f.poll(new Error("Offline"));
+  assert.equal(modes.at(-1), null);
+  assert.deepEqual(structuredClone(snapshot.get()), { project: changed, error: null, stations: null, mode: null });
+});
+
+for (const beforeImport of [true, false]) {
+  test(`Mapping-Snapshot sperrt den ST-Import und entwertet GETs von ${beforeImport ? "vor dem Import" : "während des Imports"}`, async () => {
+    const f = await fixture();
+    const { $, snapshot } = f;
+    const observed = [];
+    snapshot.subscribe(() => observed.push(structuredClone(snapshot.get())));
+    const pending = deferred();
+    const importing = deferred();
+    const calls = f.calls.length;
+    if (beforeImport) f.startStatePoll(pending.promise);
+    const field = $("project-file");
+    field.files = [{ text: () => importing.promise }];
+    field.dispatchEvent(new Event("change"));
+    const blocked = structuredClone(snapshot.get());
+    assert.deepEqual(observed, [blocked]);
+    assert.equal(blocked.project, null);
+    assert.match(blocked.error, /ST-Projektdatei wird importiert/);
+    assert.equal(blocked.stations, null);
+    assert.equal(blocked.mode, null);
+    if (!beforeImport) f.startStatePoll(pending.promise);
+    importing.resolve(JSON.stringify({ version: 2, ...BASE }));
+    await flush();
+    const unconfirmed = { project: BASE, error: null, stations: null, mode: null };
+    assert.deepEqual(observed.at(-1), unconfirmed);
+    pending.resolve(stateOf(BASE, { mode: "RUN" }));
+    await flush();
+    assert.equal($("mode").textContent, "Modus: RUN");
+    assert.deepEqual(observed.at(-1), unconfirmed);
+    assert.equal(f.calls.length, calls + 1);
+    await f.poll(stateOf());
+    assert.equal(observed.at(-1).mode, "STOP");
+  });
+}
+
+test("Mapping-Snapshot entwertet beim Verlassen und akzeptiert keine alten Seiten-GETs", async () => {
+  const f = await fixture();
+  const { document, window, snapshot } = f;
+  const modes = [];
+  snapshot.subscribe(() => modes.push(snapshot.get().mode));
+  const pending = deferred();
+  f.startStatePoll(pending.promise);
+  window.dispatchEvent(new Event("pagehide"));
+  assert.deepEqual(modes, [null]);
+  assert.equal(snapshot.get().stations, null);
+  window.dispatchEvent(new Event("pageshow"));
+  pending.resolve(stateOf(BASE, { mode: "RUN" }));
+  await flush();
+  assert.equal(modes.at(-1), null);
+  await f.poll(stateOf(BASE, { mode: "RUN" }));
+  assert.equal(modes.at(-1), "RUN");
+
+  document.hidden = true;
+  document.dispatchEvent(new Event("visibilitychange"));
+  assert.equal(modes.at(-1), null);
+  await f.poll(stateOf());
+  assert.equal(modes.at(-1), null);
+  document.hidden = false;
+  document.dispatchEvent(new Event("visibilitychange"));
+  assert.equal(snapshot.get().mode, null);
+  await f.poll(stateOf());
+  assert.equal(modes.at(-1), "STOP");
+});
 
 test("Symbol hinzufügen, lokal prüfen, zur fehlenden Station springen und entfernen", async () => {
   const f = await fixture();

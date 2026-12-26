@@ -24,10 +24,18 @@ class Element extends EventTarget {
   set innerHTML(_) { this.ownerDocument.forbid("innerHTML")(); }
   set outerHTML(_) { this.ownerDocument.forbid("outerHTML")(); }
   insertAdjacentHTML() { this.ownerDocument.forbid("insertAdjacentHTML")(); }
-  get value() { return this.#value ?? (this.tagName === "SELECT" ? this.children[0]?.value ?? "" : ""); }
+  // Einfache Einzelauswahl: implizit die erste aktive Option, per .value auch eine deaktivierte.
+  get selectedOptions() {
+    if (this.tagName !== "SELECT") return undefined;
+    const options = this.children.filter((node) => node.tagName === "OPTION");
+    const selected = this.#value === undefined ? options.find((option) => !option.disabled)
+      : options.find((option) => option.value === this.#value);
+    return selected ? [selected] : [];
+  }
+  get value() { return this.tagName === "SELECT" ? this.selectedOptions[0]?.value ?? "" : this.#value ?? ""; }
   set value(raw) {
     const value = String(raw);
-    this.#value = this.tagName !== "SELECT" || this.children.some((option) => option.value === value) ? value : "";
+    this.#value = this.tagName !== "SELECT" || this.children.some((option) => option.value === value) ? value : null;
     if (this.type === "file" && value === "") this.files = [];
   }
   append(...nodes) {
@@ -42,6 +50,7 @@ class Element extends EventTarget {
   replaceChildren(...nodes) {
     for (const child of this.children) child.parentNode = null;
     this.#nodes = [];
+    if (this.tagName === "SELECT") this.#value = undefined;
     this.append(...nodes);
   }
   remove() {
