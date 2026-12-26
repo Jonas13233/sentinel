@@ -1,0 +1,688 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const { readFileSync } = require("node:fs");
+const { join } = require("node:path");
+const { test } = require("node:test");
+const { runInNewContext } = require("node:vm");
+const { htmlDocument } = require("./test-support/offline-dom.cjs");
+
+const read = (path) => readFileSync(join(__dirname, path));
+const html = read("web/index.html").toString("utf8");
+const planBytes = read("examples/lernstation.bus.json");
+const diagBytes = read("examples/lernstation.dpdiag");
+const MAX_BYTES = 262144;
+const HEADER = "SENTINEL-DP-DIAG 1";
+const RX = "00 0C 00 02 5A 31";
+const scripts = ["gsd.js", "bus-plan.js", "bus-panel.js", "gsd-panel.js", "dp-diagnosis.js", "dp-diagnosis-panel.js"];
+const exampleFile = () => file("lernstation.dpdiag", diagBytes);
+const source = (body, ms = 0) => `${HEADER}\nAT ${ms}\n${body}`;
+const texts = (nodes) => nodes.map((node) => node.textContent);
+const state = (node) => [node.tagName, node.id, node.value, node.textContent, node.disabled, node.hidden,
+  node.open, node.className, [...node.attributes], { ...node.dataset }, node.children.map(state)];
+
+function file(name, payload, size) {
+  const data = typeof payload === "string" ? new TextEncoder().encode(payload) : Uint8Array.from(payload);
+  return { name, size: size ?? data.byteLength, data: data.buffer, reads: 0,
+    async arrayBuffer() { this.reads++; return this.data; } };
+}
+
+function fixture(t) {
+  const readers = [], effects = [], confirmations = [];
+  const timers = new Map();
+  let timerId = 0;
+  function nextTimer() {
+    assert.equal(timers.size, 1, "Genau ein Rechenpaket ist eingeplant");
+    return timers.entries().next().value;
+  }
+  const clock = {
+    pending: () => timers.size,
+    // Referenz behalten, um auch einen bereits zur Ausführung eingereihten Timer zu simulieren.
+    queuedCallback: () => nextTimer()[1],
+    tick() {
+      const [id, callback] = nextTimer();
+      timers.delete(id);
+      callback();
+    },
+  };
+  const forbid = (what) => function () { effects.push(what); throw new Error(`Nicht erlaubter Zugriff: ${what}`); };
+  const { root, document } = htmlDocument(html, forbid, forbid("Navigation/Download"));
+  const $ = (id) => document.getElementById(id);
+  const D = (key) => $(`dpdiag-${key}`);
+  const B = (key) => $(`bus-${key}`);
+  const G = (key) => $(`gsd-${key}`);
+  const createElement = document.createElement;
+  document.createElement = (tag) => {
+    if (/^(a|audio|embed|form|iframe|img|link|object|script|source|video)$/i.test(tag)) forbid(`Dynamisches Element ${tag}`)();
+    return createElement(tag);
+  };
+  class FileReaderStub extends EventTarget {
+    readyState = 0;
+    aborts = 0;
+    readAsArrayBuffer(selected) {
+      assert.equal(this.readyState, 0);
+      this.readyState = 1;
+      this.file = selected;
+      selected.reads++;
+      readers.push(this);
+    }
+    abort() {
+      assert.equal(this.readyState, 1);
+      this.aborts++;
+      this.readyState = 2;
+      this.dispatchEvent(new Event("abort"));
+    }
+    // Auch nach abort nutzbar: simuliert einen verspäteten Callback der alten Auswahl.
+    load(result = this.file.data) {
+      this.result = result;
+      this.readyState = 2;
+      this.dispatchEvent(new Event("load"));
+    }
+    error() {
+      this.readyState = 2;
+      this.dispatchEvent(new Event("error"));
+    }
+  }
+  const blocked = Object.fromEntries(["fetch", "XMLHttpRequest", "WebSocket", "WebTransport", "EventSource", "Worker",
+    "SharedWorker", "RTCPeerConnection", "Image", "open", "postMessage"].map((key) => [key, forbid(key)]));
+  const guarded = Object.assign(blocked, {
+    navigator: { sendBeacon: forbid("sendBeacon"), serviceWorker: { register: forbid("serviceWorker") },
+      usb: { requestDevice: forbid("USB") }, serial: { requestPort: forbid("Serial") } },
+    URL: { createObjectURL: forbid("Objekt-URL") },
+    ...Object.fromEntries(["localStorage", "sessionStorage", "indexedDB", "caches", "location"].map((key) => [key,
+      new Proxy({}, { get: forbid(`${key} lesen`), set: forbid(`${key} schreiben`) })])),
+  });
+  const browser = Object.assign(new EventTarget(), guarded, {
+    document, TextEncoder, TextDecoder, FileReader: FileReaderStub,
+    setTimeout(callback, delay) {
+      if (delay !== 0 || typeof callback !== "function") forbid("Unerwarteter Timer")();
+      timers.set(++timerId, callback);
+      return timerId;
+    },
+    clearTimeout(id) { timers.delete(id); },
+    confirm(message) {
+      const expected = confirmations.shift();
+      if (!expected || !expected.test(message)) forbid(`Unerwartete Bestätigung: ${message}`)();
+      return true;
+    },
+  });
+  document.defaultView = browser;
+  $("editor").value = "VAR Test : BOOL; END_VAR\nTest := TRUE;";
+  $("addresses").value = "5, 6";
+  const outside = ["programm", "symbols", "mode", "stationen", "hardware", "save", "run", "stop"].map($);
+  const outsideBefore = outside.map(state);
+  for (const id of ["editor", "addresses", "project-file", "save", "export", "import", "run", "stop", "bench-download", "open-live"]) {
+    for (const event of ["click", "input", "change", "submit"]) $(id).addEventListener(event, forbid(`#${id}:${event}`));
+  }
+  t.after(() => {
+    assert.deepEqual(effects, [], "Kein Netzwerk-, Speicher-, Hardware- oder fremder UI-Zugriff");
+    assert.equal(confirmations.length, 0, "Erwartete Planbestätigung fehlt");
+    assert.equal(clock.pending(), 0, "Kein Rechen-Timer bleibt offen");
+    assert.deepEqual(outside.map(state), outsideBefore, "ST, Simulator und Live-/Hardware-UI bleiben unverändert");
+  });
+  const tags = root.querySelectorAll("script").filter((tag) => scripts.includes(tag.getAttribute("src")));
+  assert.deepEqual(tags.map((tag) => tag.getAttribute("src")), scripts);
+  const sources = tags.map((tag) => {
+    assert.notEqual(tag.getAttribute("defer"), null);
+    return read(`web/${tag.getAttribute("src")}`).toString("utf8");
+  });
+  runInNewContext(sources.join("\n;\n"),
+    { ...guarded, window: browser, document, TextEncoder, TextDecoder, FileReader: FileReaderStub }, { filename: "index.html: Offline-Skripte" });
+
+  function click(node) {
+    assert.ok(node, "Bedienelement fehlt");
+    assert.equal(node.disabled, false, node.id ?? node.textContent);
+    for (let ancestor = node; ancestor; ancestor = ancestor.parentNode) {
+      assert.equal(ancestor.hidden, false, `Verstecktes Bedienelement: ${node.id ?? node.textContent}`);
+      if (ancestor.tagName === "DETAILS" && !ancestor.open) assert.equal(node, ancestor.querySelector("summary"));
+    }
+    node.click();
+  }
+  function pick(input, selected) {
+    assert.equal(input.type, "file");
+    input.files = selected ? [selected] : [];
+    input.dispatchEvent(new Event("change"));
+  }
+  function start() {
+    const count = readers.length;
+    click(D("analyze"));
+    assert.equal(readers.length, count + 1, D("status").textContent);
+    return readers.at(-1);
+  }
+  const snapshot = () => JSON.parse(JSON.stringify(browser.SentinelBusPanel.getDiagnosisPlan()));
+  function noResult() {
+    assert.equal(D("result").hidden, true);
+    assert.equal(D("details").hidden, true);
+    assert.equal(D("history").hidden, true);
+    assert.equal(D("time-status").textContent, "");
+    for (const key of ["time", "fields"]) assert.equal(D(key).children.length, 0, key);
+    for (const key of ["rows", "notes", "faults", "events"]) assert.equal(D(key).querySelectorAll("li").length, 0, key);
+  }
+  function clear(expected) {
+    noResult();
+    assert.equal(D("selection-actions").hidden, !expected);
+    assert.equal(D("analyze").disabled, !expected);
+  }
+  function computing() {
+    noResult();
+    assert.equal(clock.pending(), 1);
+    assert.equal(D("selection-actions").hidden, false);
+    assert.equal(D("analyze").disabled, true);
+    assert.equal(D("cancel").disabled, false);
+    assert.match(D("cancel").textContent, /Auswertung abbrechen/);
+    assert.match(D("status").textContent, /Wird lokal ausgewertet/);
+    assert.equal(D("status").dataset.error, "false");
+  }
+  const select = (selected) => { click(D("choose")); pick(D("file"), selected); };
+  const items = (key) => D(key).querySelectorAll("li");
+  const stations = () => D("rows").querySelectorAll(".dpdiag-station").map((row) => row.querySelector("button"));
+  return { $, D, B, G, document, root, readers, confirmations, click, pick, select, start, snapshot, clear, items, stations,
+    clock, computing,
+    async previewPlan(bytes = planBytes) {
+      click(B("load"));
+      pick(B("file"), file("lernstation.bus.json", bytes));
+      await new Promise(setImmediate);
+      assert.equal(B("file-accept").hidden, false, B("file-status").textContent);
+    },
+    run(selected = exampleFile()) {
+      select(selected);
+      start().load();
+      assert.equal(D("result").hidden, false, D("status").textContent);
+    },
+    detail(address, kind) {
+      const button = stations().find((node) => node.textContent.startsWith(`Adresse ${address} ·`));
+      assert.equal(button?.textContent, `Adresse ${address} · ${kind}`);
+      click(button);
+      assert.equal(button.getAttribute("aria-expanded"), "true");
+      assert.equal(D("details").hidden, false);
+      return Object.fromEntries(D("fields").children.map((row) => [row.querySelector("dt").textContent, row.querySelector("dd").textContent]));
+    },
+    value(node, value) {
+      node.value = value;
+      assert.equal(node.value, value);
+      node.dispatchEvent(new Event(node.tagName === "SELECT" ? "change" : "input"));
+    },
+    page(key, label) {
+      const button = D(key).querySelectorAll("button").find((node) => node.getAttribute("aria-label") === label);
+      assert.ok(button, label);
+      return button;
+    },
+  };
+}
+
+test("mitgelieferte synthetische Lernstation: explizite Auswertung, Soll/Ist, Modul, Kanal, Zeit und Verlauf", async (t) => {
+  const f = fixture(t);
+  const { D, B, G, click } = f;
+  const panel = f.$("dp-diagnosis");
+  assert.equal(panel.getAttribute("aria-labelledby"), "dpdiag-title");
+  assert.equal(f.root.querySelector("nav").querySelectorAll("a").find((a) => a.href === "#dp-diagnosis")?.textContent, "Diagnoseaufzeichnung");
+  assert.match(panel.textContent, /Nur der Aufzeichnungszeitpunkt.*Keine Live-Diagnose/s);
+  assert.equal(D("file").accept, ".dpdiag");
+  assert.equal(D("file").hidden, true);
+  f.clear(false);
+
+  await f.previewPlan();
+  assert.equal(f.snapshot(), null, "Eine bloße Vorschau ist kein gültiger Vergleichsplan");
+  click(B("file-accept"));
+  const before = f.snapshot();
+  assert.deepEqual(before, JSON.parse(planBytes));
+  const planUI = state(B("plan")), catalogUI = state(G("catalog"));
+
+  let opened = 0;
+  D("file").addEventListener("click", () => opened++);
+  const selected = file("Lernstation <img src=x>.DPDIAG", diagBytes);
+  f.select(selected);
+  assert.equal(opened, 1);
+  f.clear(true);
+  assert.equal(selected.reads, 0);
+  assert.match(D("status").textContent, /noch nicht gelesen/);
+  assert.equal(D("status").querySelector("bdi").textContent, selected.name);
+  assert.equal(panel.querySelector("img"), null);
+  assert.equal(f.document.activeElement, D("analyze"));
+  const reader = f.start();
+  assert.equal(D("result").hidden, true);
+  assert.equal(D("analyze").disabled, true);
+  assert.match(D("status").textContent, /lokal gelesen/);
+  reader.load();
+  assert.equal(selected.reads, 1);
+  assert.equal(D("result").hidden, false);
+  assert.equal(f.document.activeElement, D("time"));
+  assert.match(D("status").textContent, /5 Diagnoserunden · 2 geplante Teilnehmer · Masteradresse im Entwurf: 2/);
+  assert.deepEqual(texts(D("time").children), ["0 ms", "100 ms", "200 ms", "300 ms", "400 ms"]);
+  assert.match(D("time-status").textContent, /1 von 5 · 0 ms seit Aufzeichnungsbeginn/);
+  assert.equal(D("prev").disabled, true);
+  assert.deepEqual(texts(f.stations()), ["Adresse 5 · Antwort aufgezeichnet", "Adresse 9 · Nicht geprüft"]);
+  assert.equal(f.detail(5, "Antwort aufgezeichnet")["Stationsstatus 1 / 2 / 3"], "00 0C 00");
+  assert.match(D("notes").textContent, /Zum Aufnahmezeitpunkt kein Störhinweis/);
+  assert.deepEqual(f.detail(9, "Nicht geprüft"), { "Typ-ID (Ist)": "—", Solltyp: "0x5A31 · Lernstation",
+    Master: "—", "Stationsstatus 1 / 2 / 3": "—" });
+  assert.match(D("notes").textContent, /kein Datensatz/);
+  assert.doesNotMatch(D("notes").textContent, /Timeout/);
+
+  click(D("next"));
+  assert.equal(D("time").value, "1");
+  assert.match(D("time-status").textContent, /2 von 5 · 100 ms/);
+  assert.equal(D("details").hidden, true);
+  assert.equal(D("fields").children.length, 0);
+  assert.deepEqual(f.detail(5, "Antwort aufgezeichnet"), { "Typ-ID (Ist)": "0x5A31", Solltyp: "0x5A31 · Lernstation",
+    Master: "Adresse 2", "Stationsstatus 1 / 2 / 3": "08 0C 00" });
+  assert.match(D("notes").textContent, /Erweiterte Diagnose/);
+  assert.deepEqual(texts(f.items("faults")), ["Referenz 1 · Steckplatz 2 · 8 DO",
+    "Referenz 1 · Steckplatz 2 · 8 DO · Kanal 3 · Richtung: Ausgang · Auflösungscode 1 · Fehlercode 1"]);
+  click(D("details-close"));
+  assert.equal(D("details").hidden, true);
+  assert.equal(f.document.activeElement, f.stations()[0]);
+  assert.equal(f.detail(12, "Antwort aufgezeichnet")["Typ-ID (Ist)"], "0x2468");
+  assert.match(D("notes").textContent, /ungeplanten Adresse.*Unbekannter Gerätetyp/s);
+
+  f.value(D("time"), "4");
+  assert.equal(D("next").disabled, true);
+  assert.match(D("time-status").textContent, /5 von 5 · 400 ms/);
+  assert.equal(f.detail(9, "Antwort aufgezeichnet").Master, "Adresse 3");
+  assert.match(D("notes").textContent, /Fremdmaster/);
+  click(D("prev"));
+  assert.equal(D("time").value, "3");
+  assert.equal(f.detail(9, "Ungültige Antwort")["Typ-ID (Ist)"], "—");
+  assert.match(D("notes").textContent, /keine Identitätsaussage/);
+  f.detail(5, "Antwort aufgezeichnet");
+  assert.match(D("notes").textContent, /Rückkehr.*Timeout/);
+  click(D("prev"));
+  assert.match(D("time-status").textContent, /200 ms/);
+  assert.equal(f.detail(5, "Timeout")["Typ-ID (Ist)"], "—");
+  assert.match(D("notes").textContent, /kein Nachweis physischer Abwesenheit/);
+  assert.equal(f.detail(9, "Antwort aufgezeichnet")["Typ-ID (Ist)"], "0x5A32");
+  assert.match(D("notes").textContent, /Abweichender Typ.*0x5A32.*0x5A31/s);
+
+  assert.equal(D("history").hidden, true);
+  assert.equal(f.items("events").length, 0);
+  click(D("history-toggle"));
+  assert.equal(D("history-toggle").getAttribute("aria-expanded"), "true");
+  const history = texts(f.items("events"));
+  for (const pattern of [/^100 ms · Adresse 5: Änderung/, /^200 ms · Adresse 5: Antwortausfall.*Timeout/,
+    /^300 ms · Adresse 5: Rückkehr/, /^400 ms · Adresse 9: .*Master 2 → 3/]) {
+    assert.ok(history.some((text) => pattern.test(text)), `${pattern}: ${history.join("\n")}`);
+  }
+  click(D("history-toggle"));
+  assert.equal(D("history").hidden, true);
+  assert.equal(f.items("events").length, 0);
+  assert.deepEqual(f.snapshot(), before);
+  assert.deepEqual(state(B("plan")), planUI);
+  assert.deepEqual(state(G("catalog")), catalogUI);
+});
+
+test("ohne geplante Stationen: Sitzungskatalog zählt nicht; unauflösbare Daten bleiben roh", async (t) => {
+  const f = fixture(t);
+  const { D, G, click } = f;
+  click(G("choose"));
+  f.pick(G("file"), file("lernstation.gsd", read("examples/lernstation.gsd")));
+  await new Promise(setImmediate);
+  click(G("accept"));
+  assert.equal(G("entries").children.length, 1);
+  const before = f.snapshot();
+  const catalogUI = state(G("catalog"));
+  f.run(file("roh.dpdiag", source("5 RX 0A 0C 80 FF 5A 31 03 81 83 81 83 01")));
+  assert.match(D("status").textContent, /keine Teilnehmer geplant/);
+  assert.deepEqual(f.detail(5, "Antwort aufgezeichnet"), { "Typ-ID (Ist)": "0x5A31", Solltyp: "Nicht geplant",
+    Master: "0xFF · nicht zugeordnet", "Stationsstatus 1 / 2 / 3": "0A 0C 80" });
+  for (const pattern of [/Unbekannter Gerätetyp/, /Keine Masterzuordnung/, /Station nicht bereit/, /Diagnoseüberlauf/,
+    /Gerätebezogene Diagnose nicht aufgelöst.*Stationshinweis/]) assert.match(D("notes").textContent, pattern);
+  assert.deepEqual(texts(f.items("faults")), ["Referenz 1 · nicht zugeordnet · Richtung: Ausgang · Auflösungscode 0 · Fehlercode 1"]);
+  click(f.page("notes", "Stationshinweise: nächste Seite"));
+  assert.match(D("notes").textContent, /Rohreferenz.*kein einzelner Kanal/s);
+  assert.doesNotMatch(D("notes").textContent, /gesund|störungsfrei/i);
+  assert.deepEqual(f.snapshot(), before);
+  assert.deepEqual(state(G("catalog")), catalogUI);
+});
+
+test("Dateifehler und abgeschnittene Blöcke: kein Teilresultat und keine Änderung am bestehenden Plan", async (t) => {
+  const f = fixture(t);
+  const { D, B, click } = f;
+  await f.previewPlan();
+  click(B("file-accept"));
+  const before = f.snapshot(), planUI = state(B("plan"));
+  function error(pattern, name) {
+    assert.equal(D("status").dataset.error, "true", D("status").textContent);
+    assert.match(D("status").textContent, pattern);
+    assert.equal(D("status").querySelector("bdi").textContent, name);
+    assert.equal(f.$("dp-diagnosis").querySelector("img"), null);
+    f.clear(false);
+    assert.deepEqual(f.snapshot(), before);
+    assert.deepEqual(state(B("plan")), planUI);
+  }
+  for (const [bad, pattern] of [
+    [file("falsch <img src=x>.txt", diagBytes), /Endung.*\.dpdiag/],
+    [file("zu-groß.dpdiag", diagBytes, MAX_BYTES + 1), /262\.144 Bytes/],
+  ]) {
+    f.run();
+    click(D("history-toggle"));
+    f.select(bad);
+    error(pattern, bad.name);
+    assert.equal(bad.reads, 0);
+  }
+  for (const [name, finish, pattern] of [
+    ["struktur.dpdiag", (r) => r.load(), /Zeile 2:.*AT-Zeitpunkt/],
+    ["block <img src=x>.dpdiag", (r) => r.load(), /Zeile 7:.*Diagnoseblock.*abgeschnitten/],
+    ["lesefehler.dpdiag", (r) => r.error(), /Datei nicht lesen/],
+    ["keine-bytes.dpdiag", (r) => r.load({}), /keine Dateibytes/],
+    ["mehr-als-gemeldet.dpdiag", (r) => r.load(new ArrayBuffer(MAX_BYTES + 1)), /gelesenen Daten.*262\.144 Bytes/],
+  ]) {
+    const payload = name === "struktur.dpdiag" ? `${HEADER}\n5 INVALID` :
+      `\uFEFF; Synthetisch\r\n${HEADER}\rAT 0\n5 RX ${RX}\n\nAT 1\r5 RX 08 0C 00 02 5A 31 81 83`;
+    const bad = file(name, payload);
+    f.select(bad);
+    finish(f.start());
+    error(pattern, name);
+    assert.equal(bad.reads, 1);
+  }
+  f.run();
+  assert.equal(D("status").dataset.error, "false", "Nach Fehlern ist ein neuer Vergleich möglich");
+});
+
+test("Verwerfen, Abbruch und Dateiersatz: verspätete Reader-Ereignisse übernehmen nichts", (t) => {
+  const f = fixture(t);
+  const { D, click } = f;
+  const before = f.snapshot();
+  const notRead = exampleFile();
+  f.select(notRead);
+  click(D("cancel"));
+  f.clear(false);
+  assert.equal(notRead.reads, 0);
+  assert.equal(f.document.activeElement, D("choose"));
+
+  f.select(exampleFile());
+  const aborted = f.start();
+  assert.match(D("cancel").textContent, /Auswertung abbrechen/);
+  click(D("cancel"));
+  assert.equal(aborted.aborts, 1);
+  f.clear(false);
+  const canceledStatus = D("status").textContent;
+  aborted.load();
+  aborted.error();
+  assert.equal(D("status").textContent, canceledStatus);
+  f.clear(false);
+
+  f.select(exampleFile());
+  const replaced = f.start();
+  f.select(file("neu.dpdiag", source("9 INVALID", 42)));
+  assert.equal(replaced.aborts, 1);
+  f.clear(true);
+  const current = f.start();
+  replaced.load();
+  assert.equal(D("result").hidden, true);
+  assert.match(D("status").textContent, /neu\.dpdiag.*lokal gelesen/s);
+  current.load();
+  f.detail(9, "Ungültige Antwort");
+  click(D("history-toggle"));
+  const shown = state(D("result"));
+  replaced.error();
+  assert.deepEqual(state(D("result")), shown);
+  assert.deepEqual(texts(D("time").children), ["42 ms"]);
+  f.select(exampleFile());
+  f.clear(true);
+  f.start().load();
+  assert.equal(D("result").hidden, false);
+  click(D("cancel"));
+  f.clear(false);
+  assert.deepEqual(f.snapshot(), before);
+});
+
+test("Planwechsel und offene Rohwerte oder Stationsauswahl: Vergleich wird ungültig und erfordert Neuauswahl", async (t) => {
+  const f = fixture(t);
+  const { D, B, G, click } = f;
+  const first = JSON.parse(planBytes);
+  first.types[0].name = "Lernstation <img src=x>";
+  first.types[0].modules[1].name = "8 DO <img src=x>";
+  await f.previewPlan(JSON.stringify(first));
+  click(B("file-accept"));
+  f.run();
+  click(D("next"));
+  f.detail(5, "Antwort aufgezeichnet");
+  assert.equal(D("fields").querySelector("bdi").textContent, first.types[0].name);
+  assert.equal(D("faults").querySelector("bdi").textContent, first.types[0].modules[1].name);
+  assert.equal(f.$("dp-diagnosis").querySelector("img"), null);
+  click(D("history-toggle"));
+
+  function invalidated() {
+    f.clear(false);
+    assert.match(D("status").textContent, /Auswahl und Auswertung sind ungültig/);
+  }
+  function blocked() {
+    const recording = exampleFile();
+    const count = f.readers.length;
+    f.select(recording);
+    click(D("analyze"));
+    f.clear(false);
+    assert.equal(D("status").dataset.error, "true");
+    assert.match(D("status").textContent, /offenen Eingaben und Auswahlen im Busentwurf.*erneut/s);
+    assert.equal(f.readers.length, count, "Kein Dateizugriff ohne eindeutigen Plan");
+    assert.equal(recording.reads, 0);
+  }
+
+  const second = JSON.parse(planBytes);
+  second.master = 3;
+  second.stations[0].slots[1].module = 2;
+  await f.previewPlan(JSON.stringify(second));
+  invalidated();
+  blocked();
+  click(B("file-accept"));
+  f.clear(false);
+  f.run();
+  assert.match(D("status").textContent, /Masteradresse im Entwurf: 3/);
+  click(D("next"));
+  f.detail(5, "Antwort aufgezeichnet");
+  assert.match(D("notes").textContent, /Fremdmaster.*Adresse 2 statt Offline-Soll 3/);
+  assert.equal(f.items("faults").length, 2);
+  assert.ok(texts(f.items("faults")).every((entry) => entry.startsWith("Referenz 1 · nicht zugeordnet")));
+  assert.doesNotMatch(D("faults").textContent, /Steckplatz 2|8 DO/);
+
+  f.select(exampleFile());
+  const pending = f.start();
+  f.value(B("master"), "126");
+  invalidated();
+  assert.equal(pending.aborts, 1);
+  pending.load();
+  invalidated();
+  blocked();
+  assert.equal(B("master").value, "126", "Diagnose darf die rohe Eingabe nicht verwerfen");
+  assert.equal(B("master-current").textContent, "Adresse 3");
+  click(B("master-reset"));
+  f.clear(false);
+  assert.deepEqual(f.snapshot(), second);
+
+  f.select(exampleFile());
+  click(B("station-1"));
+  click(B("slot-2"));
+  f.clear(true); // Reine Navigation im Plan ohne Änderung.
+  f.value(B("slot-module"), "1");
+  invalidated();
+  blocked();
+  assert.equal(B("slot-module").value, "1");
+  click(B("slot-module-reset"));
+  assert.deepEqual(f.snapshot(), second);
+
+  click(G("choose"));
+  f.pick(G("file"), file("lernstation.gsd", read("examples/lernstation.gsd")));
+  await new Promise(setImmediate);
+  click(G("accept"));
+  f.run();
+  click(G("entries").querySelectorAll("button").find((button) => button.textContent === "Station planen"));
+  invalidated();
+  blocked();
+  assert.equal(B("add").hidden, false);
+  click(B("add-cancel"));
+  f.clear(false);
+  assert.deepEqual(f.snapshot(), second);
+
+  // Wirksame Planänderung ohne vorherige Rohwerte oder Dateivorschau.
+  f.run();
+  if (!B("editor-1")) click(B("station-1"));
+  f.confirmations.push(/Adresse 5.*entfernen/);
+  click(B("station-remove"));
+  invalidated();
+  f.run();
+  assert.equal(f.detail(5, "Antwort aufgezeichnet").Solltyp, "Nicht geplant");
+  assert.deepEqual(f.snapshot(), { ...second, stations: [second.stations[1]] });
+});
+
+function largeRecording() {
+  const faults = Array.from({ length: 79 }, (_, i) => `${(0x80 + i % 64).toString(16)} 83 21`).join(" ");
+  const rounds = Array.from({ length: 256 }, (_, ms) => {
+    const count = ms === 0 || ms === 255 ? 126 : 70;
+    const observations = Array.from({ length: count }, (_, i) => {
+      const address = count - i - 1;
+      if (ms === 0 && address === 0) return `0 RX 08 0C 00 02 5A 31 ${faults}`;
+      return `${address} ${ms % 2 ? "INVALID" : "TIMEOUT"}`;
+    });
+    return [`AT ${ms}`, ...observations].join("\n");
+  });
+  const base = `${HEADER}\n${rounds.join("\n")}\n;`;
+  // ASCII: exakt 262144 UTF-8-Bytes mit einem abschließenden Kommentar.
+  const recording = file("grenze.dpdiag", base + "x".repeat(MAX_BYTES - base.length));
+  assert.equal(recording.size, MAX_BYTES);
+  return recording;
+}
+
+function loadLarge(f) {
+  const recording = largeRecording();
+  f.select(recording);
+  const reader = f.start();
+  assert.equal(f.clock.pending(), 0, "Vor Leseende wird kein Rechenpaket eingeplant");
+  reader.load();
+  assert.equal(recording.reads, 1);
+  assert.equal(reader.readyState, 2);
+  f.computing();
+  return reader;
+}
+
+function assertLateTimerInert(f, late) {
+  const observed = ["status", "selection-actions", "result"].map(f.D);
+  const before = observed.map(state);
+  const focused = f.document.activeElement;
+  assert.equal(f.clock.pending(), 0, "Das ausstehende Rechenpaket wurde abbestellt");
+  late();
+  assert.equal(f.clock.pending(), 0, "Der alte Timer plant kein weiteres Paket ein");
+  assert.deepEqual(observed.map(state), before, "Der alte Timer ändert weder Status noch Ergebnis");
+  assert.equal(f.document.activeElement, focused);
+}
+
+function cancelAfterRead(f, reader) {
+  f.computing();
+  const late = f.clock.queuedCallback();
+  f.click(f.D("cancel"));
+  assert.equal(reader.aborts, 0, "Eine vollständig gelesene Datei wird nicht erneut abgebrochen");
+  f.clear(false);
+  assert.match(f.D("status").textContent, /Auswahl und Auswertung verworfen/);
+  assert.equal(f.document.activeElement, f.D("choose"));
+  assertLateTimerInert(f, late);
+}
+
+test("Abbruch direkt nach Leseende stoppt die noch laufende Auswertung", (t) => {
+  const f = fixture(t);
+  cancelAfterRead(f, loadLarge(f));
+});
+
+test("Planwechsel und Dateiaustausch während der Berechnung: verspätete Timer veröffentlichen nichts", async (t) => {
+  const f = fixture(t);
+  const { D, B, click, clock } = f;
+  await f.previewPlan();
+  click(B("file-accept"));
+  const before = f.snapshot();
+
+  const oldPlanReader = loadLarge(f);
+  clock.tick();
+  f.computing();
+  const oldPlanTimer = clock.queuedCallback();
+  click(B("station-1"));
+  f.computing();
+  f.confirmations.push(/Adresse 5.*entfernen/);
+  click(B("station-remove"));
+  assert.deepEqual(f.snapshot(), { ...before, stations: [before.stations[1]] });
+  assert.equal(oldPlanReader.aborts, 0);
+  f.clear(false);
+  assert.match(D("status").textContent, /Auswahl und Auswertung sind ungültig/);
+  assertLateTimerInert(f, oldPlanTimer);
+
+  const oldFileReader = loadLarge(f);
+  clock.tick();
+  f.computing();
+  const oldFileTimer = clock.queuedCallback();
+  f.select(file("neu.dpdiag", source("9 INVALID", 42)));
+  assert.equal(oldFileReader.aborts, 0);
+  assert.equal(clock.pending(), 0);
+  f.clear(true);
+  f.start().load();
+  assert.match(D("status").textContent, /neu\.dpdiag.*1 Diagnoserunden/s);
+  assert.deepEqual(texts(D("time").children), ["42 ms"]);
+  f.detail(9, "Ungültige Antwort");
+  assertLateTimerInert(f, oldFileTimer);
+});
+
+test("Größen- und Rundengrenze: vollständige Auswertung in Paketen, begrenzter DOM und Abbruch vor dem letzten Paket", (t) => {
+  const f = fixture(t);
+  const { D, click, clock } = f;
+  const elementCount = (node) => 1 + node.children.reduce((count, child) => count + elementCount(child), 0);
+  loadLarge(f);
+  const emptySize = elementCount(D("result"));
+  let ticks = 0;
+  while (clock.pending()) {
+    f.computing(); // Vor jedem Paket bleibt auch der versteckte Ergebnis-DOM leer.
+    assert.ok(++ticks <= 1024, "Die Berechnung muss terminieren");
+    clock.tick();
+  }
+  assert.ok(ticks >= 2, "Die große Eingabe benötigt mehrere separat getaktete Timer");
+  assert.equal(D("result").hidden, false, D("status").textContent);
+  assert.equal(f.document.activeElement, D("time"));
+  assert.match(D("status").textContent, /256 Diagnoserunden/);
+  assert.equal(D("time").children.length, 256);
+  assert.equal(D("time").children.at(-1).textContent, "255 ms");
+  assert.equal(f.items("rows").length, 8);
+  assert.match(D("rows").textContent, /Einträge 1–8 von 126/);
+  f.detail(0, "Antwort aufgezeichnet");
+  assert.equal(f.items("faults").length, 8);
+  const moreFaults = f.page("faults", "Erweiterte Diagnose: nächste Seite");
+  for (let page = 1; page < 10; page++) {
+    click(moreFaults);
+    assert.ok(f.items("faults").length <= 8);
+  }
+  assert.equal(moreFaults.disabled, true);
+  assert.match(D("faults").textContent, /Einträge 73–79 von 79/);
+  assert.match(f.items("faults").at(-1).textContent, /^Referenz 14 .*Kanal 3/);
+  assert.equal(f.items("events").length, 0, "Verlauf wird erst auf Anforderung gerendert");
+  click(D("history-toggle"));
+  assert.equal(f.items("events").length, 10);
+  assert.match(D("events").textContent, /Einträge 1–10 von 18032/);
+  assert.ok(elementCount(D("result")) <= emptySize + 256 + 80,
+    "Neben den Zeitoptionen wachsen Stationsliste, Details und Verlauf nur um wenige Seitenelemente");
+  click(f.page("events", "Änderungsverlauf: nächste Seite"));
+  assert.equal(f.items("events").length, 10);
+  assert.match(f.items("events")[0].textContent, /^0 ms · Adresse 10:/);
+
+  const moreRows = f.page("rows", "Stationsliste: nächste Seite");
+  for (let page = 1; page < 16; page++) {
+    click(moreRows);
+    assert.equal(D("details").hidden, true);
+    assert.equal(f.items("faults").length, 0);
+    assert.ok(f.items("rows").length <= 8);
+  }
+  assert.equal(moreRows.disabled, true);
+  assert.match(D("rows").textContent, /Einträge 121–126 von 126/);
+  assert.equal(f.stations().at(-1).textContent, "Adresse 125 · Timeout");
+  click(f.page("rows", "Stationsliste: vorherige Seite"));
+  assert.equal(f.stations()[0].textContent, "Adresse 112 · Timeout");
+  f.value(D("time"), "255");
+  assert.match(D("time-status").textContent, /256 von 256 · 255 ms/);
+  assert.equal(D("next").disabled, true);
+  assert.equal(f.stations()[0].textContent, "Adresse 0 · Ungültige Antwort");
+  assert.equal(f.page("rows", "Stationsliste: vorherige Seite").disabled, true);
+  click(D("prev"));
+  assert.match(D("rows").textContent, /Einträge 1–8 von 70/);
+  assert.equal(f.stations()[0].textContent, "Adresse 0 · Timeout");
+
+  // Dieselbe Eingabe mit demselben Plan: Der nächste Timer wäre der Veröffentlichungstakt.
+  const reader = loadLarge(f);
+  for (let i = 1; i < ticks; i++) {
+    clock.tick();
+    f.computing();
+  }
+  cancelAfterRead(f, reader);
+});

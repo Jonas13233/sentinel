@@ -1,0 +1,92 @@
+# PROFIBUS-DP: Diagnoseaufzeichnung offline auswerten
+
+Der Simulator wertet vorbereitete lokale `.dpdiag`-Dateien mit `Slave_Diag`-Nutzbytes aus und vergleicht sie mit dem Busentwurf. Die Ergebnisse gelten nur für die jeweiligen Aufnahmezeitpunkte. Eine Antwort ist keine physische Identitäts- oder Anwesenheitsbestätigung, ein Timeout kein Nachweis physischer Abwesenheit. Das Panel hat keinen FDL- oder Buszugriff, scannt nicht, öffnet keine Ports und spricht keine Hardwaredienste an. Es sendet keine Requests, speichert keine Aufzeichnungen dauerhaft und übernimmt weder Adressen noch Module oder Verdrahtungen in Busentwurf, Katalog, ST oder Live-Konfiguration.
+
+## Bedienung im Simulator
+
+1. Für den Sollvergleich den gewünschten Busentwurf übernehmen, z. B. [`examples/lernstation.bus.json`](examples/lernstation.bus.json) über **Busentwurf laden (.json)**. Ein gültiger leerer Entwurf ist ebenfalls zulässig: Antworten erscheinen dann an ungeplanten Adressen. Offene Eingaben, Stationsauswahlen oder Planimporte zuerst übernehmen oder verwerfen.
+2. Im Panel **Diagnoseaufzeichnung** auf **Aufzeichnung wählen (.dpdiag)** klicken und eine lokale Datei wählen. Erst **Mit Busentwurf auswerten** liest die Datei und vergleicht sie mit einer geprüften Kopie des aktuellen Busentwurfs, nicht mit dem GSD-Katalog.
+3. Mit **Zurück**, **Vor** oder **Messzeitpunkt seit Beginn** eine Runde wählen. Die Stationsliste zeigt Adresse, Beobachtungsart, Ist- und Soll-Typ-ID und bei Antworten Master und drei Statusrohbytes. Für Hinweise und erweiterte Diagnosen die betreffende Adresse öffnen. Details nennen, soweit ableitbar, Steckplatz, Modul, Kanal, Richtung und rohe Diagnosecodes. **Verlauf anzeigen** öffnet die zeitgestempelte Ereignisliste ausdrücklich; Stationsliste, Details und Verlauf sind seitenweise begrenzt.
+4. **Auswahl verwerfen** löscht die noch nicht gelesene Auswahl; Mit **Auswertung abbrechen** können Nutzer die laufende Auswertung auch nach dem Dateilesen zwischen den begrenzten Verarbeitungspaketen abbrechen, solange das Ergebnis noch nicht angezeigt wird. Die synchrone Prüfung der begrenzten Plan-Kopie und die Verarbeitung eines einzelnen Pakets lassen sich nicht mittendrin unterbrechen. Bei Abbruch wird kein Teilergebnis angezeigt. **Auswertung verwerfen** entfernt ein bereits angezeigtes Ergebnis. Eine andere Dateiauswahl, eine Planänderung oder neu offene Planeingaben machen die bisherige Auswahl und Auswertung ungültig. Danach die Datei erneut wählen und den Vergleich neu starten.
+
+## Dateiformat `.dpdiag`, Version 1
+
+- Höchstens **262 144 Bytes** UTF-8 einschließlich eines optionalen führenden BOM. Zeilenenden: LF, CRLF oder CR. Leerzeilen und ganze Kommentarzeilen mit `;` am Anfang (ggf. nach Leerzeichen oder Tabs) werden ignoriert. Keine Zeilenendkommentare. Leerzeichen und Tabs am Zeilenrand werden ignoriert und trennen Felder; die Kopfzeile selbst muss exakt `SENTINEL-DP-DIAG 1` lauten und die erste Inhaltszeile sein. Schlüsselwörter sind großgeschrieben.
+- Nach dem Kopf optional `MAP`-Zeilen, danach mindestens eine und höchstens **256** Runden. Jede beginnt mit `AT <ms>`: Millisekunden seit Aufzeichnungsbeginn, dezimal `0..86400000`, streng aufsteigend. Pro Runde **1..126** Beobachtungen, je Adresse `0..125` höchstens eine. Eine Runde enthält nur explizit aufgezeichnete Beobachtungen; es gibt keine Pflichtzeile für jede geplante Adresse.
+- `<adresse> RX <byte> …`: genau **6..244** Nutzbytefelder mit je zwei Hexziffern (Groß-/Kleinschreibung erlaubt, kein `0x`-Präfix), z. B. `5 RX 00 0C 00 02 5A 31`. Nur Nutzbytes, kein FDL-Rahmen oder Rohmitschnittformat.
+- `<adresse> TIMEOUT`, z. B. `9 TIMEOUT`: In der Runde wurde ausdrücklich ein Antwortausfall aufgezeichnet. Fehlt die Zeile, war eine geplante Adresse in dieser Runde **nicht geprüft**, nicht im Timeout.
+- `<adresse> INVALID`, z. B. `7 INVALID`: ausdrücklich aufgezeichnete ungültige oder mehrdeutige Antwort, ohne Typ-ID, Master oder andere Identitätsaussage. Das ist ein gültiger Dateieintrag und etwas anderes als eine fehlerhaft geschriebene `RX`-Zeile.
+
+### Expliziter Bezug zwischen Diagnosereferenz und Plan
+
+`MAP <adresse> <ident4hex> <referenz> <steckplatz> <modulindex>` ist nur vor dem ersten `AT` erlaubt. Adresse `0..125`, Identnummer `0001..FFFE` (genau vier Hexziffern), Referenz `0..63` (nullbasiert), Steckplatz `1..64` (einsbasiert), Modulindex `0..255` (nullbasiert im Modulfeld des geplanten Typs). Außer der Identnummer sind alle Felder dezimal. Je Adresse ist nur eine Identnummer zulässig, und weder Referenz noch Steckplatz dürfen doppelt vorkommen.
+
+Im **SENTINEL-Aufzeichnungsprofil** ist die Referenz der nullbasierte Bitmapindex oder der untere 6-Bit-Wert der Kanaldiagnose. Das Modell benennt Steckplatz und Modul nur, wenn die Adresse geplant ist, Ist-, Soll- und `MAP`-Identnummer übereinstimmen und der genannte Steckplatz im geprüften Plan mit genau dem passenden Modulindex belegt ist. Sonst bleibt die Rohreferenz sichtbar. Die Tabelle ändert den Plan nicht und ist kein Herstellerbeleg dafür, was eine Referenz an einem realen Gerät bedeutet.
+
+## Auslegung
+
+### Adresse, Typ und Master
+
+Je Runde sind die Zeilen nach Adresse sortiert und enthalten die geplanten sowie in dieser Runde aufgezeichneten Adressen. Das Modell vergleicht zuerst die Adresse und separat die Typ-ID. „Unbekannter Gerätetyp“ bedeutet: Die gelesene Typ-ID fehlt in der Typenliste des geprüften Busentwurfs. Eine Typ-ID kann auch bekannt, aber an dieser Adresse ungeplant oder gegenüber dem Solltyp abweichend sein. Die Hinweise können sich überlagern. Master `FF` bedeutet „nicht zugeordnet“; `00..7D` sind Adressen `0..125`. Weicht eine gelesene Masteradresse vom Offline-Soll ab, meldet das Modell „Fremdmaster“, nicht etwa eine aktuell bestehende Verbindung. Die Identnummer muss `0001..FFFE` sein.
+
+### Standardbytes
+
+Die ersten sechs Bytes sind `[Stationsstatus 1, Stationsstatus 2, Stationsstatus 3, Masteradresse, Ident High, Ident Low]`. Die drei Statusbytes bleiben roh sichtbar. Bits werden ab `0` (LSB) gezählt.
+
+| Statusbyte | Ausgewertete Bits |
+| --- | --- |
+| 1 | Bit 1: nicht bereit; 2: Konfigurationsfehler; 3: erweiterte Diagnose (`ExtDiag`); 4: Funktion nicht unterstützt; 6: Parametrierfehler; 7: Master-Sperre. |
+| 2 | Bit 0: Parametrierung angefordert; 1: statische Diagnose; 2: erwartetes gesetztes Bit, fehlendes Bit wird gemeldet; 3: Watchdog-Bit, wenn gesetzt. |
+| 3 | Bit 7: Diagnoseüberlauf; weitere Diagnosen können fehlen. |
+
+Gesetzte, hier nicht ausgewertete Bits bleiben roh sichtbar und erhalten einen Hinweis. Ein gesetztes `ExtDiag` ohne zusätzliche Daten oder zusätzliche Daten ohne `ExtDiag` werden als Widerspruch gemeldet. Die Aussage „kein Störhinweis in den ausgewerteten Statusbytes“ ist auf passende Ist-/Soll-Typ-ID und Masteradresse sowie eine Sechs-Byte-Antwort mit Status `00 04 00` oder `00 0C 00` beschränkt. Sie ist keine Funktionsprüfung.
+
+### Erweiterte Blöcke nach den sechs Standardbytes
+
+Die oberen zwei Bits des jeweiligen Blockheaders bestimmen die Auslegung in diesem Profil:
+
+| Kennung | Auslegung |
+| --- | --- |
+| `00xxxxxx` | Gerätebezogener Block. Die unteren sechs Bits geben die Länge einschließlich Header an (mindestens 1). Der Inhalt wird übersprungen; sichtbar bleibt ein nicht aufgelöster Stationshinweis, keine Modul- oder Kanalzuordnung. |
+| `01xxxxxx` | Kennungsbezogene Diagnose. Die unteren sechs Bits geben die Länge einschließlich Header an (mindestens 2). Im ersten Bitmapbyte meint Bit 0 die Referenz 0, Bit 1 die Referenz 1 usw.; das nächste Byte beginnt bei Referenz 8. Nur gesetzte Bits ergeben Einträge; eine leere Bitmap bleibt als Hinweis sichtbar. Referenzen außerhalb des `MAP`-Bereichs bleiben roh. |
+| `10xxxxxx` | Kanaldiagnose, genau drei Bytes. Byte 1: untere sechs Bits = Referenz. Byte 2: obere zwei Bits = Richtung (`01` Eingang, `10` Ausgang, `11` kombiniert, `00` herstellerspezifisch), untere sechs Bits = Kanalnummer. Byte 3: obere drei Bits = Auflösungscode, untere fünf Bits = Fehlercode. Bei Auflösungscode `000` kann die Meldung modulweit gelten; ein Einzelkanal wird nicht behauptet. |
+| `11xxxxxx` | In diesem Profil nicht unterstützt; die Datei wird zurückgewiesen. |
+
+Über alle Runden zusammen sind höchstens **16 384 Einzelmeldungen** zulässig. Jedes gesetzte Bitmap-Bit und jede Kanaldiagnose zählen als je eine Einzelmeldung; Hinweise (`notes`) zählen nicht. Beim Überschreiten wird die gesamte Datei ohne Teilergebnis abgelehnt. Der Fehler nennt die physische Zeile der Antwort, in der die Grenze überschritten wird.
+
+Auch Diagnosecodes und eine explizite `MAP` ersetzen weder Herstellerdokumentation noch eine Prüfung am Gerät. Es gibt keine Zusicherung für ET 200L oder für vollständige Normkonformität.
+
+### Zeitverlauf
+
+Der Verlauf zeigt je Adresse die erste auswertbare Antwort, die Übergänge zu `TIMEOUT` und `INVALID`, die nächste auswertbare Antwort nach aufgezeichnetem Timeout oder ungültiger Antwort sowie erkannte Änderungen gegenüber der letzten auswertbaren Antwort (Typ-ID, Master, Statusrohbytes, erweiterte Daten). Fehlende Beobachtungen lösen keinen Ausfall aus und beenden keinen aufgezeichneten Ausfall. Zeitangaben markieren Datensätze, keine lückenlose Messung zwischen den Runden.
+
+## Synthetisches Beispiel und Fehlerpfade
+
+[`examples/lernstation.dpdiag`](examples/lernstation.dpdiag) und der passende [`examples/lernstation.bus.json`](examples/lernstation.bus.json) sind Lernmaterial, kein echter Mitschnitt. Der Entwurf plant Adresse 5 und 9 mit Typ-ID `5A31` und Master-Soll `2`. Die Aufzeichnung enthält `MAP 5 5A31 0 1 0` und `MAP 5 5A31 1 2 1`.
+
+| Zeit | Erwartetes Ergebnis |
+| --- | --- |
+| `0 ms` | Adresse 5: passende Antwort, kein Störhinweis in den ausgewerteten Statusbytes; Adresse 9: nicht geprüft. |
+| `100 ms` | Adresse 5: `42 02` meldet Bitmap-Referenz 1. `81 83 21` meldet dieselbe Referenz für Ausgangskanal 3, Auflösungscode 1, Fehlercode 1. Beide Einträge beziehen sich über `MAP` auf Steckplatz 2 (`8 DO`). Adresse 9 antwortet passend; Adresse 12 antwortet ungeplant mit unbekannter Typ-ID `2468`. |
+| `200 ms` | Adresse 5: Timeout. Adresse 9: auswertbare Antwort mit abweichender und unbekannter Typ-ID `5A32`. |
+| `300 ms` | Adresse 5: auswertbare Antwort nach Timeout. Adresse 9: `INVALID`, ohne Identitätsaussage. |
+| `400 ms` | Adresse 5: passende Antwort. Adresse 9: passende Typ-ID, aber Master `3` statt `2`. |
+
+Für einen Fehlerfall auf einer **Kopie** bei `100 ms` das letzte Byte `21` aus der Antwortzeile von Adresse 5 entfernen. Der abgeschnittene Kanalblock verwirft die **gesamte Datei**, mit der physischen Zeilennummer der Antwort. Doppelte Beobachtungsadressen, rückläufige Zeiten, unzulässige `MAP`-Dopplungen, falsche Hexfelder oder Blockkennung `11` führen ebenfalls zum Abbruch. Falsche Endung, Übergröße, nicht lesbare Datei oder kein gültiger Plan verhindern den Vergleich; dabei gibt es nicht immer eine Zeilennummer. Offene Planeingaben zuerst abschließen und die Aufzeichnung neu wählen. Ein formal gültiges, aber nicht mit dem Plan übereinstimmendes `MAP` ist dagegen kein Dateifehler: Die Ausgabe behält die Rohreferenz.
+
+## Lokales Modell und Prüfungen
+
+[`web/dp-diagnosis.js`](web/dp-diagnosis.js) exportiert `MAX_BYTES` und `analyze(bytes, plan)` über CommonJS bzw. `window.SentinelDPDiagnosis`. Die öffentliche Modellfunktion `analyze` bleibt synchron; die paketweise Verarbeitung im Panel ändert ihre Schnittstelle nicht. Die Funktion erwartet ein `Uint8Array` und einen gültigen `SentinelBusPlan`, auch `SentinelBusPlan.empty()`. Sie ändert weder Bytes noch Plan und liefert `{ frames, events }`:
+
+- `frames`: `{ ms, rows }`. Jede Zeile enthält `address`, `kind` (`rx`, `timeout`, `invalid`, `unseen`), `expected`, `ident`, `master`, `status`, `notes` und `faults`. Fehlende Typ- oder Masterwerte sind `null`; Master `FF` bleibt `255`. `status` enthält bei `rx` drei Rohbytes, sonst keine. `notes` enthält deutsche Hinweise.
+- `faults`: `{ ref, slot, moduleName, channel, direction, resolution, error }`. Nicht ableitbare Angaben sind `null`.
+- `events`: `{ ms, address, text }` in zeitlicher Folge; `text` ist deutsch. Das Panel zeigt Hinweise und Ereignisse als Text an.
+- Fehler werden als `Error` mit deutscher `message` und `.line` gemeldet (`1`-basierte physische Zeile oder `null`).
+
+Offline-Tests im Projektverzeichnis: `node --test dp-diagnosis.test.cjs dp-diagnosis-panel.test.cjs` (kein Server, Netzwerk oder Gerät nötig). Der Modelltest prüft u. a. Lernbeispiel, Statusbits, Diagnoseblöcke, Zeitfolge, Dateigrenzen und Ablehnung beschädigter Datensätze. `dp-diagnosis-panel.test.cjs` prüft das Verhalten des Panels, einschließlich des Abbruchs nach dem Dateilesen und vor der Ergebnisanzeige.
+
+## Öffentliche Fundstellen und Geltungsgrenzen
+
+- **Standardbytes und Status:** Siemens TIA Portal V20, [DPNRM_DG – Read diagnostics data from a DP slave](https://docs.tia.siemens.cloud/r/en-us/v20/extended-instructions-s7-300-s7-400/distributed-i/o-s7-300-s7-400/additional-instructions-s7-300-s7-400/profibus-s7-300-s7-400/dpnrm_dg-read-diagnostics-data-from-a-dp-slave-s7-300-s7-400), Tabelle „Byte / Meaning“. Ergänzender Implementierungsbezug: pyprofibus `dp.py`, festgeschriebener Commit [`7b6fa3c`, Zeilen 272–294](https://github.com/mbuesch/pyprofibus/blob/7b6fa3cea6edb162f5cc56c8afe6eae6e0ccda32/pyprofibus/dp.py#L272-L294) und [Zeilen 330–353](https://github.com/mbuesch/pyprofibus/blob/7b6fa3cea6edb162f5cc56c8afe6eae6e0ccda32/pyprofibus/dp.py#L330-L353).
+- **Blocklayout als Gerätebeispiel:** Siemens ET 200SP IM 155-6 DP HF, jeweils Abb. 1 in [Identifier-related diagnostics](https://docs.tia.siemens.cloud/r/simatic_et_200sp_manual_collection_enus_21/device-specific-information/interface-modules/interface-module-im-155-6-dp-hf-6es7155-6ba01-0cn0/interrupts-error-messages-diagnostics-and-system-alarms/alarms/identifier-related-diagnostics) und [Channel diagnostics](https://docs.tia.siemens.cloud/r/simatic_et_200sp_manual_collection_enus_21/device-specific-information/interface-modules/interface-module-im-155-6-dp-hf-6es7155-6ba01-0cn0/interrupts-error-messages-diagnostics-and-system-alarms/alarms/channel-diagnostics).
+- **Gegenbeispiel zur universellen Platzzuordnung:** Siemens ET 200MP IM 155-5 DP ST, Abb. 1 in [Channel-specific diagnostics](https://docs.tia.siemens.cloud/r/simatic_s7_1500_et_200mp_manual_collection_enus_20/device-specific-information/interface-modules/im-155-5-dp-st-interface-module-6es7155-5ba00-0ab0/interrupts-diagnostics-error-and-system-messages/alarms/channel-specific-diagnostics). Die gerätespezifische Auslegung darf nicht als allgemeine Steckplatzregel übernommen werden. `.dpdiag` und `MAP` sind SENTINEL-Konventionen, kein Herstellerformat.

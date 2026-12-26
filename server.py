@@ -31,6 +31,8 @@ ASSETS = {
     "/gsd-panel.js": ("gsd-panel.js", "text/javascript"),
     "/bus-plan.js": ("bus-plan.js", "text/javascript"),
     "/bus-panel.js": ("bus-panel.js", "text/javascript"),
+    "/dp-diagnosis.js": ("dp-diagnosis.js", "text/javascript"),
+    "/dp-diagnosis-panel.js": ("dp-diagnosis-panel.js", "text/javascript"),
     "/style.css": ("style.css", "text/css"),
 }
 

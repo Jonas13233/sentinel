@@ -167,6 +167,24 @@ Bus, keine Geräte und kein Livesystem, ändert kein ST- oder Simulatorprojekt
 und führt keinen Transfer aus. Die Strukturprüfung ist keine Freigabe.
 Siehe [Busentwurf: Lernstation nachbauen, Fehlerfälle und Formatgrenzen](BUSPLAN.md).
 
+## PROFIBUS-DP-Diagnoseaufzeichnung offline auswerten
+
+Den synthetischen [`examples/lernstation.bus.json`](examples/lernstation.bus.json)
+als Busentwurf laden und übernehmen. Im Simulator **Diagnoseaufzeichnung →
+Aufzeichnung wählen (.dpdiag)** öffnen, [`examples/lernstation.dpdiag`](examples/lernstation.dpdiag)
+wählen und **Mit Busentwurf auswerten** anklicken. Mit **Zurück**, **Vor** oder
+über die Zeitauswahl durch die Diagnoserunden wechseln. Bei `100 ms` zeigen
+die Details zu Adresse 5 eine Modul- und eine Kanaldiagnose; **Verlauf anzeigen**
+zeigt unter anderem den aufgezeichneten Timeout bei `200 ms` und die nächste
+auswertbare Antwort bei `300 ms`.
+
+Die Auswertung liest nur die lokale Datei und vergleicht sie im Browser mit
+einer gültigen Kopie des Busentwurfs (auch ohne geplante Teilnehmer). Sie
+speichert oder sendet keine Daten und ändert weder Busentwurf, Katalog, ST
+noch Live-Konfiguration. Kein Scan, kein FDL- oder Buszugriff; alle Aussagen
+beziehen sich nur auf die Aufzeichnung, nicht auf den physischen Zustand.
+Siehe [Diagnoseaufzeichnung: Bedienung, Dateiformat und Diagnoseauslegung](DIAGNOSE.md).
+
 ## Offline-Prüfstandsentwurf ausprobieren
 
 1. Im Simulator [`examples/symbolik.json`](examples/symbolik.json) über
@@ -781,6 +799,8 @@ nicht öffnen. Einzelheiten und Grenzen: [LIVE.md](LIVE.md).
   Sitzungskatalog (Node.js, ohne Server oder Geräte).
 - `node --test bus-plan.test.cjs`: Modell und Dateiformat des Offline-Busentwurfs
   (Node.js, ohne Server oder Geräte). Bedienfolge und Fehlerfälle: [BUSPLAN.md](BUSPLAN.md).
+- `node --test dp-diagnosis.test.cjs`: Offline-Dateiformat, Soll-Ist-Abgleich,
+  Diagnoseblöcke und Verlauf mit synthetischen Daten, ohne Server oder Geräte.
 - Prüfstandsentwurf: Browser-Ablauf oben im Simulator auf Loopback prüfen;
   für Regressionen `python3 -B -m unittest -v test_engineering test_st_program`
   und `node --test engineering-ui.test.cjs test_live_panel.cjs`.

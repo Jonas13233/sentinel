@@ -12,6 +12,8 @@
   <script src="bus-plan.js" defer></script>
   <script src="bus-panel.js" defer></script>
   <script src="gsd-panel.js" defer></script>
+  <script src="dp-diagnosis.js" defer></script>
+  <script src="dp-diagnosis-panel.js" defer></script>
 </head>
 <body class="simulator">
   <a class="skip-link" href="#workspace">Zum Arbeitsbereich</a>
@@ -55,6 +57,7 @@
             <li><a href="#symbols">Symboltabelle</a></li>
             <li><a href="#gsd-catalog">GSD-Gerätekatalog</a></li>
             <li><a href="#bus-plan">PROFIBUS-Busentwurf</a></li>
+            <li><a href="#dp-diagnosis">Diagnoseaufzeichnung</a></li>
             <li><details open>
               <summary>ET 200L-Stationen</summary>
               <ul id="station-links"><li>Warte auf Zustand …</li></ul>
@@ -398,6 +401,58 @@ S5.Q0 := M.Aktiv;</code></pre>
           </div>
         </details>
         <noscript>Für den lokalen Busentwurf muss JavaScript aktiviert sein.</noscript>
+      </section>
+      <section id="dp-diagnosis" class="panel" aria-labelledby="dpdiag-title" tabindex="-1">
+        <header class="module-head">
+          <div>
+            <p class="eyebrow">Offline-Engineering / PROFIBUS-DP</p>
+            <h2 id="dpdiag-title">Diagnoseaufzeichnung</h2>
+          </div>
+        </header>
+        <p><strong>Nur der Aufzeichnungszeitpunkt.</strong> Keine Live-Diagnose und kein Nachweis physischer Anwesenheit
+          oder Abwesenheit. Der Vergleich nutzt ausschließlich eine gültige Kopie des <a href="#bus-plan">Busentwurfs</a>
+          (auch ohne geplante Teilnehmer). Er ändert nichts am Entwurf und speichert oder sendet keine Daten.</p>
+        <p class="hint">Lokale .dpdiag-Datei (UTF-8, max. 262.144 Bytes) mit Slave_Diag-Nutzbytes ohne FDL-Rahmen,
+          ausdrücklichem Timeout oder aufgezeichneter ungültiger/mehrdeutiger Antwort. Keine Beobachtung bedeutet
+          „nicht geprüft“. Eine MAP-Angabe ist eine Zuordnung im Aufzeichnungsprofil, kein Herstellerbeleg.</p>
+        <div class="actions">
+          <button id="dpdiag-choose" type="button" disabled>Aufzeichnung wählen (.dpdiag)</button>
+          <input id="dpdiag-file" type="file" accept=".dpdiag" hidden>
+        </div>
+        <div id="dpdiag-selection-actions" class="actions" hidden>
+          <button id="dpdiag-analyze" type="button" disabled>Mit Busentwurf auswerten</button>
+          <button id="dpdiag-cancel" type="button">Auswahl verwerfen</button>
+        </div>
+        <p id="dpdiag-status" role="status" aria-atomic="true" tabindex="-1"></p>
+        <div id="dpdiag-result" hidden>
+          <div class="actions" role="group" aria-label="Zeitnavigation">
+            <button id="dpdiag-prev" type="button" aria-label="Zurück zum vorherigen Messzeitpunkt" disabled>Zurück</button>
+            <button id="dpdiag-next" type="button" aria-label="Vor zum nächsten Messzeitpunkt" disabled>Vor</button>
+            <label for="dpdiag-time">Messzeitpunkt seit Beginn</label>
+            <select id="dpdiag-time"></select>
+          </div>
+          <p id="dpdiag-time-status" class="hint" role="status" aria-atomic="true"></p>
+          <section aria-labelledby="dpdiag-rows-title">
+            <h3 id="dpdiag-rows-title">Stationen am Messzeitpunkt</h3>
+            <div id="dpdiag-rows"></div>
+            <section id="dpdiag-details" class="dpdiag-details" aria-labelledby="dpdiag-details-title" hidden>
+              <h4 id="dpdiag-details-title" tabindex="-1"></h4>
+              <dl id="dpdiag-fields"></dl>
+              <div id="dpdiag-notes" hidden><h5>Stationshinweise</h5></div>
+              <div id="dpdiag-faults" hidden><h5>Erweiterte Diagnose</h5></div>
+              <div class="actions"><button id="dpdiag-details-close" type="button">Stationsdetails schließen</button></div>
+            </section>
+          </section>
+          <div class="actions">
+            <button id="dpdiag-history-toggle" type="button" aria-expanded="false" aria-controls="dpdiag-history">Verlauf anzeigen</button>
+          </div>
+          <section id="dpdiag-history" aria-labelledby="dpdiag-history-title" hidden>
+            <h3 id="dpdiag-history-title">Ausfall, Rückkehr und Änderungen in der Aufzeichnung</h3>
+            <p id="dpdiag-history-empty" class="hint" hidden>Keine Ereignisse im Änderungsverlauf.</p>
+            <div id="dpdiag-events"></div>
+          </section>
+        </div>
+        <noscript>Für die passive Dateiauswertung muss JavaScript aktiviert sein.</noscript>
       </section>
       <section id="stationen" class="panel" aria-labelledby="stations-title" tabindex="-1">
         <header class="module-head">

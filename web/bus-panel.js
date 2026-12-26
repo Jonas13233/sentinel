@@ -72,6 +72,30 @@
     let openSlot = null;
     const stationNodes = [];
     const drafts = new Map();
+    const diagnosisListeners = new Set();
+    let lastDiagnosisPlan = plan;
+    let lastDiagnosisBlocked = false;
+
+    function diagnosisBlocked() {
+      return Boolean(drafts.size || pendingStation || pendingFile);
+    }
+
+    function getDiagnosisPlan() {
+      return diagnosisBlocked() ? null : api.validate(plan);
+    }
+
+    function onDiagnosisPlanChange(listener) {
+      diagnosisListeners.add(listener);
+      return () => diagnosisListeners.delete(listener);
+    }
+
+    function updateDiagnosisPlan() {
+      const blocked = diagnosisBlocked();
+      if (lastDiagnosisPlan === plan && lastDiagnosisBlocked === blocked) return;
+      lastDiagnosisPlan = plan;
+      lastDiagnosisBlocked = blocked;
+      for (const listener of diagnosisListeners) listener();
+    }
 
     function element(tag, text = "", className = "") {
       const node = document.createElement(tag);
@@ -102,15 +126,18 @@
       if (dirty.textContent !== note) dirty.textContent = note;
       if (changed || raw) browser?.addEventListener?.("beforeunload", warnBeforeUnload);
       else browser?.removeEventListener?.("beforeunload", warnBeforeUnload);
+      updateDiagnosisPlan();
     }
 
     function clearFile() {
+      const hadFile = pendingFile !== null;
       pendingFile = null;
       fileInput.value = "";
       fileStatus.hidden = true;
       fileStatus.replaceChildren();
       fileActions.hidden = true;
       fileAccept.hidden = true;
+      if (hadFile) updateDiagnosisPlan();
     }
 
     function markInput(field, key, initial) {
@@ -423,6 +450,7 @@
       const candidate = { plan: null };
       pendingFile = candidate;
       fileActions.hidden = false;
+      updateDiagnosisPlan();
       if (!/\.json$/i.test(file.name)) {
         reportFile(file, "Erwartet wird eine Busentwurf-Datei mit der Endung .json.", true);
         return;
@@ -601,13 +629,13 @@
     renderStations();
     updateNotice();
     for (const control of [load, download, reset, masterInput, masterApply, masterReset]) control.disabled = false;
-    return planStation;
+    return { planStation, getDiagnosisPlan, onDiagnosisPlanChange };
   }
 
   if (typeof module === "object" && module.exports) {
     module.exports = { mount };
   } else {
     const panel = document.getElementById("bus-plan");
-    window.SentinelBusPanel = { mount, planStation: panel ? mount(panel, window.SentinelBusPlan, window) : undefined };
+    window.SentinelBusPanel = { mount, ...(panel ? mount(panel, window.SentinelBusPlan, window) : undefined) };
   }
 })();

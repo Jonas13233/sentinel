@@ -1,0 +1,30 @@
+; Synthetische Offline-Referenz zu lernstation.bus.json, kein echter Mitschnitt.
+; Zeitangaben relativ zum Beginn; RX enthält nur Slave_Diag-Nutzbytes, kein FDL.
+SENTINEL-DP-DIAG 1
+
+; MAP: Adresse Identnummer Aufzeichnungsreferenz Steckplatz Modulindex.
+; Nur expliziter Bezug in dieser Aufzeichnung, keine Herstellerangabe.
+MAP 5 5A31 0 1 0
+MAP 5 5A31 1 2 1
+
+AT 0
+5 RX 00 0C 00 02 5A 31
+; Adresse 9 wurde in dieser Runde nicht geprüft.
+
+AT 100
+5 RX 08 0C 00 02 5A 31 42 02 81 83 21
+9 RX 00 0C 00 02 5A 31
+12 RX 00 0C 00 02 24 68
+
+AT 200
+5 TIMEOUT
+9 RX 00 0C 00 02 5A 32
+
+AT 300
+5 RX 00 0C 00 02 5A 31
+; INVALID: aufgezeichnete ungültige oder mehrdeutige Antwort, keine Identitätsaussage.
+9 INVALID
+
+AT 400
+5 RX 00 0C 00 02 5A 31
+9 RX 00 0C 00 03 5A 31
