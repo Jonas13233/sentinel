@@ -643,7 +643,73 @@ button:disabled { opacity: .6; }
 .simulator .gsd-entry + .gsd-entry { margin-block-start: .35rem; }
 .simulator .gsd-entry details { flex: 1 1 15rem; min-inline-size: 0; }
 .simulator .gsd-entry summary { padding: .3rem 0; font-weight: 650; }
-.simulator .gsd-entry button { margin-inline-start: auto; }
+.simulator .gsd-entry > :is(button, .gsd-entry-actions) { margin-inline-start: auto; }
+
+/* PROFIBUS-DP: eine vertikale Buslinie mit Abzweig je Karte, auch auf schmalen Ansichten. */
+.simulator #bus-plan { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+.simulator #bus-plan [hidden] { display: none; }
+.simulator #bus-strand summary { color: var(--ink-blue); font-weight: 650; }
+.simulator .bus-body { display: grid; gap: .55rem; margin-block-start: .45rem; }
+.simulator .bus-line, .simulator .bus-slots { list-style: none; margin: 0; padding: 0; }
+.simulator .bus-line { --bus-rail: #376c9c; }
+.simulator .bus-node { position: relative; padding-inline-start: 1.15rem; padding-block-end: .48rem; }
+.simulator .bus-node::before, .simulator .bus-node::after { content: ""; position: absolute; }
+.simulator .bus-node::before {
+  inset-block: 0;
+  inset-inline-start: 0;
+  border-inline-start: .18rem solid var(--bus-rail);
+}
+.simulator .bus-node::after {
+  inset-block-start: .93rem;
+  inset-inline-start: 0;
+  inline-size: 1.15rem;
+  border-block-start: .18rem solid var(--bus-rail);
+}
+.simulator .bus-node:first-child::before { inset-block-start: .93rem; }
+.simulator .bus-node:last-child { padding-block-end: 0; }
+.simulator .bus-node:last-child::before { inset-block-end: auto; block-size: 1.1rem; }
+.simulator .bus-node:only-child::before { content: none; }
+.simulator .bus-card {
+  display: grid;
+  gap: .4rem;
+  min-width: 0;
+  padding: .5rem .65rem;
+  border: 1px solid var(--edge);
+  border-radius: .35rem;
+  background: #f7fafd;
+}
+.simulator .bus-master { background: #edf4fa; }
+.simulator .bus-master h3 { color: var(--ink-blue); }
+.simulator .bus-station-toggle { inline-size: 100%; text-align: start; }
+.simulator .bus-station-toggle[aria-expanded="true"] { border-color: #44739a; background: #e6f0fa; }
+.simulator .bus-station-editor { display: grid; gap: .55rem; border-block-start: 1px solid var(--edge); padding-block-start: .55rem; }
+.simulator .bus-editor-field { display: grid; justify-items: start; gap: .3rem; min-width: 0; }
+.simulator .bus-editor-field label { font-weight: 650; font-size: .86rem; }
+.simulator .bus-editor-field :is(input, select, textarea) {
+  max-width: 100%;
+  min-width: 0;
+  border: 1px solid #acbfd1;
+  border-radius: .25rem;
+  padding: .3rem .44rem;
+  background: #fff;
+  color: inherit;
+  font: .9rem/1.35 var(--mono);
+}
+.simulator .bus-editor-field input { inline-size: 7ch; }
+.simulator .bus-editor-field textarea { min-height: 4.25rem; }
+.simulator .bus-editor-field [aria-invalid="true"] { border-color: #a63e30; }
+.simulator .bus-slots { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(7rem, 100%), 1fr)); gap: .3rem; }
+.simulator .bus-slots button { display: block; inline-size: 100%; block-size: 100%; text-align: start; }
+.simulator .bus-slots button[aria-pressed="true"] { border-color: #34775e; background: var(--active-bg); color: var(--active); }
+.simulator .bus-slots bdi { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 500; }
+.simulator #bus-status:empty { display: none; }
+.simulator :is(#bus-status, #bus-file-status)[data-error="true"] {
+  padding: .35rem .55rem;
+  border: 1px solid #b37785;
+  border-radius: .25rem;
+  color: #7d2235;
+  background: #fff3f4;
+}
 
 .simulator #station-summary { font-size: .83rem; }
 .simulator .station {

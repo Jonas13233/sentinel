@@ -9,6 +9,8 @@
   <script src="app.js" defer></script>
   <script src="logic-builder.js" defer></script>
   <script src="gsd.js" defer></script>
+  <script src="bus-plan.js" defer></script>
+  <script src="bus-panel.js" defer></script>
   <script src="gsd-panel.js" defer></script>
 </head>
 <body class="simulator">
@@ -52,6 +54,7 @@
             <li><a href="#library">ST-Bibliothek</a></li>
             <li><a href="#symbols">Symboltabelle</a></li>
             <li><a href="#gsd-catalog">GSD-Gerätekatalog</a></li>
+            <li><a href="#bus-plan">PROFIBUS-Busentwurf</a></li>
             <li><details open>
               <summary>ET 200L-Stationen</summary>
               <ul id="station-links"><li>Warte auf Zustand …</li></ul>
@@ -301,9 +304,10 @@ S5.Q0 := M.Aktiv;</code></pre>
           <summary>Was wird geprüft?</summary>
           <p class="hint">Der Import prüft nur einen begrenzten Teil klassischer GSD-Dateien für PROFIBUS-DP-Slaves, kein GSDML.
             Die Vorschau zeigt Identität, GSD-Revision (Dateiformat, keine Firmwareversion), Module, Rohbytes und angegebene Grenzen.
-            Parameter werden nicht interpretiert oder bearbeitet. Es gibt keine Teilübernahme nach einer fehlgeschlagenen Prüfung.</p>
-          <p class="hint">Keine Adressierung, kein Bus-Scan und kein Gerätezugriff. Die Angaben dienen als Grundlage für eine spätere,
-            separate Gerätekonfiguration. Die Prüfung ist kein Hardware- oder Normprüfnachweis und keine Hersteller- oder Busfreigabe.</p>
+            Parameter werden im Katalog weder interpretiert noch bearbeitet. Es gibt keine Teilübernahme nach einer fehlgeschlagenen Prüfung.</p>
+          <p class="hint">Die Übernahme adressiert kein Gerät. „Station planen“ öffnet den separaten Offline-Busentwurf;
+            dort werden nur modulare Modelle mit 1–64 Steckplätzen unterstützt. Kein Bus-Scan und kein Gerätezugriff.
+            Die Prüfung ist kein Hardware- oder Normprüfnachweis und keine Hersteller- oder Busfreigabe.</p>
         </details>
         <div class="gsd-part">
           <h3>Lokale Datei prüfen</h3>
@@ -328,6 +332,72 @@ S5.Q0 := M.Aktiv;</code></pre>
           <ul id="gsd-entries" aria-labelledby="gsd-entries-title" hidden></ul>
           <p id="gsd-catalog-status" role="status" aria-atomic="true"></p>
         </section>
+      </section>
+      <section id="bus-plan" class="panel" aria-labelledby="bus-title" tabindex="-1">
+        <header class="module-head">
+          <div>
+            <p class="eyebrow">Offline-Engineering / PROFIBUS-DP</p>
+            <h2 id="bus-title">PROFIBUS-Busentwurf</h2>
+          </div>
+        </header>
+        <p><strong>Nur ein lokaler Entwurf.</strong> Das neutrale Offlineprofil hat keinen realen Master.
+          Kein Transfer, kein Buszugriff und keine Änderung am ST- oder Simulatorprojekt. Der Entwurf bleibt
+          nur bis zum Verlassen der Seite im Browser; sichern Sie ihn per JSON-Download.</p>
+        <p class="hint">Die Prüfung umfasst Struktur, Referenzen und Werte, keine Geräteauslegung.
+          Lücken sind zulässig; aus Konfigurationsbytes werden weder Datenlängen noch Regeln für wiederholte
+          Module oder zulässige Positionen abgeleitet.</p>
+        <div class="actions" role="group" aria-label="Busentwurf-Datei">
+          <button id="bus-load" type="button" disabled>Busentwurf laden (.json)</button>
+          <input id="bus-file" type="file" accept=".json,application/json" hidden>
+          <button id="bus-download" type="button" disabled>Busentwurf als JSON herunterladen</button>
+          <button id="bus-reset" type="button" disabled>Busentwurf verwerfen</button>
+        </div>
+        <p class="hint">Dateiformat: eigener Busentwurf als UTF-8-JSON, höchstens 1 MiB (1.048.576 Bytes).
+          Laden verändert den Sitzungskatalog nicht und benötigt keinen Katalogeintrag.</p>
+        <p id="bus-file-status" role="status" aria-atomic="true" hidden></p>
+        <div id="bus-file-actions" class="actions" hidden>
+          <button id="bus-file-accept" type="button">Datei übernehmen und Busentwurf ersetzen</button>
+          <button id="bus-file-cancel" type="button">Dateiauswahl verwerfen</button>
+        </div>
+        <p id="bus-dirty" class="hint" role="status" aria-atomic="true"></p>
+        <p id="bus-status" role="status" aria-atomic="true" tabindex="-1"></p>
+        <details id="bus-strand" open>
+          <summary>PROFIBUS-DP-Strang · Offlineprofil</summary>
+          <div class="bus-body">
+            <p class="hint">Adressen: 0–125, für Master und Teilnehmer eindeutig. Eine neue Station beginnt
+              mit „Station planen“ an einem übernommenen Typ im <a href="#gsd-catalog">Sitzungskatalog</a>.</p>
+            <section id="bus-add" class="bus-card" aria-labelledby="bus-add-title" hidden>
+              <h3 id="bus-add-title">Station planen</h3>
+              <p id="bus-add-model"></p>
+              <div class="bus-editor-field">
+                <label for="bus-add-address">Teilnehmeradresse manuell eingeben</label>
+                <input id="bus-add-address" type="text" inputmode="numeric" autocomplete="off" spellcheck="false">
+                <div class="actions">
+                  <button id="bus-add-accept" type="button">Station übernehmen</button>
+                  <button id="bus-add-cancel" type="button">Stationsauswahl verwerfen</button>
+                </div>
+              </div>
+            </section>
+            <ul id="bus-line" class="bus-line" role="list" aria-label="Master und Teilnehmer am Offline-Bus">
+              <li class="bus-node">
+                <div class="bus-card bus-master">
+                  <h3>DP-Master · neutrales Offlineprofil</h3>
+                  <p id="bus-master-current">Adresse 2</p>
+                  <div class="bus-editor-field">
+                    <label for="bus-master">Masteradresse bearbeiten</label>
+                    <input id="bus-master" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" disabled>
+                    <div class="actions">
+                      <button id="bus-master-apply" type="button" disabled>Masteradresse übernehmen</button>
+                      <button id="bus-master-reset" type="button" disabled>Eingabe zurücksetzen</button>
+                    </div>
+                  </div>
+                </div>
+              </li>
+            </ul>
+            <p id="bus-empty" class="hint">Keine Teilnehmer geplant.</p>
+          </div>
+        </details>
+        <noscript>Für den lokalen Busentwurf muss JavaScript aktiviert sein.</noscript>
       </section>
       <section id="stationen" class="panel" aria-labelledby="stations-title" tabindex="-1">
         <header class="module-head">

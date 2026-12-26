@@ -41,13 +41,23 @@ Siemens-GSD-Dateien, insbesondere für ET 200L, ist hier nicht nachgewiesen.
    `GSD_Revision=6` ersetzen (Zeile 5). In beiden Fällen gibt es keine
    übernehmbare Vorschau und vorhandene Einträge bleiben unverändert.
 
-Die Datei wird im Browser gelesen und nicht hochgeladen. Die Übernahme
-ändert weder Projekt (auch nicht den Editorentwurf) noch Simulatormodus und
-hat keinen Einfluss auf ST, E/A-Zuordnung oder Stationskonfiguration. Es
-werden keine Busadressen vergeben, keine Geräte gesucht und keine Daten an
-den Bus oder die Hardwareseite übertragen. Die Identnummer ist eine Typ-ID,
-keine Busadresse. Modulnamen und Konfigurationsbytes werden nicht in Kanäle
-übersetzt; auch die Gültigkeit einer Modulbestückung wird nicht geprüft.
+Die Datei wird im Browser gelesen und nicht hochgeladen. Die Übernahme in
+den Katalog ändert weder Projekt (auch nicht den Editorentwurf) noch
+Simulatormodus, E/A-Zuordnung oder Stationskonfiguration. Sie vergibt keine
+Adresse und legt keinen Teilnehmer an. Die Identnummer ist eine Typ-ID,
+keine Busadresse. Der Katalog zeigt Parameter und Konfigurationsbytes an,
+ohne sie zu bearbeiten oder in Kanäle zu übersetzen.
+
+Erst **Station planen** an einem übernommenen Eintrag öffnet die Auswahl
+im getrennten [PROFIBUS-Busentwurf](BUSPLAN.md). Dort sind nur modulare
+Modelle mit 1–64 Steckplätzen planbar. Nach manueller Adressvergabe und
+**Station übernehmen** können Steckplätze und eine stationseigene Kopie
+der Parameterbytes bearbeitet werden; der Katalogeintrag bleibt unverändert.
+Der Entwurf speichert verwendete Typstände in seiner eigenen JSON-Datei.
+Er lässt sich daher auch ohne Katalog erneut öffnen; das Laden übernimmt
+keine Typen in den Sitzungskatalog. Die Busplanung prüft Struktur, Referenzen
+und Werte, keine Geräteauslegung. Sie nutzt keine API, sucht keine Geräte und
+überträgt nichts an Bus oder Livesystem.
 
 ## Parserumfang
 

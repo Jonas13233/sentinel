@@ -1,0 +1,46 @@
+{
+  "format": "sentinel-dp-plan",
+  "version": 1,
+  "master": 2,
+  "types": [
+    {
+      "name": "Lernstation",
+      "vendor": "SENTINEL Beispiel",
+      "ident": 23089,
+      "revision": 2,
+      "modular": true,
+      "modules": [
+        { "name": "8 DI", "config": [16] },
+        { "name": "8 DO", "config": [32] },
+        { "name": "16 DI / 16 DO", "config": [17, 33] }
+      ],
+      "userPrmData": [0, 2, 16],
+      "maxUserPrmDataLen": null,
+      "maxModules": 4,
+      "maxInputLen": 8,
+      "maxOutputLen": 8,
+      "maxDataLen": 16
+    }
+  ],
+  "stations": [
+    {
+      "id": 1,
+      "address": 5,
+      "ident": 23089,
+      "slots": [
+        { "position": 1, "ident": 23089, "module": 0 },
+        { "position": 2, "ident": 23089, "module": 1 }
+      ],
+      "parameters": [0, 2, 16]
+    },
+    {
+      "id": 2,
+      "address": 9,
+      "ident": 23089,
+      "slots": [
+        { "position": 2, "ident": 23089, "module": 2 }
+      ],
+      "parameters": [0, 3, 16]
+    }
+  ]
+}

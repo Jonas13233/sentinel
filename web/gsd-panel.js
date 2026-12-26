@@ -1,4 +1,4 @@
-// Simulator-only GSD panel. The imported data never leaves this component.
+// Lokaler Sitzungskatalog. Nur „Station planen“ übergibt ein geprüftes Modell an den Offline-Entwurf.
 (() => {
   "use strict";
 
@@ -6,7 +6,7 @@
   const hex = (value, width) => `0x${value.toString(16).toUpperCase().padStart(width, "0")}`;
   const bytesText = (values) => values.length ? values.map((value) => hex(value, 2)).join(" ") : "Keine Bytes angegeben.";
 
-  function mount(panel, parser) {
+  function mount(panel, parser, onPlan) {
     const find = (id) => panel.querySelector(`#${id}`);
     const input = find("gsd-file");
     const choose = find("gsd-choose");
@@ -190,7 +190,21 @@
         catalogStatus.textContent = `Gerät ${ident} aus dem Sitzungskatalog entfernt.`;
         (next?.querySelector("button") || catalogTitle).focus();
       });
-      row.append(details, remove);
+      row.append(details);
+      if (typeof onPlan === "function") {
+        const actions = element("div", "", "actions gsd-entry-actions");
+        const plan = element("button", "Station planen");
+        plan.type = "button";
+        plan.setAttribute("aria-label", `Station planen: Gerät ${ident}`);
+        const isCurrent = () => catalog.get(model.ident) === model;
+        plan.addEventListener("click", () => {
+          if (row.parentNode === catalogList && isCurrent()) onPlan(model, isCurrent);
+        });
+        actions.append(remove, plan);
+        row.append(actions);
+      } else {
+        row.append(remove);
+      }
       return row;
     }
 
@@ -228,6 +242,6 @@
     module.exports = { mount };
   } else {
     const panel = document.getElementById("gsd-catalog");
-    if (panel) mount(panel, window.SentinelGSD);
+    if (panel) mount(panel, window.SentinelGSD, window.SentinelBusPanel?.planStation);
   }
 })();

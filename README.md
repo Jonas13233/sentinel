@@ -143,10 +143,29 @@ Erst **In Sitzungskatalog übernehmen** legt den Eintrag an. Aufklappen zeigt
 seine Details, **Entfernen** löscht ihn; beim Neuladen ist der Katalog leer.
 
 Der Import liest die Datei nur lokal im Browser. Er ändert weder Projekt
-noch Simulatormodus, weist keiner Station ein Gerät zu und greift nicht
-auf den Bus zu. Unterstützt wird nur ein begrenzter Teil klassischer
-PROFIBUS-DP-Slave-GSD, kein GSDML. Siehe [GSD: Bedienung, Positiv- und
-Negativbeispiel, Parsergrenzen und Offline-Tests](GSD.md).
+noch Simulatormodus und weist keiner Station automatisch ein Gerät zu.
+Erst **Station planen** an einem übernommenen Katalogeintrag startet die
+bewusste Auswahl für den getrennten Offline-Busentwurf. Unterstützt wird
+nur ein begrenzter Teil klassischer PROFIBUS-DP-Slave-GSD, kein GSDML.
+Siehe [GSD: Bedienung, Parsergrenzen und Offline-Tests](GSD.md).
+
+## PROFIBUS-Busentwurf ausprobieren
+
+Über **Station planen** am übernommenen GSD-Katalogeintrag, eine manuell
+vergebene Teilnehmeradresse und **Station übernehmen** entsteht eine Karte
+am aufklappbaren **PROFIBUS-DP-Strang · Offlineprofil**. Die Masterkarte
+reserviert zunächst Adresse `2`, ohne einen echten Master zu konfigurieren.
+Teilnehmeradresse, nummerierte Steckplätze und stationseigene Parameterbytes
+lassen sich auf jeder Stationskarte unabhängig ändern.
+
+Mit **Busentwurf als JSON herunterladen** den Entwurf als separate lokale
+Datei sichern. Über **Busentwurf laden (.json)** lässt sich beispielsweise
+[`examples/lernstation.bus.json`](examples/lernstation.bus.json) auch mit
+leerem Sitzungskatalog öffnen und nach der Prüfung ausdrücklich übernehmen.
+Das Laden ändert den Katalog nicht. Die Busplanung nutzt keine API, keinen
+Bus, keine Geräte und kein Livesystem, ändert kein ST- oder Simulatorprojekt
+und führt keinen Transfer aus. Die Strukturprüfung ist keine Freigabe.
+Siehe [Busentwurf: Lernstation nachbauen, Fehlerfälle und Formatgrenzen](BUSPLAN.md).
 
 ## Offline-Prüfstandsentwurf ausprobieren
 
@@ -760,6 +779,8 @@ nicht öffnen. Einzelheiten und Grenzen: [LIVE.md](LIVE.md).
 - `node --test engineering-ui.test.cjs`: Projektverwaltung und Bedienabläufe im Simulator.
 - `node --test gsd.test.cjs gsd-panel.test.cjs`: lokaler GSD-Parser und
   Sitzungskatalog (Node.js, ohne Server oder Geräte).
+- `node --test bus-plan.test.cjs`: Modell und Dateiformat des Offline-Busentwurfs
+  (Node.js, ohne Server oder Geräte). Bedienfolge und Fehlerfälle: [BUSPLAN.md](BUSPLAN.md).
 - Prüfstandsentwurf: Browser-Ablauf oben im Simulator auf Loopback prüfen;
   für Regressionen `python3 -B -m unittest -v test_engineering test_st_program`
   und `node --test engineering-ui.test.cjs test_live_panel.cjs`.
