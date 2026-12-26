@@ -172,6 +172,7 @@ function updateControls() {
   updateSymbolRows(draft, problem);
   if (validationDraft && (!online || !validationIsCurrent(validationDraft, draft))) clearValidation();
   bench?.sync(draft);
+  library?.sync(draft);
 }
 
 function setInputValue(field, value) {
@@ -411,6 +412,7 @@ function setProgram(program) {
 
 function showDraft(project) {
   bench?.invalidateDraft();
+  library?.invalidateDraft();
   setProgram(project.program);
   setInputValue(addressesField, project.addresses.join(", "));
   setDraftSymbols(project.symbols, project.addresses);
@@ -465,7 +467,7 @@ async function requestJSON(path, payload, options = {}) {
     ...options,
   });
   const data = await response.json().catch(() => null);
-  if (response.status === 404 && ["project", "validate", "hardware", "bench-preview"].includes(path)) {
+  if (response.status === 404 && ["project", "validate", "hardware", "bench-preview", "library-preview"].includes(path)) {
     throw new Error("/api/" + path + " auf diesem Server nicht verfügbar (HTTP 404).");
   }
   if (typeof data?.error === "string") throw new Error(data.error);
@@ -583,6 +585,12 @@ function showDiagnostics(valid, entries, problem = null) {
   if (entries.length) diagnostics.append(list);
 }
 
+function validDiagnostic(entry) {
+  const validPosition = (value) => value === undefined || (Number.isSafeInteger(value) && value >= 1);
+  return entry && typeof entry.message === "string" && typeof entry.field === "string"
+    && Object.hasOwn(diagnosticFields, entry.field) && validPosition(entry.line) && validPosition(entry.column);
+}
+
 async function validateDraft() {
   if (!online || importing) return;
   const draft = readDraft();
@@ -603,10 +611,7 @@ async function validateDraft() {
   try {
     const data = await requestJSON("validate", draft);
     if (!validationIsCurrent(snapshot)) return;
-    const validPosition = (value) => value === undefined || (Number.isSafeInteger(value) && value >= 1);
-    if (typeof data?.valid !== "boolean" || !Array.isArray(data.diagnostics)
-        || !data.diagnostics.every((entry) => entry && typeof entry.message === "string" && typeof entry.field === "string"
-          && Object.hasOwn(diagnosticFields, entry.field) && validPosition(entry.line) && validPosition(entry.column))) {
+    if (typeof data?.valid !== "boolean" || !Array.isArray(data.diagnostics) || !data.diagnostics.every(validDiagnostic)) {
       throw new Error("Ungültige Prüfantwort");
     }
     showDiagnostics(data.valid, data.diagnostics, problem);
@@ -807,6 +812,210 @@ function mountBenchTransfer() {
   return { sync, invalidateDraft };
 }
 
+function mountLibrary() {
+  const fileInput = byId("library-file");
+  const filename = byId("library-filename");
+  const checkButton = byId("library-check");
+  const insertButton = byId("library-insert");
+  const status = byId("library-status");
+  const errors = byId("library-diagnostics");
+  const result = byId("library-result");
+  const identity = byId("library-identity");
+  const exportsList = byId("library-exports");
+  const sourceView = byId("library-source");
+  const maxBytes = 65536;
+  const header = /^\(\* SENTINEL LIBRARY ([A-Za-z][A-Za-z0-9_]{0,15}) ((?:0|[1-9][0-9]{0,2})(?:\.(?:0|[1-9][0-9]{0,2})){2}) \*\)$/;
+  let selected = null;
+  let attempt = null;
+
+  function canCheck() {
+    return online && !writing && !importing && state?.mode === "STOP" && sameProject(baseline, projectOf(state));
+  }
+
+  function isCurrent(record, draft = readDraft(), available = canCheck()) {
+    return attempt === record && selected === record.file && available && sameProject(baseline, record.server)
+      && record.addressText === addressesField.value && record.project.program === draft.program
+      && sameSymbols(record.project.symbols, draft.symbols);
+  }
+
+  function clearAttempt() {
+    attempt = null;
+    status.removeAttribute("aria-busy");
+    errors.hidden = true;
+    errors.replaceChildren();
+    result.hidden = true;
+    identity.textContent = "";
+    exportsList.replaceChildren();
+    sourceView.textContent = "";
+  }
+
+  function invalidateDraft() {
+    if (!attempt) return;
+    clearAttempt();
+    setText(status, "Entwurf oder Simulatorzustand geändert. Prüfen Sie die Bibliothek erneut.");
+  }
+
+  function sync(draft = readDraft()) {
+    const available = canCheck();
+    if (attempt && !isCurrent(attempt, draft, available)) invalidateDraft();
+    checkButton.disabled = !available || selected?.source === undefined || !!attempt?.busy;
+    insertButton.disabled = !attempt?.program || !!attempt.busy;
+  }
+
+  function showErrors(scope, entries) {
+    const title = scope === "library" ? "Bibliotheksquelltext" : "Gesamtentwurf (Bibliothek + bisheriges ST)";
+    errors.setAttribute("aria-label", `Diagnosen: ${title}`);
+    errors.replaceChildren(...entries.map(({ field, message, line, column }) => {
+      const coordinates = [line === undefined ? "" : `Zeile ${line}`,
+        column === undefined ? "" : `Spalte ${column}`].filter(Boolean).join(", ");
+      return element("li", `${diagnosticFields[field]}${coordinates ? ` · ${coordinates}` : ""}: ${message}`);
+    }));
+    errors.hidden = false;
+    setText(status, `${title} ist ungültig.`);
+  }
+
+  function showPreview(data, record) {
+    const source = normalizeProgram(record.file.source);
+    const firstLine = source.split("\n", 1)[0];
+    const match = header.exec(firstLine);
+    const prefix = source.endsWith("\n") ? source : source + "\n";
+    if (!match || match[0] !== firstLine || data.name !== match[1] || data.version !== match[2]
+        || data.program !== prefix + record.project.program || !Array.isArray(data.exports)
+        || data.exports.length === 0 || data.exports.length > 32) {
+      throw new Error("Ungültige Bibliotheksantwort");
+    }
+    const start = `${data.name.toUpperCase()}_`;
+    const end = `_V${data.version.replaceAll(".", "_")}`;
+    const names = new Set();
+    for (const name of data.exports) {
+      if (typeof name !== "string" || !/^[A-Za-z][A-Za-z0-9_]*$/.test(name)) {
+        throw new Error("Ungültige Bibliotheksantwort");
+      }
+      const folded = name.toUpperCase();
+      if (!folded.startsWith(start) || !folded.endsWith(end) || folded.length <= start.length + end.length
+          || names.has(folded)) {
+        throw new Error("Ungültige Bibliotheksantwort");
+      }
+      names.add(folded);
+    }
+    record.program = data.program;
+    identity.textContent = `${data.name} · Version ${data.version}`;
+    exportsList.replaceChildren(...data.exports.map((name) => element("li", name)));
+    sourceView.textContent = source;
+    result.hidden = false;
+    setText(status, "Vorschau bereit: Bibliothek und Gesamtentwurf sind gültig.");
+  }
+
+  byId("library-choose").addEventListener("click", () => fileInput.click());
+  fileInput.addEventListener("change", async () => {
+    const file = fileInput.files[0];
+    fileInput.value = "";
+    if (!file) return;
+    clearAttempt();
+    const selection = {};
+    selected = selection;
+    setText(filename, `Ausgewählt: ${file.name}`);
+    sync();
+    if (!/\.st$/i.test(file.name)) {
+      setText(status, "Wählen Sie eine Datei mit der Endung .st.");
+      return;
+    }
+    const tooLarge = "Die Bibliotheksdatei darf höchstens 65 536 Bytes groß sein.";
+    if (file.size > maxBytes) {
+      setText(status, tooLarge);
+      return;
+    }
+    setText(status, "Lese lokale Bibliotheksdatei …");
+    status.setAttribute("aria-busy", "true");
+    try {
+      const bytes = await file.arrayBuffer();
+      if (selected !== selection) return;
+      if (bytes.byteLength > maxBytes) {
+        setText(status, tooLarge);
+        return;
+      }
+      try {
+        // Preserve a BOM as source text; it is not part of the exact library header.
+        selection.source = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+      } catch {
+        setText(status, "Die Datei enthält kein gültiges UTF-8.");
+        return;
+      }
+      setText(status, "Datei gelesen. Prüfen Sie die Bibliothek in STOP.");
+    } catch (error) {
+      if (selected === selection) setText(status, "Datei konnte nicht gelesen werden: " + errorText(error));
+    } finally {
+      if (selected === selection) {
+        status.removeAttribute("aria-busy");
+        sync();
+      }
+    }
+  });
+
+  checkButton.addEventListener("click", async () => {
+    if (checkButton.disabled || !canCheck() || selected?.source === undefined) return;
+    clearAttempt();
+    const project = readDraft();
+    const record = { file: selected, project, addressText: addressesField.value, server: baseline, busy: false };
+    attempt = record;
+    if (!project.addresses) {
+      showErrors("project", [{ field: "addresses", message: addressMessage }]);
+      sync();
+      return;
+    }
+    if (project.symbols.some(({ address }) => address === null)) {
+      showErrors("project", [{ field: "symbols", message: symbolProblem(project.symbols, project.addresses).message }]);
+      sync();
+      return;
+    }
+    record.busy = true;
+    setText(status, "Prüfe Bibliotheksquelltext und Gesamtentwurf …");
+    status.setAttribute("aria-busy", "true");
+    sync();
+    try {
+      // A state poll already in progress may report a changed saved project or mode.
+      await reading;
+      if (!isCurrent(record)) return;
+      const answer = await requestJSON("library-preview", { source: record.file.source, project },
+        { mode: "same-origin", redirect: "error" });
+      await reading;
+      if (!isCurrent(record)) return;
+      if (answer?.valid === true) showPreview(answer, record);
+      else if (answer?.valid === false && ["library", "project"].includes(answer.scope)
+          && Array.isArray(answer.diagnostics) && answer.diagnostics.length && answer.diagnostics.every(validDiagnostic)) {
+        showErrors(answer.scope, answer.diagnostics);
+      } else throw new Error("Ungültige Bibliotheksantwort");
+    } catch (error) {
+      if (isCurrent(record)) setText(status, "Bibliotheksprüfung nicht möglich: " + errorText(error));
+    } finally {
+      if (attempt === record) {
+        record.busy = false;
+        status.removeAttribute("aria-busy");
+        sync();
+      }
+    }
+  });
+
+  insertButton.addEventListener("click", async () => {
+    const record = attempt;
+    if (insertButton.disabled || !record?.program || !isCurrent(record)) return;
+    record.busy = true;
+    sync();
+    await reading;
+    if (!isCurrent(record)) {
+      if (attempt === record) sync();
+      return;
+    }
+    clearAttempt();
+    setProgram(record.program);
+    setText(status, "Nur in den ST-Entwurf eingefügt. Das Simulatorprojekt bleibt unverändert.");
+    updateControls();
+    if (window.STEditor) window.STEditor.locate(1, 1);
+    else editor.focus();
+  });
+  return { sync, invalidateDraft };
+}
+
 editor.addEventListener("input", updateControls);
 addressesField.addEventListener("input", updateControls);
 validateButton.addEventListener("click", () => void validateDraft());
@@ -913,6 +1122,7 @@ async function pollHardware() {
 }
 
 const bench = byId("bench-transfer") ? mountBenchTransfer() : null;
+const library = byId("library") ? mountLibrary() : null;
 updateControls();
 poll();
 setInterval(poll, 750);

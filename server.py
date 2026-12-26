@@ -16,6 +16,7 @@ from bench_transfer import inspect_project, prepare_transfer
 from project_store import build_runtime, load_project, project_of, save_project, validate_project
 from retain_store import RetainError, restore_checkpoint, save_checkpoint
 from runtime import ValidationError
+from st_library import preview_library
 
 
 ROOT = Path(__file__).parent / "web"
@@ -30,13 +31,43 @@ ASSETS = {
 }
 
 
-def _unique_json_object(pairs):
+class _PreviewJSONError(ValueError):
+    pass
+
+
+def _unique_json_object(pairs, *, preview="Transfervorschau"):
     obj = {}
     for key, value in pairs:
         if key in obj:
-            raise ValueError("Doppelter JSON-Schlüssel in der Transfervorschau.")
+            raise _PreviewJSONError(f"Doppelter JSON-Schlüssel in der {preview}.")
         obj[key] = value
     return obj
+
+
+def _reject_json_constant(_value):
+    raise _PreviewJSONError("NaN und Infinity sind in JSON nicht erlaubt.")
+
+
+def _library_preview_request(body):
+    try:
+        data = json.loads(
+            body.decode("utf-8"), parse_constant=_reject_json_constant,
+            object_pairs_hook=lambda pairs: _unique_json_object(pairs, preview="Bibliotheksvorschau"),
+        )
+    except _PreviewJSONError:
+        raise
+    except UnicodeDecodeError as exc:
+        raise ValueError("JSON-Anfrage muss UTF-8-kodiert sein.") from exc
+    except (ValueError, RecursionError) as exc:
+        raise ValueError("Ungültige JSON-Anfrage.") from exc
+    if (not isinstance(data, dict) or set(data) != {"source", "project"}
+            or not isinstance(data["source"], str) or not isinstance(data["project"], dict)):
+        raise ValueError("Bibliotheksvorschau benötigt genau source (Text) und project (Objekt).")
+    project = data["project"]
+    if set(project) not in ({"addresses", "program"}, {"addresses", "program", "symbols"}):
+        raise ValueError("project benötigt genau addresses und program, optional symbols.")
+    # Entwurfswerte liefert die Vorschau als feldbezogene Diagnosen zurück.
+    return preview_library(data["source"], project)
 
 
 def _normalize_line_endings(program):
@@ -259,15 +290,19 @@ class Handler(BaseHTTPRequestHandler):
                   "/api/project": ("set_project", ("addresses", "program", "expected")),
                   "/api/program": ("set_program", ("program", "expected")),
                   "/api/input": ("set_input", ("address", "bit", "value"))}
-        preview = self.path == "/api/bench-preview"
+        library_preview = self.path == "/api/library-preview"
+        preview = library_preview or self.path == "/api/bench-preview"
         if not preview and self.path != "/api/validate" and self.path not in routes:
             return self.send(404, {"error": "Unbekannter Pfad."})
         if self.headers.get_content_type() != "application/json":
             return self.send(400 if preview else 415, {"error": "JSON erforderlich."})
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            # ASCII escapes can at most triple a 64 KiB saved project. Two projects
-            # (expected + draft) and the compact JSON framing fit under 1 MiB.
+        except ValueError as exc:
+            return self.send(400, {"error": "Ungültige Anfragegröße." if library_preview else str(exc)})
+        try:
+            # Escaped project drafts, including expected + draft, or an escaped
+            # library source plus draft fit under this request limit.
             if not 0 < length <= 1024 * 1024:
                 return self.send(400 if preview else 413, {"error": "Ungültige Anfragegröße."})
             try:
@@ -279,6 +314,8 @@ class Handler(BaseHTTPRequestHandler):
             if preview:
                 if len(body) != length:
                     raise ValueError("Unvollständige JSON-Anfrage.")
+                if library_preview:
+                    return self.send(200, _library_preview_request(body))
                 data = json.loads(body, object_pairs_hook=_unique_json_object)
                 if not isinstance(data, dict) or set(data) not in ({"project"}, {"project", "mapping"}):
                     raise ValueError("Transfervorschau benötigt project und optional mapping.")

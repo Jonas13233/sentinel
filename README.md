@@ -416,6 +416,135 @@ an diesem Pin einen Fehler; den Entwurf nicht speichern.
 `st_pou.py` ist eine neue Pflichtabhängigkeit des ST-Kerns, auch für Altprogramme
 ohne eigene Funktionen oder Funktionsbausteine.
 
+## Wiederverwendbare ST-Bibliothek (2g)
+
+Eine Bibliothek ist eine lokale UTF-8-Textdatei mit der Endung `.st` und
+höchstens 65 536 Bytes. Ihre erste Zeile muss exakt dem Muster
+`(* SENTINEL LIBRARY Name 1.0.0 *)` entsprechen, ohne BOM, vorangestellte
+Leerzeile oder zusätzliche Leerzeichen. `Name` entspricht
+`[A-Za-z][A-Za-z0-9_]{0,15}`; die Version hat drei dezimale Komponenten von
+je 0 bis 999 ohne führende Nullen. Danach folgt mindestens eine eigenständige
+`FUNCTION`- oder `FUNCTION_BLOCK`-Definition, aber kein Hauptprogramm und
+kein Haupt-`VAR`. Jeder exportierte ST-Name beginnt mit `Name_` und endet
+mit dem Suffix zur Kopfversion (für `1.0.0`: `_V1_0_0`), mit mindestens
+einem Zeichen zwischen Präfix und Suffix. Für ST-Namen spielt Groß- und
+Kleinschreibung keine Rolle. Die isolierte ST-Prüfung lässt keine unaufgelösten
+Referenzen auf Bausteine oder Daten des Zielprojekts zu.
+
+Die Bibliotheksvorschau prüft anschließend auch den vollständigen Entwurf
+mit eingebetteter Bibliothek, Stationen und ggf. Symbolen. Es gelten weiterhin
+die ST- und Projektgrenzen, insbesondere höchstens 32 eigene Definitionen
+im Gesamtprogramm und höchstens 64 KiB für die serialisierte Projektdatei
+(einschließlich JSON und Symbolen). Beim Einfügen steht der gesamte
+Bibliotheksquelltext samt Kopfkommentar vor dem bisherigen ST. In beiden
+Textteilen werden Zeilenenden auf LF normalisiert; nichts wird abgeschnitten.
+Endet die Bibliothek nicht mit LF, wird genau ein LF ergänzt.
+
+Das Projektformat bleibt unverändert: V1 ohne und V2 mit Symbolen speichern
+den eigenständigen ST-Text in `program`. Dieser Snapshot enthält keine
+externe Referenz und lädt nichts nach. Die Bindung an eine Version erfolgt
+über den ausdrücklich verwendeten ST-Namen, nicht über eine automatische
+Versionsauflösung oder Herkunftsprüfung. Für ein Update zuerst den bisherigen
+Bibliotheksblock im Entwurf bewusst entfernen, die neue `.st`-Datei prüfen
+und einfügen und Typ- und Funktionsnamen in den Aufrufen anpassen. Falls der
+alte Aufruf die Vorschau blockiert, den Aufruf vor der Prüfung anpassen oder
+erst in einen leeren ST-Entwurf einfügen und anschließend den angepassten
+Hauptteil ergänzen. Danach erneut **ST prüfen** und bewusst speichern.
+Manuelle Quelländerungen sind möglich; Kopf und Namen garantieren weder
+Herkunft noch unveränderten Inhalt. Nur für den Simulator, niemals für reale
+Geräte oder einen Transfer zum Hardware-Prüfstand.
+
+### Eine Bibliothek erstellen und in zwei Projekten verwenden
+
+1. In einem Texteditor eine neue UTF-8-Datei `Grund_1_0_0.st` anlegen und
+   folgenden Text speichern. Die gleiche Datei liegt unter
+   [`libraries/Grund_1_0_0.st`](libraries/Grund_1_0_0.st).
+
+   ```st
+   (* SENTINEL LIBRARY Grund 1.0.0 *)
+   FUNCTION Grund_Frei_V1_0_0 : BOOL
+   VAR_INPUT Start : BOOL; Sperre : BOOL; END_VAR
+   Grund_Frei_V1_0_0 := Start AND NOT Sperre;
+   END_FUNCTION
+
+   FUNCTION_BLOCK Grund_Merker_V1_0_0
+   VAR_INPUT Setzen : BOOL; Loeschen : BOOL; END_VAR
+   VAR_OUTPUT Aktiv : BOOL; END_VAR
+   Aktiv := Grund_Frei_V1_0_0(Start := Aktiv OR Setzen, Sperre := Loeschen);
+   END_FUNCTION_BLOCK
+   ```
+
+2. Einen lokalen Simulator mit einem **neuen, separaten Projektpfad** starten,
+   z. B. `python3 -B server.py --project data/bibliothek-direkt-demo.json`.
+   Nicht parallel zu einem Simulator auf demselben Port starten und nicht
+   die Hardwareseite öffnen. Im Browser **STOP** wählen, im Projekteditor
+   die Stationsadresse auf `5` setzen, keine Symbole anlegen und den Inhalt
+   von **Strukturierter Text (ST)** vollständig leeren. Den leeren Entwurf
+   nicht speichern.
+3. Unter **ST-Bibliothek · Nur Simulator** auf **.st-Datei auswählen** klicken,
+   `Grund_1_0_0.st` wählen und **Bibliothek in STOP prüfen**. Die schreibfreie
+   Vorschau zeigt `Grund`, Version `1.0.0`, die beiden exportierten ST-Namen
+   und den Quelltext. Nun **Einfügen in ST-Entwurf bestätigen** wählen. Nur
+   der Editor ändert sich; das gespeicherte Projekt und der Betriebsmodus
+   bleiben unverändert. Prüfung und Einfügen sind nur bei verbundenem
+   Simulator in STOP und ohne Projektkonflikt möglich. Ändert sich nach der
+   Prüfung der Entwurf, die Dateiauswahl oder der relevante Simulatorzustand,
+   ist eine neue Prüfung nötig.
+4. Hinter `END_FUNCTION_BLOCK` im ST-Editor den Hauptteil ergänzen. Der
+   Aufruf `Speicher(...)` verwendet die Funktion indirekt über den Baustein.
+
+   ```st
+   VAR Speicher : Grund_Merker_V1_0_0; END_VAR
+   Speicher(Setzen := S5.I0, Loeschen := S5.I1);
+   S5.Q0 := Speicher.Aktiv;
+   ```
+
+5. **ST prüfen**, dann **Projekt speichern**. Beide simulierten Eingänge
+   im E/A-Monitor auf 0 stellen und **RUN** wählen: `S5.Q0` ist zunächst 0.
+   `S5.I0` einschalten, bis `S5.Q0` auf 1 geht; `S5.I0` wieder ausschalten:
+   Der Ausgang bleibt 1. `S5.I1` einschalten: Der Ausgang wird 0, auch wenn
+   Setzen gleichzeitig anliegt. Pegel bis zur Übernahme in der Anzeige
+   stehen lassen. Zum Schluss beide Eingänge auf 0 stellen und **STOP**
+   wählen: Sollausgang 0, `SPEICHER.AKTIV` unter **Beobachtung · Lokale Werte**
+   wieder `FALSE`. Der fertige V1-Entwurf steht zum Vergleich in
+   [`examples/bibliothek-direkt.json`](examples/bibliothek-direkt.json).
+6. Den ersten Simulator geordnet beenden (z. B. **Strg+C**). Einen zweiten
+   Testprojektpfad verwenden, z. B. `data/bibliothek-symbolisch-demo.json`.
+   In **STOP** Station `9` setzen und den ST-Editor wieder leeren. In der
+   **Symboltabelle** über **Symbol hinzufügen** `Taste` → `S9.I2`,
+   `ResetTaste` → `S9.I3` und `Lampe` → `S9.Q1` anlegen. Dieselbe `.st`-Datei
+   wie in Schritt 3 wählen, prüfen und einfügen. Dann diesen Hauptteil
+   ergänzen, **ST prüfen**, **Projekt speichern** und die Signalfolge aus
+   Schritt 5 mit `S9.I2`, `S9.I3` und `S9.Q1` wiederholen, einschließlich
+   **STOP**. Der fertige V2-Entwurf steht zum Vergleich in
+   [`examples/bibliothek-symbolisch.json`](examples/bibliothek-symbolisch.json).
+   Beide JSON-Beispiele enthalten die Bibliothek bereits vollständig; beim
+   JSON-Import dieser Beispiele nicht erneut dieselbe `.st` einfügen.
+
+**Negativproben** (nur im Testentwurf; nichts speichern):
+
+- In einer Kopie der `.st`-Datei den Kopf auf `Grund 01.0.0` ändern oder
+  hinter den Definitionen `S5.Q0 := TRUE;` anhängen. Die Prüfung muss den
+  **Bibliotheksquelltext** beanstanden; Einfügen bleibt gesperrt.
+- Im ungespeicherten ST-Entwurf ohne Bibliotheksblock den Aufruf aus Schritt 4
+  mit `Grund_Merker_V2_0_0` als Typ eintragen und die gültige `.st` prüfen.
+  Die Diagnose betrifft den **Gesamtentwurf**, weil nur `V1_0_0` existiert.
+  Den Typ korrigieren und erneut prüfen. Nach erfolgreicher Vorschau den
+  Entwurf ändern: Erst eine neue Prüfung erlaubt das Einfügen. In **RUN**
+  sind Bibliotheksprüfung und Einfügen gesperrt.
+- Im bereits zusammengesetzten Entwurf `Loeschen` nur im Instanzaufruf durch
+  `Falsch` ersetzen. **ST prüfen** meldet den fehlerhaften Pin; die gespeicherte
+  Fassung bleibt unverändert. Mit **Serverstand laden** zum gespeicherten
+  Projekt zurückkehren.
+
+**Offline-Testroutine:** Im Projektverzeichnis
+`python3 -B -m unittest -v test_st_library` (inklusive HTTP-Handler mit
+Speicherstreams, ohne Listener) und `node --test engineering-ui.test.cjs`
+(mit simulierter Browser-API) ausführen. Für die manuelle Probe oben nur
+Loopback und frische, separate Testprojektpfade verwenden; der Rückweg ist
+STOP, Simulator beenden und die eigens angelegten Testdateien entfernen.
+Keine echten Geräte und keine externen Dienste verwenden.
+
 ## Projektverwaltung und Neustart
 
 Stationen haben eindeutige Adressen von 0 bis 125; die 2 ist für den Master
@@ -518,6 +647,22 @@ zusätzlich `symbols`, z. B. `[{"name":"Start","address":5,"port":"I","bit":0}]`
   Position auch `line` und `column`. Positionen sind 1-basiert und zählen
   Unicode-Codepoints im LF-normalisierten Editortext. Die Prüfung kann beim
   ersten Fehler enden.
+- `POST /api/library-preview` (`application/json`, UTF-8) erwartet genau
+  `{source: string, project: {addresses, program, symbols?}}`, ohne `version`
+  oder weitere Schlüssel. `st_library.preview_library(source, project)`
+  prüft fachlich zuerst die Bibliothek (max. 65 536 UTF-8-Bytes, Kopf,
+  Version, Exportnamen und ausschließlich eigenständige Definitionen),
+  dann den kombinierten Entwurf einschließlich aller Projekt- und
+  Speichergrenzen. Erfolg (HTTP 200):
+  `{valid: true, name: "Grund", version: "1.0.0", exports: ["GRUND_FREI_V1_0_0", "GRUND_MERKER_V1_0_0"], program: "…vollständiger zusammengesetzter Text…"}`.
+  Fachlicher Fehler (HTTP 200): `{valid: false, scope, diagnostics}` mit
+  `scope: "library"` oder `"project"`; Einträge enthalten `field` (`program`,
+  `symbols`, `addresses` oder `project`), `message` und ggf. `line` und
+  `column` (1-basiert, im isolierten Bibliotheksquelltext bzw. kombinierten
+  Entwurf). Strukturell fehlerhafte Hüllen liefern HTTP 400 mit `{error}`.
+  Die API prüft nur Anfragedaten (auch in RUN; die Bedienoberfläche ist auf
+  STOP beschränkt), greift auf keine Dateien zu und ändert weder Projekt
+  noch Modus, startet nichts und überträgt nichts an Geräte.
 - `POST /api/bench-preview` (`application/json`) arbeitet nur mit den
   Anfragedaten. `{project: {addresses, program, symbols}}` (ohne `version`,
   `symbols` optional) liefert HTTP 200 mit `channels` (`source`, `name`;

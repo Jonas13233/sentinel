@@ -353,6 +353,8 @@ class _LocalParser(_Parser):
                 self.initial[name] = pou.initial if pou else BlockState(q=kind == "CTD")
                 self.advance()
             else:
+                if self.pou_headers and self.identifier_token() and kind not in _ST_KEYWORDS:
+                    self.error("Unbekannter FB-Typ" if pou is None else "Funktion ist kein FB-Typ")
                 self.error("BOOL, STRUCT oder FB-Typ erwartet" if self.pou_headers
                            else "BOOL, STRUCT oder Standard-FB-Typ erwartet")
             self.expect(";")
@@ -622,9 +624,18 @@ class _PouParser(_LocalParser):
     def operand(self, steps, depth):
         name = self.token
         pou = self.pou_headers.get(name)
-        if pou is None or pou.block or not self.identifier_token():
-            return super().operand(steps, depth)
         at = self.offset, name
+        if not self.identifier_token():
+            return super().operand(steps, depth)
+        if pou is None or pou.block:
+            # Ein unaufgelöster Aufruf ist kein unbekannter Variablen- oder E/A-Zugriff.
+            end = self.end
+            self.advance()
+            if self.token == "(":
+                self.error("Unbekannte Funktion" if pou is None else "FB-Typ ist keine Funktion", at=at)
+            self.offset, self.token = at
+            self.end = end
+            return super().operand(steps, depth)
         self.advance()
         # Im eigenen Körper ist der Funktionsname ohne '(' der Ergebnis-Slot.
         if self.token != "(" and self.header is pou:
@@ -671,10 +682,11 @@ class _PouParser(_LocalParser):
         return Definition(header.block, header.initial, tuple(header.outputs.items()),
                           tuple(body), header.at)
 
-    def compile_with_pous(self):
+    def _read_pou_headers(self):
         while self.token in _POU_END:
             self._read_header()
-        main_start = self.offset
+
+    def _compile_definitions(self):
         for name, header in self.pou_headers.items():
             for cell, (_, at) in header.cells.items():
                 if cell in self.pou_headers and (header.block or cell != name):
@@ -683,6 +695,26 @@ class _PouParser(_LocalParser):
                                         for name, header in self.pou_headers.items()})
         self.header = None
         self.budget = Budget(definitions, _MAX_PROGRAM_STEPS, self.error)
+        return definitions
+
+    def compile_library(self, prefix, suffix):
+        """Prüft nur eigenständige Definitionen; liefert die Exporte in Quellreihenfolge."""
+        self._read_pou_headers()
+        if not self.pou_headers:
+            self.error("Bibliothek benötigt mindestens eine FUNCTION- oder FUNCTION_BLOCK-Definition")
+        if self.token is not None:
+            self.error("Haupt-VAR und Hauptanweisungen sind in Bibliotheken nicht erlaubt")
+        for name, header in self.pou_headers.items():
+            if not (name.startswith(prefix) and name.endswith(suffix)
+                    and len(name) > len(prefix) + len(suffix)):
+                self.error(f"Bibliotheksexport muss mit {prefix} beginnen, auf {suffix} enden "
+                           "und dazwischen einen Namen enthalten", at=header.at)
+        return tuple(self._compile_definitions())
+
+    def compile_with_pous(self):
+        self._read_pou_headers()
+        main_start = self.offset
+        definitions = self._compile_definitions()
         self._seek(main_start)
         return (*self.compile_with_locals(), definitions)
 

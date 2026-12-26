@@ -113,17 +113,21 @@ async function fixture(state = stateOf()) {
     },
   };
   for (const [tag, ids] of Object.entries({
-    a: "open-live", textarea: "editor", input: "addresses project-file bench-confirm",
-    tbody: "symbol-rows local-rows bench-truth", section: "local-observation bench-result",
-    details: "bench-transfer", ul: "bench-channels", pre: "bench-program", p: "bench-status bench-warning",
-    button: "add-symbol validate run stop save discard export import bench-inspect bench-preview bench-download",
+    a: "open-live", textarea: "editor", input: "addresses project-file bench-confirm library-file",
+    tbody: "symbol-rows local-rows bench-truth", section: "local-observation bench-result library library-result",
+    details: "bench-transfer", ul: "bench-channels library-exports library-diagnostics", pre: "bench-program library-source",
+    p: "bench-status bench-warning library-filename library-status library-identity",
+    button: "add-symbol validate run stop save discard export import bench-inspect bench-preview bench-download " +
+      "library-choose library-check library-insert",
     div: "diagnostics draft mode cycle connection feedback scan-error station-cards station-links station-summary " +
       "hardware-status hardware-message hardware-timestamp hardware-summary hardware-stations hardware-details bench-mapping",
   })) {
     for (const id of ids.split(" ")) nodes.set(id, document.createElement(tag));
   }
   const $ = document.getElementById;
-  for (const id of ["local-observation", "bench-mapping", "bench-result", "bench-warning"]) $(id).hidden = true;
+  for (const id of ["local-observation", "bench-mapping", "bench-result", "bench-warning", "library-result", "library-diagnostics"]) {
+    $(id).hidden = true;
+  }
   $("bench-confirm").checked = false;
   const calls = [];
   const locations = [];
@@ -144,7 +148,7 @@ async function fixture(state = stateOf()) {
     document, window, location: { hostname: "sentinel.invalid" },
     setInterval: (callback) => intervals.push(callback),
     setTimeout: (callback) => callback(),
-    Blob,
+    Blob, TextDecoder,
     URL: {
       createObjectURL(blob) { exports.push(blob); return "blob:sentinel.invalid/test"; },
       revokeObjectURL() {},
@@ -846,4 +850,359 @@ test("Prüfstandsentwurf: eine verspätete Kanalliste überschreibt nach Import 
     BENCH_CHANNELS.map(({ source }) => [source, ""]));
   assert.equal($("bench-preview").disabled, true);
   assertBenchRequests(f, 2);
+});
+
+const ST_LIBRARY = `(* SENTINEL LIBRARY Grund 1.0.0 *)
+(* <b>Quelltext mit Umlaut und Leerraum:</b> Ä *)
+FUNCTION Grund_Frei_V1_0_0 : BOOL
+VAR_INPUT Start : BOOL; Sperre : BOOL; END_VAR
+Grund_Frei_V1_0_0 := Start AND NOT Sperre;
+END_FUNCTION
+
+FUNCTION_BLOCK Grund_Merker_V1_0_0
+VAR_INPUT Setzen : BOOL; Loeschen : BOOL; END_VAR
+VAR_OUTPUT Aktiv : BOOL; END_VAR
+Aktiv := Grund_Frei_V1_0_0(Start := Aktiv OR Setzen, Sperre := Loeschen);
+END_FUNCTION_BLOCK`;
+const LIBRARY_EXPORTS = ["GRUND_FREI_V1_0_0", "GRUND_MERKER_V1_0_0"];
+const libraryAnswer = (program = BASE.program, prefix = ST_LIBRARY + "\n") => ({
+  valid: true, name: "Grund", version: "1.0.0", exports: LIBRARY_EXPORTS, program: prefix + program,
+});
+
+function libraryFile(contents = ST_LIBRARY, name = "Grund_1_0_0.st") {
+  return Object.assign(new Blob([contents]), { name });
+}
+
+function selectLibrary({ $ }, file = libraryFile()) {
+  const field = $("library-file");
+  field.files = [file];
+  field.dispatchEvent(new Event("change"));
+  return flush();
+}
+
+function assertNoLibraryPreview({ $ }) {
+  assert.equal($("library-result").hidden, true);
+  assert.equal($("library-source").textContent, "");
+  assert.deepEqual($("library-exports").children, []);
+  assert.equal($("library-insert").disabled, true);
+}
+
+for (const [version, project, original, shown, prefix] of [
+  [1, { addresses: [5], program: "S5.Q0 := S5.I0;" }, ST_LIBRARY, ST_LIBRARY, ST_LIBRARY + "\n"],
+  [2, BASE, (ST_LIBRARY + "  \n\n").replaceAll("\n", "\r\n"), ST_LIBRARY + "  \n\n", ST_LIBRARY + "  \n\n"],
+]) {
+  test(`ST-Bibliothek: V${version} prüft schreibfrei und übernimmt erst durch Bestätigung`, async () => {
+    const f = await fixture(stateOf(project));
+    const { $ } = f;
+    const payload = { source: original, project: { ...project, symbols: project.symbols ?? [] } };
+    const preview = libraryAnswer(project.program, prefix);
+    f.reply("library-preview", () => preview);
+    let opened = 0;
+    $("library-file").addEventListener("click", () => opened++);
+    $("library-choose").click();
+    assert.equal(opened, 1);
+    assert.equal($("library-check").disabled, true);
+    await selectLibrary(f, libraryFile(original, "Grund_" + "lang".repeat(60) + ".st"));
+    assert.equal($("library-check").disabled, false);
+    assertNoLibraryPreview(f);
+    assert.deepEqual(f.posts(), []);
+
+    $("library-check").click();
+    assert.equal($("library-status").getAttribute("aria-busy"), "true");
+    await flush();
+    assert.equal($("library-status").getAttribute("aria-busy"), null);
+    assert.deepEqual(f.calls, [
+      { method: "GET", path: "/api/state", payload: undefined, mode: undefined, redirect: undefined },
+      { method: "GET", path: "/api/hardware", payload: undefined, mode: undefined, redirect: undefined },
+      { method: "POST", path: "/api/library-preview", payload, mode: "same-origin", redirect: "error" },
+    ]);
+    assert.equal($("library-result").hidden, false);
+    assert.equal($("library-identity").textContent, "Grund · Version 1.0.0");
+    assert.deepEqual($("library-exports").children.map((li) => li.textContent), LIBRARY_EXPORTS);
+    assert.equal($("library-source").textContent, shown);
+    assert.equal($("library-source").querySelector("b"), null);
+    assert.equal($("editor").value, project.program);
+    assert.equal($("save").disabled, true);
+    assert.equal($("library-insert").disabled, false);
+
+    $("library-insert").click();
+    await flush();
+    assertNoLibraryPreview(f);
+    assert.equal($("editor").value, preview.program);
+    assert.equal($("addresses").value, project.addresses.join(", "));
+    assert.equal($("symbol-rows").children.length, (project.symbols ?? []).length);
+    assert.equal($("mode").dataset.mode, "STOP");
+    assert.equal($("save").disabled, false);
+    assert.equal($("run").disabled, true);
+    assert.deepEqual(f.posts(), [{ path: "/api/library-preview", payload }]);
+    assert.deepEqual(f.downloads, []);
+    $("export").click();
+    assert.deepEqual(JSON.parse(await f.exports[0].text()), { version, ...project, program: preview.program });
+  });
+}
+
+test("ST-Bibliothek: bestehende Prüf-, Speicher- und Betriebs-APIs bleiben unverändert", async () => {
+  const f = await fixture();
+  const { $ } = f;
+  const draft = { ...BASE, program: "\nS5.Q0 := NOT Start;\n" };
+  const preview = libraryAnswer(draft.program);
+  const merged = { ...draft, program: preview.program };
+  f.reply("library-preview", () => preview);
+  f.reply("validate", () => ({ valid: true, diagnostics: [] }));
+  f.reply("project", () => stateOf(merged));
+  f.reply("mode", ({ mode }) => stateOf(merged, { mode }));
+  edit($("editor"), draft.program);
+  await selectLibrary(f);
+  $("library-check").click();
+  await flush();
+  $("library-insert").click();
+  await flush();
+  assert.equal($("editor").value, merged.program);
+
+  for (const action of ["validate", "save", "run", "stop"]) {
+    assert.equal($(action).disabled, false, action);
+    $(action).click();
+    await flush();
+  }
+  assert.deepEqual(f.posts(), [
+    { path: "/api/library-preview", payload: { source: ST_LIBRARY, project: draft } },
+    { path: "/api/validate", payload: merged },
+    { path: "/api/project", payload: { ...merged, expected: BASE } },
+    { path: "/api/mode", payload: { mode: "RUN", expected: merged } },
+    { path: "/api/mode", payload: { mode: "STOP" } },
+  ]);
+});
+
+test("ST-Bibliothek: Dateityp, Byte-Grenze und striktes UTF-8 schon lokal prüfen", async () => {
+  const f = await fixture();
+  const { $ } = f;
+  let reads = 0;
+  for (const [file, message] of [
+    [{ name: "falsch.txt", size: 2, arrayBuffer() { reads++; } }, /Endung \.st/],
+    [{ name: "zu-groß.st", size: 65537, arrayBuffer() { reads++; } }, /höchstens 65 536 Bytes/],
+    [libraryFile("ä".repeat(32769)), /höchstens 65 536 Bytes/],
+    [libraryFile(Uint8Array.of(0xc0, 0xaf)), /kein gültiges UTF-8/],
+    [{ name: "Lesefehler.st", size: 1, arrayBuffer() { throw new Error("Lesefehler"); } }, /nicht gelesen/],
+  ]) {
+    await selectLibrary(f, file);
+    assert.match($("library-status").textContent, message);
+    assert.equal($("library-status").getAttribute("aria-busy"), null);
+    assert.equal($("library-check").disabled, true);
+    $("library-check").click();
+    assertNoLibraryPreview(f);
+  }
+  assert.equal(reads, 0);
+  assert.deepEqual(f.posts(), []);
+
+  const maxBytes = "ä".repeat(32768);
+  await selectLibrary(f, libraryFile(maxBytes, "Grenze.ST"));
+  assert.equal($("library-check").disabled, false);
+  f.reply("library-preview", () => ({ valid: false, scope: "library", diagnostics: [{ field: "program", message: "Kopf fehlt" }] }));
+  $("library-check").click();
+  await flush();
+  assert.deepEqual(f.posts(), [{ path: "/api/library-preview", payload: { source: maxBytes, project: BASE } }]);
+});
+
+test("ST-Bibliothek: Diagnosen zeigen ihre Quelle und Koordinaten ohne Sprung in falschen Text", async () => {
+  const f = await fixture();
+  const { $ } = f;
+  const sourceWithBOM = "\uFEFF" + ST_LIBRARY;
+  await selectLibrary(f, libraryFile(sourceWithBOM));
+  f.reply("library-preview", () => ({ valid: false, scope: "library", diagnostics: [
+    { field: "program", message: "Ungültiger Kopf <mark>", line: 1, column: 1 },
+  ] }));
+  $("library-check").click();
+  await flush();
+  const diagnostics = $("library-diagnostics");
+  assert.equal(f.posts()[0].payload.source, sourceWithBOM);
+  assert.equal(diagnostics.hidden, false);
+  assert.match(diagnostics.getAttribute("aria-label"), /Bibliotheksquelltext/);
+  assert.equal(diagnostics.children[0].textContent, "Programm · Zeile 1, Spalte 1: Ungültiger Kopf <mark>");
+  assert.equal(diagnostics.querySelector("mark"), null);
+  assertNoLibraryPreview(f);
+
+  await selectLibrary(f);
+  f.reply("library-preview", () => ({ valid: false, scope: "project", diagnostics: [
+    { field: "program", message: "Name doppelt", line: 13, column: 7 },
+    { field: "symbols", message: "Symbolfehler" },
+  ] }));
+  $("library-check").click();
+  await flush();
+  assert.match($("library-status").textContent, /Gesamtentwurf/);
+  assert.match(diagnostics.getAttribute("aria-label"), /Gesamtentwurf/);
+  assert.deepEqual(diagnostics.children.map((li) => li.textContent), [
+    "Programm · Zeile 13, Spalte 7: Name doppelt", "Symbole: Symbolfehler",
+  ]);
+  assert.equal(diagnostics.querySelector("button"), null);
+  assert.equal($("diagnostics").textContent, "");
+  assertNoLibraryPreview(f);
+  assert.equal($("editor").value, BASE.program);
+});
+
+test("ST-Bibliothek: fehlerhafte Hüllen, Antworttypen und abweichenden Programmtext verwerfen", async () => {
+  const f = await fixture();
+  const { $ } = f;
+  await selectLibrary(f);
+  for (const answer of [
+    null, { valid: "true" }, { ...libraryAnswer(), name: "Andere" }, { ...libraryAnswer(), version: "1.0.1" },
+    { ...libraryAnswer(), program: libraryAnswer().program + "\nS5.Q1 := TRUE;" },
+    { ...libraryAnswer(), exports: [] }, { ...libraryAnswer(), exports: ["GRUND__V1_0_0"] },
+    { ...libraryAnswer(), exports: ["GRUND_FREI_V1_0_1"] },
+    { ...libraryAnswer(), exports: ["GRUND_FREI_V1_0_0", "Grund_Frei_V1_0_0"] },
+    { valid: false, scope: "global", diagnostics: [{ field: "program", message: "Fehler" }] },
+    { valid: false, scope: "library", diagnostics: [{ field: "program", message: "Fehler", line: 0 }] },
+  ]) {
+    f.reply("library-preview", () => answer);
+    $("library-check").click();
+    await flush();
+    assert.match($("library-status").textContent, /Ungültige Bibliotheksantwort/);
+    assert.equal($("library-status").getAttribute("aria-busy"), null);
+    assertNoLibraryPreview(f);
+    assert.equal($("library-diagnostics").hidden, true);
+    assert.equal($("editor").value, BASE.program);
+  }
+  f.reply("library-preview", () => ({ error: "Ungültige Anfrage" }), 400);
+  $("library-check").click();
+  await flush();
+  assert.match($("library-status").textContent, /Bibliotheksprüfung nicht möglich: Ungültige Anfrage/);
+  assertNoLibraryPreview(f);
+});
+
+for (const [description, change] of [
+  ["ST-Änderung", ({ $ }) => edit($("editor"), "S5.Q0 := NOT Start;")],
+  ["Adressänderung", ({ $ }) => edit($("addresses"), "5, 6, 7")],
+  ["Symboländerung", (f) => edit(f.row(0).bit, "1")],
+  ["JSON-Import auch desselben Entwurfs", (f) => f.importProject({ version: 2, ...BASE })],
+  ["Moduswechsel", (f) => f.poll(stateOf(BASE, { mode: "RUN" }))],
+  ["Verbindungsverlust", (f) => f.poll(new Error("Offline-Fixture"))],
+  ["neues Serverprojekt", (f) => f.poll(stateOf({ ...BASE, symbols: [{ ...START, bit: 2 }] }))],
+]) {
+  for (const late of [false, true]) {
+    test(`ST-Bibliothek: ${description} verwirft ${late ? "verspätete" : "frühere"} Vorschau`, async () => {
+      const f = await fixture();
+      const { $ } = f;
+      const pending = deferred();
+      f.reply("library-preview", () => late ? pending.promise : libraryAnswer());
+      await selectLibrary(f);
+      $("library-check").click();
+      await flush();
+      assert.equal(f.posts().length, 1);
+      assert.equal($("library-insert").disabled, late);
+
+      await change(f);
+      const program = $("editor").value;
+      const message = $("library-status").textContent;
+      assert.match(message, /erneut/);
+      assertNoLibraryPreview(f);
+      assert.equal($("library-status").getAttribute("aria-busy"), null);
+      if (late) {
+        pending.resolve(libraryAnswer());
+        await flush();
+        assert.equal($("library-status").textContent, message);
+        assertNoLibraryPreview(f);
+      }
+      $("library-insert").click();
+      await flush();
+      assert.equal($("editor").value, program);
+      assert.equal(f.posts().length, 1);
+    });
+  }
+}
+
+test("ST-Bibliothek: Zwischenänderung bleibt nach Rückkehr zum alten ST ungültig", async () => {
+  const f = await fixture();
+  const { $ } = f;
+  const pending = deferred();
+  await selectLibrary(f);
+  f.reply("library-preview", () => pending.promise);
+  $("library-check").click();
+  await flush();
+  edit($("editor"), "S5.Q0 := FALSE;");
+  edit($("editor"), BASE.program);
+  pending.resolve(libraryAnswer());
+  await flush();
+  assertNoLibraryPreview(f);
+  assert.match($("library-status").textContent, /erneut/);
+  assert.equal($("library-check").disabled, false);
+});
+
+test("ST-Bibliothek: spätes Dateilesen und alte Prüfantwort überschreiben keinen neueren Stand", async () => {
+  const f = await fixture();
+  const { $ } = f;
+  const slowRead = deferred();
+  await selectLibrary(f, { name: "alt.st", size: 3, arrayBuffer: () => slowRead.promise });
+  assert.equal($("library-check").disabled, true);
+  await selectLibrary(f);
+  slowRead.resolve(Uint8Array.of(0xc0, 0xaf).buffer);
+  await flush();
+  assert.match($("library-filename").textContent, /Grund_1_0_0.st/);
+  assert.match($("library-status").textContent, /Datei gelesen/);
+  assert.equal($("library-check").disabled, false);
+
+  const old = deferred();
+  const current = deferred();
+  f.reply("library-preview", () => old.promise);
+  $("library-check").click();
+  await flush();
+  await selectLibrary(f, libraryFile(ST_LIBRARY + "\n\n", "neu.st"));
+  assertNoLibraryPreview(f);
+  f.reply("library-preview", () => current.promise);
+  $("library-check").click();
+  await flush();
+  const status = $("library-status").textContent;
+  old.resolve(libraryAnswer());
+  await flush();
+  assert.equal($("library-status").textContent, status);
+  assert.equal($("library-status").getAttribute("aria-busy"), "true");
+  assertNoLibraryPreview(f);
+  assert.equal(f.posts().length, 2);
+  current.resolve(libraryAnswer(BASE.program, ST_LIBRARY + "\n\n"));
+  await flush();
+  assert.equal($("library-result").hidden, false);
+  assert.equal($("library-source").textContent, ST_LIBRARY + "\n\n");
+});
+
+test("ST-Bibliothek: Prüfung und Einfügen warten auf laufende Statusabfragen", async () => {
+  const f = await fixture();
+  const { $ } = f;
+  const pendingMode = deferred();
+  const pollMode = f.poll(pendingMode.promise);
+  await selectLibrary(f);
+  $("library-check").click();
+  await pollMode;
+  assert.deepEqual(f.posts(), []);
+  pendingMode.resolve(stateOf(BASE, { mode: "RUN" }));
+  await flush();
+  assert.equal($("library-check").disabled, true);
+  assert.deepEqual(f.posts(), []);
+
+  await f.poll(stateOf());
+  assert.equal($("library-check").disabled, false);
+  f.reply("library-preview", () => libraryAnswer("S5.Q0 := NOT Start;"));
+  edit($("editor"), "S5.Q0 := NOT Start;");
+  $("library-check").click();
+  await flush();
+  assert.equal($("library-insert").disabled, false);
+  const pendingProject = deferred();
+  const pollProject = f.poll(pendingProject.promise);
+  $("library-insert").click();
+  await pollProject;
+  assert.equal($("editor").value, "S5.Q0 := NOT Start;");
+  pendingProject.resolve(stateOf({ ...BASE, program: "S5.Q0 := FALSE;" }));
+  await flush();
+  assert.equal($("editor").value, "S5.Q0 := NOT Start;");
+  assert.match($("draft").textContent, /Serverprojekt geändert/);
+  assert.equal($("library-check").disabled, true);
+  assertNoLibraryPreview(f);
+  assert.deepEqual(f.posts().map(({ path }) => path), ["/api/library-preview"]);
+});
+
+test("ST-Bibliothek: verlinkter Simulatorbereich mit Dateifilter, Fokus und getrennten Aktionen", () => {
+  const html = readFileSync(join(__dirname, "web", "index.html"), "utf8");
+  assert.match(html, /href="#library"/);
+  assert.match(html, /<section\b[^>]*id="library"[^>]*tabindex="-1"/);
+  assert.match(html, /<input\b[^>]*id="library-file"[^>]*type="file"[^>]*accept="\.st"/);
+  assert.match(html, /<pre\b[^>]*id="library-source"[^>]*tabindex="0"/);
+  assert.match(html, /<button\b[^>]*id="library-check"[^>]*disabled[^>]*>[^<]*STOP/);
+  assert.match(html, /<button\b[^>]*id="library-insert"[^>]*disabled[^>]*>[^<]*bestätigen/);
 });

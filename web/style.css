@@ -508,11 +508,39 @@ button:disabled { opacity: .6; }
 .simulator #draft { font-size: .84rem; overflow-wrap: anywhere; }
 .simulator .project-footer .actions { margin-inline-start: auto; }
 .simulator .st-help, .simulator .builder-panel, .simulator .project-transfer,
-.simulator #bench-transfer { border-top: 1px solid var(--edge); padding-top: .4rem; }
+.simulator #library, .simulator #bench-transfer { border-top: 1px solid var(--edge); padding-top: .4rem; }
 .simulator #logic-builder > * + * { margin-top: .5rem; }
 .simulator #logic-builder fieldset { min-width: 0; margin: 0; border: 1px solid var(--edge); border-radius: .3rem; }
 .simulator #logic-builder label { display: inline-flex; gap: .3rem; align-items: center; flex-wrap: wrap; }
 .simulator #logic-builder select { max-width: 100%; }
+
+.simulator #library { min-inline-size: 0; overflow-wrap: anywhere; }
+.simulator #library > * + *, .simulator #library-result > * + * { margin-block-start: .4rem; }
+.simulator #library-status { font-size: .84rem; }
+.simulator #library-status:empty { margin: 0; }
+.simulator #library :is(ul, pre) { margin-block-end: 0; }
+.simulator #library ul { padding-inline-start: 1.25em; font-size: .84rem; }
+.simulator #library-exports { font-family: var(--mono); }
+.simulator .library-label { font-weight: 650; font-size: .84rem; }
+.simulator #library-result {
+  min-inline-size: 0;
+  padding: .55rem .65rem;
+  border: 1px solid var(--edge);
+  border-radius: .3rem;
+  background: var(--wash);
+}
+.simulator #library-source {
+  max-block-size: 19rem;
+  padding: .4rem .55rem;
+  border: 1px solid var(--edge);
+  border-radius: .25rem;
+  background: #fff;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 4;
+  font: .85rem/1.5 var(--mono);
+}
 
 .simulator .bench-body { min-width: 0; padding-block: .3rem; }
 .simulator .bench-body > * + *, .simulator #bench-result > * + * { margin-top: .4rem; }

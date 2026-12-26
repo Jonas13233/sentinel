@@ -47,6 +47,7 @@
           <ul>
             <li><a href="#programm">Projekteditor</a></li>
             <li><a href="#st-workspace">ST-Arbeitsblatt</a></li>
+            <li><a href="#library">ST-Bibliothek</a></li>
             <li><a href="#symbols">Symboltabelle</a></li>
             <li><details open>
               <summary>ET 200L-Stationen</summary>
@@ -197,6 +198,31 @@ S5.Q0 := M.Aktiv;</code></pre>
           <button id="import" type="button" disabled>JSON als Entwurf importieren</button>
           <input id="project-file" type="file" accept=".json,application/json" hidden>
         </div>
+        <section id="library" aria-labelledby="library-title" tabindex="-1">
+          <h3 id="library-title">ST-Bibliothek · Nur Simulator</h3>
+          <p class="hint" id="library-help">Wählen Sie eine lokale UTF-8-Datei mit der Endung <code>.st</code> (max. 65&nbsp;536 Bytes).
+            Prüfung und Einfügen sind nur bei verbundenem Simulator in STOP und ohne Projektkonflikt möglich.</p>
+          <div class="actions">
+            <button id="library-choose" type="button" aria-describedby="library-help">.st-Datei auswählen</button>
+            <input id="library-file" type="file" accept=".st" hidden>
+            <button id="library-check" type="button" disabled>Bibliothek in STOP prüfen</button>
+          </div>
+          <p id="library-filename" class="hint">Keine Datei ausgewählt.</p>
+          <p id="library-status" role="status" aria-atomic="true"></p>
+          <ul id="library-diagnostics" aria-label="Bibliotheksprüfung · Diagnosen" hidden></ul>
+          <section id="library-result" aria-labelledby="library-result-title" hidden>
+            <h4 id="library-result-title">Geprüfte Bibliothek · Schreibfreie Vorschau</h4>
+            <p id="library-identity"></p>
+            <p class="library-label" id="library-exports-title">Exportierte ST-Namen</p>
+            <ul id="library-exports" aria-labelledby="library-exports-title"></ul>
+            <p class="library-label" id="library-source-title">Bibliotheksquelltext (ST)</p>
+            <pre id="library-source" tabindex="0" aria-labelledby="library-source-title"></pre>
+            <p class="hint">Die Bibliothek wird vor den bisherigen ST-Text gesetzt und bleibt als bearbeitbarer Quelltext im Projekt.
+              Versionierte Namen werden nicht automatisch aufgelöst. Es gibt kein Nachladen und keine Echtheitsprüfung.</p>
+            <button id="library-insert" type="button" disabled>Einfügen in ST-Entwurf bestätigen</button>
+            <p class="hint">Einfügen speichert und startet nichts und löst keine Übertragung aus.</p>
+          </section>
+        </section>
         <details id="bench-transfer">
           <summary>Prüfstandsentwurf</summary>
           <div class="bench-body">

@@ -1,0 +1,5 @@
+{
+  "version": 1,
+  "addresses": [5],
+  "program": "(* SENTINEL LIBRARY Grund 1.0.0 *)\nFUNCTION Grund_Frei_V1_0_0 : BOOL\nVAR_INPUT Start : BOOL; Sperre : BOOL; END_VAR\nGrund_Frei_V1_0_0 := Start AND NOT Sperre;\nEND_FUNCTION\n\nFUNCTION_BLOCK Grund_Merker_V1_0_0\nVAR_INPUT Setzen : BOOL; Loeschen : BOOL; END_VAR\nVAR_OUTPUT Aktiv : BOOL; END_VAR\nAktiv := Grund_Frei_V1_0_0(Start := Aktiv OR Setzen, Sperre := Loeschen);\nEND_FUNCTION_BLOCK\n\nVAR Speicher : Grund_Merker_V1_0_0; END_VAR\nSpeicher(Setzen := S5.I0, Loeschen := S5.I1);\nS5.Q0 := Speicher.Aktiv;\n"
+}
