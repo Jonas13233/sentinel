@@ -33,8 +33,9 @@ In STOP dieses Programm in den Editor übernehmen und speichern:
 
 RUN wählen und den simulierten Eingang S5.I0 umschalten. Im nächsten Zyklus
 folgt S5.Q0 dem Eingang, S6.Q1 verhält sich umgekehrt. STOP setzt alle
-Sollausgänge auf null. Die Anzeige in ms misst die Rechenzeit eines Durchlaufs;
-die Laufzeit taktet ungefähr alle 50 ms, unabhängig von geöffneten Browsern.
+Sollausgänge auf null. Der Simulator ruft `Runtime.tick()` auch in STOP auf:
+Der Hintergrundthread wartet zwischen den Durchläufen etwa 50 ms, unabhängig
+von geöffneten Browsern. Das ist kein garantierter 50-ms-Takt.
 
 Der Editor unterstützt boolesche Zuweisungen mit Semikolon, Eingänge I0–I15,
 Ausgänge Q0–Q15, TRUE, FALSE, NOT, AND, XOR, OR, Klammern und Kommentare
@@ -43,6 +44,68 @@ Das ist **kein vollständiges IEC‑61131‑3‑ST**.
 Der grafische Logik-Assistent verknüpft zwei Eingänge mit einem Gatter,
 zeigt die Vorschau und fügt die daraus erzeugte Anweisung ausschließlich
 dem Entwurf hinzu. Er startet keine Steuerung.
+
+## Scan-Kern offline ausprobieren
+
+`Runtime` synchronisiert Zugriffe nicht intern. Der Aufrufer muss
+konkurrierende Zugriffe auf dieselbe Instanz extern synchronisieren,
+einschließlich lesender Zugriffe wie `state()`.
+
+`Runtime.scan(input_words, *, now_ns=None)` erwartet ein vollständiges
+Eingangsabbild als Mapping von Stationsadresse zu 16-Bit-Wort, mit genau den
+konfigurierten Adressen, auch unbenutzten. Adressen und Wörter müssen vom
+Typ `int` sein, nicht `bool`; Wörter liegen zwischen 0 und 65535. Bit 0 ist
+I0 bzw. Q0.
+Der Scan kopiert das Eingangsabbild und berechnet in RUN die Sollausgänge
+neu aus diesem Abbild; nicht zugewiesene Bits bleiben null. In STOP wird
+kein ST ausgeführt, gültige Eingänge werden trotzdem übernommen und alle
+Sollausgänge bleiben null. Erst bei Erfolg werden die neuen Abbilder
+übernommen; der Rückgabewert ist eine separate Kopie des Ausgangsabbilds.
+
+Ohne `now_ns` liest der Kern am Scanbeginn die monotone Uhr (`monotonic_ns`
+standardmäßig). Explizite Zeiten sind nichtnegative `int`-Nanosekunden und
+umgehen den Uhrabruf. In RUN darf die Zeit gleich bleiben, aber nicht
+zurücklaufen; STOP setzt die RUN-Zeitbasis zurück. Der Zeitwert löst keinen
+Takt aus und prüft keine Frist. `cycle_ms` zeigt die per `perf_counter`
+gemessene Dauer des letzten erfolgreichen Scans in Millisekunden, nicht den
+Abstand zwischen Scans oder eine Buslaufzeit. Fehlgeschlagene Scans ändern
+den Wert nicht; vor dem ersten erfolgreichen Scan ist er `0.0`.
+
+Bei einem Abbild-, Uhr- oder Auswertungsfehler meldet `scan()` einen
+`ScanError`, verwirft das neue Abbild, behält die bisherigen Eingänge und
+setzt den Modus auf STOP und alle Sollausgänge auf null. Ein reentranter
+`set_mode("STOP")`-Aufruf während der Auswertung verwirft den laufenden Scan
+ebenfalls mit `ScanError`, auch wenn noch vor Scanende wieder RUN gesetzt
+wurde. `tick()` nutzt
+denselben Kern mit den simulierten Eingängen; ein Scanfehler beendet nicht
+den Hintergrundtakt und löst keinen automatischen Wiederanlauf aus.
+
+Im Projektverzeichnis, ohne Server, Netzwerk, Geräte oder Zusatzpakete:
+
+```sh
+python3 -B - <<'PY'
+from runtime import Runtime, ScanError
+
+rt = Runtime((5, 6))
+rt.set_program("S5.Q0 := S6.I0;")
+rt.set_mode("RUN")
+assert rt.scan({5: 0, 6: 1}, now_ns=10) == {5: 1, 6: 0}
+try:
+    rt.scan({5: 1, 6: 0}, now_ns=9)  # rückläufig in RUN
+except ScanError:
+    state = rt.state()
+    assert state["mode"] == "STOP" and state["scan_error"]
+    assert [(s["inputs"], s["outputs"]) for s in state["stations"]] == [(0, 0), (1, 0)]
+else:
+    raise AssertionError("ScanError erwartet")
+assert rt.scan({5: 1, 6: 1}, now_ns=0) == {5: 0, 6: 0}
+assert "scan_error" in rt.state()  # gültiger STOP-Scan löscht die Meldung nicht
+rt.set_mode("RUN")
+assert "scan_error" not in rt.state()
+assert rt.scan({5: 0, 6: 1}, now_ns=0) == {5: 1, 6: 0}
+print("OK: RUN, Scanfehler, STOP und erneuter RUN")
+PY
+```
 
 ## Symbolik und ST-Diagnose ausprobieren
 
@@ -84,6 +147,10 @@ zusätzlich `symbols`, z. B. `[{"name":"Start","address":5,"port":"I","bit":0}]`
 
 - `GET /api/state` und POST-Antworten, die den Zustand liefern, enthalten bei
   vorhandenen Symbolen `symbols`; sonst darf das Feld leer sein oder fehlen.
+  Nach einem fehlgeschlagenen Simulator-Scan enthält der Zustand zusätzlich
+  `scan_error` (Text). Ein gültiger STOP-Scan löscht die Meldung nicht; ein
+  explizites RUN oder erfolgreiches Speichern eines Projekts/Programms in
+  STOP entfernt sie. Eine Entwurfsprüfung ändert sie nicht.
 - `POST /api/project` speichert in STOP mit
   `{addresses, program, symbols, expected: {addresses, program, symbols}}`.
   `expected` ist der erwartete bisherige Projektstand für die Konfliktprüfung.
@@ -126,19 +193,26 @@ Zum Abschalten: `systemctl --user disable --now sentinel-web`.
 
 RUN im Projekteditor startet **nur die Simulation**. Über den Link
 **Separaten Hardware-Prüfstand öffnen (HTTPS)** ist der separat laufende Dienst auf Port 8443
-erreichbar. Er erkennt reale Stationen per PROFIBUS-Diagnose und kann am
-bestätigten Prüfstand genau einen Schütztest ausführen. Editorprogramme werden
-nicht automatisch auf den Bus übertragen. Symboltabelle, V2-Import und
-Entwurfsprüfung ändern weder reale Hardware noch den separaten Bus-Runner.
-Für das Symbolik-Beispiel den Hardware-Prüfstand nicht öffnen; es sind weder
-Hardware noch neue externe Abhängigkeiten nötig. Details: [LIVE.md](LIVE.md).
+erreichbar. Er erkennt reale Stationen per PROFIBUS-Diagnose und führt nach
+Bestätigung ein eigenes ST-Programm für den fest verdrahteten Schütz-Prüfpfad
+bis STOP oder Schutzabschaltung aus, **ohne feste Gesamtlaufzeit**. Er teilt
+ST-Auswertung, aber weder `Runtime.scan()` noch die Laufzeitgrenze der
+lokalen DP-CLI (`dp_runner.py`, 1–60 s inklusive Synchronisation, danach
+Nullphase). Editorprogramme werden nicht automatisch auf den Bus übertragen.
+Symboltabelle, V2-Import und Entwurfsprüfung ändern weder reale Hardware
+noch den separaten Bus-Runner. Für die Beispiele hier den Hardware-Prüfstand
+nicht öffnen. Details zum Live-Dienst: [LIVE.md](LIVE.md).
 Kein Internet-Portforwarding, kein Hardware-Autostart und keine Eignung als
 sicherheitsgerichtete Steuerung. Vorgehen am Prüfstand: [PROFIBUS.md](PROFIBUS.md).
 
 ## Abnahmetests
 
-- `python3 -m unittest -v`: Parser, E/A-Zyklen, STOP, Projektdateien,
-  Konfliktbehandlung und Runner-Fehlerpfade. Mit pyprofibus 1.13 und pySerial
+- `python3 -B -m unittest -v test_scan_core.ScanTest test_dp_runner`: prüft
+  Scanabbilder, STOP und Zeitfehler sowie DP-Runden, Fristen und den Nullpfad
+  mit Testbussen, ohne HTTP-Server, echte Geräte oder Netzwerk. Der optionale
+  DPM1-Fall in `test_dp_runner` wird ohne pyprofibus/pySerial übersprungen.
+- `python3 -m unittest -v` (enthält lokale Loopback-HTTP-Tests): Parser,
+  E/A-Zyklen, STOP, Projektdateien, Konfliktbehandlung und Runner-Fehlerpfade. Mit pyprofibus 1.13 und pySerial
   im Interpreter zusätzlich DPM1 mit zwei virtuellen ET 200L auf einer
   rein emulierten seriellen Leitung (keine echten Geräte).
 - Gezielt `python3 -m unittest -v test_engineering`: Symbolik,

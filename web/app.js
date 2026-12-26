@@ -166,7 +166,7 @@ function updateControls() {
   else window.removeEventListener("beforeunload", warnBeforeUnload);
   for (const view of stationViews.values()) {
     for (const button of view.inputs) button.disabled = !enabled;
-    setText(view.status, online ? "Im Simulator vorhanden" : "Letzter bekannter Stand");
+    setText(view.status, online ? "Im Simulator vorhanden" : "E/A-Werte nicht verfügbar");
   }
   updateSymbolRows(draft, problem);
   if (validationDraft && (!online || !validationIsCurrent(validationDraft, draft))) clearValidation();
@@ -351,12 +351,21 @@ function renderStations(stations) {
       links.append(view.item);
     }
     for (let bit = 0; bit < bits; bit++) {
-      const input = bitSet(station.inputs, bit);
-      const output = bitSet(station.outputs, bit);
-      view.inputs[bit].setAttribute("aria-pressed", String(input));
-      setText(view.inputs[bit], "I" + bit + ": " + Number(input));
-      view.outputs[bit].dataset.active = String(output);
-      setText(view.outputs[bit], "Q" + bit + ": " + Number(output));
+      const input = view.inputs[bit];
+      const output = view.outputs[bit];
+      if (online) {
+        const inputSet = bitSet(station.inputs, bit);
+        const outputSet = bitSet(station.outputs, bit);
+        input.setAttribute("aria-pressed", String(inputSet));
+        output.dataset.active = String(outputSet);
+        setText(input, `I${bit}: ${Number(inputSet)}`);
+        setText(output, `Q${bit}: ${Number(outputSet)}`);
+      } else {
+        input.removeAttribute("aria-pressed");
+        delete output.dataset.active;
+        setText(input, `I${bit}: —`);
+        setText(output, `Q${bit}: —`);
+      }
     }
   }
   setText(byId("station-summary"), stations.length
@@ -392,13 +401,28 @@ function applyState(next, { discard = false, savedDraft = null } = {}) {
   }
   state = next;
   online = true;
-  const mode = byId("mode");
-  mode.dataset.mode = state.mode;
-  setText(mode, "Modus: " + state.mode);
-  setText(byId("cycle"), "Rechenzeit: " + state.cycle_ms.toFixed(3) + " ms");
   setText(byId("connection"), "Simulator verbunden");
-  renderStations(state.stations);
+  renderRuntime();
   updateControls();
+}
+
+function renderRuntime() {
+  const mode = byId("mode");
+  if (online) mode.dataset.mode = state.mode;
+  else delete mode.dataset.mode;
+  setText(mode, "Modus: " + (online ? state.mode : "—"));
+  setText(byId("cycle"), "Rechenzeit: " + (online ? state.cycle_ms.toFixed(3) + " ms" : "—"));
+  const scanError = state?.mode === "STOP" && state.scan_error;
+  setText(byId("scan-error"), !scanError ? "" : online
+    ? `Scanfehler – Simulator in STOP: ${scanError} Erneut starten nur mit RUN.`
+    : `Zuletzt gemeldeter Scanfehler (STOP): ${scanError}`);
+  if (state) renderStations(state.stations);
+}
+
+function markOffline(message) {
+  online = false;
+  setText(byId("connection"), message);
+  renderRuntime();
 }
 
 async function requestJSON(path, payload) {
@@ -422,6 +446,7 @@ async function requestState(path, payload) {
   const data = await requestJSON(path, payload);
   if (!data || !["RUN", "STOP"].includes(data.mode) || !Number.isFinite(data.cycle_ms)
       || typeof data.program !== "string" || !Array.isArray(data.stations)
+      || (Object.hasOwn(data, "scan_error") && typeof data.scan_error !== "string")
       || !data.stations.every((station) => station
         && Number.isInteger(station.inputs) && Number.isInteger(station.outputs))
       || !validAddresses(data.stations.map((station) => station.address))
@@ -442,9 +467,8 @@ function poll() {
   reading = requestState("state")
     .then((next) => applyState(next))
     .catch((error) => {
-      online = false;
       const prefix = state ? "Zustand nicht aktuell: " : "Zustand nicht verfügbar: ";
-      setText(byId("connection"), prefix + errorText(error));
+      markOffline(prefix + errorText(error));
       updateControls();
     })
     .finally(() => { reading = null; });
@@ -467,14 +491,19 @@ async function write(path, payload, savedDraft = null) {
       setText(byId("feedback"), "Speichern abgebrochen: Prüfen Sie den aktuellen Projektstand und Modus.");
       return;
     }
+    // Ein noch online angefordertes STOP benötigt nach dem GET keinen aktuellen Zustand.
+    if (!online && !(path === "mode" && payload.mode === "STOP")) {
+      setText(byId("feedback"), "Änderung abgebrochen: Aktueller Zustand nicht verfügbar.");
+      return;
+    }
     const next = await requestState(path, payload);
     applyState(next, { savedDraft });
+    const failedStart = path === "mode" && payload.mode === "RUN" && next.mode === "STOP" && next.scan_error;
     setText(byId("feedback"), savedDraft
       ? (dirty() ? "Projekt gespeichert. Neuere Änderungen bleiben im Entwurf." : "Projekt gespeichert.")
-      : "Änderung übernommen.");
+      : failedStart ? "RUN fehlgeschlagen: Simulator bleibt in STOP." : "Änderung übernommen.");
   } catch (error) {
-    online = false;
-    setText(byId("connection"), "Zustand unbestätigt – erneute Abfrage");
+    markOffline("Zustand unbestätigt – erneute Abfrage");
     setText(byId("feedback"), "Änderung nicht bestätigt: " + errorText(error));
   } finally {
     writing = null;

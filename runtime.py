@@ -1,13 +1,17 @@
 """Reiner SPS-Simulator; der Aufrufer synchronisiert Zugriffe extern."""
 
+from __future__ import annotations
+
 import re
-from time import perf_counter
+from collections.abc import Mapping
+from time import monotonic_ns, perf_counter
 
 
 _ADDRESSES = (5, 6)
 _BITS = 16
 _MAX_PROGRAM_LENGTH = 65536
 _MAX_EXPRESSION_STEPS = 256
+_MAX_PROGRAM_STEPS = 65536
 _MAX_NESTING = 32
 _TOKEN = re.compile(r"\(\*|:=|[A-Za-z0-9_]+|\S")
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -39,6 +43,10 @@ class ValidationError(ValueError):
             self.diagnostic.update(line=line, column=column)
             message = f"Zeile {line}, Spalte {column}: {message}"
         super().__init__(message)
+
+
+class ScanError(RuntimeError):
+    """Fehlgeschlagener SPS-Zyklus; die Laufzeit wurde angehalten."""
 
 
 def _validate_addresses(addresses):
@@ -195,14 +203,20 @@ class _Parser:
 
     def compile(self):
         instructions = []
+        total_steps = 0
         while self.token is not None:
             target, mask = self.reference("Q")
             self.expect(":=")
             steps = []
             self.expression(steps)
+            # Jeder Schritt belegt ein eigenes Quelltoken (Zuweisung: ':=').
+            # Damit schränkt das Gesamtbudget gültige V1/V2-Texte nicht weiter ein.
+            total_steps += 1 + len(steps)
+            if total_steps > _MAX_PROGRAM_STEPS:
+                self.error(f"Programm zu komplex (höchstens {_MAX_PROGRAM_STEPS} Schritte)")
             self.expect(";")
-            instructions.append((target, mask, steps))
-        return instructions
+            instructions.append((target, mask, tuple(steps)))
+        return tuple(instructions)
 
 
 def _evaluate(steps, inputs):
@@ -227,7 +241,7 @@ def _evaluate(steps, inputs):
 
 
 def compile_bench_program(source):
-    """Gleiche ST-Grammatik, physische statt simulierter Stationsadressen."""
+    """Gleiche ST-Auswertung; Prüfstandsausgang und -eingänge getrennt prüfen."""
     if not isinstance(source, str) or len(source) > 4096:
         raise ValueError("Hardwareprogramm: höchstens 4096 Zeichen.")
     instructions = _Parser(source, (2, 3)).compile()
@@ -248,9 +262,13 @@ class Runtime:
     Bei mehreren Zuweisungen an denselben Ausgang gewinnt die letzte.
     """
 
-    def __init__(self, addresses=_ADDRESSES):
+    def __init__(self, addresses=_ADDRESSES, *, clock_ns=monotonic_ns):
         self._addresses = _validate_addresses(addresses)
         self._mode = "STOP"
+        self._stop_generation = 0
+        self._clock_ns = clock_ns
+        self._last_scan_ns = None
+        self._scan_error = None
         self._cycle_ms = 0.0
         self._inputs = dict.fromkeys(self._addresses, 0)
         self._outputs = dict.fromkeys(self._addresses, 0)
@@ -258,18 +276,67 @@ class Runtime:
         first = self._addresses[0]
         self.set_program(f"S{first}.Q0 := S{first}.I0;")
 
+    def _copy_inputs(self, input_words):
+        addresses_error = "Eingangsabbild muss genau die konfigurierten Stationsadressen enthalten."
+        if not isinstance(input_words, Mapping) or len(input_words) != len(self._addresses):
+            raise ValueError(addresses_error)
+        inputs = {}
+        for address in input_words:
+            # Auch bei inkonsistenten Mapping-Implementierungen bleibt die Kopie begrenzt.
+            if type(address) is not int or address not in self._inputs or address in inputs:
+                raise ValueError(addresses_error)
+            word = input_words[address]
+            if type(word) is not int or not 0 <= word <= 0xFFFF:
+                raise ValueError("Eingangswort muss int von 0 bis 65535 sein.")
+            inputs[address] = word
+        if len(inputs) != len(self._addresses):
+            raise ValueError(addresses_error)
+        return inputs
+
+    def scan(self, input_words: Mapping[int, int], *, now_ns: int | None = None) -> dict[int, int]:
+        """Übernimmt ein vollständiges E/A-Abbild oder stoppt mit ScanError."""
+        mode, stop_generation = self._mode, self._stop_generation
+        running = mode == "RUN"
+        try:
+            start = perf_counter()
+            now = self._clock_ns() if now_ns is None else now_ns
+            if type(now) is not int or now < 0:
+                raise ValueError("Scanzeit muss eine nichtnegative ganze Zahl sein (int).")
+            if running and self._last_scan_ns is not None and now < self._last_scan_ns:
+                raise ValueError("Scanzeit ist in RUN rückläufig.")
+            inputs = self._copy_inputs(input_words)
+            outputs = dict.fromkeys(self._addresses, 0)
+            if running:
+                for target, mask, steps in self._instructions:
+                    if _evaluate(steps, inputs):
+                        outputs[target] |= mask
+                    else:
+                        outputs[target] &= ~mask
+            result = outputs.copy()
+            cycle_ms = (perf_counter() - start) * 1000
+            # Auch STOP mit anschließendem RUN verwirft den begonnenen Zyklus.
+            if self._mode != mode or self._stop_generation != stop_generation:
+                raise ValueError("Modus oder STOP-Generation hat sich während des Scans geändert.")
+        except Exception as exc:
+            self.set_mode("STOP")
+            try:
+                detail = str(exc)[:400]
+            except Exception:
+                detail = ""
+            self._scan_error = f"Scan fehlgeschlagen: {detail or type(exc).__name__}"
+            raise ScanError(self._scan_error) from exc
+        self._cycle_ms = cycle_ms
+        self._inputs, self._outputs = inputs, outputs
+        self._last_scan_ns = now if running else None
+        return result
+
     def tick(self):
-        """Führt einen Zyklus aus und misst seine Ausführungszeit in ms."""
-        start = perf_counter()
-        outputs = dict.fromkeys(self._addresses, 0)
-        if self._mode == "RUN":
-            for target, mask, steps in self._instructions:
-                if _evaluate(steps, self._inputs):
-                    outputs[target] |= mask
-                else:
-                    outputs[target] &= ~mask
-        self._outputs = outputs
-        self._cycle_ms = (perf_counter() - start) * 1000
+        """Simulatorzyklus mit den über set_input gesetzten Eingängen (Fehler im state)."""
+        try:
+            self.scan(self._inputs)
+        except ScanError:
+            # Der Simulatortakt bleibt aktiv; nur ein ausdrückliches RUN startet neu.
+            pass
 
     def state(self):
         """Liefert eine vom Simulator unabhängige Momentaufnahme."""
@@ -286,14 +353,29 @@ class Runtime:
         if self._symbols:
             state["symbols"] = [dict(name=name, address=address, port=port, bit=bit)
                                 for name, address, port, bit in self._symbols]
+        if self._scan_error is not None:
+            state["scan_error"] = self._scan_error
         return state
+
+    @property
+    def mode(self) -> str:
+        return self._mode
+
+    @property
+    def stop_generation(self) -> int:
+        """Zählt STOP-Aufrufe auch ohne Moduswechsel."""
+        return self._stop_generation
 
     def set_mode(self, mode):
         if not isinstance(mode, str) or mode not in ("RUN", "STOP"):
             raise ValueError("Modus muss RUN oder STOP sein")
         self._mode = mode
         if mode == "STOP":
+            self._stop_generation += 1
             self._outputs = dict.fromkeys(self._addresses, 0)
+            self._last_scan_ns = None
+        else:
+            self._scan_error = None
 
     def set_input(self, address, bit, value):
         if type(address) is not int or address not in self._inputs:
@@ -320,3 +402,4 @@ class Runtime:
         self._program = text
         self._symbols = mapping
         self._instructions = instructions
+        self._scan_error = None

@@ -34,6 +34,14 @@ class RunnerError(Exception):
     pass
 
 
+class _RunDeadline(Exception):
+    """Reguläres Laufzeitende, auch wenn es erst beim Sendeversuch auffällt."""
+
+
+class _RunSignal(Exception):
+    """Das Abbruchsignal beendet auch einen bereits laufenden Poll."""
+
+
 def _unique_keys(pairs):
     obj = {}
     for key, value in pairs:
@@ -70,6 +78,7 @@ class DPBus:
         self.ambiguous_dx = set()
         self.pending_ack = None
         self.zero_sample = None
+        self._before_live_send = None
 
     @property
     def starting(self):
@@ -84,15 +93,45 @@ class DPBus:
     def slave_state(self, address):
         return self.master._DpMaster__slaveStates[address]
 
-    def poll(self, outputs):
+    def _write_frame(self, write, frame, *, dx_address=None, dx_payload=None, check_length=True):
+        # Ausführung erst an der Schreibgrenze, auch für im PHY gepufferte Frames.
+        if dx_payload is not None and dx_payload != ZERO:
+            guard = self._before_live_send
+            if self.closing or guard is None:
+                raise RunnerError(f"Station {dx_address}: Live-Telegramm gesperrt.")
+            guard(dx_address, dx_payload)
+        try:
+            written = write(frame)
+            if check_length and written != len(frame):
+                raise OSError("Serielles Telegramm nicht vollständig geschrieben.")
+        except BaseException:
+            # Eine Guard-Ablehnung (oben) kann dagegen keine Antwort erzeugen.
+            if dx_address is not None:
+                self.ambiguous_dx.add(dx_address)
+            raise
+
+    def poll(self, outputs, *, before_live_send=None):
+        """Der Guard gilt nur in diesem Poll; er verweigert per Exception."""
         self.zero_sample = None
+        staged_out = {}
         for address in self.registered:
             # Während Set_Prm/Chk_Cfg darf kein anderer Slave antworten.
             data = (None if not self.closing and self.starting not in (None, address)
                     else outputs[address].to_bytes(2, "little"))
+            staged_out[address] = data
             self.slaves[address].setMasterOutData(data)
         before = {a: self.slave_state(a).getState() for a in self.registered}
-        slave = self.master.run()
+
+        def check_live_send(address, payload):
+            before_live_send()
+            if payload != staged_out.get(address):
+                raise RunnerError(f"Station {address}: Live-Telegramm weicht vom aktuellen Sollwort ab.")
+
+        self._before_live_send = check_live_send if before_live_send is not None else None
+        try:
+            slave = self.master.run()
+        finally:
+            self._before_live_send = None
         if self.closing:
             # Nur der RX-Pfad kennt die Phase des wirklich gesendeten Requests.
             return self.zero_sample
@@ -187,10 +226,19 @@ def open_bus(port, addresses):
             frame = FdlTelegram.fromRawData(bytearray(telegramData))
             packet = DpTelegram.fromFdlTelegram(frame, thisIsMaster=False)
             address = packet.da
-            dx = srd and isinstance(packet, DpTelegram_DataExchange_Req) and len(packet.du) == len(ZERO)
+            # Die DP-Konvertierung kann auch FDL_Status als DX-Typ erkennen.
+            srd_func = (bool(frame.fc & FdlTelegram.FC_REQ) and
+                        (frame.fc & FdlTelegram.FC_REQFUNC_MASK) in
+                        (FdlTelegram.FC_SRD_LO, FdlTelegram.FC_SRD_HI))
+            dx = isinstance(packet, DpTelegram_DataExchange_Req) and (srd_func or bool(packet.du))
+            if dx and (not srd_func or not srd or len(packet.du) != len(ZERO)):
+                raise RunnerError(f"Station {address}: ungültiger Data_Exchange-Request.")
+            nonzero_dx = dx and packet.du != ZERO
             ack = isinstance(packet, (DpTelegram_SetPrm_Req, DpTelegram_ChkCfg_Req))
             if bus.closing and not dx:
                 return  # Keine Wiederinitialisierung im Nullbetrieb.
+            if nonzero_dx and (bus.closing or (hardware and len(addresses) > 1)):
+                raise RunnerError(f"Station {address}: Live-Telegramm gesperrt.")
             if ack and (address != bus.starting or bus.pending_ack is not None):
                 raise RunnerError(f"Station {address}: Kurz-ACK nicht eindeutig zuordenbar.")
             if (ack or (dx and bus.closing)) and (
@@ -200,31 +248,30 @@ def open_bus(port, addresses):
                 if ack:
                     raise RunnerError(f"Station {address}: RX-Daten vor Kurz-ACK-Anforderung.")
                 bus.ambiguous_dx.add(address)
-            if dx:
-                if (bus.closing or (hardware and len(addresses) > 1)) and packet.du != ZERO:
-                    raise RunnerError(f"Station {address}: Live-Telegramm gesperrt.")
-                if address in bus.pending_dx:
-                    if not bus.closing:
-                        raise RunnerError(f"Station {address}: voriger Data_Exchange unbeantwortet.")
-                    # Nulltransfer versuchen, aber die nächste Antwort kann noch
-                    # vom alten Request stammen; dieser Lauf ist nicht beweisbar.
-                    bus.ambiguous_dx.add(address)
+            if dx and address in bus.pending_dx:
+                if not bus.closing:
+                    raise RunnerError(f"Station {address}: voriger Data_Exchange unbeantwortet.")
+                # Nulltransfer versuchen, aber die nächste Antwort kann noch
+                # vom alten Request stammen; dieser Lauf ist nicht beweisbar.
+                bus.ambiguous_dx.add(address)
             try:
-                if hasattr(serial_port, "write"):
+                write = getattr(serial_port, "write", None)
+                check_length = write is not None
+                if check_length:
                     # CpPhySerial 1.13 verschweigt unter Umständen einen
                     # verworfenen oder nur teilweise geschriebenen Frame.
-                    if (getattr(self, "_CpPhySerial__discardTimeout", None) is not None or
-                            serial_port.write(telegramData) != len(telegramData)):
+                    if getattr(self, "_CpPhySerial__discardTimeout", None) is not None:
+                        if dx:
+                            bus.ambiguous_dx.add(address)
                         raise OSError("Serielles Telegramm nicht vollständig geschrieben.")
                 else:
-                    super().sendData(telegramData, srd)
-            except BaseException as exc:
-                if dx:
-                    bus.ambiguous_dx.add(address)
-                if isinstance(exc, PhyError):
-                    # DPM1 würde PhyError intern abfangen und erneut senden.
-                    raise OSError(str(exc)) from exc
-                raise
+                    send = super().sendData  # In-Memory-PHY ohne serielles write().
+                    write = lambda data: send(data, srd)
+                bus._write_frame(write, telegramData, dx_address=address if dx else None,
+                                 dx_payload=packet.du if dx else None, check_length=check_length)
+            except PhyError as exc:
+                # DPM1 würde PhyError intern abfangen und erneut senden.
+                raise OSError(str(exc)) from exc
             if dx:
                 bus.pending_dx[address] = bus.closing
             if ack:
@@ -278,11 +325,15 @@ def atomic_status(path, status):
 def run(bus, runtime, addresses, duration, *, enable_outputs=False, publish=None,
         stop_requested=lambda: False, clock=monotonic, pause=sleep):
     """Ein Lauf ohne Wiederfreigabe. Nach discard_pending liefert poll nur bestätigte Nulltransfers."""
-    stations = {a: dict(address=a, inputs=0, outputs=0, online=False) for a in addresses}
+    # Die initiale Runtime steht ohne STOP-Kommando in STOP. Ein ausdrücklicher
+    # STOP (auch STOP -> RUN zwischen Prüfungen) verhindert die Freigabe.
+    stop_generation = runtime.stop_generation
+    startup_stop = stop_generation != 0 and runtime.mode == "STOP"
     zeros = dict.fromkeys(addresses, 0)
+    latest_inputs = zeros.copy()
     outputs = zeros
     last_seen = {}
-    new_inputs = set()
+    round_inputs = {}
     ready = False
     started = next_status = clock()
     deadline = started + duration
@@ -290,67 +341,82 @@ def run(bus, runtime, addresses, duration, *, enable_outputs=False, publish=None
 
     def report(active, message, now, closed=False):
         if publish is not None:
-            for a, station in stations.items():
-                station["online"] = (not closed and a in last_seen and
-                                     now - last_seen[a] < INPUT_TIMEOUT)
-                station["outputs"] = outputs[a]
+            # Busstatus ist keine Scanrunde: Er zeigt die jüngsten Einzelantworten.
             publish({"timestamp": time(), "active": active, "message": message,
-                     "stations": [s.copy() for s in stations.values()]})
+                     "stations": [dict(address=a, inputs=latest_inputs[a], outputs=outputs[a],
+                                       online=not closed and a in last_seen and
+                                       now < last_seen[a] + INPUT_TIMEOUT) for a in addresses]})
 
-    def check(now):
-        if ready:
-            for a in addresses:
-                if now - last_seen[a] >= INPUT_TIMEOUT:
-                    raise RunnerError(f"Station {a}: keine frischen Eingangsdaten.")
-        elif now >= sync_deadline:
+    def active_time(*, require_round=False):
+        if stop_requested():
+            raise _RunSignal
+        now = clock()
+        if enable_outputs and (startup_stop or
+                               ((ready or require_round) and runtime.mode != "RUN") or
+                               runtime.stop_generation != stop_generation):
+            raise RunnerError("Runtime-STOP erkannt; keine Sollausgänge freigegeben.")
+        if not ready and now >= sync_deadline:
             raise RunnerError("Synchronisations-Timeout: nicht alle Stationen antworten frisch.")
+        if ready or require_round:
+            for a in addresses:
+                if now >= last_seen[a] + INPUT_TIMEOUT:
+                    raise RunnerError(f"Station {a}: keine frischen Eingangsdaten.")
+        if now >= deadline:
+            raise _RunDeadline
+        return now
+
+    def before_live_send():
+        if not enable_outputs or not ready:
+            raise RunnerError("Keine Sollausgänge freigegeben.")
+        active_time()
 
     code = 0
     message = "Laufzeit beendet."
     try:
-        while not stop_requested():
-            now = clock()
-            check(now)
-            if now >= deadline:
-                break
-            if now >= next_status:
+        while True:
+            now = active_time()
+            if publish is not None and now >= next_status:
                 report(ready and enable_outputs,
                        ("Ausgänge freigegeben." if enable_outputs else "Nullbetrieb.")
                        if ready else "Synchronisiere mit Nullausgängen.", now)
                 next_status = now + 0.1
                 # Eine Statusdatei darf keine verspätete Freigabe verursachen.
-                if stop_requested() or clock() >= deadline:
-                    continue
-                check(clock())
-            sample = bus.poll(outputs)
-            now = clock()
-            check(now)
+                active_time()
+            sample = bus.poll(outputs, before_live_send=before_live_send)
+            now = active_time()
             if sample is not None:
                 a, data = sample
-                if not isinstance(data, (bytes, bytearray)) or len(data) != len(ZERO):
+                if (type(a) is not int or a not in latest_inputs or
+                        not isinstance(data, (bytes, bytearray)) or len(data) != len(ZERO)):
                     raise RunnerError(f"Station {a}: ungültige Eingangsdaten.")
                 word = int.from_bytes(data, "little")
-                stations[a]["inputs"] = word
+                latest_inputs[a] = word
                 last_seen[a] = now
-                new_inputs.add(a)
-                for bit in range(16):
-                    runtime.set_input(a, bit, bool(word & (1 << bit)))
-            if not ready and all(a in last_seen and now - last_seen[a] < INPUT_TIMEOUT
-                                 for a in addresses):
+                round_inputs[a] = word
+            if len(round_inputs) == len(addresses) and (
+                    ready or all(now < last_seen[a] + INPUT_TIMEOUT for a in addresses)):
+                if enable_outputs and not ready:
+                    active_time()
+                    runtime.set_mode("RUN")
+                    active_time(require_round=True)
+                elif not enable_outputs and runtime.mode != "STOP":
+                    runtime.set_mode("STOP")
+                scanned = runtime.scan(round_inputs, now_ns=int(now * 1_000_000_000))
+                # Ein Scan darf abgelaufene Eingangsdaten oder Freigaben nicht verlängern.
+                active_time(require_round=True)
                 ready = True
-                runtime.set_mode("RUN" if enable_outputs else "STOP")
-            if ready and len(new_inputs) == len(addresses):
-                runtime.tick()
                 if enable_outputs:
-                    outputs = {s["address"]: s["outputs"] for s in runtime.state()["stations"]}
-                new_inputs.clear()
+                    outputs = scanned
+                round_inputs = {}
             pause(0.001)
-        if stop_requested():
-            code, message = 1, "Abbruchsignal erhalten."
+    except _RunDeadline:
+        pass
+    except _RunSignal:
+        code, message = 1, "Abbruchsignal erhalten."
     except (Exception, KeyboardInterrupt) as exc:
         code, message = 1, f"Abbruch: {exc or type(exc).__name__}"
     finally:
-        # Kein Tick und kein Dateizugriff vor bzw. während der Nullphase.
+        # Kein Scan und kein Dateizugriff vor bzw. während der Nullphase.
         outputs = zeros
         zero_error = None
         confirmed = set()
@@ -362,7 +428,8 @@ def run(bus, runtime, addresses, duration, *, enable_outputs=False, publish=None
                     sample = bus.poll(zeros)
                     if sample is not None:
                         a, data = sample
-                        if (a not in zeros or not isinstance(data, (bytes, bytearray)) or
+                        if (type(a) is not int or a not in zeros or
+                                not isinstance(data, (bytes, bytearray)) or
                                 len(data) != len(ZERO)):
                             raise RunnerError(f"Station {a}: ungültige Antwort in der Nullphase.")
                         if clock() < end:

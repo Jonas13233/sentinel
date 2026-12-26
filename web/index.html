@@ -33,7 +33,7 @@
         <span id="cycle">Zyklus: —</span>
       </div>
       <div class="actions">
-        <button id="run" type="button" disabled><span aria-hidden="true" class="run-icon"></span>RUN <span class="run-caption">(Start)</span></button>
+        <button id="run" type="button" aria-describedby="scan-error" disabled><span aria-hidden="true" class="run-icon"></span>RUN <span class="run-caption">(Start)</span></button>
         <button id="stop" type="button" disabled><span aria-hidden="true" class="stop-icon"></span>STOP</button>
       </div>
     </div>
@@ -63,6 +63,7 @@
       <div class="messages">
         <p id="connection" role="status">Lade Simulationszustand …</p>
         <p id="feedback" role="status"></p>
+        <p id="scan-error" role="alert" aria-atomic="true"></p>
         <noscript>Ohne JavaScript können weder Programmstand noch Stationsdaten geladen werden.</noscript>
       </div>
       <section id="programm" class="panel editor-panel" aria-labelledby="program-title" tabindex="-1">

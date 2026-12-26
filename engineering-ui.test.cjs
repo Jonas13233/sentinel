@@ -76,16 +76,17 @@ class Element extends EventTarget {
 const START = { name: "Start", address: 5, port: "I", bit: 0 };
 const LAMP = { name: "Lamp", address: 6, port: "Q", bit: 15 };
 const BASE = { addresses: [5, 6], program: "S5.Q0 := Start;", symbols: [START] };
-const stateOf = (project = BASE, { mode = "STOP", io = {} } = {}) => ({
+const stateOf = (project = BASE, { mode = "STOP", io = {}, scanError } = {}) => ({
   mode, cycle_ms: 0.125, program: project.program,
+  ...(scanError === undefined ? {} : { scan_error: scanError }),
   ...(project.symbols === undefined ? {} : { symbols: project.symbols }),
   stations: project.addresses.map((address) => ({ address, inputs: 0, outputs: 0, ...io[address] })),
 });
 
 function deferred() {
-  let resolve;
-  const promise = new Promise((done) => { resolve = done; });
-  return { promise, resolve };
+  let resolve, reject;
+  const promise = new Promise((done, fail) => { resolve = done; reject = fail; });
+  return { promise, resolve, reject };
 }
 
 async function fixture(state = stateOf()) {
@@ -97,7 +98,7 @@ async function fixture(state = stateOf()) {
   for (const [tag, ids] of Object.entries({
     a: "open-live", textarea: "editor", input: "addresses project-file", tbody: "symbol-rows",
     button: "add-symbol validate run stop save discard export import",
-    div: "diagnostics draft mode cycle connection feedback station-cards station-links station-summary " +
+    div: "diagnostics draft mode cycle connection feedback scan-error station-cards station-links station-summary " +
       "hardware-status hardware-message hardware-timestamp hardware-summary hardware-stations hardware-details",
   })) {
     for (const id of ids.split(" ")) nodes.set(id, document.createElement(tag));
@@ -289,6 +290,143 @@ test("RUN sendet auch ohne Symbole das vollständige Projekt; STOP sendet keine 
       { path: "/api/mode", payload: { mode: "STOP" } },
     ]);
   }
+});
+
+test("Online angefordertes STOP wartet auf den GET und wird auch nach dessen Fehlschlag gesendet", async () => {
+  const f = await fixture(stateOf(BASE, { mode: "RUN" }));
+  const { $ } = f;
+  const pending = deferred();
+  const response = deferred();
+  f.reply("mode", () => response.promise);
+  const polling = f.poll(pending.promise);
+
+  assert.equal($("stop").disabled, false);
+  $("stop").click();
+  await polling;
+  assert.deepEqual(f.posts(), []);
+
+  const failure = new Error("Offline-Fixture");
+  f.setState(failure);
+  pending.reject(failure);
+  await flush();
+  assert.match($("connection").textContent, /Zustand nicht aktuell/);
+  assert.deepEqual(f.posts(), [{ path: "/api/mode", payload: { mode: "STOP" } }]);
+
+  response.resolve(stateOf());
+  await flush();
+  assert.equal($("connection").textContent, "Simulator verbunden");
+  assert.equal($("mode").dataset.mode, "STOP");
+});
+
+for (const [action, control, feedback] of [
+  ["RUN", (f) => f.$("run"), /Start abgebrochen/],
+  ["Speichern", (f) => {
+    edit(f.$("editor"), "S5.Q0 := NOT Start;");
+    return f.$("save");
+  }, /Speichern abgebrochen/],
+  ["Eingang ändern", (f) => f.$("station-cards").children[0].children[3].children[0].children[0],
+    /Änderung abgebrochen/],
+]) {
+  test(`${action} bleibt nach einem fehlgeschlagenen GET gesperrt`, async () => {
+    const f = await fixture();
+    const button = control(f);
+    const pending = deferred();
+    const polling = f.poll(pending.promise);
+    assert.equal(button.disabled, false);
+    button.click();
+    await polling;
+    assert.deepEqual(f.posts(), []);
+
+    const failure = new Error("Offline-Fixture");
+    f.setState(failure);
+    pending.reject(failure);
+    await flush();
+    assert.deepEqual(f.posts(), []);
+    assert.match(f.$("feedback").textContent, feedback);
+  });
+}
+
+test("Scanfehler in STOP: Live-Meldung, keine alten E/A bei Timeout, Neustart nur per RUN", async () => {
+  const html = readFileSync(join(__dirname, "web", "index.html"), "utf8");
+  assert.match(html, /<p\b[^>]*id="scan-error"[^>]*role="alert"/);
+  assert.match(html, /<button\b[^>]*id="run"[^>]*aria-describedby="scan-error"/);
+
+  const io = { 5: { inputs: 1, outputs: 1 } };
+  const running = stateOf(BASE, { mode: "RUN", io });
+  const scanError = "ST-Laufzeitfehler bei <S5.Q0>.";
+  const stopped = stateOf(BASE, { scanError, io: { 5: { inputs: 1 } } });
+  const f = await fixture(running);
+  const { $ } = f;
+  const [, status, , inputs, , outputs] = $("station-cards").children[0].children;
+  const [input] = inputs.children[0].children;
+  const [output] = outputs.children[0].children;
+  assert.equal(output.textContent, "Q0: 1");
+
+  await f.poll(stopped);
+  assert.equal($("mode").dataset.mode, "STOP");
+  assert.equal($("connection").textContent, "Simulator verbunden");
+  assert.match($("scan-error").textContent, /Simulator in STOP/);
+  assert.ok($("scan-error").textContent.includes(scanError));
+  assert.match($("scan-error").textContent, /nur mit RUN/);
+  assert.equal($("run").disabled, false);
+  assert.equal($("stop").disabled, true);
+  assert.equal(output.textContent, "Q0: 0");
+
+  await f.poll(Object.assign(new Error(), { name: "TimeoutError" }));
+  assert.match($("connection").textContent, /Zustand nicht aktuell: Zeitüberschreitung/);
+  assert.match($("scan-error").textContent, /Zuletzt gemeldeter Scanfehler/);
+  assert.equal($("mode").dataset.mode, undefined);
+  assert.equal($("run").disabled, true);
+  assert.equal(input.disabled, true);
+  assert.match(status.textContent, /E\/A-Werte nicht verfügbar/);
+  assert.deepEqual([input.textContent, output.textContent, f.row(0).value.textContent], ["I0: —", "Q0: —", "—"]);
+  assert.equal(input.getAttribute("aria-pressed"), null);
+  assert.equal(output.dataset.active, undefined);
+  $("run").click();
+  input.click();
+
+  await f.poll(stopped);
+  await f.poll(stopped);
+  assert.equal($("connection").textContent, "Simulator verbunden");
+  assert.ok($("scan-error").textContent.includes(scanError));
+  assert.deepEqual([input.textContent, output.textContent, f.row(0).value.textContent], ["I0: 1", "Q0: 0", "TRUE"]);
+  assert.deepEqual(f.posts(), []);
+
+  f.reply("mode", () => stopped); // Auch die RUN-Antwort kann schon einen Fehler melden.
+  $("run").click();
+  await flush();
+  assert.ok($("scan-error").textContent.includes(scanError));
+  assert.match($("feedback").textContent, /RUN fehlgeschlagen/);
+  await f.poll(stopped);
+  const run = { path: "/api/mode", payload: { mode: "RUN", expected: BASE } };
+  assert.deepEqual(f.posts(), [run]);
+
+  f.reply("mode", () => running);
+  $("run").click();
+  await flush();
+  assert.deepEqual(f.posts(), [run, run]);
+  assert.equal($("mode").dataset.mode, "RUN");
+  assert.equal($("scan-error").textContent, "");
+});
+
+test("Scanfehler bleibt beim Bearbeiten sichtbar und endet erst mit bestätigtem Projektwechsel", async () => {
+  const f = await fixture(stateOf(BASE, { scanError: "Scan fehlgeschlagen." }));
+  const { $ } = f;
+  const project = { ...BASE, program: "S5.Q0 := NOT Start;" };
+  const saved = deferred();
+  f.reply("project", () => saved.promise);
+  edit($("editor"), project.program);
+  assert.equal($("run").disabled, true);
+  assert.match($("scan-error").textContent, /Scan fehlgeschlagen/);
+  $("save").click();
+  await flush();
+  assert.match($("scan-error").textContent, /Scan fehlgeschlagen/);
+  saved.resolve(stateOf(project));
+  await flush();
+  assert.equal($("mode").dataset.mode, "STOP");
+  assert.equal($("scan-error").textContent, "");
+  assert.equal($("run").disabled, false);
+  assert.deepEqual(f.posts(), [{ path: "/api/project", payload: { ...project, expected: BASE } }]);
 });
 
 test("RUN bricht ab, wenn eine bereits laufende Abfrage einen neueren Projektstand meldet", async () => {

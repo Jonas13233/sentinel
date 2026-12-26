@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 import dp_runner as dp
+from runtime import Runtime, ScanError
 
 
 ADDRESSES = (5, 6)
@@ -18,7 +19,8 @@ PROJECT = {"version": 1, "addresses": list(ADDRESSES),
 class FakeBus:
     """Ein Data_Exchange je Poll; 10 ms vergehen auf der Testuhr."""
 
-    def __init__(self):
+    def __init__(self, addresses=ADDRESSES):
+        self.addresses = addresses
         self.now = 0.0
         self.calls = []
         self.null_start = None
@@ -31,8 +33,23 @@ class FakeBus:
     def pause(self, _):
         self.now += 0.01
 
-    def poll(self, outputs):
-        address = ADDRESSES[len(self.calls) % len(ADDRESSES)]
+    def reply_at(self, *replies):
+        pending = iter(replies)
+
+        def reply():
+            item = next(pending, None)
+            if item is None:
+                self.error = None
+                return None
+            self.now, address, word = item
+            return address, word.to_bytes(2, "little")
+
+        self.error = reply
+
+    def poll(self, outputs, *, before_live_send=None):
+        address = self.addresses[len(self.calls) % len(self.addresses)]
+        if outputs[address]:
+            before_live_send()
         self.calls.append((self.now, outputs.copy()))
         if self.error is not None and self.null_start is None:
             return self.error()
@@ -45,6 +62,41 @@ class FakeBus:
         self.null_start = len(self.calls)
 
 
+class WriteBoundaryBus(dp.DPBus):
+    """Echter DPBus.poll/Schreibpfad mit kleinem Master-Stub, ohne pyprofibus."""
+
+    def __init__(self):
+        self.sent = []
+        self.staged = None
+        self.queued = None
+        self.before_write = lambda: None
+        self.reply = b"\x01\x00"
+        slave = SimpleNamespace(slaveAddr=5, setMasterOutData=self.stage,
+                                getMasterInData=lambda: self.reply)
+        state = SimpleNamespace(STATE_INIT=0, STATE_DX=1, getState=lambda: 1)
+        super().__init__(SimpleNamespace(clearTxQueueAddr=lambda address: None),
+                         SimpleNamespace(addSlave=lambda slave: None, run=self.exchange,
+                                         _DpMaster__slaveStates={5: state}), {5: slave})
+        self.register_next()
+
+    def stage(self, data):
+        self.staged = data
+
+    def write(self, data):
+        self.sent.append((self.closing, data))
+        return len(data)
+
+    def exchange(self):
+        data = self.staged if self.queued is None else self.queued
+        self.queued = None
+        if data != dp.ZERO:
+            self.before_write()
+        self._write_frame(self.write, data, dx_address=5, dx_payload=data)
+        if self.closing:
+            self.zero_sample = (5, self.reply)
+        return self.slaves[5]
+
+
 class RunnerTest(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -54,16 +106,24 @@ class RunnerTest(unittest.TestCase):
         self.bus = FakeBus()
         self.status = []
 
-    def drive(self, enable=False, **kwargs):
+    def drive(self, enable=False, *, duration=1, scan_hook=None, setup_runtime=None, **kwargs):
         addresses, self.runtime = dp.load_project(self.path)
-        return dp.run(self.bus, self.runtime, addresses, 1, enable_outputs=enable,
-                      clock=self.bus.clock, pause=self.bus.pause,
-                      publish=kwargs.pop("publish", self.status.append), **kwargs)
+        if setup_runtime is not None:
+            setup_runtime(self.runtime)
+        scope = contextlib.nullcontext()
+        if scan_hook is not None:
+            scan = self.runtime.scan
+            scope = patch.object(self.runtime, "scan",
+                                 lambda words, *, now_ns: scan_hook(scan, words, now_ns))
+        with scope:
+            return dp.run(self.bus, self.runtime, addresses, duration, enable_outputs=enable,
+                          clock=self.bus.clock, pause=self.bus.pause,
+                          publish=kwargs.pop("publish", self.status.append), **kwargs)
 
-    def assert_null_phase(self):
+    def assert_null_phase(self, addresses=ADDRESSES):
         calls = self.bus.calls[self.bus.null_start:]
         self.assertGreaterEqual(calls[-1][0] - calls[0][0], 0.58)
-        self.assertTrue(all(out == {5: 0, 6: 0} for _, out in calls))
+        self.assertTrue(all(out == dict.fromkeys(addresses, 0) for _, out in calls))
         self.assertEqual(self.runtime.state()["mode"], "STOP")
 
     def test_default_only_zeros_but_reads_real_samples(self):
@@ -85,6 +145,295 @@ class RunnerTest(unittest.TestCase):
         self.assertFalse(self.status[-1]["active"])
         self.assertTrue(all(not s["online"] for s in self.status[-1]["stations"]))
         self.assert_null_phase()
+
+    def test_scan_waits_for_a_complete_new_round_and_uses_latest_repeats(self):
+        self.bus.reply_at((0.01, 5, 0), (0.03, 5, 1), (0.05, 6, 0x8000),
+                          (0.07, 6, 0x8000), (0.09, 6, 0), (0.11, 5, 0))
+        scans = []
+
+        def record(scan, words, ns):
+            scans.append((len(self.bus.calls), words.copy(), ns))
+            return scan(words, now_ns=ns)
+
+        code, message = self.drive(True, scan_hook=record)
+        self.assertEqual(code, 0, message)
+        self.assertEqual(scans[:2], [(3, {5: 1, 6: 0x8000}, 50_000_000),
+                                     (6, {5: 0, 6: 0}, 110_000_000)])
+        self.assertTrue(all(set(words) == set(ADDRESSES) for _, words, _ in scans))
+        self.assertEqual([out for _, out in self.bus.calls[:7]],
+                         [{5: 0, 6: 0}] * 3 + [{5: 0x8000, 6: 1}] * 3 + [{5: 0, 6: 0}])
+        self.assert_null_phase()
+
+    def test_zero_only_scans_each_new_round_in_stop_without_status_publisher(self):
+        self.bus.reply_at((0.01, 5, 0), (0.03, 5, 1), (0.05, 6, 0x8000),
+                          (0.07, 6, 0x8000), (0.09, 6, 0), (0.11, 5, 0))
+        scans = []
+
+        def record(scan, words, ns):
+            scans.append((len(self.bus.calls), self.runtime.mode, words.copy(), ns))
+            result = scan(words, now_ns=ns)
+            self.assertEqual(result, dict.fromkeys(ADDRESSES, 0))
+            return result
+
+        code, message = self.drive(scan_hook=record, publish=None,
+                                   setup_runtime=lambda runtime: runtime.set_mode("RUN"))
+        self.assertEqual(code, 0, message)
+        self.assertEqual(scans[:2], [(3, "STOP", {5: 1, 6: 0x8000}, 50_000_000),
+                                     (6, "STOP", {5: 0, 6: 0}, 110_000_000)])
+        self.assertGreater(len(scans), 2)
+        self.assertTrue(all(mode == "STOP" and set(words) == set(ADDRESSES)
+                            for _, mode, words, _ in scans))
+        self.assertTrue(all(not any(out.values()) for _, out in self.bus.calls))
+        self.assertEqual(self.status, [])
+        self.assert_null_phase()
+
+    def test_startup_does_not_use_a_sample_at_its_freshness_limit(self):
+        first = 0.4
+        limit = first + dp.INPUT_TIMEOUT
+        self.bus.reply_at((first, 5, 1), (limit, 6, 0x8000), (limit + 0.01, 5, 0))
+        scans = []
+
+        def record(scan, words, ns):
+            scans.append((len(self.bus.calls), words.copy()))
+            return scan(words, now_ns=ns)
+
+        code, message = self.drive(True, scan_hook=record)
+        self.assertEqual(code, 0, message)
+        self.assertEqual(scans[0], (3, {5: 0, 6: 0x8000}))
+        self.assertTrue(all(not any(out.values()) for _, out in self.bus.calls[:3]))
+        self.assert_null_phase()
+
+    def test_reply_at_or_after_sync_deadline_is_not_scanned(self):
+        for last in (0.5, 0.51):
+            with self.subTest(last=last), patch.object(dp, "SYNC_SECONDS", 0.5):
+                self.bus = FakeBus()
+                self.bus.reply_at((0.4, 5, 1), (last, 6, 0x8000))
+
+                def no_scan(*_):
+                    self.fail("Scan trotz abgelaufener Synchronisation")
+
+                code, message = self.drive(True, scan_hook=no_scan)
+                self.assertEqual(code, 1)
+                self.assertIn("Synchronisations-Timeout", message)
+                self.assertEqual(self.bus.null_start, 2)
+                self.assertTrue(all(not any(out.values()) for _, out in self.bus.calls))
+                self.assert_null_phase()
+
+    def test_unknown_and_non_int_station_addresses_abort(self):
+        addresses = (1, 6)
+        self.path.write_text(json.dumps({**PROJECT, "addresses": list(addresses), "program": ""}),
+                             encoding="utf-8")
+        for address in (99, True, 1.0, "1", []):
+            with self.subTest(address=address):
+                self.bus = FakeBus(addresses)
+                self.bus.reply_at((0.01, address, 1), (0.02, 6, 0))
+                code, message = self.drive(True)
+                self.assertEqual(code, 1)
+                self.assertIn("ungültige Eingangsdaten", message)
+                self.assertEqual(self.bus.null_start, 1)
+                self.assert_null_phase(addresses)
+
+    def test_bool_is_not_a_valid_null_confirmation_for_station_one(self):
+        addresses = (1, 6)
+        self.path.write_text(json.dumps({**PROJECT, "addresses": list(addresses), "program": ""}),
+                             encoding="utf-8")
+        self.bus = FakeBus(addresses)
+        poll = self.bus.poll
+
+        def bool_reply(outputs, **kwargs):
+            address, data = poll(outputs, **kwargs)
+            if self.bus.null_start is not None and address == 1:
+                return True, data
+            return address, data
+
+        with patch.object(self.bus, "poll", side_effect=bool_reply):
+            code, message = self.drive()
+        self.assertEqual(code, 1)
+        self.assertIn("ungültige Antwort in der Nullphase", message)
+        self.assertIn("Nulltransfer nicht bestätigt: Station(en) 1", message)
+        self.assert_null_phase(addresses)
+
+    def test_scan_finishing_at_or_after_run_deadline_sends_no_more_live_frames(self):
+        for finish in (0.25, 0.26):
+            with self.subTest(finish=finish):
+                self.bus = FakeBus()
+                scanned_at = []
+
+                def late_scan(scan, words, ns):
+                    scanned_at.append(len(self.bus.calls))
+                    result = scan(words, now_ns=ns)
+                    if len(scanned_at) == 2:
+                        self.bus.now = finish
+                    return result
+
+                code, message = self.drive(True, duration=0.25, scan_hook=late_scan)
+                self.assertEqual(code, 0, message)
+                self.assertEqual(scanned_at, [2, 4])
+                self.assertEqual(self.bus.null_start, 4)
+                self.assertEqual(self.bus.calls[3][1], {5: 0x8000, 6: 1})
+                self.assert_null_phase()
+
+    def test_first_scan_that_outlives_input_freshness_never_arms(self):
+        def late_scan(scan, words, ns):
+            result = scan(words, now_ns=ns)
+            self.bus.now = dp.INPUT_TIMEOUT
+            return result
+
+        code, message = self.drive(True, scan_hook=late_scan)
+        self.assertEqual(code, 1)
+        self.assertIn("Station 5: keine frischen Eingangsdaten", message)
+        self.assertEqual(self.bus.null_start, 2)
+        self.assertTrue(all(not any(out.values()) for _, out in self.bus.calls))
+        self.assert_null_phase()
+
+    def test_scan_exception_after_active_output_goes_straight_to_null(self):
+        def fail_second(scan, words, ns):
+            if len(self.bus.calls) >= 4:
+                raise ScanError("Scanfehler im Test")
+            return scan(words, now_ns=ns)
+
+        code, message = self.drive(True, scan_hook=fail_second)
+        self.assertEqual(code, 1)
+        self.assertIn("Scanfehler im Test", message)
+        self.assertEqual(self.bus.null_start, 4)
+        self.assertEqual(self.bus.calls[3][1], {5: 0x8000, 6: 1})
+        self.assertFalse(self.status[-1]["active"])
+        self.assert_null_phase()
+
+    def test_stop_after_scan_or_status_blocks_next_poll(self):
+        for stop_in in ("scan", "status"):
+            with self.subTest(stop_in=stop_in):
+                self.bus = FakeBus()
+                stopped_at = []
+
+                def stop():
+                    stopped_at.append(len(self.bus.calls))
+                    self.runtime.set_mode("STOP")
+
+                def scan_hook(scan, words, ns):
+                    result = scan(words, now_ns=ns)
+                    if stop_in == "scan" and len(self.bus.calls) == 4:
+                        stop()
+                    return result
+
+                def publish(status):
+                    if stop_in == "status" and status["active"]:
+                        stop()
+
+                code, message = self.drive(True, scan_hook=scan_hook, publish=publish)
+                self.assertEqual(code, 1)
+                self.assertIn("STOP", message)
+                self.assertEqual(stopped_at, [self.bus.null_start])
+                self.assertEqual(self.bus.calls[self.bus.null_start - 1][1], {5: 0x8000, 6: 1})
+                self.assert_null_phase()
+
+    def test_explicit_stop_before_first_complete_round_is_not_overridden(self):
+        for when in ("before-run", "during-first-round", "stop-then-run"):
+            with self.subTest(when=when):
+                self.bus = FakeBus()
+                scans = []
+                mode_changes = []
+
+                def setup(runtime):
+                    set_mode = runtime.set_mode
+
+                    def record_mode(mode):
+                        mode_changes.append(mode)
+                        set_mode(mode)
+
+                    runtime.set_mode = record_mode
+                    if when == "before-run":
+                        runtime.set_mode("STOP")
+                    else:
+                        poll = self.bus.poll
+
+                        def stop_on_second_poll(outputs, **kwargs):
+                            if self.bus.null_start is None and len(self.bus.calls) == 1:
+                                runtime.set_mode("STOP")
+                                if when == "stop-then-run":
+                                    runtime.set_mode("RUN")
+                            return poll(outputs, **kwargs)
+
+                        self.bus.poll = stop_on_second_poll
+
+                code, message = self.drive(True, setup_runtime=setup,
+                                           scan_hook=lambda *args: scans.append(args))
+                self.assertEqual(code, 1, message)
+                self.assertIn("STOP", message)
+                self.assertEqual(scans, [])
+                self.assertEqual(mode_changes, ["STOP", "RUN", "STOP"] if when == "stop-then-run"
+                                 else ["STOP", "STOP"])
+                self.assertEqual(self.bus.null_start, 0 if when == "before-run" else 2)
+                self.assertTrue(all(not any(out.values()) for _, out in self.bus.calls))
+                self.assert_null_phase()
+
+    def test_write_boundary_requires_current_poll_authorization(self):
+        bus = WriteBoundaryBus()
+        with self.assertRaisesRegex(dp.RunnerError, "Live-Telegramm gesperrt"):
+            bus.poll({5: 1})
+        bus.poll({5: 1}, before_live_send=lambda: None)
+        with self.assertRaisesRegex(dp.RunnerError, "Live-Telegramm gesperrt"):
+            bus.poll({5: 1})
+        bus.discard_pending()
+        with self.assertRaisesRegex(dp.RunnerError, "Live-Telegramm gesperrt"):
+            bus.poll({5: 1}, before_live_send=lambda: None)
+        self.assertEqual(bus.poll({5: 0}), (5, bus.reply))
+        self.assertEqual(bus.sent, [(False, b"\x01\x00"), (True, dp.ZERO)])
+        self.assertEqual(bus.ambiguous_dx, set())
+
+    def test_queued_nonzero_payload_must_match_current_station_word(self):
+        for word, current in ((0, dp.ZERO), (0x0200, b"\x00\x02")):
+            with self.subTest(word=word):
+                bus = WriteBoundaryBus()
+                guard = lambda: None
+                old_payload = b"\x01\x80"
+                bus.poll({5: 0x8001}, before_live_send=guard)
+                bus.queued = old_payload
+                with self.assertRaisesRegex(dp.RunnerError, "Station 5: .*aktuellen Sollwort"):
+                    bus.poll({5: word}, before_live_send=guard)
+                self.assertEqual(bus.sent, [(False, old_payload)])
+                self.assertEqual(bus.ambiguous_dx, set())
+                bus.poll({5: word}, before_live_send=guard)
+                self.assertEqual(bus.sent, [(False, old_payload), (False, current)])
+
+    def test_interlocks_at_write_boundary_inside_poll(self):
+        for event, expected_code, expected_message in (
+                ("stop", 1, "STOP"), ("signal", 1, "Abbruchsignal"),
+                ("deadline", 0, "Laufzeit beendet"), ("stale", 1, "keine frischen Eingangsdaten")):
+            with self.subTest(event=event):
+                bus = WriteBoundaryBus()
+                runtime = Runtime((5,))  # Das Standardprogramm spiegelt I0 nach Q0.
+                timer = FakeBus()
+                attempts = []
+                signaled = False
+
+                def intervene():
+                    nonlocal signaled
+                    attempts.append(timer.now)
+                    if event == "stop":
+                        runtime.set_mode("STOP")
+                        runtime.set_mode("RUN")  # Auch ein übergangener STOP bleibt sichtbar.
+                    elif event == "signal":
+                        signaled = True
+                    elif event == "deadline":
+                        timer.now = 0.25
+                    elif event == "stale":
+                        timer.now = dp.INPUT_TIMEOUT  # Erste und letzte Antwort war bei t=0.
+
+                bus.before_write = intervene
+                with patch.object(runtime, "state", side_effect=AssertionError("Zustandskopie im Takt")):
+                    code, message = dp.run(bus, runtime, (5,), 0.25 if event == "deadline" else 1,
+                                           enable_outputs=True, clock=timer.clock, pause=timer.pause,
+                                           stop_requested=lambda: signaled)
+                self.assertEqual(code, expected_code, message)
+                self.assertIn(expected_message, message)
+                self.assertNotIn("Nulltransfer nicht bestätigt", message)
+                self.assertEqual(attempts, [0.01])
+                self.assertEqual([data for closing, data in bus.sent if not closing], [dp.ZERO])
+                self.assertGreaterEqual(sum(closing for closing, _ in bus.sent), 59)
+                self.assertTrue(all(data == dp.ZERO for _, data in bus.sent))
+                self.assertEqual(bus.ambiguous_dx, set())
+                self.assertEqual(runtime.mode, "STOP")
 
     def test_startup_timeout_never_arms(self):
         self.bus.missing = lambda address: address == 6
@@ -167,13 +516,16 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(runtime.state()["program"], project["program"])
 
     def test_cli_validation_does_not_open_port(self):
-        # /dev/null wird nur per stat validiert; open_bus ist immer gemockt.
-        with patch.object(dp, "open_bus") as open_bus, contextlib.redirect_stderr(io.StringIO()):
+        port = self.path.with_name("fake-serial-port")
+        with (patch.object(Path, "is_char_device", autospec=True,
+                           side_effect=lambda path: path == port),
+              patch.object(dp, "open_bus") as open_bus,
+              contextlib.redirect_stderr(io.StringIO())):
             for args in (["--duration", "nan"], ["--duration", "inf"], ["--duration", "0"],
-                         ["--duration", "61"], ["--enable-out"],
+                         ["--duration", "61"], ["--enable-out"], ["--enable-outputs"],
                          ["--status-file", str(self.path)]):
                 with self.subTest(args=args), self.assertRaises(SystemExit) as exc:
-                    dp.main([str(self.path), "--port", "/dev/null", *args])
+                    dp.main([str(self.path), "--port", str(port), *args])
                 self.assertEqual(exc.exception.code, 2)
             open_bus.assert_not_called()
 

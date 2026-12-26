@@ -3,7 +3,7 @@
 
 import sys
 import unittest
-from time import monotonic
+from time import monotonic, sleep
 from unittest.mock import patch
 
 import dp_runner as runner
@@ -190,6 +190,66 @@ class DPIntegrationTest(unittest.TestCase):
 
     def test_zero_only_and_shutdown(self):
         self.exercise(enable=False)
+
+    def test_live_write_interlocks_inside_master_poll(self):
+        from serial.serialutil import SerialBase
+
+        addresses = tuple(INPUTS)
+        for event, expected_code, expected_message in (
+                ("stop", 1, "STOP"), ("deadline", 0, "Laufzeit beendet"),
+                ("hardware", 1, "Live-Telegramm gesperrt")):
+            with self.subTest(event=event):
+                medium = VirtualSerial(self.dp, self.fdl)
+                runtime = Runtime(addresses)
+                runtime.set_program(PROGRAM)
+                duration = 0.1
+                now = 0.0
+                active_pauses = 0
+                before_stop = {}
+
+                with patch.dict(sys.modules, {"libpilc.raspi_hat_conf": None}), \
+                        patch.object(self.phy_serial.serial, "Serial", return_value=medium), \
+                        patch("serial.serialutil.SerialBase", VirtualSerial if event == "hardware" else SerialBase):
+                    with runner.open_bus(PORT, addresses) as bus:
+                        send = bus.phy.sendData
+
+                        def pause(delay):
+                            nonlocal now, active_pauses
+                            if bus.closing:
+                                now += delay
+                            else:
+                                active_pauses += 1
+                                if active_pauses >= 2000:
+                                    self.fail("Kein Nichtnull-Sendeversuch im Poll")
+                            sleep(delay)  # DPM1 und der PHY verwenden weiterhin Echtzeit.
+
+                        def intervene(data, srd):
+                            nonlocal now
+                            frame = self.fdl.FdlTelegram.fromRawData(bytearray(data))
+                            packet = self.dp.DpTelegram.fromFdlTelegram(frame, thisIsMaster=False)
+                            if (not before_stop and srd and
+                                    isinstance(packet, self.dp.DpTelegram_DataExchange_Req) and
+                                    len(packet.du) == 2 and packet.du != runner.ZERO):
+                                before_stop.update({a: len(station.outputs)
+                                                    for a, station in medium.stations.items()})
+                                if event == "stop":
+                                    runtime.set_mode("STOP")
+                                elif event == "deadline":
+                                    now = duration  # Exakt an der Deadline; die Eingänge sind noch frisch.
+                            return send(data, srd)
+
+                        with patch.object(bus.phy, "sendData", side_effect=intervene):
+                            code, message = runner.run(bus, runtime, addresses, duration, enable_outputs=True,
+                                                       clock=lambda: now, pause=pause)
+                self.assertEqual(code, expected_code, message)
+                self.assertIn(expected_message, message)
+                self.assertNotIn("Nulltransfer nicht bestätigt", message)
+                self.assertEqual(set(before_stop), set(addresses), "Kein Nichtnull-Sendeversuch im Poll")
+                self.assertEqual(runtime.mode, "STOP")
+                for address, station in medium.stations.items():
+                    self.assertGreater(before_stop[address], 0)
+                    self.assertGreater(len(station.outputs), before_stop[address])
+                    self.assertTrue(all(word == 0 for _, word in station.outputs))
 
     def test_priority_diagnosis_is_not_an_input_sample(self):
         addresses = (5, 6)

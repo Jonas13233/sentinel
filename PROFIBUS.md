@@ -1,8 +1,15 @@
 # ET 200L am Prüfstand
 
-Der Browser bearbeitet das **Simulationsprojekt**. Reale E/A haben einen
-eigenen, lokal gestarteten Prozess. RUN/STOP im Browser startet oder stoppt
-**keinen** Hardwarelauf. Es gibt keine Web-Route zum Schalten realer Ausgänge.
+Diese Seite beschreibt die lokale DP-CLI `dp_runner.py`. RUN/STOP im
+**Simulationseditor** startet oder stoppt keinen Hardwarelauf. Der Simulator
+hat keine Web-Route zum Schalten realer Ausgänge; seine Hardwarediagnose liest
+nur die lokale Statusdatei. Der separate HTTPS-Live-Prüfstand auf Port 8443
+hat dagegen eigene Bedienelemente für seinen fest verdrahteten Schütz-Prüfpfad.
+Er nutzt dieselbe ST-Auswertung, aber nicht `Runtime.scan()` oder die CLI.
+Sein Programm und damit auch ein dauerhafter EIN-Befehl haben keine feste
+Laufzeitgrenze: Das Programm läuft unabhängig vom Browser bis STOP oder
+Schutzabschaltung; Zyklusüberwachung, Kontaktprüfung und Gerätewatchdog
+bleiben aktiv. Siehe [LIVE.md](LIVE.md).
 
 ## Voraussetzungen
 
@@ -45,6 +52,62 @@ eigenen, lokal gestarteten Prozess. RUN/STOP im Browser startet oder stoppt
    1–60 Sekunden begrenzt. Ctrl+C fordert die Nullphase an. Bei Leitungsbruch
    kann der Pi keinen Nulltransfer garantieren; der Gerätewatchdog ersetzt
    keine unabhängige Sicherheitsabschaltung.
+
+## Scan, Fristen und Fehler in der DP-CLI
+
+- Die CLI lädt ausschließlich Projekt-JSON **Version 1** (`version`,
+  `addresses`, `program`), keine V2-Symbolprojekte. Sie beginnt mit
+  Nullausgängen. Der erste `Runtime.scan()` erfordert ein frisches
+  Eingangswort (2 Bytes, Little Endian) von jeder konfigurierten Station.
+  Jede weitere Runde sammelt erneut ein Wort je Station; Mehrfachantworten
+  derselben Station ersetzen deren Wort innerhalb der Runde. Die Worte
+  stammen aus nacheinander empfangenen Antworten, nicht aus einer
+  gleichzeitigen Abtastung. Bis zur nächsten vollständigen, gültigen Runde
+  bleibt das letzte freigegebene Ausgangsabbild maßgeblich.
+- Im Nullbetrieb erfasst der Kern Eingänge in STOP, ohne ST auszuführen.
+  Bei erlaubter Ausgangsfreigabe wertet er in RUN das vollständige Abbild
+  aus. `now_ns` stammt aus der monotonen Runner-Uhr unmittelbar nach dem
+  Bus-Poll, der die Runde vervollständigt. Der Scan prüft damit die
+  Zeitreihenfolge in RUN, nicht die Busfristen.
+- `--duration` (Standard 5 s, zulässig 1–60 s) umfasst die Synchronisation,
+  nicht die anschließende Nullphase. Die Synchronisation endet spätestens
+  nach 4 s oder am früheren Laufzeitende. Ein Eingangswort gilt ab 300 ms
+  seit der letzten gültigen Antwort als nicht mehr frisch. Der Runner prüft
+  die Fristen und die Abbruchanforderung auch nach dem Scan, bevor er ein
+  Ergebnis als Sollausgänge übernimmt. Ein zwischenzeitlich abgelaufenes
+  Ergebnis wird nicht freigegeben. Das sind Softwarefristen, keine
+  Echtzeitgarantie für Buszugriffe oder die Gesamtdauer des Prozesses.
+- Bei Scanfehler, fehlender Synchronisation, zu alten Eingangsdaten nach
+  der Synchronisation oder Busfehler bricht der Runner ohne Wiederfreigabe
+  ab. Auch bei regulärem Laufzeitende oder Abbruchsignal verwirft er
+  ausstehende Sendungen in der PHY-Warteschlange und versucht für ca.
+  600 ms Nulltransfers, ohne weitere Scans. Fehler oder fehlende
+  Nullbestätigungen werden als Fehlschlag gemeldet (Exitcode 1 für den
+  Lauf). Eine zugeordnete Busantwort bestätigt den Nulltransfer, nicht
+  die elektrische Abschaltung. Danach setzt der Runner die Runtime in
+  STOP. Der optionale Abschlussstatus enthält `active: false`,
+  Sollwerte null und die Abschlussmeldung, auch wenn der Nulltransfer
+  nicht bestätigt wurde.
+
+## Offline prüfen
+
+Das [Runtime-Beispiel im README](README.md#scan-kern-offline-ausprobieren)
+ist ohne Bus reproduzierbar. Im Projektverzeichnis zeigen diese DP-Tests
+mit Fake-Bus und Testuhr eine vollständige neue Runde, eine während des
+Scans abgelaufene Laufzeit und den direkten Übergang zur Nullphase nach
+Scanfehler. Sie starten nicht die CLI und brauchen keine Zusatzpakete:
+
+```sh
+python3 -B -m unittest -v \
+  test_dp_runner.RunnerTest.test_scan_waits_for_a_complete_new_round_and_uses_latest_repeats \
+  test_dp_runner.RunnerTest.test_scan_finishing_at_or_after_run_deadline_sends_no_more_live_frames \
+  test_dp_runner.RunnerTest.test_scan_exception_after_active_output_goes_straight_to_null
+```
+
+Mit bereits installiertem pyprofibus 1.13 und pySerial prüft
+`python3 -B -m unittest -v test_dp_integration` zusätzlich DPM1 mit zwei
+virtuellen ET 200L auf einer emulierten seriellen Leitung. Ohne die
+Bibliotheken wird dieser Test übersprungen; er belegt keinen physischen Bus.
 
 ## Was ist geprüft?
 

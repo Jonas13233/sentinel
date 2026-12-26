@@ -328,6 +328,17 @@ button:disabled { opacity: .6; }
 }
 .simulator #connection { font-weight: 700; }
 .simulator #feedback:empty, .simulator #draft:empty { display: none; }
+.simulator #scan-error:empty { position: absolute; }
+.simulator #scan-error:not(:empty) {
+  flex: 1 1 100%;
+  min-width: 0;
+  padding: .35rem .55rem;
+  border: 1px solid #b37785;
+  border-radius: .25rem;
+  background: #fff3f4;
+  color: #7d2235;
+  font-weight: 650;
+}
 .simulator .module-head, .simulator .project-footer {
   display: flex;
   min-width: 0;
