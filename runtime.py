@@ -110,6 +110,10 @@ def _validate_symbols(symbols, addresses):
 _KEEP_SYMBOLS = object()
 
 
+def _normalize_program_line_endings(text):
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
 class _Parser:
     """Übersetzt boolesche Ausdrücke in Postfix-Schritte für die SPS-Zyklen."""
 
@@ -263,6 +267,7 @@ class _LocalParser(_Parser):
         super().__init__(source, addresses, symbols)
         self.names = {}
         self.initial = {}
+        self.retained_names = []
         self.block_declarations = {}
         self.bool_slots = 0
 
@@ -281,7 +286,7 @@ class _LocalParser(_Parser):
         self.advance()
         return name
 
-    def bool_declaration(self, name, at):
+    def bool_declaration(self, name, at, retained):
         if self.bool_slots >= _MAX_BOOL_SLOTS:
             self.error(f"Höchstens {_MAX_BOOL_SLOTS} BOOL-Speicherplätze erlaubt", at=at)
         self.bool_slots += 1
@@ -292,9 +297,10 @@ class _LocalParser(_Parser):
             value = self.token == "TRUE"
             self.advance()
         self.initial[name] = value
+        if retained:
+            self.retained_names.append(name)
 
-    def declarations(self):
-        self.expect("VAR")
+    def declarations(self, retained):
         if self.token == "END_VAR":
             self.error("VAR benötigt mindestens eine Deklaration")
         while not self.accept("END_VAR"):
@@ -305,7 +311,7 @@ class _LocalParser(_Parser):
             self.expect(":")
             kind = self.token
             if self.accept("BOOL"):
-                self.bool_declaration(name, at)
+                self.bool_declaration(name, at, retained)
             elif self.accept("STRUCT"):
                 fields = set()
                 if self.token == "END_STRUCT":
@@ -317,9 +323,11 @@ class _LocalParser(_Parser):
                     field = self.declaration_name(fields)
                     self.expect(":")
                     self.expect("BOOL")
-                    self.bool_declaration(f"{name}.{field}", field_at)
+                    self.bool_declaration(f"{name}.{field}", field_at, retained)
                     self.expect(";")
                     fields.add(field)
+            elif retained:
+                self.error("Nur BOOL und flache BOOL-STRUCTs sind in VAR RETAIN erlaubt")
             elif kind in PINS:
                 if len(self.block_declarations) >= _MAX_BLOCKS:
                     self.error(f"Höchstens {_MAX_BLOCKS} FB-Instanzen erlaubt", at=at)
@@ -416,7 +424,16 @@ class _LocalParser(_Parser):
         return tuple(pins.items()), cost
 
     def compile_with_locals(self):
-        self.declarations()
+        seen = set()
+        while self.token == "VAR":
+            at = self.offset, self.token
+            self.advance()
+            retained = self.accept("RETAIN")
+            if retained in seen:
+                section = "VAR RETAIN" if retained else "VAR"
+                self.error(f"Abschnitt {section} ist bereits deklariert", at=at)
+            seen.add(retained)
+            self.declarations(retained)
         instructions = []
         called = set()
         total = 0
@@ -446,7 +463,7 @@ class _LocalParser(_Parser):
             if name not in called:
                 self.error(f"FB-Instanz {name} benötigt genau einen Aufruf", at=at)
         block_types = {name: self.names[name] for name in self.block_declarations}
-        return tuple(instructions), self.initial, block_types
+        return tuple(instructions), self.initial, block_types, tuple(self.retained_names)
 
 
 def _evaluate(steps, inputs, locals_=None):
@@ -543,6 +560,7 @@ class Runtime:
         self._inputs = dict.fromkeys(self._addresses, 0)
         self._outputs = dict.fromkeys(self._addresses, 0)
         self._symbols = ()
+        self._program = None
         first = self._addresses[0]
         self.set_program(f"S{first}.Q0 := S{first}.I0;")
 
@@ -646,9 +664,39 @@ class Runtime:
             state["scan_error"] = self._scan_error
         return state
 
+    def retained_values(self) -> dict[str, bool]:
+        """Liefert eine unabhängige Momentaufnahme der übernommenen RETAIN-Werte."""
+        return {name: self._locals[name] for name in self._retained_names}
+
+    def restore_retained(self, values: Mapping[str, bool]) -> None:
+        """Übernimmt genau das vollständige RETAIN-Abbild; nur in STOP."""
+        if self._mode != "STOP":
+            raise ValueError("RETAIN-Werte können nur in STOP übernommen werden.")
+        previous, names, stop_generation = self._locals, self._retained_names, self._stop_generation
+        invalid = "RETAIN-Abbild muss genau die deklarierten Namen mit bool-Werten enthalten."
+        if not isinstance(values, Mapping) or len(values) != len(names):
+            raise ValueError(invalid)
+        expected = set(names)
+        pending = {}
+        for name in values:
+            if type(name) is not str or name not in expected or name in pending:
+                raise ValueError(invalid)
+            value = values[name]
+            if type(value) is not bool:
+                raise ValueError(invalid)
+            pending[name] = value
+        if len(pending) != len(names):
+            raise ValueError(invalid)
+        # Eine fremde Mapping-Implementierung kann während des Lesens reentrant sein.
+        if (self._mode != "STOP" or self._stop_generation != stop_generation
+                or self._locals is not previous):
+            raise ValueError("Laufzeitzustand hat sich während der RETAIN-Übernahme geändert.")
+        if pending:
+            self._locals = previous | pending
+
     @property
     def uses_locals(self) -> bool:
-        """Kennzeichnet das erweiterte Simulatorprofil auch bei leerem VAR."""
+        """Kennzeichnet das erweiterte Simulatorprofil mit Deklarationen."""
         return self._local_initial is not None
 
     @property
@@ -667,7 +715,9 @@ class Runtime:
         if mode == "STOP":
             self._stop_generation += 1
             self._outputs = dict.fromkeys(self._addresses, 0)
-            self._locals = self._local_initial
+            # _locals enthält nur übernommene Werte, nie die Arbeitskopie eines Scans.
+            self._locals = (self._local_initial | self.retained_values()
+                            if self._retained_names else self._local_initial)
             self._last_scan_ns = None
         else:
             self._scan_error = None
@@ -693,11 +743,19 @@ class Runtime:
         if len(text) > _MAX_PROGRAM_LENGTH:
             raise ValidationError(f"Programm zu lang (höchstens {_MAX_PROGRAM_LENGTH} Zeichen)", "program")
         mapping = self._symbols if symbols is _KEEP_SYMBOLS else _validate_symbols(symbols, self._addresses)
+        previous = self._program
+        # Nur die Projektidentität normalisieren; Parser und state() behalten den Rohtext.
+        if (previous is not None and mapping == self._symbols
+                and (text == previous
+                     or _normalize_program_line_endings(text) == _normalize_program_line_endings(previous))):
+            self._program = text
+            self._scan_error = None
+            return
         parser = _Parser(text, self._addresses, mapping)
-        local_initial, block_types = None, {}
+        local_initial, block_types, retained_names = None, {}, ()
         if parser.token == "VAR":
             local_parser = _LocalParser(text, self._addresses, mapping)
-            instructions, local_initial, block_types = local_parser.compile_with_locals()
+            instructions, local_initial, block_types, retained_names = local_parser.compile_with_locals()
         else:
             instructions = parser.compile()
         self._program = text
@@ -705,4 +763,5 @@ class Runtime:
         self._instructions = instructions
         self._local_initial = self._locals = local_initial
         self._block_types = block_types
+        self._retained_names = retained_names
         self._scan_error = None

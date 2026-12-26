@@ -11,7 +11,10 @@ SENTINEL soll einen Raspberry Pi 4 zur programmierbaren Steuerung für dezentral
 
 ## Simulator starten
 
-Python 3, keine Zusatzpakete. Im Projektverzeichnis:
+Der Simulator benötigt Linux (z. B. Raspberry Pi OS), Python ab 3.9 und das
+Standardbibliotheksmodul `fcntl`; zusätzliche Python-Pakete sind zum Starten
+nicht nötig. Für die Tests kann Python ab 3.10 erforderlich sein.
+Im Projektverzeichnis:
 
     python3 -m unittest -v
     python3 server.py
@@ -161,11 +164,15 @@ Prüfung die Hardwareseite nicht öffnen.
 ## Lokale BOOL-Daten und Standard-Funktionsbausteine
 
 Diese Erweiterung gibt es nur im Simulatorprofil (`Runtime` und Browser-Simulator),
-nicht im Live-Prüfstand oder in der DP-CLI. Sie ist nur aktiv, wenn das erste
-Token nach Leerraum und Kommentaren `VAR` ist. Ein einzelner Block
-`VAR ... END_VAR` steht vor allen Anweisungen und muss mindestens eine
-Deklaration enthalten. Ein leerer Block (auch mit nur Leerraum oder Kommentaren)
-ist ein ST-Fehler. Ohne `VAR` gilt die bisherige Sprache. Das JSON-Projektformat bleibt V1 ohne bzw. V2 mit E/A-Symbolen.
+nicht im Live-Prüfstand, in der DP-CLI oder in der Transfervorschau. Sie ist nur
+aktiv, wenn das erste Token nach Leerraum und Kommentaren `VAR` ist. Vor allen
+Anweisungen darf je ein Abschnitt `VAR ... END_VAR` und
+`VAR RETAIN ... END_VAR` stehen, einzeln oder in beliebiger Reihenfolge.
+Doppelte oder leere Abschnitte (auch mit nur Leerraum oder Kommentaren) sind
+ST-Fehler. `VAR RETAIN` erlaubt nur `BOOL` und flache BOOL-Strukturen, die
+jeweils als Ganze markiert sind, keine Timer, Zähler oder anderen FBs.
+Ohne `VAR` gilt die bisherige Sprache. Das JSON-Projektformat bleibt V1 ohne
+bzw. V2 mit E/A-Symbolen.
 
 ```st
 VAR
@@ -190,13 +197,13 @@ S5.Q0 := DB1.Lampe;
   Groß-/Kleinschreibung. Lokale Bezeichner dürfen je Namensteil höchstens
   64 Zeichen lang sein: Bei `DB1.Frei` gilt die Grenze separat für `DB1`
   und `Frei`. Für V2-E/A-Aliase ändert sich die Namenslänge nicht.
-  Lokale Namen sind im Deklarationsblock eindeutig, Feldnamen innerhalb ihrer
-  Struktur. Beide dürfen nicht mit E/A-Symbolen,
+  Lokale Namen sind über beide Deklarationsabschnitte hinweg eindeutig,
+  Feldnamen innerhalb ihrer Struktur. Beide dürfen nicht mit E/A-Symbolen,
   ST-Schlüsselwörtern, FB-Typnamen oder `S` gefolgt von Ziffern kollidieren.
   Als V2-E/A-Symbole bleiben `TON`, `TOF`, `TP`, `CTU`, `CTD`, `R_TRIG` und
   `F_TRIG` weiterhin zulässig.
-- Höchstens 256 BOOL-Speicherplätze einschließlich Strukturfeldern und
-  zusätzlich höchstens 64 FB-Instanzen. Die bisherigen ST-Grenzen gelten
+- Insgesamt höchstens 256 BOOL-Speicherplätze einschließlich Strukturfeldern
+  und zusätzlich höchstens 64 FB-Instanzen. Die bisherigen ST-Grenzen gelten
   weiter (65 536 Zeichen, 65 536 Auswertungsschritte pro Programm, 256 pro
   Ausdruck, 32 Verschachtelungsebenen). Direkte E/A-Adressen und Symbole
   behalten ihre Regeln: Eingänge nur lesen, Ausgänge nur schreiben. Fehler
@@ -230,9 +237,21 @@ Eingang danach hoch, zählt das nicht als neue Flanke.
 Alle Bausteine eines Scans verwenden denselben `now_ns`-Zeitpunkt. Timer
 werden nur im Scan ausgewertet; `.ET` zeigt ganze abgelaufene Millisekunden,
 nach unten gerundet und auf `PT` begrenzt. BOOL-Werte und FB-Zustände bleiben
-innerhalb eines RUN erhalten. STOP, ein Scanfehler oder eine erfolgreiche
-Projekt-/Programmübernahme setzen sie auf die Initialwerte zurück. Es gibt
-kein `RETAIN`; Laufzustand wird weder gespeichert noch exportiert.
+innerhalb eines RUN erhalten. STOP und Scanfehler setzen die Sollausgänge
+auf null und die nicht markierten lokalen Werte und FBs auf ihre Initialwerte.
+Markierte Werte bleiben auf dem zuletzt übernommenen Stand; Zuweisungen eines
+fehlgeschlagenen Scans werden verworfen. Ein geänderter Projektstand setzt
+auch markierte Werte auf ihre Initialwerte zurück. Erneutes Speichern desselben
+Projektstands erhält die markierten Werte. Die Projektdatei und der Export
+enthalten keine Laufwerte, nur das Programm mit seinen Deklarationen und
+Initialwerten sowie Stationen und ggf. E/A-Symbole.
+
+`Runtime.retained_values()` liefert eine neue, flache Kopie (`dict[str, bool]`)
+nur der markierten Werte mit kanonischen Großbuchstabennamen, z. B.
+`{"MERKZUSTAND": true, "DB.FREI": false}`. `Runtime.restore_retained(values)`
+übernimmt nur in STOP und nur ein vollständiges Abbild mit exakt diesen Namen
+und echten `bool`-Werten (keine `0`/`1`); ungültige Abbilder werden nicht
+teilweise übernommen. Beide Methoden machen keine Datei-E/A.
 
 Bei aktivem `VAR`-Profil enthält `Runtime.state()` (auch über `/api/state`)
 zusätzlich `locals`, eine flache Map mit Namen in Großbuchstaben, etwa
@@ -280,19 +299,109 @@ Werte** im Projekteditor ablesbar.
    wählen. Beide Sollausgänge sind 0; `DB1.FREIGABE` hat wieder den
    Initialwert `TRUE`.
 
+### Beispiel: Remanenz mit Setzen und Rücksetzen
+
+Nur im Simulator, mit einem frischen, separaten Projektpfad ausprobieren,
+z. B. `python3 server.py --project data/remanenz-demo.json`. Nicht parallel
+zu einem anderen Simulator auf demselben Port starten und nicht den
+Hardware-Prüfstand öffnen.
+
+1. Im Browser **STOP** wählen, [`examples/remanenz.json`](examples/remanenz.json)
+   über **JSON als Entwurf importieren** laden, **ST prüfen** und
+   **Projekt speichern** wählen. Im E/A-Monitor `S5.I0` und `S5.I1` auf 0
+   stellen. **RUN** wählen: `S5.Q0` und `MERKZUSTAND` sind 0 bzw. `FALSE`.
+2. `S5.I0` auf 1 stellen, bis `S5.Q0` auf 1 geht; danach `S5.I0` wieder auf 0
+   stellen. `S5.Q0` bleibt 1 und unter **Beobachtung · Lokale Werte** bleibt
+   `MERKZUSTAND` `TRUE`. `S5.I1` löscht den Wert und hat Vorrang, falls beide
+   Eingänge 1 sind. Für den Wiederanlaufnachweis beide Eingänge auf 0 und
+   `MERKZUSTAND` auf `TRUE` lassen.
+3. **STOP** wählen: `S5.Q0` muss 0 sein, `MERKZUSTAND` bleibt `TRUE`. Den
+   Simulator im Startterminal mit **Strg+C** beenden (alternativ geordnet mit
+   `SIGTERM`). Auf das Prozessende warten: `data/remanenz-demo.json.retain.json`
+   liegt jetzt separat neben der Projektdatei.
+4. Den Simulator mit demselben Befehl neu starten und die Browserseite neu
+   laden. Die Checkpoint-Datei ist jetzt verbraucht. Ohne einen Eingang zu
+   betätigen, im E/A-Monitor prüfen: **STOP**, beide Eingänge und `S5.Q0` auf 0,
+   aber `MERKZUSTAND` weiterhin `TRUE`. Erst **RUN** wählen: Schon der erste
+   RUN-Scan kann den Sollausgang aus dem alten Merkzustand einschalten; in
+   diesem Beispiel wird `S5.Q0` trotz beider Eingänge auf 0 wieder 1. Das
+   unterscheidet den Wiederanlauf von einem Kaltstart mit Initialwert `FALSE`.
+5. `S5.I1` auf 1 stellen, bis `S5.Q0` auf 0 geht und `MERKZUSTAND` `FALSE`
+   anzeigt. `S5.I1` wieder auf 0 stellen: Beides bleibt zurückgesetzt. **STOP**
+   wählen und den Simulator geordnet beenden.
+
 ## Projektverwaltung und Neustart
 
 Stationen haben eindeutige Adressen von 0 bis 125; die 2 ist für den Master
 reserviert. Stationsadressen, Programm und Symbole werden gemeinsam in STOP gespeichert.
 Eine erfolgreiche Speicherung ersetzt atomar `data/project.json` (alternativ:
 `--project PFAD`). Export und Import verwenden dasselbe JSON-Format. Nach einem
-Serverneustart bleibt das Projekt erhalten, der Simulator startet in STOP mit
-leeren E/A-Abbildern. Ein Browser-Reload stoppt den Zyklus nicht.
+Serverneustart bleibt das Projekt erhalten; der Simulator startet immer in STOP
+mit leeren E/A-Abbildern. Ein Browser-Reload stoppt den Zyklus nicht.
 
 JSON-Projekte ohne Symbole bleiben unverändert in Version 1 (`version`,
 `addresses`, `program`). Projekte mit Symbolen verwenden `version: 2` und
 zusätzlich `symbols`, z. B. `[{"name":"Start","address":5,"port":"I","bit":0}]`.
 `port` ist `I` oder `Q`, `bit` liegt zwischen 0 und 15.
+
+### Lokaler Retain-Checkpoint (Linux-Simulator)
+
+- Das geordnete Prozessende (auch `SIGTERM` und Strg+C) speichert nur markierte
+  BOOL-Werte in `<Projektdatei>.retain.json`, etwa `data/project.json.retain.json`.
+  E/A-Abbilder, Timer-, Zähler- und andere FB-Zustände sowie RUN/STOP gehören
+  nicht in den Checkpoint. `retain_store.py` stellt dafür
+  `restore_checkpoint(project_path, runtime)` und `save_checkpoint(project_path, runtime)`
+  bereit. Der Pfad ist ein `pathlib.Path` oder `None`. Ohne Pfad wird nichts
+  geladen oder gespeichert, ohne markierte Werte wird keine Checkpoint-Datei
+  geschrieben. Die Datei-E/A erfolgt beim Start und Ende, nie in `scan()` oder
+  `tick()`.
+- Nach erfolgreichem Bind, vor dem ersten Takt und der ersten Anfrage, prüft
+  der Simulator Version, Projektidentität (SHA‑256 des normalisierten Projektstands
+  einschließlich Symbolen und Stationsreihenfolge), exaktes Schema und Werte,
+  Inhaltsprüfsumme, Größenlimit (64 KiB), doppelte JSON-Schlüssel und dass die
+  Datei regulär und kein Symlink ist. Fehlt die Datei, startet er kalt mit
+  Initialwerten. Sind `VAR RETAIN`-Werte deklariert, prüft er vorher im
+  Projektverzeichnis mit temporären Dateien das exklusive Anlegen, Hardlinks
+  sowie Datei- und Verzeichnis-`fsync`. Schlägt die Speicherprobe fehl,
+  bricht der Start ab. Ein ungültiger Checkpoint bricht den Start mit einer Fehlermeldung
+  ab und bleibt unangetastet. Für einen gewollten Kaltstart den Simulator beenden
+  bzw. beendet lassen und die vorhandene `.retain.json` manuell umbenennen.
+- Ein erfolgreich geladener Checkpoint wird beim Start einmalig verbraucht.
+  Ein Projektwechsel A → B → A holt so keine alten Werte zurück; nach einem
+  Absturz steht der bereits verbrauchte Checkpoint nicht erneut zur Verfügung.
+  Beim geordneten Ende wird der neue Checkpoint im selben Verzeichnis temporär
+  geschrieben, mit Datei-`fsync` gesichert und atomar per Hardlink veröffentlicht;
+  danach wird das Verzeichnis synchronisiert. Vorhandene Dateien werden nicht
+  überschrieben.
+- Vor dem Entfernen eines geladenen Checkpoints sichert der Simulator dessen
+  Inhalt in einer Recoverydatei. Schlägt das Verzeichnis-`fsync` nach dem
+  Entfernen fehl und lässt sich die Wiederherstellung am ursprünglichen Pfad
+  nicht bestätigen, bricht der Start ab. Die gesicherten Bytes bleiben in der
+  gemeldeten Datei `.<Kennung>.retain.json.recovery`. Sie wird nicht automatisch
+  geladen. Ist der ursprüngliche Checkpoint-Pfad frei, kann die gemeldete
+  Recoverydatei bei beendetem Simulator dorthin verschoben werden. Nichts
+  überschreiben. Ist das Entfernen des Checkpoints bereits per
+  Verzeichnis-`fsync` bestätigt und scheitert nur das Löschen der Recoverydatei,
+  startet der Simulator mit den übernommenen Werten und meldet eine Warnung.
+- Kann das Sperrverzeichnis wegen fehlender Schreibrechte (`EACCES`) oder
+  eines schreibgeschützten Dateisystems (`EROFS`) nicht angelegt werden, ist
+  ein Nur-Lese-Start nur möglich, wenn eine gültige reguläre Projektdatei
+  vorhanden ist, die sich beim Laden nicht ändert, keine `VAR RETAIN`-Werte
+  deklariert und weder Checkpoint noch Sperrverzeichnis daneben liegen.
+  Die Simulation bleibt nutzbar, aber Projektspeicherung und Retain-Datei-E/A
+  sind deaktiviert. Eine belegte Sperre oder andere Sperrfehler erlauben
+  keinen solchen Fallback.
+- Für den schreibenden Betrieb ein lokales Linux-Dateisystem mit `flock`,
+  Hardlinks und Verzeichnis-`fsync` verwenden und das Projektverzeichnis vor
+  fremden Schreibzugriffen schützen. Pro Projektpfad nur einen Simulator
+  betreiben und `<Projektdatei>.retain.lock` im Betrieb nicht entfernen.
+  Die Sperren koordinieren kooperierende Prozesse. Nicht kooperierende Dritte
+  mit Schreibzugriff können einen Verzeichniseintrag zwischen der letzten
+  Prüfung und dem Entfernen austauschen. Checkpoints, temporäre Dateien,
+  Recoverydateien und Sperrverzeichnisse gehören nicht in die Versionsverwaltung.
+- Keine Garantie bei Stromausfall oder hartem Abbruch. Das ist eine Funktion
+  des Simulators, kein Nachweis für industrielle Retain-Hardware, einen sicheren
+  Wiederanlauf oder das Verhalten eines physischen Ausgangs.
 
 ### Simulator-API
 
@@ -384,6 +493,12 @@ sicherheitsgerichtete Steuerung. Vorgehen am Prüfstand: [PROFIBUS.md](PROFIBUS.
 - Prüfstandsentwurf: Browser-Ablauf oben im Simulator auf Loopback prüfen;
   für Regressionen `python3 -B -m unittest -v test_engineering test_st_program`
   und `node --test engineering-ui.test.cjs test_live_panel.cjs`.
+- Remanenz: `python3 -B -m unittest -v test_st_program test_retain_store test_retain_service`
+  prüft unabhängig vom Browser den Scan- und STOP-Zustand, Checkpoint-Dateien
+  und die Start-/Ende-Abfolge mit simuliertem Listener und Signalbehandlung
+  ohne Netzwerk oder Geräte. Der Browser-Ablauf oben ist ein separater
+  manueller Wiederanlaufnachweis am Simulator: alter Merkzustand trotz leerer
+  Eingänge und null Sollausgängen in STOP, danach Ausgang 1 erst in RUN.
 - `node --test st-editor.test.cjs`: ST-Editor.
 - Optional `node browser-smoke.cjs` mit installiertem jsdom 26 im Node-Modulpfad:
   headless DOM-Test gegen einen temporären Loopback-Server, ohne Schreibzugriff

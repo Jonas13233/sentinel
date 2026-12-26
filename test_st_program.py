@@ -8,8 +8,9 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
+from bench_transfer import prepare_transfer
 from dp_runner import load_project as load_cli_project
 from project_store import build_runtime, load_project, project_of, save_project, validate_project
 from runtime import Runtime, ScanError, ValidationError, compile_bench_program
@@ -20,8 +21,8 @@ START = dict(name="Start", address=5, port="I", bit=0)
 LAMP = dict(name="Lamp", address=5, port="Q", bit=0)
 
 
-def st(declarations, body):
-    return f"VAR\n{declarations}\nEND_VAR\n{body}"
+def st(declarations, body, *, retain=False):
+    return f"VAR{' RETAIN' if retain else ''}\n{declarations}\nEND_VAR\n{body}"
 
 
 class STProgramTest(unittest.TestCase):
@@ -221,9 +222,177 @@ S5.Q1 := Delay.Q;""")
         runtime.set_program("S5.Q0 := S5.I0;")
         self.assertNotIn("locals", runtime.state())
 
+    def test_retain_alone_and_with_either_order_of_var_sections(self):
+        retained = ("vAr (* Remanenz *) rEtAiN\nMarker : BOOL := TRUE;\n"
+                    "Db : STRUCT OnFlag : BOOL := TRUE; OffFlag : BOOL; END_STRUCT;\neNd_Var\n")
+        volatile = st("Temp : BOOL := TRUE;", "")
+        for prefix, both in ((retained, False), (retained + volatile, True), (volatile + retained, True)):
+            with self.subTest(prefix=prefix):
+                body = "marker := NOT marker; Db.OnFlag := marker; Db.OffFlag := NOT marker;\n"
+                if both:
+                    body += "Temp := marker;\n"
+                runtime = Runtime((5,))
+                runtime.set_program(prefix + body + "S5.Q0 := Db.OffFlag;")
+                self.assertTrue(runtime.uses_locals)
+                self.assertEqual(runtime.retained_values(), {"MARKER": True, "DB.ONFLAG": True,
+                                                             "DB.OFFFLAG": False})
+                runtime.set_mode("RUN")
+                self.assertEqual(runtime.scan({5: 1}, now_ns=0), {5: 1})
+                current = {"MARKER": False, "DB.ONFLAG": False, "DB.OFFFLAG": True}
+                snapshot = runtime.retained_values()
+                self.assertEqual(snapshot, current)
+                snapshot["MARKER"] = True
+                if both:
+                    self.assert_display(runtime, {**current, "TEMP": False})
+                runtime.set_mode("STOP")
+                self.assertEqual(runtime.retained_values(), current)
+                self.assert_display(runtime, {**current, **({"TEMP": True} if both else {})})
+                self.assertEqual(runtime.state()["stations"], [dict(address=5, inputs=1, outputs=0)])
+                runtime.set_mode("STOP")
+                self.assertEqual(runtime.retained_values(), current)
+                runtime.set_mode("RUN")
+                self.assertEqual(runtime.scan({5: 0}, now_ns=0), {5: 0})
+                self.assertEqual(runtime.retained_values(), {"MARKER": True, "DB.ONFLAG": True,
+                                                             "DB.OFFFLAG": False})
+
+    def test_failed_or_reentrantly_stopped_scan_discards_pending_retain_writes(self):
+        source = st("Saved : BOOL := TRUE;", "", retain=True) + st(
+            "Temp : BOOL; Edge : R_TRIG;", "Saved := NOT Saved; Temp := TRUE;\n"
+            "S5.Q0 := TRUE; Edge(CLK := TRUE);")
+        for reentrant in (False, True):
+            with self.subTest(reentrant=reentrant):
+                runtime = Runtime((5,))
+                runtime.set_program(source)
+                runtime.set_mode("RUN")
+                self.assertEqual(runtime.scan({5: 1}, now_ns=10), {5: 1})
+                self.assert_display(runtime, {"SAVED": False, "TEMP": True, "EDGE.Q": True})
+
+                def interrupt(_kind, block_state, _pins, _now_ns):
+                    if not reentrant:
+                        raise ValueError("Bausteinfehler")
+                    runtime.set_mode("STOP")
+                    self.assertEqual(runtime.retained_values(), {"SAVED": False})
+                    runtime.set_mode("RUN")
+                    return block_state
+
+                with patch("runtime.advance", side_effect=interrupt) as advance:
+                    with self.assertRaisesRegex(ScanError, "STOP-Generation" if reentrant else "Bausteinfehler"):
+                        runtime.scan({5: 0}, now_ns=11)
+                    advance.assert_called_once()
+                self.assertEqual(runtime.mode, "STOP")
+                self.assertEqual(runtime.state()["stations"], [dict(address=5, inputs=1, outputs=0)])
+                self.assertEqual(runtime.retained_values(), {"SAVED": False})
+                self.assert_display(runtime, {"SAVED": False, "TEMP": False, "EDGE.Q": False})
+                runtime.set_mode("RUN")
+                self.assertEqual(runtime.scan({5: 0}, now_ns=0), {5: 1})
+                self.assert_display(runtime, {"SAVED": True, "TEMP": True, "EDGE.Q": True})
+
+    def test_restore_retained_requires_stop_and_exact_bool_image(self):
+        runtime = Runtime((5,))
+        self.assertEqual(runtime.retained_values(), {})
+        runtime.restore_retained({})
+        with self.assertRaises(ValueError):
+            runtime.restore_retained({"MARKER": True})
+
+        runtime.set_program(st("Marker : BOOL; Db : STRUCT Flag : BOOL := TRUE; END_STRUCT;", "", retain=True)
+                            + st("Volatile : BOOL := TRUE;", "S5.Q0 := Marker AND NOT Db.Flag;"))
+        initial = {"MARKER": False, "DB.FLAG": True}
+        replacement = {"MARKER": True, "DB.FLAG": False}
+        before = runtime.state()
+        for invalid in (None, {}, {"MARKER": True}, {"MARKER": True, "DB.FLAG": False, "EXTRA": True},
+                        {"marker": True, "DB.FLAG": False}, {"MARKER": True, "VOLATILE": False},
+                        {"MARKER": True, "DB.FLAG": 0}, {"MARKER": True, "DB.FLAG": "False"}):
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(ValueError):
+                    runtime.restore_retained(invalid)
+                self.assertEqual(runtime.retained_values(), initial)
+                self.assertEqual(runtime.state(), before)
+        supplied = replacement.copy()
+        runtime.restore_retained(supplied)
+        supplied["MARKER"] = False
+        self.assertEqual(runtime.retained_values(), replacement)
+        self.assert_display(runtime, {**replacement, "VOLATILE": True})
+        self.assertEqual(runtime.state()["stations"], [dict(address=5, inputs=0, outputs=0)])
+        class StopDuringRestore(dict):
+            def __getitem__(self, key):
+                runtime.set_mode("STOP")
+                return super().__getitem__(key)
+
+        with self.assertRaisesRegex(ValueError, "Laufzeitzustand hat sich"):
+            runtime.restore_retained(StopDuringRestore(initial))
+        self.assertEqual(runtime.retained_values(), replacement)
+        runtime.set_mode("RUN")
+        with self.assertRaises(ValueError):
+            runtime.restore_retained(initial)
+        self.assertEqual(runtime.retained_values(), replacement)
+        self.assertEqual(runtime.scan({5: 0}, now_ns=0), {5: 1})
+
+    def test_retain_preserved_only_when_reinstalling_the_identical_project(self):
+        runtime = Runtime((5,))
+        source = st("M : BOOL := TRUE;", "S5.Q0 := M AND Start;", retain=True)
+        runtime.set_program(source, symbols=[START])
+        runtime.restore_retained({"M": False})
+        runtime.set_program(source)
+        self.assertEqual(runtime.retained_values(), {"M": False})
+        runtime.set_program(source, symbols=[dict(START)])
+        self.assertEqual(runtime.retained_values(), {"M": False})
+        before = runtime.state()
+        with self.assertRaises(ValidationError):
+            runtime.set_program(source, symbols=[])
+        self.assertEqual(runtime.state(), before)
+        self.assertEqual(runtime.retained_values(), {"M": False})
+        runtime.set_program(source, symbols=[dict(START, bit=1)])
+        self.assertEqual(runtime.retained_values(), {"M": True})
+        runtime.restore_retained({"M": False})
+        runtime.set_program(source + "\n(* Geänderter Projekttext *)")
+        self.assertEqual(runtime.retained_values(), {"M": True})
+        runtime.set_program("S5.Q0 := Start;")
+        self.assertEqual(runtime.retained_values(), {})
+        self.assertFalse(runtime.uses_locals)
+        self.assertNotIn("locals", runtime.state())
+
+    def test_retain_preserved_across_direct_line_ending_changes(self):
+        runtime = Runtime((5,))
+        lf = st("M : BOOL := TRUE;", "S5.Q0 := M;", retain=True)
+        crlf = lf.replace("\n", "\r\n")
+        cr = lf.replace("\n", "\r")
+        runtime.set_program(lf)
+        runtime.restore_retained({"M": False})
+
+        for previous, source in ((lf, crlf), (crlf, lf), (lf, cr), (cr, lf)):
+            with self.subTest(previous=previous, source=source):
+                with self.assertRaises(ScanError):
+                    runtime.scan({5: 0}, now_ns=-1)
+                before = runtime.state()
+                self.assertEqual(before.pop("program"), previous)
+                self.assertIn("scan_error", before)
+                del before["scan_error"]
+                runtime.set_program(source)
+                self.assertEqual(runtime.state(), {**before, "program": source})
+                self.assertEqual(runtime.retained_values(), {"M": False})
+
+        changed = crlf.replace("S5.Q0 := M;", "S5.Q0 := NOT M;")
+        runtime.set_program(changed)
+        self.assertEqual(runtime.state()["program"], changed)
+        self.assertEqual(runtime.retained_values(), {"M": True})
+        runtime.set_mode("RUN")
+        self.assertEqual(runtime.scan({5: 0}, now_ns=0), {5: 0})
+
+    def test_line_ending_equivalence_does_not_bypass_raw_program_length_limit(self):
+        runtime = Runtime((5,))
+        lf = st("M : BOOL := TRUE;", "S5.Q0 := M;", retain=True).ljust(65536)
+        runtime.set_program(lf)
+        runtime.restore_retained({"M": False})
+        before = runtime.state()
+        with self.assertRaisesRegex(ValidationError, "Programm zu lang") as error:
+            runtime.set_program(lf.replace("\n", "\r\n"))
+        self.assertEqual(error.exception.diagnostic["field"], "program")
+        self.assertEqual(runtime.state(), before)
+        self.assertEqual(runtime.retained_values(), {"M": False})
+
     def test_roundtrip_persists_program_and_symbols_but_not_runtime_state(self):
-        source = st("M : BOOL; Delay : TON;", "M := M OR Start;\n"
-                    "Delay(IN := M, PT := T#10ms); Lamp := Delay.Q;")
+        source = st("M : BOOL;", "", retain=True) + st(
+            "Delay : TON;", "M := M OR Start;\nDelay(IN := M, PT := T#10ms); Lamp := Delay.Q;")
         project = dict(addresses=[5], program=source, symbols=[START, LAMP])
         validate_project(project)
         runtime = build_runtime(project)
@@ -231,6 +400,7 @@ S5.Q1 := Delay.Q;""")
         runtime.scan({5: 1}, now_ns=0)
         self.assertEqual(runtime.scan({5: 0}, now_ns=10 * MS), {5: 1})
         self.assert_display(runtime, {"M": True, "DELAY.Q": True, "DELAY.ET": 10})
+        self.assertEqual(runtime.retained_values(), {"M": True})
         self.assertEqual(project_of(runtime), project)
         with tempfile.TemporaryDirectory() as dirname:
             path = Path(dirname) / "project.json"
@@ -238,6 +408,7 @@ S5.Q1 := Delay.Q;""")
             self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {"version": 2, **project})
             loaded = load_project(path)
         self.assertEqual(project_of(loaded), project)
+        self.assertEqual(loaded.retained_values(), {"M": False})
         state = loaded.state()
         self.assertEqual(state["mode"], "STOP")
         self.assertEqual(state["stations"], [dict(address=5, inputs=0, outputs=0)])
@@ -257,7 +428,7 @@ S5.Q1 := Delay.Q;""")
             "kein END_VAR": "VAR M : BOOL;\nS5.Q0 := M;",
             "keine Namensliste": st("M, N : BOOL;", "S5.Q0 := M;"),
             "Initialwert ist BOOL-Literal": st("M : BOOL := S5.I0;", "S5.Q0 := M;"),
-            "kein RETAIN": st("RETAIN M : BOOL;", "S5.Q0 := M;"),
+            "kein RETAIN innerhalb einer Deklaration": st("M : RETAIN BOOL;", "S5.Q0 := M;"),
             "flacher STRUCT": st("D : STRUCT X : STRUCT Y : BOOL; END_STRUCT; END_STRUCT;", ""),
             "ASCII-Name": st("Übung : BOOL;", ""),
             "reserviertes Wort": st("eNd_If : BOOL;", ""),
@@ -376,9 +547,42 @@ S5.Q1 := Delay.Q;""")
         self.assert_display(runtime, {"M127": True, "DATA.F127": True, "EDGE63.Q": True,
                                       "EDGE0.Q": False}, exact=False)
 
+    def test_retain_sections_share_names_and_slot_budget_and_fail_atomically(self):
+        runtime = Runtime((5,))
+        regular = st("\n".join(f"M{i} : BOOL;" for i in range(255)), "")
+        kept = st("Data : STRUCT Flag : BOOL; END_STRUCT;", "", retain=True)
+        runtime.set_program(regular + kept, symbols=[START])
+        runtime.restore_retained({"DATA.FLAG": True})
+        before = runtime.state()
+        self.assertEqual(len(before["locals"]), 256)
+        cases = {
+            "gemeinsames BOOL-Budget": (regular + st("Data : STRUCT Flag : BOOL; Other : BOOL; END_STRUCT;",
+                                                    "", retain=True), "256 BOOL-Speicherplätze"),
+            "doppelter Name": (kept + st("dAtA : BOOL;", ""), "bereits deklariert"),
+            "doppeltes VAR": (regular + kept + st("Temp : BOOL;", ""), "Abschnitt VAR ist bereits"),
+            "doppeltes VAR RETAIN": (kept + regular + st("Other : BOOL;", "", retain=True),
+                                     "Abschnitt VAR RETAIN ist bereits"),
+            "leeres VAR RETAIN": (regular + st("", "", retain=True), "mindestens eine Deklaration"),
+            "Symbolkollision": (regular + st("start : BOOL;", "", retain=True), "E/A-Symbol"),
+            "reservierter RETAIN-Name": (st("s0005 : BOOL;", "", retain=True), "reserviert"),
+            "zu langer RETAIN-Name": (st("M" * 65 + " : BOOL;", "", retain=True), "64 ASCII-Zeichen"),
+            "RETAIN nur für ganze Struktur": (st("D : STRUCT RETAIN Flag : BOOL; END_STRUCT;", "", retain=True),
+                                              "reserviert"),
+            "kein VAR RETAIN nach Anweisung": ("S5.Q0 := TRUE;\n" + kept, "Station im Format"),
+        }
+        for kind in ("TON", "TOF", "TP", "CTU", "CTD", "R_TRIG", "F_TRIG"):
+            cases[kind] = (st(f"Fb : {kind};", "", retain=True), "Nur BOOL und flache BOOL-STRUCTs")
+        for case, (source, message) in cases.items():
+            with self.subTest(case=case):
+                with self.assertRaisesRegex(ValidationError, message) as error:
+                    runtime.set_program(source)
+                self.assertEqual(error.exception.diagnostic["field"], "program")
+                self.assertEqual(runtime.state(), before)
+                self.assertEqual(runtime.retained_values(), {"DATA.FLAG": True})
+
     def test_existing_source_and_expression_limits_also_apply_in_var_mode(self):
         def source(expression):
-            return st("E : R_TRIG;", f"E(CLK := {expression}); S5.Q0 := E.Q;")
+            return st("M : BOOL;", "", retain=True) + st("E : R_TRIG;", f"E(CLK := {expression}); S5.Q0 := E.Q;")
 
         flat = "NOT " + " XOR ".join(["FALSE"] * 128)
         nested = "(" * 32 + "TRUE" + ")" * 32
@@ -419,7 +623,7 @@ S5.Q1 := Delay.Q;""")
                 runtime.set_mode("RUN")
                 self.assertEqual(runtime.scan({5: 1}, now_ns=0), {5: 1})
 
-    def test_bench_and_cli_do_not_inherit_the_simulator_var_profile(self):
+    def test_bench_cli_and_transfer_do_not_inherit_the_simulator_var_profile(self):
         bench_source = "S2.Q0 := S3.I0;"
         wired = compile_bench_program(bench_source)
         self.assertIs(wired(0), False)
@@ -428,20 +632,27 @@ S5.Q1 := Delay.Q;""")
             compile_bench_program(st("M : BOOL;", bench_source))
         with self.assertRaises(ValueError):
             compile_bench_program("(* Kopf *)\n" + st("E : R_TRIG;", "E(CLK := S3.I0); S2.Q0 := E.Q;"))
+        with self.assertRaises(ValueError):
+            compile_bench_program(st("M : BOOL;", bench_source, retain=True))
 
         plain = dict(addresses=[5], program="S5.Q0 := S5.I0;")
+        mapping = {"S5.I0": "S3.I0", "S5.Q0": "S2.Q0"}
+        self.assertEqual(prepare_transfer(plain, mapping)["program"], bench_source)
         with tempfile.TemporaryDirectory() as dirname:
             path = Path(dirname) / "project.json"
             path.write_text(json.dumps({"version": 1, **plain}), encoding="utf-8")
             self.assertEqual(load_cli_project(path)[0], (5,))
             for source in (st("M : BOOL;", plain["program"]),
-                           "(* Kopf *)\n" + st("E : R_TRIG;", "E(CLK := S5.I0); S5.Q0 := E.Q;")):
+                           "(* Kopf *)\n" + st("E : R_TRIG;", "E(CLK := S5.I0); S5.Q0 := E.Q;"),
+                           st("M : BOOL;", plain["program"], retain=True)):
                 with self.subTest(source=source):
                     extended = {**plain, "program": source}
-                    validate_project(extended)  # Nur das CLI-Profil lehnt das Projekt ab.
+                    validate_project(extended)  # Das Simulatorprojekt bleibt gültig.
                     path.write_text(json.dumps({"version": 1, **extended}), encoding="utf-8")
                     with self.assertRaises(ValueError):
                         load_cli_project(path)
+                    with self.assertRaisesRegex(ValidationError, "bei der Übertragung nicht erlaubt"):
+                        prepare_transfer(extended, mapping)
 
 
 if __name__ == "__main__":

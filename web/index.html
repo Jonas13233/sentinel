@@ -106,10 +106,15 @@
             stehen für 1 und 0. <code>NOT</code> kehrt den Wert um, z. B. <code>S5.Q0 := NOT S5.I0;</code>.
             In ST bedeutet <code>AND</code> „beide wahr“, <code>OR</code> „mindestens einer wahr“
             und <code>XOR</code> „genau einer wahr“ (bei zwei Operanden).</p>
-          <p class="hint">Im Simulator können Sie vor den Anweisungen mit <code>VAR … END_VAR</code> lokale Namen
-            deklarieren: pro Deklaration ein Name. <code>BOOL</code> startet ohne Initialwert mit <code>FALSE</code>.
+          <p class="hint">Nur im Simulator können Sie vor den Anweisungen lokale Namen deklarieren:
+            je höchstens ein Abschnitt <code>VAR … END_VAR</code> und <code>VAR RETAIN … END_VAR</code>,
+            einzeln oder in beliebiger Reihenfolge. Pro Deklaration ist ein Name erlaubt; Namen müssen über beide
+            Abschnitte hinweg eindeutig sein. <code>BOOL</code> startet ohne Initialwert mit <code>FALSE</code>.
             Eine flache <code>STRUCT</code> fasst BOOL-Felder zusammen; Zugriff z.&nbsp;B. mit <code>DB1.Lampe</code>.</p>
-          <p class="hint">Funktionsbausteine zuerst deklarieren (z.&nbsp;B. <code>T1 : TON;</code>), dann pro Zyklus
+          <p class="hint">Mit <code>VAR RETAIN</code> markieren Sie Werte als remanent,
+            z.&nbsp;B. <code>VAR RETAIN Merker : BOOL; END_VAR</code>. Erlaubt sind nur BOOL-Variablen und flache
+            BOOL-Strukturen als Ganzes, keine einzelnen Felder, Timer, Zähler oder anderen Funktionsbausteine.</p>
+          <p class="hint">Funktionsbausteine zuerst im normalen <code>VAR</code> deklarieren (z.&nbsp;B. <code>T1 : TON;</code>), dann pro Zyklus
             genau einmal mit allen benannten Eingängen aufrufen. Die Reihenfolge der Eingänge ist frei:</p>
           <ul class="hint st-pins">
             <li><code>R_TRIG</code> / <code>F_TRIG</code>: <code>CLK := BOOL-Ausdruck</code> (steigende / fallende Flanke).</li>
@@ -122,7 +127,16 @@
           </ul>
           <p class="hint">Lesen Sie <code>.Q</code> als BOOL nach dem Aufruf; auf <code>.Q</code> kann man nicht
             schreiben. <code>.ET</code> (Millisekunden) und <code>.CV</code> (Zählerstand) sind nur in der Beobachtung
-            sichtbar. STOP, ein Laufzeitfehler und ein Projektwechsel setzen den Laufzustand zurück.</p>
+            sichtbar.</p>
+          <p class="hint">Bei STOP und bei einem Laufzeitfehler bleiben nur die <code>RETAIN</code>-Werte des letzten
+            erfolgreich übernommenen Zyklus erhalten. Der übrige Laufzustand wird auf seine Initialwerte zurückgesetzt,
+            die simulierten Sollausgänge auf 0. Ein geändertes Projekt verwirft auch die bisherigen
+            <code>RETAIN</code>-Werte; bei unverändertem Projekt
+            bleiben sie erhalten. Laufwerte sind weder Bestandteil des Projekts noch des Projektexports.</p>
+          <p class="hint">Bei einem geordneten Neustart des Simulators mit persistent gespeichertem Projekt bleiben
+            die <code>RETAIN</code>-Werte erhalten; nach einem abrupten Absturz ist das nicht garantiert. Der Simulator
+            startet in STOP mit Sollausgängen auf 0. Sobald Sie RUN starten, können die übernommenen
+            <code>RETAIN</code>-Werte bereits im ersten Zyklus die Sollausgänge beeinflussen.</p>
           <p class="hint">Mini-Beispiel für Station 5: Bleibt <code>I0</code> bei gesetzter Freigabe 100 ms an,
             schaltet der Timer <code>Q0</code> ein. Entwurf prüfen, in STOP speichern, dann RUN starten.</p>
           <pre class="st-example" tabindex="0"><code>VAR

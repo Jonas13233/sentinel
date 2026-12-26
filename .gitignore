@@ -1,3 +1,7 @@
 __pycache__/
 data/
 *.py[cod]
+*.retain.json
+*.retain.json.tmp
+*.retain.json.recovery
+*.retain.lock/

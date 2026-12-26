@@ -56,23 +56,23 @@
 
   function highlightDeclarationsAndCalls(tokens) {
     const instances = new Set();
-    let declarations = true;
-    let struct = false;
-    tokens[0].kind = "keyword"; // The leading VAR (comments are not in this list).
-    for (let i = 1; i < tokens.length; i++) {
-      const token = tokens[i];
-      const previous = tokens[i - 1];
-      const next = tokens[i + 1];
-      if (declarations) {
+    let i = 0;
+    // Only leading declaration sections are special. Comments are not in this list.
+    for (let section = 0; section < 2 && tokens[i]?.word === "VAR"; section++) {
+      tokens[i++].kind = "keyword";
+      if (tokens[i]?.word === "RETAIN") tokens[i++].kind = "keyword";
+      let struct = false;
+      for (; i < tokens.length; i++) {
+        const token = tokens[i];
         if (token.word === "END_VAR") {
-          token.kind = "keyword";
-          declarations = false;
+          tokens[i++].kind = "keyword";
+          break;
         } else if (struct && token.word === "END_STRUCT") {
           token.kind = "keyword";
           struct = false;
         } else if (token.word === ":") {
           token.kind = "operator";
-        } else if (previous.word === ":") {
+        } else if (tokens[i - 1].word === ":") {
           // FB type names also remain legal V2 I/O aliases. Color them as
           // types only after a declaration colon, not as ordinary operands.
           if (token.word === "BOOL") token.kind = "keyword";
@@ -85,10 +85,15 @@
             if (name?.kind === "symbol") instances.add(name.word);
           }
         }
-      } else if (token.word === ",") {
+      }
+    }
+    for (; i < tokens.length; i++) {
+      const token = tokens[i];
+      const previous = tokens[i - 1];
+      if (token.word === ",") {
         token.kind = "operator";
       } else if ((previous.word === "END_VAR" || previous.word === ";") &&
-                 next?.word === "(" && instances.has(token.word)) {
+                 tokens[i + 1]?.word === "(" && instances.has(token.word)) {
         token.kind = "keyword";
       }
     }

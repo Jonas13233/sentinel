@@ -1,7 +1,12 @@
 """SENTINEL simulator. No serial device or subprocess access."""
 import argparse
+from errno import EACCES, EROFS
+from fcntl import LOCK_EX, LOCK_NB, flock
 from ipaddress import IPv4Address, IPv4Network
 import json
+import os
+import signal
+import stat
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -9,6 +14,7 @@ from pathlib import Path
 
 from bench_transfer import inspect_project, prepare_transfer
 from project_store import build_runtime, load_project, project_of, save_project, validate_project
+from retain_store import RetainError, restore_checkpoint, save_checkpoint
 from runtime import ValidationError
 
 
@@ -33,13 +39,77 @@ def _unique_json_object(pairs):
     return obj
 
 
+def _normalize_line_endings(program):
+    return program.replace("\r\n", "\n").replace("\r", "\n")
+
+
 def _matches_project(expected, current):
     if not isinstance(expected, dict):
         return False
     # Omitted symbols mean an empty list. Compare JSON types strictly (True != 1).
     expected = {"symbols": [], **expected}
+    if isinstance(expected.get("program"), str):
+        expected["program"] = _normalize_line_endings(expected["program"])
     current = {"symbols": [], **current}
     return json.dumps(expected, sort_keys=True) == json.dumps(current, sort_keys=True)
+
+
+class _LockCreationDenied(RetainError):
+    pass
+
+
+def _lease_project(path):
+    # Keep the directory entry across restarts: unlinking a locked inode lets
+    # another process lock its replacement. Hold the descriptor until close.
+    lock_path = path.with_name(path.name + ".retain.lock")
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = None
+    try:
+        try:
+            fd = os.open(lock_path, flags)
+        except FileNotFoundError:
+            try:
+                lock_path.mkdir(mode=0o700, parents=True)
+            except FileExistsError:
+                pass  # Another start created the entry; it still has to be locked.
+            except OSError as exc:
+                if exc.errno in (EROFS, EACCES):
+                    raise _LockCreationDenied(f"Projektsperre konnte nicht angelegt werden: {exc}") from exc
+                raise
+            fd = os.open(lock_path, flags)
+        flock(fd, LOCK_EX | LOCK_NB)
+    except OSError as exc:
+        if fd is not None:
+            os.close(fd)
+        if isinstance(exc, BlockingIOError):
+            raise RetainError("Für diese Projektdatei läuft bereits ein Simulator.") from exc
+        raise RetainError(f"Projektsperre konnte nicht geöffnet werden: {exc}") from exc
+    return fd
+
+
+def _read_only_runtime(path):
+    # load_project normally creates an empty runtime for a missing path. Here
+    # require an existing regular project and reject changes during loading.
+    before = path.stat()
+    if not stat.S_ISREG(before.st_mode):
+        return None
+    runtime = load_project(path)
+    after = path.stat()
+    if (runtime.retained_values() or not os.path.samestat(before, after)
+            or before.st_ctime_ns != after.st_ctime_ns):
+        return None
+    # Check absence without following links; unreadable entries are not absent.
+    for suffix in (".retain.json", ".retain.lock"):
+        try:
+            path.with_name(path.name + suffix).lstat()
+        except FileNotFoundError:
+            continue
+        return None
+    return runtime
+
+
+class _SimulatorStopping(Exception):
+    pass
 
 
 class Simulator(ThreadingHTTPServer):
@@ -47,25 +117,72 @@ class Simulator(ThreadingHTTPServer):
         address = IPv4Address(bind)
         if not (address.is_loopback or any(address in net for net in LAN_NETWORKS)):
             raise ValueError("Nur Loopback oder eine konkrete private IPv4-Adresse verwenden.")
-        self.project = project
+        self.project = self._checkpoint_project = project.absolute() if project is not None else None
         self.hardware_status = hardware_status
-        self.runtime = load_project(project)
         self.lock = threading.Lock()
         self.done = threading.Event()
+        self._ready = threading.Event()
+        self._close_lock = threading.Lock()
+        self._closed = self._started = False
+        self.project_read_only = False
+        self._project_lease = self.clock = None
         super().__init__((str(address), port), Handler)
-        self.clock = threading.Thread(target=self.cycle, daemon=True)
-        self.clock.start()
+        try:
+            try:
+                if self._checkpoint_project is not None:
+                    self._project_lease = _lease_project(self._checkpoint_project)
+            except _LockCreationDenied as exc:
+                try:
+                    self.runtime = _read_only_runtime(self._checkpoint_project)
+                except (OSError, ValueError, RecursionError) as load_error:
+                    raise RetainError(f"{exc}. Projektprüfung fehlgeschlagen: {load_error}") from load_error
+                if self.runtime is None:
+                    raise
+                self.project_read_only = True
+            else:
+                self.runtime = load_project(self._checkpoint_project)
+            # Start the thread before consuming a checkpoint, but don't allow a
+            # tick until restore succeeded. serve_forever/handle_request are not
+            # called until the constructor returns.
+            self.clock = threading.Thread(target=self.cycle, daemon=True)
+            self.clock.start()
+            if self._project_lease is not None:
+                restore_checkpoint(self._checkpoint_project, self.runtime)
+            self._started = True
+            self._ready.set()
+        except BaseException:
+            self.server_close()
+            raise
 
     def cycle(self):
+        self._ready.wait()
         while not self.done.wait(0.05):
             with self.lock:
+                if self.done.is_set():
+                    break
                 self.runtime.tick()
 
     def server_close(self):
-        self.done.set()
-        if hasattr(self, "clock"):
-            self.clock.join()
-        super().server_close()
+        with self._close_lock:
+            if self._closed:
+                return
+            self._closed = True
+            self.done.set()
+            self._ready.set()
+            try:
+                if self.clock is not None and self.clock.ident is not None:
+                    self.clock.join()
+                if self._started and self._project_lease is not None:
+                    # Wait out any already-admitted mutation. No further tick or
+                    # mutating request can pass the done check under this lock.
+                    with self.lock:
+                        save_checkpoint(self._checkpoint_project, self.runtime)
+            finally:
+                try:
+                    super().server_close()
+                finally:
+                    if self._project_lease is not None:
+                        os.close(self._project_lease)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -181,6 +298,9 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Unerwartete Felder.")
             status = 200
             with self.server.lock:
+                done = getattr(self.server, "done", None)
+                if done is not None and done.is_set():
+                    raise _SimulatorStopping
                 runtime = self.server.runtime
                 if method == "set_mode":
                     if data["mode"] == "RUN":
@@ -191,6 +311,8 @@ class Handler(BaseHTTPRequestHandler):
                             return self.send(409, {"error": "Serverprojekt wurde inzwischen geändert."})
                     runtime.set_mode(data["mode"])
                 elif method in ("set_program", "set_project"):
+                    if getattr(self.server, "project_read_only", False):
+                        return self.send(503, {"error": "Projekt ist schreibgeschützt; Speichern ist deaktiviert."})
                     current = project_of(runtime)
                     if method == "set_project":
                         matches = _matches_project(data["expected"], current)
@@ -201,15 +323,19 @@ class Handler(BaseHTTPRequestHandler):
                         symbols = current.get("symbols", [])
                         expected = data["expected"]
                         matches = (_matches_project(expected, current) if isinstance(expected, dict)
-                                   else not symbols and expected == current["program"])
+                                   else (not symbols and isinstance(expected, str)
+                                         and _normalize_line_endings(expected) == current["program"]))
                     if not matches:
                         return self.send(409, {"error": "Serverprojekt wurde inzwischen geändert."})
                     if runtime.state()["mode"] != "STOP":
                         raise ValueError("Projektänderungen sind nur in STOP erlaubt.")
                     replacement = build_runtime({"addresses": data.get("addresses", current["addresses"]),
                                                  "program": data["program"], "symbols": symbols})
+                    candidate = project_of(replacement)
+                    if candidate == current:
+                        replacement.restore_retained(runtime.retained_values())
                     # Preserve simulated inputs for unchanged stations.
-                    keep = set(project_of(replacement)["addresses"])
+                    keep = set(candidate["addresses"])
                     for station in runtime.state()["stations"]:
                         if station["address"] in keep:
                             for bit in range(16):
@@ -225,20 +351,49 @@ class Handler(BaseHTTPRequestHandler):
                     getattr(runtime, method)(*(data[k] for k in keys))
                 if status == 200:
                     state = runtime.state()
+        except _SimulatorStopping:
+            return self.send(503, {"error": "Simulator wird beendet."})
         except (ValueError, TypeError, RecursionError) as exc:
             return self.send(400, {"error": str(exc)})
         self.send(status, state)
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, epilog=(
+        "Pro Projektpfad nur einen Simulator betreiben und das Sperrverzeichnis "
+        "<Projektdatei>.retain.lock im Betrieb nicht entfernen. Für einen gewollten "
+        "Kaltstart bei beendetem Simulator <Projektdatei>.retain.json manuell umbenennen. "
+        "Keine Retain-Garantie bei Stromausfall oder hartem Abbruch."
+    ))
     parser.add_argument("--bind", default="127.0.0.1", help="Konkrete Heimnetz-IP oder Loopback")
     parser.add_argument("--project", type=Path, default=ROOT.parent / "data/project.json")
     parser.add_argument("--hardware-status", type=Path, default=ROOT.parent / "data/hardware.json")
-    args = parser.parse_args()
-    with Simulator(bind=args.bind, project=args.project, hardware_status=args.hardware_status) as server:
-        print(f"SENTINEL Simulator: http://{server.server_address[0]}:{server.server_port}", flush=True)
-        try:
-            server.serve_forever()
-        except KeyboardInterrupt:
-            pass
+    args = parser.parse_args(argv)
+    stopping = False
+
+    def request_stop(_signum, _frame):
+        nonlocal stopping
+        # No locks or shutdown calls in a signal handler. The main loop exits
+        # on its own, including when a signal arrives during start or close.
+        stopping = True
+
+    previous = {}
+    try:
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            previous[sig] = signal.signal(sig, request_stop)
+        with Simulator(bind=args.bind, project=args.project, hardware_status=args.hardware_status) as server:
+            print(f"SENTINEL Simulator: http://{server.server_address[0]}:{server.server_port}", flush=True)
+            if server.project_read_only:
+                print("Projekt schreibgeschützt: Projektspeicherung und RETAIN sind deaktiviert.", flush=True)
+            server.timeout = 0.25
+            while not stopping:
+                server.handle_request()
+    except RetainError as exc:
+        parser.exit(1, f"SENTINEL Simulator: {exc}\n")
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+
+
+if __name__ == "__main__":
+    main()

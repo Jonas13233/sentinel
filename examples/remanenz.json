@@ -1,0 +1,5 @@
+{
+  "version": 1,
+  "addresses": [5],
+  "program": "VAR RETAIN\n    Merkzustand : BOOL := FALSE;\nEND_VAR\n\n(* S5.I0 setzt; S5.I1 löscht und hat Vorrang. *)\nMerkzustand := (Merkzustand OR S5.I0) AND NOT S5.I1;\nS5.Q0 := Merkzustand;\n"
+}

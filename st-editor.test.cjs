@@ -141,10 +141,34 @@ test("declarations, FB calls and time literals are colored without changing the 
   assert.ok(spans.some(([kind, text]) => kind === "st-operator" && text === ","));
 });
 
+test("leading VAR RETAIN sections are colored alone or in either order with VAR", () => {
+  const retain = "vAr (* block modifier *) ReTaIn\n" +
+    "  M : bOoL; DB1 : Struct Lampe : BOOL; End_Struct;\n" +
+    "eNd_VaR";
+  const regular = "VAR T1 : TON; END_VAR";
+  const retainKeywords = ["vAr", "ReTaIn", "bOoL", "Struct", "BOOL", "End_Struct", "eNd_VaR"];
+  const regularKeywords = ["VAR", "TON", "END_VAR"];
+  const call = "T1(IN := DB1.Lampe, PT := T#1s);";
+  for (const [body, keywords, hasCall] of [
+    [`${retain}\nS5.Q0 := M;`, retainKeywords, false],
+    [`${retain}\n(* between *)\n${regular}\n${call}`, [...retainKeywords, ...regularKeywords, "T1"], true],
+    [`${regular}\n(* between *)\n${retain}\n${call}`, [...regularKeywords, ...retainKeywords, "T1"], true],
+  ]) {
+    const program = `(* VAR RETAIN *)\n${body}`;
+    const { highlight } = fixture(program);
+    assert.equal(highlight.textContent, program);
+    const spans = highlighted(highlight);
+    assert.deepEqual(spans.filter(([kind]) => kind === "st-keyword").map(([, text]) => text), keywords);
+    assert.ok(spans.some(([kind, text]) => kind === "st-comment" && text === "(* block modifier *)"));
+    assert.equal(spans.some(([kind, text]) => kind === "st-number" && text === "T#1s"), hasCall);
+  }
+});
+
 test("extensions require a leading VAR and never color a partial time literal", () => {
-  const legacy = fixture("(* VAR *) TON := TOF OR TP; S5.Q0 := TON;");
+  const legacy = fixture("(* VAR RETAIN *) TON := TOF OR TP; S5.Q0 := TON AND RETAIN;");
   assert.deepEqual(highlighted(legacy.highlight).filter(([kind]) => kind === "st-symbol"), [
     ["st-symbol", "TON"], ["st-symbol", "TOF"], ["st-symbol", "TP"], ["st-symbol", "TON"],
+    ["st-symbol", "RETAIN"],
   ]);
   const program = "VAR T1 : TON; END_VAR T1(IN := TRUE, PT := T#1msExtra);" +
     " T1(IN := TRUE, PT := T #1s); Unknown(IN := TRUE, PT := T#1.5s);";
