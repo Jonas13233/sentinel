@@ -1,0 +1,24 @@
+; Synthetisches SENTINEL-Lernbeispiel fuer den lokalen Simulator.
+; Keine Herstellerdaten, keine Hersteller- oder Busfreigabe.
+; Nicht an ein reales PROFIBUS-Geraet oder auf den Bus uebertragen.
+#Profibus_DP
+GSD_Revision=2
+Vendor_Name="SENTINEL Beispiel"
+Model_Name="Lernstation"
+Revision="1.0"
+Ident_Number=0x5A31
+Protocol_Ident=0
+Station_Type=0
+Modular_Station=1
+Max_Module=4
+Max_Input_Len=8
+Max_Output_Len=8
+Max_Data_Len=16
+User_Prm_Data_Len=3
+User_Prm_Data=0x00,0x02,0x10
+Module="8 DI" 0x10
+EndModule
+Module="8 DO" 0x20
+EndModule
+Module="16 DI / 16 DO" 0x11,0x21
+EndModule

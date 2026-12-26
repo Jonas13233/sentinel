@@ -588,6 +588,63 @@ button:disabled { opacity: .6; }
 .simulator #local-observation tbody th { width: 65%; font-weight: 400; overflow-wrap: anywhere; }
 .simulator #local-observation td { white-space: nowrap; font-variant-numeric: tabular-nums; }
 
+.simulator #gsd-catalog { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+.simulator .gsd-scope summary { color: var(--ink-blue); font-weight: 650; }
+.simulator :is(.gsd-part, .gsd-scope) > * + * { margin-block-start: .4rem; }
+.simulator .gsd-part { border-block-start: 1px solid var(--edge); padding-block-start: .5rem; }
+.simulator :is(#gsd-status, #gsd-catalog-status) { font-size: .84rem; }
+.simulator :is(#gsd-status, #gsd-catalog-status):empty { margin: 0; }
+.simulator #gsd-status[data-error="true"] {
+  padding: .35rem .55rem;
+  border: 1px solid #b37785;
+  border-radius: .25rem;
+  color: #7d2235;
+  background: #fff3f4;
+}
+.simulator #gsd-preview {
+  padding: .55rem .65rem;
+  border: 1px solid var(--edge);
+  border-radius: .3rem;
+  background: var(--wash);
+}
+.simulator #gsd-preview > * + *, .simulator .gsd-model > * + * { margin-block-start: .45rem; }
+.simulator .gsd-model { font-size: .85rem; }
+.simulator .gsd-model h4 { font-size: .87rem; }
+.simulator .gsd-fields { margin-block-end: 0; }
+.simulator .gsd-fields div {
+  display: grid;
+  grid-template-columns: minmax(0, 10rem) minmax(0, 1fr);
+  gap: .1rem .6rem;
+}
+.simulator .gsd-fields dt { color: var(--muted); }
+.simulator .gsd-fields dd { margin: 0; }
+.simulator #gsd-catalog code { font-family: var(--mono); }
+.simulator .gsd-module-scroll {
+  max-block-size: 15rem;
+  overflow: auto;
+  border: 1px solid var(--edge);
+  border-radius: .25rem;
+  background: #fff;
+}
+.simulator .gsd-modules { margin: .35rem .55rem; padding-inline-start: 1.55rem; }
+.simulator .gsd-modules li + li { margin-block-start: .3rem; }
+.simulator .gsd-bytes { display: block; }
+.simulator #gsd-entries { list-style: none; margin-block-end: 0; padding: 0; }
+.simulator .gsd-entry {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: .35rem .55rem;
+  padding: .35rem .55rem;
+  border: 1px solid var(--edge);
+  border-radius: .3rem;
+  background: #f7fafd;
+}
+.simulator .gsd-entry + .gsd-entry { margin-block-start: .35rem; }
+.simulator .gsd-entry details { flex: 1 1 15rem; min-inline-size: 0; }
+.simulator .gsd-entry summary { padding: .3rem 0; font-weight: 650; }
+.simulator .gsd-entry button { margin-inline-start: auto; }
+
 .simulator #station-summary { font-size: .83rem; }
 .simulator .station {
   padding: .65rem .75rem;
@@ -639,7 +696,11 @@ button:disabled { opacity: .6; }
   .simulator .runtime, .simulator .workbench-tools { width: 100%; }
   .simulator .runtime { justify-content: space-between; }
   .simulator .station-config { grid-template-columns: minmax(0, 1fr); }
+  .simulator .gsd-fields div { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .simulator .st-editor { --st-font-size: 1rem; --st-gutter-pad: .35rem; --st-pad-x: .35rem; }
+}
+@media (max-width: 22rem) {
+  .simulator .gsd-fields div { grid-template-columns: minmax(0, 1fr); }
 }
 @media (pointer: coarse) {
   .simulator button, .simulator .tree a, .simulator summary { min-height: 2.75rem; }

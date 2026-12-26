@@ -132,6 +132,22 @@ von Groß-/Kleinschreibung eindeutig sein. ST-Schlüsselwörter und Namen wie `S
 Bit) darf nur einmal in der Symboltabelle vorkommen. Wie bei direkten Adressen
 sind `I`-Symbole nur lesbar und `Q`-Symbole nur als Zuweisungsziel erlaubt.
 
+## GSD-Gerätekatalog ausprobieren
+
+Im Simulator im Projektbaum **GSD-Gerätekatalog → GSD-Datei auswählen**
+öffnen und [`examples/lernstation.gsd`](examples/lernstation.gsd) wählen.
+Die Datei ist ein synthetisches ASCII-Lernbeispiel, keine Herstellerdatei
+und nicht zur Übertragung auf den Bus bestimmt. Nach **Teilumfang geprüft**
+zeigt die Vorschau die Lernstation `0x5A31` mit drei Moduldefinitionen.
+Erst **In Sitzungskatalog übernehmen** legt den Eintrag an. Aufklappen zeigt
+seine Details, **Entfernen** löscht ihn; beim Neuladen ist der Katalog leer.
+
+Der Import liest die Datei nur lokal im Browser. Er ändert weder Projekt
+noch Simulatormodus, weist keiner Station ein Gerät zu und greift nicht
+auf den Bus zu. Unterstützt wird nur ein begrenzter Teil klassischer
+PROFIBUS-DP-Slave-GSD, kein GSDML. Siehe [GSD: Bedienung, Positiv- und
+Negativbeispiel, Parsergrenzen und Offline-Tests](GSD.md).
+
 ## Offline-Prüfstandsentwurf ausprobieren
 
 1. Im Simulator [`examples/symbolik.json`](examples/symbolik.json) über
@@ -742,6 +758,8 @@ nicht öffnen. Einzelheiten und Grenzen: [LIVE.md](LIVE.md).
   Projektformate und Validierungs-API.
 - `node --test logic-builder.test.cjs`: grafischer Assistent.
 - `node --test engineering-ui.test.cjs`: Projektverwaltung und Bedienabläufe im Simulator.
+- `node --test gsd.test.cjs gsd-panel.test.cjs`: lokaler GSD-Parser und
+  Sitzungskatalog (Node.js, ohne Server oder Geräte).
 - Prüfstandsentwurf: Browser-Ablauf oben im Simulator auf Loopback prüfen;
   für Regressionen `python3 -B -m unittest -v test_engineering test_st_program`
   und `node --test engineering-ui.test.cjs test_live_panel.cjs`.

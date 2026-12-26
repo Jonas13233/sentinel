@@ -27,6 +27,8 @@ ASSETS = {
     "/app.js": ("app.js", "text/javascript"),
     "/st-editor.js": ("st-editor.js", "text/javascript"),
     "/logic-builder.js": ("logic-builder.js", "text/javascript"),
+    "/gsd.js": ("gsd.js", "text/javascript"),
+    "/gsd-panel.js": ("gsd-panel.js", "text/javascript"),
     "/style.css": ("style.css", "text/css"),
 }
 

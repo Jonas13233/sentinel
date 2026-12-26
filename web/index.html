@@ -8,6 +8,8 @@
   <script src="st-editor.js" defer></script>
   <script src="app.js" defer></script>
   <script src="logic-builder.js" defer></script>
+  <script src="gsd.js" defer></script>
+  <script src="gsd-panel.js" defer></script>
 </head>
 <body class="simulator">
   <a class="skip-link" href="#workspace">Zum Arbeitsbereich</a>
@@ -49,6 +51,7 @@
             <li><a href="#st-workspace">ST-Arbeitsblatt</a></li>
             <li><a href="#library">ST-Bibliothek</a></li>
             <li><a href="#symbols">Symboltabelle</a></li>
+            <li><a href="#gsd-catalog">GSD-Gerätekatalog</a></li>
             <li><details open>
               <summary>ET 200L-Stationen</summary>
               <ul id="station-links"><li>Warte auf Zustand …</li></ul>
@@ -284,6 +287,47 @@ S5.Q0 := M.Aktiv;</code></pre>
             <tbody id="symbol-rows"></tbody>
           </table>
         </div>
+      </section>
+      <section id="gsd-catalog" class="panel" aria-labelledby="gsd-title" tabindex="-1">
+        <header class="module-head">
+          <div>
+            <p class="eyebrow">Simulation / Gerätebeschreibungen</p>
+            <h2 id="gsd-title">GSD-Gerätekatalog</h2>
+          </div>
+        </header>
+        <p><strong>Lokal im Browser, beim Neuladen verloren.</strong> Dateien werden nicht hochgeladen.
+          Die Übernahme ändert weder das Projekt noch den Simulatormodus und ordnet keiner Station ein Gerät zu.</p>
+        <details class="gsd-scope">
+          <summary>Was wird geprüft?</summary>
+          <p class="hint">Der Import prüft nur einen begrenzten Teil klassischer GSD-Dateien für PROFIBUS-DP-Slaves, kein GSDML.
+            Die Vorschau zeigt Identität, GSD-Revision (Dateiformat, keine Firmwareversion), Module, Rohbytes und angegebene Grenzen.
+            Parameter werden nicht interpretiert oder bearbeitet. Es gibt keine Teilübernahme nach einer fehlgeschlagenen Prüfung.</p>
+          <p class="hint">Keine Adressierung, kein Bus-Scan und kein Gerätezugriff. Die Angaben dienen als Grundlage für eine spätere,
+            separate Gerätekonfiguration. Die Prüfung ist kein Hardware- oder Normprüfnachweis und keine Hersteller- oder Busfreigabe.</p>
+        </details>
+        <div class="gsd-part">
+          <h3>Lokale Datei prüfen</h3>
+          <p class="hint" id="gsd-file-help">Wählen Sie eine lokale Datei mit der Endung <code>.gsd</code>, <code>.gsg</code> oder
+            <code>.gse</code> (max. 262&nbsp;144 Bytes).</p>
+          <div class="actions">
+            <button id="gsd-choose" type="button" aria-describedby="gsd-file-help" disabled>GSD-Datei auswählen</button>
+            <input id="gsd-file" type="file" accept=".gsd,.gsg,.gse" hidden>
+            <button id="gsd-discard" type="button" disabled>Auswahl verwerfen</button>
+          </div>
+          <p id="gsd-status" role="status" aria-atomic="true"></p>
+          <section id="gsd-preview" aria-labelledby="gsd-preview-title" hidden>
+            <h3 id="gsd-preview-title">Vorschau · Noch nicht im Katalog</h3>
+            <div id="gsd-preview-body"></div>
+            <button id="gsd-accept" type="button" disabled>In Sitzungskatalog übernehmen</button>
+          </section>
+          <noscript>Für die lokale Prüfung muss JavaScript aktiviert sein.</noscript>
+        </div>
+        <section class="gsd-part" aria-labelledby="gsd-entries-title">
+          <h3 id="gsd-entries-title" tabindex="-1">Sitzungskatalog</h3>
+          <p class="hint" id="gsd-count">Keine Geräte im Sitzungskatalog.</p>
+          <ul id="gsd-entries" aria-labelledby="gsd-entries-title" hidden></ul>
+          <p id="gsd-catalog-status" role="status" aria-atomic="true"></p>
+        </section>
       </section>
       <section id="stationen" class="panel" aria-labelledby="stations-title" tabindex="-1">
         <header class="module-head">
