@@ -5,8 +5,33 @@ byId("open-live").href = "https://" + location.hostname + ":8443/";
 const editor = byId("editor");
 const addressesField = byId("addresses");
 const projectFile = byId("project-file");
+const symbolRows = byId("symbol-rows");
+const addSymbol = byId("add-symbol");
+const validateButton = byId("validate");
+const diagnostics = byId("diagnostics");
 const bits = 16;
+// Keep the offline symbol checks in sync with runtime.py's _ST_KEYWORDS.
+const stKeywords = new Set(`
+  ABSTRACT ACTION AND ANY ANY_BIT ANY_DATE ANY_DERIVED ANY_ELEMENTARY ANY_INT
+  ANY_MAGNITUDE ANY_NUM ANY_REAL ANY_STRING ARRAY AS AT BOOL BYTE BY CASE CHAR
+  CLASS CONFIGURATION CONSTANT CONTINUE DATE DATE_AND_TIME DINT DO DT DWORD ELSE
+  ELSIF END_ACTION END_CASE END_CLASS END_CONFIGURATION END_FOR END_FUNCTION
+  END_FUNCTION_BLOCK END_IF END_INTERFACE END_METHOD END_NAMESPACE END_PROGRAM
+  END_REPEAT END_RESOURCE END_STEP END_STRUCT END_TRANSITION END_TYPE END_VAR
+  END_WHILE EN ENO EXIT EXTENDS F_EDGE FALSE FINAL FOR FROM FUNCTION FUNCTION_BLOCK
+  IF IMPLEMENTS INITIAL_STEP INT INTERFACE INTERNAL LDATE LDATE_AND_TIME LDT LINT
+  LREAL LTIME LTIME_OF_DAY LTOD LWORD METHOD MOD NAMESPACE NON_RETAIN NOT NULL OF
+  ON OR OVERRIDE POINTER PRIVATE PROGRAM PROTECTED PUBLIC R_EDGE READ_ONLY
+  READ_WRITE REAL REF REF_TO REPEAT RESOURCE RETAIN RETURN SINT STEP STRING STRUCT
+  SUPER TASK THEN THIS TIME TIME_OF_DAY TO TOD TRANSITION TRUE TYPE UDINT UINT
+  ULINT UNTIL USINT USING VAR VAR_ACCESS VAR_CONFIG VAR_EXTERNAL VAR_GLOBAL
+  VAR_IN_OUT VAR_INPUT VAR_INST VAR_OUTPUT VAR_TEMP VOID WCHAR WHILE WITH WORD
+  WSTRING XOR
+`.trim().split(/\s+/));
+const symbolControls = { name: "Name", address: "Station", port: "Port", bit: "Bit", remove: "Entfernen" };
+const diagnosticFields = { program: "Programm", symbols: "Symbole", addresses: "Stationsadressen", project: "Projekt" };
 const stationViews = new Map();
+const symbolViews = [];
 let state = null;
 let baseline = null;
 let online = false;
@@ -14,15 +39,21 @@ let reading = null;
 let writing = null;
 let importing = false;
 let hardwareReading = false;
+let validationDraft = null;
 
 const bitSet = (mask, bit) => (mask & (1 << bit)) !== 0;
 const normalizeProgram = (program) => program.replace(/\r\n?/g, "\n");
 const sameAddresses = (a, b) => a.length === b.length && a.every((value, i) => value === b[i]);
-const sameProject = (a, b) => a.program === b.program && sameAddresses(a.addresses, b.addresses);
+const sameSymbol = (a, b) => a.name === b.name && a.address === b.address && a.port === b.port && a.bit === b.bit;
+const sameSymbols = (a, b) => a.length === b.length && a.every((symbol, i) => sameSymbol(symbol, b[i]));
+const sameProject = (a, b) => a.program === b.program && sameAddresses(a.addresses, b.addresses)
+  && sameSymbols(a.symbols, b.symbols);
 const projectOf = (snapshot) => ({
   addresses: snapshot.stations.map((station) => station.address),
   program: snapshot.program,
+  symbols: (snapshot.symbols ?? []).map(({ name, address, port, bit }) => ({ name, address, port, bit })),
 });
+const addressMessage = "Ungültige Adressliste: nur eindeutige ganze Zahlen von 0 bis 125, außer 2.";
 
 function validAddresses(addresses) {
   return Array.isArray(addresses) && addresses.length > 0 && addresses.every((address) =>
@@ -39,9 +70,57 @@ function readAddresses() {
   return validAddresses(addresses) ? addresses : null;
 }
 
-function dirty(addresses = readAddresses()) {
-  return baseline !== null && (editor.value !== normalizeProgram(baseline.program)
-    || addresses === null || !sameAddresses(addresses, baseline.addresses));
+function symbolProblem(symbols, addresses) {
+  if (!Array.isArray(symbols)) return { message: "Die Symbolliste muss ein Array sein." };
+  const names = new Set();
+  const signals = new Set();
+  for (const [index, symbol] of symbols.entries()) {
+    const problem = (key, message) => ({ index, key, message: `Symbol ${index + 1}: ${message}` });
+    if (!symbol || typeof symbol !== "object" || Object.keys(symbol).length !== 4
+        || !["name", "address", "port", "bit"].every((key) => Object.hasOwn(symbol, key))) {
+      return problem("name", "Name, Station, Port und Bit sind erforderlich.");
+    }
+    const { name } = symbol;
+    if (typeof name !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
+      return problem("name", "Name muss ein ASCII-Bezeichner sein (z. B. Start_1).");
+    }
+    const folded = name.toUpperCase();
+    if (stKeywords.has(folded) || /^S[0-9]+$/.test(folded)) {
+      return problem("name", "Der Name ist reserviert.");
+    }
+    if (names.has(folded)) return problem("name", "Der Name ist bereits vergeben (Groß-/Kleinschreibung egal).");
+    names.add(folded);
+    if (!Number.isInteger(symbol.address) || (addresses && !addresses.includes(symbol.address))) {
+      return problem("address", "Eine Station aus der Adressliste wählen.");
+    }
+    if (symbol.port !== "I" && symbol.port !== "Q") return problem("port", "Port muss I oder Q sein.");
+    if (!Number.isInteger(symbol.bit) || symbol.bit < 0 || symbol.bit >= bits) {
+      return problem("bit", "Bit muss eine ganze Zahl von 0 bis 15 sein.");
+    }
+    const signal = `${symbol.address}.${symbol.port}${symbol.bit}`;
+    if (signals.has(signal)) return problem("bit", "Dieses Signal ist bereits einem Symbol zugeordnet.");
+    signals.add(signal);
+  }
+  return null;
+}
+
+function readSymbols() {
+  return symbolViews.map(({ name, address, port, bit }) => ({
+    name: name.value,
+    address: address.value === "" ? null : Number(address.value),
+    port: port.value,
+    bit: Number(bit.value),
+  }));
+}
+
+function readDraft() {
+  return { addresses: readAddresses(), program: normalizeProgram(editor.value), symbols: readSymbols() };
+}
+
+function dirty(draft = readDraft()) {
+  return baseline !== null && (draft.program !== normalizeProgram(baseline.program)
+    || draft.addresses === null || !sameAddresses(draft.addresses, baseline.addresses)
+    || !sameSymbols(draft.symbols, baseline.symbols));
 }
 
 function warnBeforeUnload(event) {
@@ -62,29 +141,148 @@ function element(tag, label, className) {
 
 function updateControls() {
   const enabled = online && !writing;
-  const addresses = readAddresses();
-  const changed = dirty(addresses);
+  const draft = readDraft();
+  const { addresses } = draft;
+  const problem = symbolProblem(draft.symbols, addresses);
+  const invalid = (addresses === null ? addressMessage : problem?.message) ?? "";
+  const changed = dirty(draft);
   const conflict = state && !sameProject(baseline, projectOf(state));
   editor.disabled = state === null;
   addressesField.disabled = state?.mode !== "STOP";
   addressesField.setAttribute("aria-invalid", String(addresses === null));
   byId("run").disabled = !enabled || importing || state.mode === "RUN" || changed || conflict;
   byId("stop").disabled = !enabled || state.mode === "STOP";
-  byId("save").disabled = !enabled || importing || state.mode !== "STOP"
-    || !changed || conflict || addresses === null;
+  byId("save").disabled = !enabled || importing || state.mode !== "STOP" || !changed || conflict || !!invalid;
   byId("discard").disabled = !enabled || importing || (!changed && !conflict);
-  byId("export").disabled = !state || addresses === null;
+  byId("export").disabled = !state || !!invalid;
   byId("import").disabled = !state || importing;
+  validateButton.disabled = !online || importing;
+  addSymbol.disabled = !state;
   setText(byId("draft"), !state ? "" : conflict
     ? "Serverprojekt geändert. Der Entwurf bleibt erhalten. Sichern Sie ihn vor dem Laden des Serverstands."
-      + (addresses === null ? " Die Adressliste muss für den JSON-Export gültig sein." : "")
-    : addresses === null ? "Ungültige Adressliste: nur eindeutige ganze Zahlen von 0 bis 125, außer 2."
-      : changed ? "Ungespeicherte Änderungen" : "Entspricht dem zuletzt gelesenen Simulatorprojekt");
+      + (invalid ? ` Für den JSON-Export korrigieren: ${invalid}` : "")
+    : invalid || (changed ? "Ungespeicherte Änderungen" : "Entspricht dem zuletzt gelesenen Simulatorprojekt"));
   if (changed) window.addEventListener("beforeunload", warnBeforeUnload);
   else window.removeEventListener("beforeunload", warnBeforeUnload);
   for (const view of stationViews.values()) {
     for (const button of view.inputs) button.disabled = !enabled;
     setText(view.status, online ? "Im Simulator vorhanden" : "Letzter bekannter Stand");
+  }
+  updateSymbolRows(draft, problem);
+  if (validationDraft && (!online || !validationIsCurrent(validationDraft, draft))) clearValidation();
+}
+
+function setInputValue(field, value) {
+  if (field.value === value) return;
+  const { selectionStart, selectionEnd, selectionDirection, scrollLeft, scrollTop } = field;
+  field.value = value;
+  field.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
+  field.scrollLeft = scrollLeft;
+  field.scrollTop = scrollTop;
+}
+
+function option(value, label) {
+  const node = element("option", label);
+  node.value = value;
+  return node;
+}
+
+function setStationOptions(view, addresses, selected = view.address.value) {
+  const key = addresses?.join(",") ?? "";
+  const missing = selected !== "" && !addresses?.includes(Number(selected)) ? selected : "";
+  if (view.addressKey !== key || view.missingAddress !== missing) {
+    const options = [option("", "Station wählen"), ...(addresses ?? []).map((address) => option(String(address), "S" + address))];
+    if (missing) {
+      // Preserve mappings to removed stations in the draft until corrected or removed.
+      const orphan = option(missing, "S" + missing + " (nicht in der Adressliste)");
+      orphan.disabled = true;
+      options.push(orphan);
+    }
+    view.address.replaceChildren(...options);
+    view.addressKey = key;
+    view.missingAddress = missing;
+  }
+  if (view.address.value !== selected) view.address.value = selected;
+}
+
+function createSymbolRow() {
+  const row = element("tr");
+  const name = element("input");
+  name.type = "text";
+  name.autocomplete = "off";
+  name.spellcheck = false;
+  const address = element("select");
+  const port = element("select");
+  port.append(option("I", "I"), option("Q", "Q"));
+  const bit = element("select");
+  for (let i = 0; i < bits; i++) bit.append(option(String(i), String(i)));
+  const value = element("span", "—");
+  const remove = element("button", "Entfernen");
+  remove.type = "button";
+  const view = { row, name, address, port, bit, value, remove };
+  for (const control of [name, address, port, bit, value, remove]) {
+    const cell = element("td");
+    cell.append(control);
+    row.append(cell);
+  }
+  name.addEventListener("input", updateControls);
+  for (const select of [address, port, bit]) {
+    select.addEventListener("input", updateControls);
+    select.addEventListener("change", updateControls);
+  }
+  remove.addEventListener("click", () => {
+    const index = symbolViews.indexOf(view);
+    symbolViews.splice(index, 1);
+    row.remove();
+    updateControls();
+    (symbolViews[index]?.name ?? symbolViews[index - 1]?.name ?? addSymbol).focus();
+  });
+  symbolViews.push(view);
+  symbolRows.append(row);
+  return view;
+}
+
+function updateSymbolRows(draft, problem) {
+  if (!symbolViews.length) return;
+  const saved = new Map((state?.symbols ?? []).map((symbol) => [symbol.name, symbol]));
+  const stations = new Map((state?.stations ?? []).map((station) => [station.address, station]));
+  const ambiguous = new Set();
+  const seen = new Set();
+  for (const { name } of draft.symbols) {
+    const folded = name.toUpperCase();
+    if (seen.has(folded)) ambiguous.add(folded);
+    seen.add(folded);
+  }
+  for (const [index, view] of symbolViews.entries()) {
+    setStationOptions(view, draft.addresses);
+    for (const [key, label] of Object.entries(symbolControls)) {
+      const control = view[key];
+      const ariaLabel = `Symbol ${index + 1}: ${label}`;
+      if (control.getAttribute("aria-label") !== ariaLabel) control.setAttribute("aria-label", ariaLabel);
+      if (key !== "remove") {
+        const invalid = String(problem?.index === index && problem.key === key);
+        if (control.getAttribute("aria-invalid") !== invalid) control.setAttribute("aria-invalid", invalid);
+      }
+    }
+    const symbol = draft.symbols[index];
+    const stored = !ambiguous.has(symbol.name.toUpperCase()) && saved.get(symbol.name);
+    const station = stored && sameSymbol(symbol, stored) ? stations.get(stored.address) : null;
+    setText(view.value, online && station
+      ? (bitSet(symbol.port === "I" ? station.inputs : station.outputs, symbol.bit) ? "TRUE" : "FALSE")
+      : "—");
+    const title = station ? (online ? "Gespeicherte Zuordnung" : "Wert nicht aktuell") : "Keine eindeutige gespeicherte Zuordnung";
+    if (view.value.title !== title) view.value.title = title;
+  }
+}
+
+function setDraftSymbols(symbols, addresses) {
+  while (symbolViews.length > symbols.length) symbolViews.pop().row.remove();
+  for (const [index, symbol] of symbols.entries()) {
+    const view = symbolViews[index] ?? createSymbolRow();
+    setInputValue(view.name, symbol.name);
+    setStationOptions(view, addresses, String(symbol.address));
+    if (view.port.value !== symbol.port) view.port.value = symbol.port;
+    if (view.bit.value !== String(symbol.bit)) view.bit.value = String(symbol.bit);
   }
 }
 
@@ -166,19 +364,29 @@ function renderStations(stations) {
     : "Keine Stationen im Simulationszustand.");
 }
 
+function setProgram(program) {
+  const value = normalizeProgram(program);
+  if (editor.value !== value) {
+    setInputValue(editor, value);
+    window.STEditor?.refresh();
+  }
+}
+
 function showDraft(project) {
-  editor.value = normalizeProgram(project.program);
-  addressesField.value = project.addresses.join(", ");
+  setProgram(project.program);
+  setInputValue(addressesField, project.addresses.join(", "));
+  setDraftSymbols(project.symbols, project.addresses);
 }
 
 function applyState(next, { discard = false, savedDraft = null } = {}) {
   const project = projectOf(next);
   if (savedDraft) {
     // Nach dem Absenden bearbeitete Felder nicht durch die Antwort ersetzen.
-    if (editor.value === savedDraft.program) editor.value = normalizeProgram(project.program);
-    if (addressesField.value === savedDraft.addressText) addressesField.value = project.addresses.join(", ");
+    if (editor.value === savedDraft.program) setProgram(project.program);
+    if (addressesField.value === savedDraft.addressText) setInputValue(addressesField, project.addresses.join(", "));
+    if (sameSymbols(readSymbols(), savedDraft.symbols)) setDraftSymbols(project.symbols, readAddresses());
     baseline = project;
-  } else if (discard || (writing !== "project" && !dirty() && (!baseline || !sameProject(baseline, project)))) {
+  } else if (discard || (writing !== "project" && (!baseline || (!sameProject(baseline, project) && !dirty())))) {
     baseline = project;
     showDraft(project);
   }
@@ -202,7 +410,7 @@ async function requestJSON(path, payload) {
     signal: AbortSignal.timeout(5000),
   });
   const data = await response.json().catch(() => null);
-  if (response.status === 404 && (path === "project" || path === "hardware")) {
+  if (response.status === 404 && ["project", "validate", "hardware"].includes(path)) {
     throw new Error("/api/" + path + " auf diesem Server nicht verfügbar (HTTP 404).");
   }
   if (typeof data?.error === "string") throw new Error(data.error);
@@ -216,7 +424,8 @@ async function requestState(path, payload) {
       || typeof data.program !== "string" || !Array.isArray(data.stations)
       || !data.stations.every((station) => station
         && Number.isInteger(station.inputs) && Number.isInteger(station.outputs))
-      || !validAddresses(data.stations.map((station) => station.address))) {
+      || !validAddresses(data.stations.map((station) => station.address))
+      || (Object.hasOwn(data, "symbols") && symbolProblem(data.symbols, data.stations.map((station) => station.address)))) {
     throw new Error("Ungültige Zustandsantwort");
   }
   return data;
@@ -243,7 +452,6 @@ function poll() {
 
 async function write(path, payload, savedDraft = null) {
   if (writing || !online) return;
-  const startProject = baseline;
   writing = path;
   updateControls();
   setText(byId("feedback"), "Übertrage Änderung …");
@@ -251,13 +459,19 @@ async function write(path, payload, savedDraft = null) {
     // Ein älterer GET darf eine bestätigte Änderung nicht überschreiben.
     await reading;
     if (path === "mode" && payload.mode === "RUN"
-        && (!online || dirty() || importing || !sameProject(startProject, projectOf(state)))) {
+        && (!online || dirty() || importing || !sameProject(payload.expected, projectOf(state)))) {
       setText(byId("feedback"), "Start abgebrochen: Prüfen Sie den aktuellen Projektstand.");
+      return;
+    }
+    if (path === "project" && (!online || state.mode !== "STOP" || !sameProject(payload.expected, projectOf(state)))) {
+      setText(byId("feedback"), "Speichern abgebrochen: Prüfen Sie den aktuellen Projektstand und Modus.");
       return;
     }
     const next = await requestState(path, payload);
     applyState(next, { savedDraft });
-    setText(byId("feedback"), savedDraft ? "Projekt gespeichert." : "Änderung übernommen.");
+    setText(byId("feedback"), savedDraft
+      ? (dirty() ? "Projekt gespeichert. Neuere Änderungen bleiben im Entwurf." : "Projekt gespeichert.")
+      : "Änderung übernommen.");
   } catch (error) {
     online = false;
     setText(byId("connection"), "Zustand unbestätigt – erneute Abfrage");
@@ -269,26 +483,113 @@ async function write(path, payload, savedDraft = null) {
   }
 }
 
+function validationIsCurrent(snapshot, draft = readDraft()) {
+  return validationDraft === snapshot && snapshot.addressText === addressesField.value
+    && snapshot.program === draft.program && sameSymbols(snapshot.symbols, draft.symbols);
+}
+
+function clearValidation() {
+  validationDraft = null;
+  setText(diagnostics, "");
+  diagnostics.removeAttribute("aria-busy");
+}
+
+function showDiagnostics(valid, entries, problem = null) {
+  diagnostics.removeAttribute("aria-busy");
+  const status = element("p", valid ? "Entwurf ist gültig." : "Entwurf ist ungültig.");
+  const list = element("ul");
+  for (const entry of entries) {
+    const item = element("li");
+    const position = entry.line === undefined ? "" : ` · Zeile ${entry.line}, Spalte ${entry.column ?? 1}`;
+    item.append(element("span", `${diagnosticFields[entry.field]}${position}: ${entry.message}`));
+    let go;
+    if (entry.field === "program" && entry.line !== undefined) {
+      go = () => window.STEditor?.locate(entry.line, entry.column ?? 1);
+    } else if (entry.field === "symbols") {
+      const control = problem ? symbolViews[problem.index]?.[problem.key] : null;
+      go = () => (control ?? symbolViews[0]?.name ?? addSymbol).focus();
+    } else if (entry.field === "addresses" && !addressesField.disabled) {
+      go = () => addressesField.focus();
+    }
+    if (go) {
+      const button = element("button", "Zur Fehlerstelle");
+      button.type = "button";
+      button.addEventListener("click", go);
+      item.append(" ", button);
+    }
+    list.append(item);
+  }
+  diagnostics.replaceChildren(status);
+  if (entries.length) diagnostics.append(list);
+}
+
+async function validateDraft() {
+  if (!online || importing) return;
+  const draft = readDraft();
+  const snapshot = { ...draft, addressText: addressesField.value };
+  validationDraft = snapshot;
+  if (!draft.addresses) {
+    showDiagnostics(false, [{ field: "addresses", message: addressMessage }]);
+    return;
+  }
+  const problem = symbolProblem(draft.symbols, draft.addresses);
+  if (draft.symbols.some(({ address }) => address === null)) {
+    // An unselected station cannot be represented as a numeric API address.
+    showDiagnostics(false, [{ field: "symbols", message: problem.message }], problem);
+    return;
+  }
+  setText(diagnostics, "Prüfe Entwurf …");
+  diagnostics.setAttribute("aria-busy", "true");
+  try {
+    const data = await requestJSON("validate", draft);
+    if (!validationIsCurrent(snapshot)) return;
+    const validPosition = (value) => value === undefined || (Number.isSafeInteger(value) && value >= 1);
+    if (typeof data?.valid !== "boolean" || !Array.isArray(data.diagnostics)
+        || !data.diagnostics.every((entry) => entry && typeof entry.message === "string" && typeof entry.field === "string"
+          && Object.hasOwn(diagnosticFields, entry.field) && validPosition(entry.line) && validPosition(entry.column))) {
+      throw new Error("Ungültige Prüfantwort");
+    }
+    showDiagnostics(data.valid, data.diagnostics, problem);
+  } catch (error) {
+    if (!validationIsCurrent(snapshot)) return;
+    diagnostics.removeAttribute("aria-busy");
+    setText(diagnostics, "Prüfung nicht möglich: " + errorText(error));
+  } finally {
+    if (validationDraft === snapshot && !validationIsCurrent(snapshot)) clearValidation();
+  }
+}
+
 editor.addEventListener("input", updateControls);
 addressesField.addEventListener("input", updateControls);
+validateButton.addEventListener("click", () => void validateDraft());
+addSymbol.addEventListener("click", () => {
+  if (!state) return;
+  const view = createSymbolRow();
+  const addresses = readAddresses();
+  setStationOptions(view, addresses, addresses ? String(addresses[0]) : "");
+  updateControls();
+  view.name.focus();
+});
 byId("save").addEventListener("click", () => {
   if (byId("save").disabled) return;
-  const program = editor.value;
-  void write("project", { addresses: readAddresses(), program, expected: baseline },
-    { program, addressText: addressesField.value });
+  const draft = readDraft();
+  if (!draft.addresses || symbolProblem(draft.symbols, draft.addresses)) return;
+  void write("project", { ...draft, expected: baseline }, { ...draft, addressText: addressesField.value });
 });
 byId("discard").addEventListener("click", () => {
-  if (!state || (dirty() && !window.confirm("Entwurf verwerfen und Serverstand laden?"))) return;
+  if (byId("discard").disabled || !state || (dirty() && !window.confirm("Entwurf verwerfen und Serverstand laden?"))) return;
   applyState(state, { discard: true });
   setText(byId("feedback"), "Serverstand geladen.");
 });
-byId("run").addEventListener("click", () => void write("mode", { mode: "RUN" }));
+byId("run").addEventListener("click", () => {
+  if (!byId("run").disabled) void write("mode", { mode: "RUN", expected: baseline });
+});
 byId("stop").addEventListener("click", () => void write("mode", { mode: "STOP" }));
 
 byId("export").addEventListener("click", () => {
-  const addresses = readAddresses();
-  if (!addresses) return;
-  const project = { version: 1, addresses, program: editor.value };
+  const { addresses, program, symbols } = readDraft();
+  if (!addresses || symbolProblem(symbols, addresses)) return;
+  const project = symbols.length ? { version: 2, addresses, program, symbols } : { version: 1, addresses, program };
   const url = URL.createObjectURL(new Blob([JSON.stringify(project, null, 2) + "\n"], {
     type: "application/json",
   }));
@@ -308,11 +609,21 @@ projectFile.addEventListener("change", async () => {
   updateControls();
   try {
     const project = JSON.parse(await file.text());
-    if (project?.version !== 1 || !validAddresses(project.addresses) || typeof project.program !== "string") {
-      throw new Error("Erwartet: Version 1, gültige Stationsadressen und Programmtext.");
+    if (![1, 2].includes(project?.version) || !validAddresses(project.addresses) || typeof project.program !== "string") {
+      throw new Error("Erwartet: Version 1 (ohne Symbole) oder Version 2, gültige Stationsadressen und Programmtext.");
     }
+    const fields = project.version === 1 ? ["version", "addresses", "program"] : ["version", "addresses", "program", "symbols"];
+    if (Object.keys(project).some((key) => !fields.includes(key))) {
+      throw new Error("Unbekannte Felder in der Projektdatei.");
+    }
+    if (project.version === 2 && (!Array.isArray(project.symbols) || !project.symbols.length)) {
+      throw new Error("Version 2 benötigt eine nicht leere Symbolliste.");
+    }
+    const symbols = project.symbols ?? [];
+    const problem = symbolProblem(symbols, project.addresses);
+    if (problem) throw new Error(problem.message);
     if (dirty() && !window.confirm("Ungespeicherten Entwurf durch die importierte Datei ersetzen?")) return;
-    showDraft(project);
+    showDraft({ ...project, symbols });
     setText(byId("feedback"), "Nur als Entwurf importiert. Zum Übernehmen in STOP speichern.");
   } catch (error) {
     setText(byId("feedback"), "Import fehlgeschlagen: " + errorText(error));
@@ -348,6 +659,7 @@ async function pollHardware() {
   }
 }
 
+updateControls();
 poll();
 setInterval(poll, 750);
 pollHardware();

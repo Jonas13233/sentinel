@@ -10,32 +10,98 @@ _MAX_PROGRAM_LENGTH = 65536
 _MAX_EXPRESSION_STEPS = 256
 _MAX_NESTING = 32
 _TOKEN = re.compile(r"\(\*|:=|[A-Za-z0-9_]+|\S")
+_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_STATION_NAME = re.compile(r"S[0-9]+")
 _PRECEDENCE = {"OR": 1, "XOR": 2, "AND": 3}
+_ST_KEYWORDS = frozenset("""
+    ABSTRACT ACTION AND ANY ANY_BIT ANY_DATE ANY_DERIVED ANY_ELEMENTARY ANY_INT
+    ANY_MAGNITUDE ANY_NUM ANY_REAL ANY_STRING ARRAY AS AT BOOL BYTE BY CASE CHAR
+    CLASS CONFIGURATION CONSTANT CONTINUE DATE DATE_AND_TIME DINT DO DT DWORD ELSE
+    ELSIF END_ACTION END_CASE END_CLASS END_CONFIGURATION END_FOR END_FUNCTION
+    END_FUNCTION_BLOCK END_IF END_INTERFACE END_METHOD END_NAMESPACE END_PROGRAM
+    END_REPEAT END_RESOURCE END_STEP END_STRUCT END_TRANSITION END_TYPE END_VAR
+    END_WHILE EN ENO EXIT EXTENDS F_EDGE FALSE FINAL FOR FROM FUNCTION FUNCTION_BLOCK
+    IF IMPLEMENTS INITIAL_STEP INT INTERFACE INTERNAL LDATE LDATE_AND_TIME LDT LINT
+    LREAL LTIME LTIME_OF_DAY LTOD LWORD METHOD MOD NAMESPACE NON_RETAIN NOT NULL OF
+    ON OR OVERRIDE POINTER PRIVATE PROGRAM PROTECTED PUBLIC R_EDGE READ_ONLY
+    READ_WRITE REAL REF REF_TO REPEAT RESOURCE RETAIN RETURN SINT STEP STRING STRUCT
+    SUPER TASK THEN THIS TIME TIME_OF_DAY TO TOD TRANSITION TRUE TYPE UDINT UINT
+    ULINT UNTIL USINT USING VAR VAR_ACCESS VAR_CONFIG VAR_EXTERNAL VAR_GLOBAL
+    VAR_IN_OUT VAR_INPUT VAR_INST VAR_OUTPUT VAR_TEMP VOID WCHAR WHILE WITH WORD
+    WSTRING XOR
+""".split())
+
+
+class ValidationError(ValueError):
+    def __init__(self, message, field, *, line=None, column=None):
+        self.diagnostic = {"message": message, "field": field}
+        if line is not None:
+            self.diagnostic.update(line=line, column=column)
+            message = f"Zeile {line}, Spalte {column}: {message}"
+        super().__init__(message)
 
 
 def _validate_addresses(addresses):
     try:
         iterator = iter(addresses)
     except TypeError as exc:
-        raise ValueError("Stationsadressen müssen iterierbar sein") from exc
+        raise ValidationError("Stationsadressen müssen iterierbar sein", "addresses") from exc
     seen = {}
     for address in iterator:
         if type(address) is not int or not 0 <= address <= 125 or address == 2:
-            raise ValueError("Stationsadresse muss int von 0 bis 125 sein (außer Master 2)")
+            raise ValidationError("Stationsadresse muss int von 0 bis 125 sein (außer Master 2)", "addresses")
         if address in seen:
-            raise ValueError(f"Stationsadresse {address} ist doppelt")
+            raise ValidationError(f"Stationsadresse {address} ist doppelt", "addresses")
         seen[address] = None
     if not seen:
-        raise ValueError("Mindestens eine Stationsadresse ist erforderlich")
+        raise ValidationError("Mindestens eine Stationsadresse ist erforderlich", "addresses")
     return tuple(seen)
+
+
+def _validate_symbols(symbols, addresses):
+    if not isinstance(symbols, list):
+        raise ValidationError("Symbole müssen als Liste angegeben werden.", "symbols")
+    entries, names, signals = [], set(), set()
+    for index, symbol in enumerate(symbols, 1):
+        def invalid(message):
+            return ValidationError(f"Symbol {index}: {message}", "symbols")
+
+        if not isinstance(symbol, dict) or set(symbol) != {"name", "address", "port", "bit"}:
+            raise invalid("name, address, port und bit erforderlich.")
+        name, address, port, bit = (symbol[k] for k in ("name", "address", "port", "bit"))
+        if not isinstance(name, str) or not _IDENTIFIER.fullmatch(name):
+            raise invalid("Name muss dem Muster [A-Za-z_][A-Za-z0-9_]* entsprechen.")
+        key = name.upper()
+        if key in _ST_KEYWORDS or _STATION_NAME.fullmatch(key):
+            raise invalid("Name ist reserviert.")
+        if key in names:
+            raise invalid("Name ist doppelt (Groß-/Kleinschreibung wird ignoriert).")
+        if type(address) is not int or address not in addresses:
+            raise invalid("Stationsadresse muss eine konfigurierte Adresse sein (int).")
+        if port not in ("I", "Q"):
+            raise invalid("Port muss I oder Q sein.")
+        if type(bit) is not int or not 0 <= bit < _BITS:
+            raise invalid("Bit muss zwischen 0 und 15 liegen (int).")
+        signal = (address, port, bit)
+        if signal in signals:
+            raise invalid("Signaladresse ist doppelt.")
+        entries.append((name, address, port, bit))
+        names.add(key)
+        signals.add(signal)
+    return tuple(entries)
+
+
+_KEEP_SYMBOLS = object()
 
 
 class _Parser:
     """Übersetzt boolesche Ausdrücke in Postfix-Schritte für die SPS-Zyklen."""
 
-    def __init__(self, source, addresses):
+    def __init__(self, source, addresses, symbols=()):
         self.source = source
         self.addresses = frozenset(addresses)
+        self.symbols = {name.upper(): (port, address, 1 << bit)
+                        for name, address, port, bit in symbols}
         self.end = 0
         self.advance()
 
@@ -56,7 +122,7 @@ class _Parser:
         line = self.source.count("\n", 0, self.offset) + 1
         column = self.offset - self.source.rfind("\n", 0, self.offset)
         found = "Programmende" if self.token is None else repr(self.token[:40])
-        raise ValueError(f"Zeile {line}, Spalte {column}: {expected}; gefunden: {found}")
+        raise ValidationError(f"{expected}; gefunden: {found}", "program", line=line, column=column)
 
     def accept(self, token):
         if self.token != token:
@@ -68,9 +134,22 @@ class _Parser:
         if not self.accept(token):
             self.error(f"{token!r} erwartet")
 
+    def symbol_token(self):
+        return self.symbols and _IDENTIFIER.fullmatch(self.source, self.offset, self.end)
+
     def reference(self, port):
+        if self.symbol_token() and self.token in self.symbols:
+            actual_port, address, mask = self.symbols[self.token]
+            if actual_port != port:
+                self.error("Eingangssymbol kann nur gelesen werden" if port == "Q"
+                           else "Ausgangssymbol kann nur geschrieben werden")
+            self.advance()
+            return address, mask
+
         station = re.fullmatch(r"S([0-9]{1,3})", self.token or "")
         if station is None:
+            if self.symbol_token() and self.token not in _ST_KEYWORDS and not _STATION_NAME.fullmatch(self.token):
+                self.error("Unbekanntes Symbol")
             self.error("Station im Format S<Adresse> erwartet")
         address = int(station[1])
         if address not in self.addresses:
@@ -101,7 +180,7 @@ class _Parser:
         elif self.token in ("TRUE", "FALSE"):
             self.emit(steps, self.token == "TRUE")
             self.advance()
-        elif (self.token or "").startswith("S"):
+        elif (self.token or "").startswith("S") or self.symbol_token():
             self.emit(steps, self.reference("I"))
         else:
             self.error("Boolescher Ausdruck erwartet (TRUE, FALSE, Stationseingang, NOT oder '(')")
@@ -175,6 +254,7 @@ class Runtime:
         self._cycle_ms = 0.0
         self._inputs = dict.fromkeys(self._addresses, 0)
         self._outputs = dict.fromkeys(self._addresses, 0)
+        self._symbols = ()
         first = self._addresses[0]
         self.set_program(f"S{first}.Q0 := S{first}.I0;")
 
@@ -193,7 +273,7 @@ class Runtime:
 
     def state(self):
         """Liefert eine vom Simulator unabhängige Momentaufnahme."""
-        return {
+        state = {
             "mode": self._mode,
             "cycle_ms": self._cycle_ms,
             "program": self._program,
@@ -203,6 +283,10 @@ class Runtime:
                 for address in self._addresses
             ],
         }
+        if self._symbols:
+            state["symbols"] = [dict(name=name, address=address, port=port, bit=bit)
+                                for name, address, port, bit in self._symbols]
+        return state
 
     def set_mode(self, mode):
         if not isinstance(mode, str) or mode not in ("RUN", "STOP"):
@@ -224,13 +308,15 @@ class Runtime:
         else:
             self._inputs[address] &= ~mask
 
-    def set_program(self, text):
+    def set_program(self, text, *, symbols=_KEEP_SYMBOLS):
         if self._mode != "STOP":
             raise ValueError("Programmänderungen sind nur in STOP erlaubt")
         if not isinstance(text, str):
-            raise ValueError("Programm muss Text sein (str)")
+            raise ValidationError("Programm muss Text sein (str)", "program")
         if len(text) > _MAX_PROGRAM_LENGTH:
-            raise ValueError(f"Programm zu lang (höchstens {_MAX_PROGRAM_LENGTH} Zeichen)")
-        instructions = _Parser(text, self._addresses).compile()
+            raise ValidationError(f"Programm zu lang (höchstens {_MAX_PROGRAM_LENGTH} Zeichen)", "program")
+        mapping = self._symbols if symbols is _KEEP_SYMBOLS else _validate_symbols(symbols, self._addresses)
+        instructions = _Parser(text, self._addresses, mapping).compile()
         self._program = text
+        self._symbols = mapping
         self._instructions = instructions

@@ -7,7 +7,8 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from project_store import build_runtime, load_project, project_of, save_project
+from project_store import build_runtime, load_project, project_of, save_project, validate_project
+from runtime import ValidationError
 
 
 ROOT = Path(__file__).parent / "web"
@@ -16,9 +17,19 @@ ASSETS = {
     "/": ("index.html", "text/html"),
     "/index.html": ("index.html", "text/html"),
     "/app.js": ("app.js", "text/javascript"),
+    "/st-editor.js": ("st-editor.js", "text/javascript"),
     "/logic-builder.js": ("logic-builder.js", "text/javascript"),
     "/style.css": ("style.css", "text/css"),
 }
+
+
+def _matches_project(expected, current):
+    if not isinstance(expected, dict):
+        return False
+    # Omitted symbols mean an empty list. Compare JSON types strictly (True != 1).
+    expected = {"symbols": [], **expected}
+    current = {"symbols": [], **current}
+    return json.dumps(expected, sort_keys=True) == json.dumps(current, sort_keys=True)
 
 
 class Simulator(ThreadingHTTPServer):
@@ -117,30 +128,56 @@ class Handler(BaseHTTPRequestHandler):
                   "/api/project": ("set_project", ("addresses", "program", "expected")),
                   "/api/program": ("set_program", ("program", "expected")),
                   "/api/input": ("set_input", ("address", "bit", "value"))}
-        if self.path not in routes:
+        if self.path != "/api/validate" and self.path not in routes:
             return self.send(404, {"error": "Unbekannter Pfad."})
         if self.headers.get_content_type() != "application/json":
             return self.send(415, {"error": "JSON erforderlich."})
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            # Two serialized projects (expected + draft), including JSON escapes.
+            # ASCII escapes can at most triple a 64 KiB saved project. Two projects
+            # (expected + draft) and the compact JSON framing fit under 1 MiB.
             if not 0 < length <= 1024 * 1024:
                 return self.send(413, {"error": "Ungültige Anfragegröße."})
             self.connection.settimeout(3)
             data = json.loads(self.rfile.read(length))
+            if self.path == "/api/validate":
+                try:
+                    validate_project(data)
+                except ValidationError as exc:
+                    return self.send(200, {"valid": False, "diagnostics": [exc.diagnostic]})
+                return self.send(200, {"valid": True, "diagnostics": []})
             method, keys = routes[self.path]
-            if not isinstance(data, dict) or set(data) != set(keys):
+            optional = {"set_project": {"symbols"}, "set_mode": {"expected"}}.get(method, set())
+            if not isinstance(data, dict) or set(data) - optional != set(keys):
                 raise ValueError("Unerwartete Felder.")
             with self.server.lock:
                 runtime = self.server.runtime
-                if method in ("set_program", "set_project"):
+                if method == "set_mode":
+                    if data["mode"] == "RUN":
+                        current = project_of(runtime)
+                        matches = (_matches_project(data["expected"], current) if "expected" in data
+                                   else "symbols" not in current)
+                        if not matches:
+                            return self.send(409, {"error": "Serverprojekt wurde inzwischen geändert."})
+                    runtime.set_mode(data["mode"])
+                elif method in ("set_program", "set_project"):
                     current = project_of(runtime)
-                    if data["expected"] != (current if method == "set_project" else current["program"]):
+                    if method == "set_project":
+                        matches = _matches_project(data["expected"], current)
+                        # Clearing a symbolic project requires an explicit empty list.
+                        matches = matches and ("symbols" in data or "symbols" not in current)
+                        symbols = data.get("symbols", [])
+                    else:
+                        symbols = current.get("symbols", [])
+                        expected = data["expected"]
+                        matches = (_matches_project(expected, current) if isinstance(expected, dict)
+                                   else not symbols and expected == current["program"])
+                    if not matches:
                         return self.send(409, {"error": "Serverprojekt wurde inzwischen geändert."})
                     if runtime.state()["mode"] != "STOP":
                         raise ValueError("Projektänderungen sind nur in STOP erlaubt.")
                     replacement = build_runtime({"addresses": data.get("addresses", current["addresses"]),
-                                                 "program": data["program"]})
+                                                 "program": data["program"], "symbols": symbols})
                     # Preserve simulated inputs for unchanged stations.
                     keep = set(project_of(replacement)["addresses"])
                     for station in runtime.state()["stations"]:

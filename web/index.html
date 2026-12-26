@@ -5,78 +5,154 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>SENTINEL · ET 200L Simulator</title>
   <link rel="stylesheet" href="style.css">
+  <script src="st-editor.js" defer></script>
   <script src="app.js" defer></script>
   <script src="logic-builder.js" defer></script>
 </head>
-<body>
-  <header class="masthead">
-    <div>
-      <h1>SENTINEL <span>ET 200L</span></h1>
-      <p>Browser-IDE · RUN, STOP und Eingänge steuern nur den Simulator</p>
+<body class="simulator">
+  <a class="skip-link" href="#workspace">Zum Arbeitsbereich</a>
+  <header class="masthead workbench-bar">
+    <div class="brand">
+      <svg class="brand-mark" width="36" height="36" viewBox="0 0 36 36" aria-hidden="true" focusable="false">
+        <rect x=".5" y=".5" width="35" height="35" rx="8" fill="#173f65" stroke="#4b718f"/>
+        <path d="M18 5.5 28 9v8c0 5.9-3.6 10-10 13.5C11.6 27 8 22.9 8 17V9z" fill="none" stroke="#a4d5fb" stroke-width="1.5"/>
+        <path d="M11.5 19H15l2.5-5.5 2.5 8 2-4.5h2.5" fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <div>
+        <h1>SENTINEL <span>ET 200L</span></h1>
+        <p>SPS-Engineering · Simulator</p>
+      </div>
     </div>
-    <div class="runtime" aria-label="Simulationsbetrieb">
-      <span id="mode" class="badge">Modus: —</span>
-      <span id="cycle">Zyklus: —</span>
+    <div class="actions workbench-tools" role="group" aria-label="Projektaktionen">
+      <button id="save" type="button" disabled>Projekt speichern</button>
+      <button id="validate" type="button" disabled>ST prüfen</button>
+    </div>
+    <div class="runtime" role="group" aria-label="Simulationsbetrieb">
+      <div class="runtime-readout">
+        <span id="mode" class="badge">Modus: —</span>
+        <span id="cycle">Zyklus: —</span>
+      </div>
       <div class="actions">
-        <button id="run" type="button" disabled>RUN (Start)</button>
-        <button id="stop" type="button" disabled>STOP</button>
+        <button id="run" type="button" disabled><span aria-hidden="true" class="run-icon"></span>RUN <span class="run-caption">(Start)</span></button>
+        <button id="stop" type="button" disabled><span aria-hidden="true" class="stop-icon"></span>STOP</button>
       </div>
     </div>
   </header>
   <div class="layout">
-    <nav aria-label="Projektbaum" class="panel tree">
-      <h2>Projektbaum</h2>
+    <nav aria-labelledby="tree-title" class="panel tree">
+      <h2 id="tree-title">Projektbaum</h2>
       <ul>
         <li><details open>
           <summary>SENTINEL</summary>
           <ul>
-            <li><a href="#programm">Projekteditor (ST und Stationen)</a></li>
+            <li><a href="#programm">Projekteditor</a></li>
+            <li><a href="#st-workspace">ST-Arbeitsblatt</a></li>
+            <li><a href="#symbols">Symboltabelle</a></li>
             <li><details open>
               <summary>ET 200L-Stationen</summary>
               <ul id="station-links"><li>Warte auf Zustand …</li></ul>
             </details></li>
+            <li><a href="#stationen">E/A-Monitor</a></li>
             <li><a href="#hardware">Hardwarediagnose</a></li>
           </ul>
         </details></li>
       </ul>
+      <p class="tree-note">RUN, STOP und Eingänge wirken nur auf den Simulator.</p>
     </nav>
-    <main>
+    <main id="workspace" tabindex="-1">
       <div class="messages">
         <p id="connection" role="status">Lade Simulationszustand …</p>
         <p id="feedback" role="status"></p>
+        <noscript>Ohne JavaScript können weder Programmstand noch Stationsdaten geladen werden.</noscript>
       </div>
-      <section id="programm" class="panel" aria-labelledby="program-title">
-        <h2 id="program-title">Projekteditor</h2>
-        <p>STOP hält die Programmausführung an und setzt die simulierten Sollausgänge auf 0.
-          In STOP lassen sich Programm und Stationen gemeinsam speichern. RUN startet die
-          zyklische Ausführung des gespeicherten Projekts.</p>
-        <label for="addresses">Simulierte Stationsadressen</label>
-        <input id="addresses" type="text" spellcheck="false" autocomplete="off" placeholder="z. B. 5, 6" aria-describedby="addresses-help" disabled>
-        <p id="addresses-help" class="hint">Ganze Zahlen von 0 bis 125, außer 2; durch Komma oder Leerzeichen trennen.
-          Mindestens eine Station ist erforderlich. Passen Sie die ST-Referenzen beim Entfernen von Stationen mit an.</p>
-        <label for="editor">Strukturierter Text (ST)</label>
-        <textarea id="editor" rows="10" spellcheck="false" autocomplete="off" autocapitalize="off" aria-describedby="example" disabled></textarea>
-        <p id="example" class="hint"><code>:=</code> weist einen Wert zu; <code>TRUE</code> und <code>FALSE</code>
-          stehen für 1 und 0. <code>NOT</code> kehrt den Wert um, z. B. <code>S5.Q0 := NOT S5.I0;</code>.
-          In ST bedeutet <code>AND</code> „beide wahr“, <code>OR</code> „mindestens einer wahr“
-          und <code>XOR</code> „genau einer wahr“ (bei zwei Operanden).
-          Welche Ausdrücke akzeptiert werden, hängt vom ST-Parser des Simulators ab.</p>
-        <div class="actions">
-          <button id="save" type="button" disabled>Projekt speichern</button>
-          <button id="discard" type="button" disabled>Serverstand laden</button>
+      <section id="programm" class="panel editor-panel" aria-labelledby="program-title" tabindex="-1">
+        <header class="module-head">
+          <div>
+            <p class="eyebrow">Projekt / Steuerungslogik</p>
+            <h2 id="program-title">Projekteditor</h2>
+          </div>
+          <details class="operation-help">
+            <summary>Betriebshinweise</summary>
+            <p>STOP hält die Programmausführung an und setzt die simulierten Sollausgänge auf 0.
+              In STOP lassen sich Programm und Stationen gemeinsam speichern. RUN startet die
+              zyklische Ausführung des gespeicherten Projekts.</p>
+          </details>
+        </header>
+        <div class="station-config">
+          <label for="addresses">Simulierte Stationsadressen</label>
+          <input id="addresses" type="text" spellcheck="false" autocomplete="off" placeholder="z. B. 5, 6" aria-describedby="addresses-help" disabled>
+          <p id="addresses-help" class="hint">Ganze Zahlen von 0 bis 125, außer 2; durch Komma oder Leerzeichen trennen.
+            Mindestens eine Station ist erforderlich. Passen Sie die ST-Referenzen beim Entfernen von Stationen mit an.</p>
         </div>
-        <p id="draft" role="status"></p>
-        <details><summary>Grafischer Logik-Assistent</summary><div id="logic-builder"></div></details>
+        <div id="st-workspace" class="worksheet" tabindex="-1">
+          <div class="sheet-title">
+            <label for="editor">Strukturierter Text (ST)</label>
+            <span id="cursor">Zeile — · Spalte —</span>
+          </div>
+          <div class="st-editor">
+            <pre id="line-numbers" aria-hidden="true"></pre>
+            <pre id="highlight" aria-hidden="true"></pre>
+            <textarea id="editor" rows="12" wrap="off" spellcheck="false" autocomplete="off" autocapitalize="off" aria-describedby="example" disabled></textarea>
+          </div>
+          <div class="editor-diagnosis">
+            <span class="editor-diagnosis-label">ST-Diagnose</span>
+            <div id="diagnostics" role="status"></div>
+          </div>
+        </div>
+        <details class="st-help">
+          <summary>ST-Kurzreferenz</summary>
+          <p id="example" class="hint"><code>:=</code> weist einen Wert zu; <code>TRUE</code> und <code>FALSE</code>
+            stehen für 1 und 0. <code>NOT</code> kehrt den Wert um, z. B. <code>S5.Q0 := NOT S5.I0;</code>.
+            In ST bedeutet <code>AND</code> „beide wahr“, <code>OR</code> „mindestens einer wahr“
+            und <code>XOR</code> „genau einer wahr“ (bei zwei Operanden).
+            Welche Ausdrücke akzeptiert werden, hängt vom ST-Parser des Simulators ab.</p>
+        </details>
+        <div class="project-footer">
+          <p id="draft" role="status"></p>
+          <div class="actions">
+            <button id="discard" type="button" disabled>Serverstand laden</button>
+          </div>
+        </div>
+        <details class="builder-panel"><summary>Grafischer Logik-Assistent</summary><div id="logic-builder"></div></details>
         <div class="actions project-transfer">
           <button id="export" type="button" disabled>Entwurf als JSON exportieren</button>
           <button id="import" type="button" disabled>JSON als Entwurf importieren</button>
           <input id="project-file" type="file" accept=".json,application/json" hidden>
         </div>
       </section>
-      <section id="hardware" class="panel diagnosis" aria-labelledby="hardware-title">
+      <section id="symbols" class="panel" aria-labelledby="symbols-title" tabindex="-1">
+        <header class="module-head">
+          <div>
+            <p class="eyebrow">Projekt / Operanden</p>
+            <h2 id="symbols-title">Symboltabelle</h2>
+          </div>
+          <button id="add-symbol" type="button" disabled>Symbol hinzufügen</button>
+        </header>
+        <p class="hint">BOOL-Symbole benennen simulierte Ein- und Ausgänge. Die Wertespalte zeigt nur Werte aus gespeicherten Zuordnungen.</p>
+        <div class="table-scroll" role="region" aria-label="Symbolzuordnungen" tabindex="0">
+          <table aria-labelledby="symbols-title">
+            <thead>
+              <tr><th scope="col">Name</th><th scope="col">Station</th><th scope="col">Port</th><th scope="col">Bit</th><th scope="col">BOOL-Wert</th><th scope="col">Entfernen</th></tr>
+            </thead>
+            <tbody id="symbol-rows"></tbody>
+          </table>
+        </div>
+      </section>
+      <section id="stationen" class="panel" aria-labelledby="stations-title" tabindex="-1">
+        <header class="module-head">
+          <div>
+            <p class="eyebrow">Simulation / Ein- und Ausgänge</p>
+            <h2 id="stations-title">Stationsstatus</h2>
+          </div>
+          <p id="station-summary">Warte auf Zustand …</p>
+        </header>
+        <p class="hint">Eingänge lassen sich umschalten. Ausgänge sind simulierte Sollwerte, keine physische Rückmeldung.</p>
+        <div id="station-cards"></div>
+      </section>
+      <section id="hardware" class="panel diagnosis" aria-labelledby="hardware-title" tabindex="-1">
         <h2 id="hardware-title">Hardwarediagnose · Nur Anzeige</h2>
-        <p>Der Simulator steuert keine realen Geräte. Zum Erkennen und Bedienen des echten Prüfstands:
-          <a id="open-live" href="#hardware">Hardware programmieren und bedienen (HTTPS)</a>.</p>
+        <p>Der Simulator steuert keine realen Geräte.
+          <a id="open-live" href="#hardware">Separaten Hardware-Prüfstand öffnen (HTTPS)</a></p>
         <p id="hardware-status" role="status">Lade Hardwarediagnose …</p>
         <p id="hardware-message"></p>
         <p id="hardware-timestamp" class="hint"></p>
@@ -84,12 +160,6 @@
           <summary id="hardware-summary">Diagnosedaten der Hardwarestationen</summary>
           <pre id="hardware-stations"></pre>
         </details>
-      </section>
-      <section id="stationen" class="panel" aria-labelledby="stations-title">
-        <h2 id="stations-title">Stationsstatus</h2>
-        <p>Ausgänge sind simulierte Sollwerte, keine physische Rückmeldung.</p>
-        <p id="station-summary">Warte auf Zustand …</p>
-        <div id="station-cards"></div>
       </section>
     </main>
   </div>
