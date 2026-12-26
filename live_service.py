@@ -1,5 +1,6 @@
 """HTTPS-only control panel for the commissioned bench; isolated from simulator code."""
 import argparse
+import hashlib
 import json
 import secrets
 import signal
@@ -7,6 +8,7 @@ import ssl
 import threading
 import time
 from collections import deque
+from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ipaddress import IPv4Address
 from pathlib import Path
@@ -15,6 +17,43 @@ from server import LAN_NETWORKS, ROOT
 from runtime import compile_bench_program
 
 _RESET = object()
+_PROGRAM_FRESH = .350  # Sekunden seit der letzten Busquittung
+_WAIT_SLICE_MS = 100
+_WAIT_SLICES = 8
+_WAIT_MAX_MS = _WAIT_SLICE_MS * _WAIT_SLICES
+
+
+class _ProgramRun:
+    def __init__(self, source):
+        canonical = source.replace("\r\n", "\n").replace("\r", "\n")
+        try:
+            payload = ("sentinel-bench-st-v1\n" + canonical).encode("utf-8")
+        except UnicodeEncodeError:
+            # Ein unpaariges JSON-Surrogat etwa im ST-Kommentar ist kein UTF-8.
+            # Keine Identität vortäuschen und die bestehende Annahme nicht ändern.
+            self.identity = None
+        else:
+            self.identity = {"id": secrets.token_hex(16), "sha256": hashlib.sha256(payload).hexdigest()}
+        self.ended = False
+        self.stop_at = None
+        self.acknowledged_at = None
+        self.cycles = self.intervals = 0
+        self.min_ms = self.max_ms = None
+        self.total_ms = 0.0
+
+    def finish(self):
+        # Vor Wire._off: nur ein einseitiges Signal, ohne Bench-Sperre oder I/O.
+        self.ended = True
+
+    def record(self, acknowledged_at, cycle_ms):
+        self.acknowledged_at = acknowledged_at
+        self.cycles += 1
+        if cycle_ms is not None:
+            self.intervals += 1
+            self.total_ms += cycle_ms
+            self.min_ms = cycle_ms if self.min_ms is None else min(self.min_ms, cycle_ms)
+            self.max_ms = cycle_ms if self.max_ms is None else max(self.max_ms, cycle_ms)
+
 
 class Bench:
     def __init__(self, factory, interval=30, lockfile=None):
@@ -40,6 +79,7 @@ class Bench:
         self.last_bits = None
         self.cycle_ms = None
         self.peak_ms = None
+        self.program_run = self.last_program = None
         self.ticket = secrets.token_hex(16)
         self.thread = threading.Thread(target=self.worker)
         self.thread.start()
@@ -57,18 +97,46 @@ class Bench:
         with self.lock:
             return {"enabled": self.enabled(), "busy": self.busy, "message": self.message,
                     "edges": list(self.edges), "cycle_ms": self.cycle_ms, "peak_ms": self.peak_ms,
-                    "edge_revision": self.edge_revision,
+                    "edge_revision": self.edge_revision, "wait_ms": 0,
                     "locked": self.lockout, "can_reset": self.lockout and self.ready(),
                     "scanned_at": self.scanned_at, "scan_error": self.scan_error, "ticket": self.ticket,
-                    "stations": [{"address": a, "ident": i} for a, i in sorted(self.stations.items())]}
+                    "stations": [{"address": a, "ident": i} for a, i in sorted(self.stations.items())],
+                    "program_status": self._program_status()}
+
+    def _program_status(self):
+        active, history = self.program_run, self.last_program
+        run = active or history
+        acknowledged_at = run.acknowledged_at if run is not None else None
+        now = time.monotonic()
+        age_ms = (now - acknowledged_at) * 1000 if acknowledged_at is not None else None
+        identity = dict(active.identity) if active is not None and active.identity is not None else None
+        if active is None:
+            phase = "idle"
+        elif active.ended or self.closed or self.cancel.is_set():
+            phase = "stopping"
+        elif acknowledged_at is None:
+            phase = "checking"
+        elif identity is not None and acknowledged_at <= now < acknowledged_at + _PROGRAM_FRESH:
+            phase = "running"
+        else:
+            phase = "stale"
+        return {"phase": phase, "candidate": identity if phase == "checking" else None,
+                "current": identity if phase == "running" else None,
+                "last": dict(history.identity) if history is not None else None, "age_ms": age_ms,
+                "cycles": run.cycles if run is not None else 0,
+                "min_ms": run.min_ms if run is not None else None,
+                "mean_ms": run.total_ms / run.intervals if run is not None and run.intervals else None,
+                "max_ms": run.max_ms if run is not None else None}
 
     def program(self, source, ticket, confirmed):
         if confirmed is not True:
             raise ValueError("Isolierten Prüfstand ausdrücklich bestätigen.")
         evaluate = compile_bench_program(source)
+        run = _ProgramRun(source)
         with self.lock:
             if not self.enabled() or ticket != self.ticket:
                 raise RuntimeError("Kein frischer passender Scan oder Bus belegt.")
+            self.program_run = run
             self.pending = evaluate
             self.edges.clear()
             self.last_bits = self.cycle_ms = None
@@ -95,31 +163,75 @@ class Bench:
             self.message = "Reset prüft die Ruhelage an S3."
             self.lock.notify_all()
 
+    def _cancel_job(self):
+        # Unter der Bench-Sperre; ein wiederholtes STOP verschiebt die Grenze nicht.
+        run = self.program_run
+        if run is not None and run.stop_at is None:
+            run.stop_at = time.monotonic()
+        self.cancel.set()
+
     def stop(self):
         with self.lock:
-            self.ticket = secrets.token_hex(16)
             if self.busy in ("program", "reset"):
-                self.cancel.set()
+                self._cancel_job()
                 self.message = "Abbruch angefordert."
+            self.ticket = secrets.token_hex(16)
+            self.lock.notify_all()
 
     def note(self, message):
         with self.lock:
             self.message = str(message)[:400]
 
     def wait_state(self, revision):
-        # Keine Netzwerkoperation im Bus-Thread. Auch langsame Clients
-        # dürfen dessen Zyklus nicht blockieren.
+        # Nur die Wartephase abziehen lassen, nicht Sperrenerwerb, Snapshot oder I/O.
+        def changed():
+            return (self.edge_revision != revision or self.closed or self.busy != "program"
+                    or self.cancel.is_set() or (self.program_run is not None and self.program_run.ended))
+
+        wait_ms = 0
         if self.waiters.acquire(blocking=False):
             try:
                 with self.lock:
-                    self.lock.wait_for(lambda: self.edge_revision != revision or self.closed
-                                       or self.busy != "program" or self.cancel.is_set(), timeout=.8)
+                    if not changed():
+                        started = time.monotonic()
+                        deadline = started + _WAIT_MAX_MS / 1000
+                        for _ in range(_WAIT_SLICES):
+                            remaining = deadline - time.monotonic()
+                            if remaining <= 0 or self.lock.wait_for(
+                                    changed, timeout=min(remaining, _WAIT_SLICE_MS / 1000)):
+                                break
+                        wait_ms = max(0, min(_WAIT_MAX_MS, int((time.monotonic() - started) * 1000)))
             finally:
                 self.waiters.release()
-        return self.state()
+        state = self.state()
+        state["wait_ms"] = wait_ms
+        return state
 
-    def record(self, elapsed, cycle_ms, bits, submitted, acknowledged):
+    def _finish_program(self, run):
+        # Wire muss ohne Warten auf die Bench-Sperre zur abschließenden Nullphase.
+        # Ist sie belegt, erkennt der Longpoll das Endsignal auch ohne notify.
+        run.finish()
+        if self.lock.acquire(blocking=False):
+            try:
+                if run is self.program_run:
+                    self.lock.notify_all()
+            finally:
+                self.lock.release()
+
+    def record(self, elapsed, cycle_ms, bits, submitted, acknowledged, *, run=None, acknowledged_at=None):
         with self.lock:
+            if run is not None:
+                if run is not self.program_run or run.ended:
+                    return
+                if self.closed or self.cancel.is_set():
+                    # Die Busquittung zählt, nicht der Zeitpunkt nach Sperrenerwerb.
+                    if not (acknowledged_at is not None and run.stop_at is not None
+                            and acknowledged_at < run.stop_at):
+                        return
+                if acknowledged_at is not None:
+                    run.record(acknowledged_at, cycle_ms)
+                    if run.identity is not None:
+                        self.last_program = run
             self.cycle_ms = None if cycle_ms is None else round(cycle_ms, 1)
             if self.cycle_ms is not None:
                 self.peak_ms = max(self.peak_ms or 0, self.cycle_ms)
@@ -140,8 +252,10 @@ class Bench:
                 while not self.closed and self.pending is None and time.monotonic() < self.next_scan:
                     self.lock.wait(max(0, self.next_scan - time.monotonic()))
                 if self.closed:
+                    self.program_run = None
                     return
                 job, self.pending = self.pending, None
+                run = self.program_run
                 if job is None:
                     self.ticket = secrets.token_hex(16)
                     self.busy = "scan"
@@ -166,7 +280,13 @@ class Bench:
                         if self.lockfile is not None:
                             with self.lockfile.open("x") as marker:
                                 marker.write("Vorheriger Programmlauf nicht sauber beendet. Prüfstand kontrollieren.")
-                        wire.run_program(job, self.cancel.is_set, self.note, self.record)
+                        try:
+                            wire.run_program(job, self.cancel.is_set, self.note,
+                                             partial(self.record, run=run), record_ack_time=True,
+                                             ended=partial(self._finish_program, run))
+                        finally:
+                            if not run.ended:
+                                self._finish_program(run)
                         if self.lockfile is not None:
                             self.lockfile.unlink()
                 if job is _RESET:
@@ -195,6 +315,7 @@ class Bench:
                     self.expires = 0
             finally:
                 with self.lock:
+                    self.program_run = None
                     self.busy = "idle"
                     self.lock.notify_all()
                     self.next_scan = time.monotonic() + (self.interval if job is None else 0)
@@ -202,7 +323,7 @@ class Bench:
     def close(self):
         with self.lock:
             self.closed = True
-            self.cancel.set()
+            self._cancel_job()
             self.lock.notify_all()
         self.thread.join()
 

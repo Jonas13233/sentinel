@@ -4,10 +4,52 @@
   const POLL_MS = 2000;
   const RUN_POLL_MS = 200;
   const STALE_MS = 60000;
+  const PROGRAM_FRESH_MS = 1500;
+  const PROGRAM_ACK_MS = 350;
+  const MAX_WAIT_MS = 800;
   const API = "/api/live";
   const PATH = "Ausgang S2.Q0 → Eingang S3.I1";
-  const BUSY = { idle: "Bereit", scan: "Stationsscan läuft", program: "Hardwareprogramm läuft", reset: "Ruhelage wird geprüft" };
+  const BUSY = { idle: "Bereit", scan: "Stationsscan läuft", program: "Hardware-Programmbetrieb belegt", reset: "Ruhelage wird geprüft" };
+  const PROGRAM_PHASE = {
+    idle: "Kein laufendes Programm bestätigt",
+    checking: "Programm wird geprüft; noch kein Zyklus quittiert",
+    running: "Programmzyklus quittiert",
+    stopping: "Programm wird gestoppt",
+    stale: "Keine frische Zyklusquittung",
+  };
   const ET200L = 0x0017;
+
+  function programClock(wall = Date.now()) {
+    return { wall, monotonic: globalThis.performance?.now() ?? wall };
+  }
+
+  function freshProgramTime(since, now = programClock()) {
+    // Die Wanduhr erfasst auch Schlafpausen, die monotone Uhr überbrückt Uhrkorrekturen.
+    const wall = now.wall - since.wall;
+    const monotonic = now.monotonic - since.monotonic;
+    return wall >= 0 && wall < PROGRAM_FRESH_MS && monotonic >= 0 && monotonic < PROGRAM_FRESH_MS;
+  }
+
+  function programResponseDelay(queried, at, waitMs) {
+    // Nur plausibel gemeldete Wartezeit vor dem Snapshot zählt nicht zum Alter.
+    const elapsed = Math.max(at.wall - queried.wall, at.monotonic - queried.monotonic);
+    const waited = Number.isInteger(waitMs) && waitMs >= 0 && waitMs <= MAX_WAIT_MS && waitMs <= elapsed
+      ? waitMs : 0;
+    return Math.max(0, elapsed - waited);
+  }
+
+  function validProgramStatus(value) {
+    const duration = (ms) => Number.isFinite(ms) && ms >= 0;
+    const hex = (text, length) => typeof text === "string" && text.length === length && /^[0-9a-f]+$/.test(text);
+    const identity = (item) => item === null || (item && hex(item.id, 32) && hex(item.sha256, 64));
+    return value && typeof value.phase === "string" && Object.hasOwn(PROGRAM_PHASE, value.phase)
+      && identity(value.candidate) && identity(value.current) && identity(value.last)
+      && Number.isSafeInteger(value.cycles) && value.cycles >= 0
+      && (value.age_ms === null || duration(value.age_ms))
+      && ((value.min_ms === null && value.mean_ms === null && value.max_ms === null)
+        || (duration(value.min_ms) && duration(value.mean_ms) && duration(value.max_ms)
+          && value.min_ms <= value.mean_ms && value.mean_ms <= value.max_ms));
+  }
 
   function validStatus(data) {
     return data && typeof data.busy === "string" && Object.hasOwn(BUSY, data.busy)
@@ -54,6 +96,7 @@
     editor.addEventListener("input", () => {
       draftRevision++;
       try { window.localStorage.setItem("sentinel.live.st", editor.value); } catch {}
+      renderProgram();
     });
     editorLabel.append(editor);
     const importLabel = element("label", "Simulator-Export als ST-Entwurf laden (JSON): ");
@@ -62,6 +105,11 @@
     file.accept = ".json,application/json";
     importLabel.append(file);
     const importResult = element("p");
+    const programInfo = element("p");
+    const programStats = element("p");
+    programStats.hidden = true;
+    const comparison = element("p");
+    comparison.setAttribute("role", "status");
     file.addEventListener("change", async () => {
       const selected = file.files?.[0];
       file.value = "";
@@ -79,6 +127,7 @@
         editor.value = project.program;
         try { window.localStorage.setItem("sentinel.live.st", editor.value); } catch {}
         importResult.textContent = "Nur Entwurf geladen. Simulierte Adressen an die reale Verdrahtung anpassen.";
+        renderProgram();
       } catch {
         if (revision === draftRevision) {
           importResult.textContent = "Kein gültiger SENTINEL-Projektexport (ST maximal 4096 Zeichen).";
@@ -98,7 +147,9 @@
       status, scan, details, cycle, history, stations,
       element("h2", "Hardware programmieren · Structured Text"),
       element("p", "Eine Zuweisung an S2.Q0; Eingänge: S3.I0 (Schalter) und S3.I1 (Hilfskontakt). AND, OR, XOR, NOT, TRUE, FALSE und Klammern sind möglich. Der Entwurf startet nicht automatisch."),
-      importLabel, importResult, editorLabel, deploy, stop, reset, startResult, stopResult,
+      importLabel, importResult, editorLabel, programInfo, programStats, comparison,
+      element("p", "Der Vergleich betrifft nur den ST-Text, nicht die physische Rückmeldung."),
+      deploy, stop, reset, startResult, stopResult,
       element("p", "Der Pi führt den bestätigten Programmstand auch bei geschlossenem Browser aus. Der Ausgang kann ohne Zeitlimit EIN bleiben. STOP und Fehlerüberwachung bleiben wirksam. Kein automatischer Wiederanlauf. Schalter zum Start AUS."),
     );
 
@@ -112,6 +163,83 @@
     let generation = 0;
     let lastQuery = -Infinity;
     let stationVersion = "";
+    let programSample = null;
+    let visibilityRevision = 0;
+    let pageHidden = false;
+    let fingerprint = null;
+    const msFormat = new Intl.NumberFormat("de-DE", { maximumFractionDigits: 2 });
+    const ms = (value) => msFormat.format(value) + " ms";
+
+    async function digestDraft(source) {
+      try {
+        const subtle = window.crypto?.subtle;
+        if (!subtle || /[\uD800-\uDFFF]/u.test(source)) return null;
+        const bytes = new TextEncoder().encode("sentinel-bench-st-v1\n" + source.replace(/\r\n?/g, "\n"));
+        const hash = await subtle.digest("SHA-256", bytes);
+        return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
+      } catch {
+        return null;
+      }
+    }
+
+    function fingerprintDraft(source) {
+      const draft = fingerprint = { source, hash: undefined };
+      void digestDraft(source).then((hash) => {
+        if (fingerprint !== draft) return;
+        draft.hash = hash;
+        renderProgram();
+      });
+    }
+
+    function renderProgram() {
+      if (programSample && !freshProgramTime(programSample.at)) programSample = null;
+      const sample = programSample?.status;
+      let info = "Kein frischer Programmstatus";
+      let result = "ST-Text nicht vergleichbar.";
+      let stats = "";
+      if (document.hidden || pageHidden) {
+        info = "Programmstatus im Hintergrund nicht bestätigt";
+      } else if (stopping) {
+        info = "Stopp angefordert; Programmstatus nicht bestätigt";
+      } else if (!starting && !connection && programSample) {
+        if (!sample) {
+          info = "Programmstatus nicht verfügbar oder unbekannt";
+        } else {
+          let phase = PROGRAM_PHASE[sample.phase];
+          if (sample.phase === "running") {
+            if (data.locked !== false || data.enabled !== false || data.scan_error !== null || data.busy !== "program"
+                || sample.candidate !== null || !sample.current || !sample.last
+                || sample.last.id !== sample.current.id || sample.last.sha256 !== sample.current.sha256
+                || !sample.cycles || (sample.cycles === 1) !== (sample.min_ms === null)) {
+              phase = "Kein gültiger laufender Programmstand bestätigt";
+            } else if (sample.age_ms === null || sample.age_ms + programSample.responseDelay >= PROGRAM_ACK_MS) {
+              phase = "Keine frische Zyklusquittung";
+            } else {
+              phase += " (Quittungsalter bei Abfrage: " + ms(sample.age_ms) + ")";
+              if (fingerprint?.source !== editor.value) fingerprintDraft(editor.value);
+              if (fingerprint.hash === undefined) result = "ST-Textvergleich wird lokal berechnet …";
+              else if (fingerprint.hash !== null) {
+                result = fingerprint.hash === sample.current.sha256
+                  ? "ST-Text stimmt mit dem quittierten Programmstand der letzten bestätigten Abfrage überein."
+                  : "ST-Text weicht vom quittierten Programmstand der letzten bestätigten Abfrage ab.";
+              }
+            }
+          }
+          info = "Stand der letzten bestätigten Abfrage: " + phase;
+          stats = "Quittierte Programmzyklen: " + sample.cycles;
+          if (sample.cycles > 1 && sample.min_ms !== null) {
+            stats += " · Zyklusintervalle: Minimum " + ms(sample.min_ms) + " · Mittel " + ms(sample.mean_ms)
+              + " · Maximum " + ms(sample.max_ms);
+          }
+        }
+      }
+      if (programInfo.textContent !== info) programInfo.textContent = info;
+      if (programStats.textContent !== stats) {
+        programStats.textContent = stats;
+        programStats.hidden = !stats;
+      }
+      if (comparison.textContent !== result) comparison.textContent = result;
+    }
 
     function scanState(now) {
       if (data?.scanned_at == null) return "Kein Scan vorhanden";
@@ -134,12 +262,13 @@
       const label = connection || (BUSY[data.busy] + (reason ? " · Start gesperrt: " + reason : ""));
       if (status.textContent !== label) status.textContent = label;
       const stamp = data?.scanned_at == null ? "—" : new Date(data.scanned_at * 1000).toLocaleString("de-DE");
-      scan.textContent = data?.busy === "program" ? "Stationsscan pausiert während RUN." : "Letzter Scan: " + stamp + " · " + scanState(Date.now());
+      scan.textContent = data?.busy === "program" ? "Stationsscan pausiert im Programmbetrieb." : "Letzter Scan: " + stamp + " · " + scanState(Date.now());
       deploy.disabled = Boolean(reason);
       reset.hidden = !data?.locked;
       reset.disabled = !data?.can_reset || data.busy !== "idle" || starting || stopping
         || !!connection || scanState(Date.now()) !== "Aktuell";
       stop.disabled = stopping;
+      renderProgram();
     }
 
     async function request(url, options = {}) {
@@ -164,6 +293,9 @@
       reading = true;
       lastQuery = Date.now();
       const version = generation;
+      const visibility = visibilityRevision;
+      const queried = programClock(lastQuery);
+      const visible = !document.hidden && !pageHidden;
       try {
         const wait = data?.busy === "program" && Number.isSafeInteger(data.edge_revision) && !connection;
         const response = await request(wait ? API + "/wait?after=" + data.edge_revision : API, { method: "GET" });
@@ -173,6 +305,14 @@
         data = next;
         connection = "";
         received = Date.now();
+        const at = programClock(received);
+        programSample = visible && !document.hidden && !pageHidden && visibility === visibilityRevision
+          && freshProgramTime(queried, at)
+          ? {
+            at,
+            status: validProgramStatus(next.program_status) ? next.program_status : null,
+            responseDelay: programResponseDelay(queried, at, wait ? next.wait_ms : 0),
+          } : null;
         serverTime = Date.parse(response.headers?.get("Date") || "") || received;
         details.textContent = [data.message, data.scan_error === null ? "" : "Scanfehler: " + data.scan_error]
           .filter(Boolean).join(" · ");
@@ -197,7 +337,10 @@
           if (!data.stations.length) stations.append(element("li", "Keine Stationen gemeldet."));
         }
       } catch {
-        if (version === generation) connection = "Live-Status nicht verfügbar · Start gesperrt";
+        if (version === generation) {
+          connection = "Live-Status nicht verfügbar · Start gesperrt";
+          programSample = null;
+        }
       } finally {
         reading = false;
         render();
@@ -206,6 +349,7 @@
 
     function invalidateStatus() {
       generation++;
+      programSample = null;
       connection = "Warte auf aktuellen Live-Status …";
       render();
     }
@@ -289,15 +433,23 @@
       }
     });
 
+    document.addEventListener("visibilitychange", () => {
+      visibilityRevision++;
+      programSample = null;
+      renderProgram();
+    });
     window.addEventListener("pagehide", () => {
+      pageHidden = true;
       invalidateStatus();
     });
     window.addEventListener("pageshow", (event) => {
+      pageHidden = false;
       if (!event.persisted) return;
       void poll();
     });
     void poll();
     setInterval(() => {
+      renderProgram();
       if (reading || document.hidden) return;
       const interval = data?.busy !== "program" ? POLL_MS
         : Number.isSafeInteger(data.edge_revision) && !connection ? 50 : RUN_POLL_MS;

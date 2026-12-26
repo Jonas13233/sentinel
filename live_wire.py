@@ -338,7 +338,7 @@ class Wire:
             sleep(_CYCLE)
         raise WireError("Kontakt S3.I1 hat AUS nicht stabil bestätigt.")
 
-    def _program_cycles(self, evaluate, cancel, notify, record=None):
+    def _program_cycles(self, evaluate, cancel, notify, record=None, *, record_ack_time=False):
         begin = monotonic()
         last, changed = begin, begin
         command, followed = False, True  # Nullphase ist bereits bestätigt
@@ -375,8 +375,12 @@ class Wire:
                 raise WireError("Programmzyklus verspätet.")
             bits = (bool(sample & _SWITCH), command, actual, bool(waiting))
             if record is not None:
-                record(now - begin, (now - last) * 1000 if previous is not None else None,
-                       bits, submitted - begin, acknowledged - begin)
+                cycle_ms = (now - last) * 1000 if previous is not None else None
+                if record_ack_time:
+                    record(now - begin, cycle_ms, bits, submitted - begin, acknowledged - begin,
+                           acknowledged_at=acknowledged)
+                else:
+                    record(now - begin, cycle_ms, bits, submitted - begin, acknowledged - begin)
             elif bits != previous:
                 notify(f"Programm-RUN · S3.I0={int(bool(sample & _SWITCH))} · "
                        f"S2.Q0 Soll={int(command)} · S3.I1 Rückmeldung={int(actual)}"
@@ -387,13 +391,18 @@ class Wire:
             if remaining > 0:
                 sleep(remaining)
 
-    def run_program(self, evaluate, cancel, notify, record=None):
+    def run_program(self, evaluate, cancel, notify, record=None, *, record_ack_time=False, ended=None):
+        """record erhält fünf Positionsargumente; nur mit record_ack_time=True
+        zusätzlich acknowledged_at (absolute monotonic-Sekunden).
+
+        ended() ist eine nicht blockierende Diagnose, vor der abschließenden Nullphase.
+        """
         def cycles():
             notify("Hardwareprogramm läuft bis STOP oder Schutzabschaltung.")
-            self._program_cycles(evaluate, cancel, notify, record)
-        self._operate(cycles, cancel, notify)
+            self._program_cycles(evaluate, cancel, notify, record, record_ack_time=record_ack_time)
+        self._operate(cycles, cancel, notify, ended=ended)
 
-    def _operate(self, cycles, cancel, notify):
+    def _operate(self, cycles, cancel, notify, *, ended=None):
         with self._exclusive():
             self._open()
             if not self._confirmed or self._faulted or self._contended:
@@ -427,6 +436,11 @@ class Wire:
                     uncertain = True
                     raise
                 finally:
+                    if ended is not None:
+                        try:
+                            ended()
+                        except BaseException:
+                            pass  # Beobachtung darf AUS und Originalfehler nicht beeinflussen.
                     if touched:
                         try:
                             self._off(uncertain)

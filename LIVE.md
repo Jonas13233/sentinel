@@ -30,8 +30,9 @@ und Tabelle schaltet nur den Download von `sentinel-pruefstand-entwurf.json` fre
 **Simulator-Export als ST-Entwurf laden (JSON)** übernimmt nur den ST-Text
 in den separaten Live-Editor. Ein gewöhnlicher Simulator-Export wird dabei
 nicht umadressiert. Vorschau, Bestätigung, Download und Import sind keine
-Freigabe oder Inbetriebnahme. Sie schalten nichts, übertragen kein Programm
-an die Steuerung und vergleichen nichts mit einem laufenden Programm.
+Freigabe oder Inbetriebnahme. Sie schalten nichts und übertragen kein Programm
+an die Steuerung. Nach dem Import kann die Live-Seite den neuen Editorinhalt
+mit dem zuletzt frisch quittierten Programmstand vergleichen (siehe unten).
 
 Ruhelage vor RUN: Schalter AUS, Hilfskontakt offen. Danach liest der Pi S3,
 wertet den Ausdruck aus und schreibt das Ausgangsabbild von S2 zyklisch.
@@ -46,16 +47,98 @@ Abtastungen offen sein. Dann zählt der aktuelle Programmwert; kurze EIN-Wünsch
 nicht zum späteren Schalten gespeichert. Schnelle Schalterwechsel
 sperren das Programm nicht; Rückmeldefehler und verspätete Zyklen weiterhin schon.
 
-Im RUN wartet eine HTTP-Anfrage auf den nächsten erfassten Zustandswechsel
-(max. 800 ms bei Stillstand; höchstens vier wartende Clients). Ohne diese Funktion
-im Dienst fragt die Seite im RUN alle 200 ms ab. Keine Anfragen im Hintergrundtab
-nach Abschluss der laufenden Anfrage; die Steuerung läuft unabhängig davon weiter.
+Im RUN nutzt die Seite bei verfügbarer `edge_revision` den Longpoll. Bei bereits
+geänderter Revision wartet er nicht; andernfalls endet das Warten bei einem
+Zustandswechsel, bei Stopp oder Laufende oder nach insgesamt höchstens 800 ms
+Wartebudget. Der Server wartet in höchstens acht Abschnitten von je maximal
+100 ms Timeout und berücksichtigt das verbleibende Budget. Dadurch erkennt er
+ein Laufende auch ohne Wecksignal. Der erneute Sperrenerwerb kann länger dauern;
+die Nullphase wartet dafür nicht auf die Bench-Sperre.
+Sind bereits vier Warteplätze belegt, folgt die Abfrage ohne Warten. Ohne Longpoll
+fragt die Seite im RUN alle 200 ms ab. Im Hintergrundtab folgen nach Abschluss
+der laufenden Anfrage keine weiteren Abfragen; die Steuerung läuft unabhängig weiter.
 Angezeigt werden der letzte Eingangszyklus und dessen Maximum seit RUN.
-Die letzten 32 erfassten Wechsel zeigen relativ zum Programmzyklusbeginn die
-Abtastzeit von S3 (Schalter und tatsächliche Rückmeldung), den Beginn des S2-Auftrags
-und den Empfang der geprüften Busantwort. Das sind Beobachtungszeitpunkte am Pi,
-keine exakten mechanischen Schaltzeitpunkte. Busquittung ist keine Rückmeldung.
-Impulse vollständig zwischen zwei PROFIBUS-Abtastungen werden nicht erfasst.
+Die Historie hält seit RUN bis zu 32 Einträge: die erste erfasste Kombination
+und danach Änderungen von Schalter, Ausgangssoll, Hilfskontakt oder Wartestatus.
+Einträge enthalten die S3-Abtastzeit, den Beginn des S2-Auftrags und den Empfang
+der geprüften Busantwort, jeweils relativ zum Programmzyklusbeginn. Das sind
+Beobachtungszeitpunkte am Pi, keine exakten mechanischen Schaltzeitpunkte.
+Busquittung ist keine Rückmeldung. Impulse vollständig zwischen zwei
+PROFIBUS-Abtastungen werden nicht erfasst.
+
+### Programmstatus und ST-Textvergleich
+
+Die Live-Seite zeigt den **Stand der letzten bestätigten Abfrage**. Nur bei einem
+frisch quittierten Programmstand vergleicht sie den aktuellen Editorinhalt lokal
+mit dessen Fingerabdruck: Der Text stimmt überein, weicht ab oder ist nicht
+vergleichbar. Ist die Seite im Hintergrund, schlägt die Abfrage fehl, dauert sie
+mindestens 1,5 s oder liegt der Empfang mindestens 1,5 s zurück, gilt die Anzeige
+nicht mehr als bestätigt. Bei Start, STOP oder Reset verwirft die Seite den alten
+Stand und fragt neu ab.
+
+`GET /api/live` und `GET /api/live/wait?after=<edge_revision>` liefern `wait_ms`
+auf oberster JSON-Ebene, nicht in `program_status`. Beim direkten GET ist der Wert
+immer `0`. Beim Longpoll misst `Bench.wait_state` nur die tatsächlich im Wait
+verbrachte Zeit vor dem `state()`-Snapshot mit einer monotonen Uhr, rundet auf ganze
+Millisekunden ab und begrenzt den Wert auf 0 bis 800. Ohne Warten ist er `0`.
+Er umfasst weder den anfänglichen Sperrenerwerb noch Snapshot-Erstellung oder HTTP-I/O.
+
+Unter `program_status` liefern beide Endpunkte folgende `phase`:
+
+| Phase | Bedeutung |
+| --- | --- |
+| `idle` | Kein aktiver Programmlauf; Scan oder Reset können trotzdem laufen. |
+| `checking` | Start angenommen; der Prüfstand wird vorbereitet, noch kein Programmzyklus quittiert. |
+| `running` | Lauf mit Vergleichsidentität und letzter Zyklusquittung vor weniger als 350 ms. |
+| `stopping` | Stopp angefordert oder Zyklusbetrieb beendet; AUS ist damit nicht bestätigt. |
+| `stale` | Ein Zyklus wurde quittiert, aber die Quittung ist nicht frisch oder die Vergleichsidentität fehlt. |
+
+`candidate` bezeichnet den angenommenen Lauf in `checking`, `current` den
+quittierten Lauf in `running`; außerhalb der jeweiligen Phase sind sie `null`.
+`last` bezeichnet den letzten quittierten Lauf mit Vergleichsidentität (ggf.
+denselben wie `current`), nur im Speicher des Dienstes. Ohne Identität ist das
+jeweilige Feld `null`. Eine Identität enthält die zufällige Lauf-ID `id`
+(32 Hexzeichen, bei jedem Start neu) und `sha256` (64 Hexzeichen). Für den
+Textvergleich CRLF und einzelne CR durch LF ersetzen, `sentinel-bench-st-v1`
+plus LF voranstellen, als UTF-8 kodieren und den SHA-256-Hash als Kleinschreibung
+in Hex ausgeben. Leerzeichen und Kommentare zählen mit; gleiche Logik bedeutet
+nicht unbedingt gleichen Hash.
+
+`age_ms` ist das Alter der letzten S2-Busquittung **beim Erstellen des Snapshots**
+(`null` ohne Quittung). Bei Eintreffen ist eine positive Vergleichsaussage nur
+bei `running` mit gültiger Vergleichsidentität und dann nur unter dieser Grenze möglich:
+
+`age_ms + max(0, gemessene Anfragedauer − gültige wait_ms) < 350 ms`
+
+Die UI verwendet als Anfragedauer den größeren Messwert aus Wanduhr und monotoner
+Uhr. Nur beim Longpoll zieht sie `wait_ms` als Alterspuffer-Korrektur ab: Der Wert
+muss eine ganze Zahl zwischen 0 und 800 sein und darf die gemessene Anfragedauer
+nicht überschreiten. Fehlende oder unplausible Werte zählen als `0`; beim direkten
+GET rechnet die UI immer mit `0`. Die allgemeine Entwertung bei 1.500 ms bleibt
+unverändert und verwendet die ungekürzte Anfragedauer bzw. die Zeit seit Empfang.
+
+`cycles` zählt quittierte Programmzyklen, nicht die
+Nullphase. `min_ms`, `mean_ms` und `max_ms` beschreiben die Abstände zwischen
+aufeinanderfolgenden S3-Abtastungen in quittierten Programmzyklen. Der erste
+Zyklus zählt mit, hat aber noch kein Intervall; bis zum zweiten Zyklus sind
+alle drei Werte `null`. Die Live-Seite zeigt die Zykluszahl und ergänzt bei
+vorliegenden Intervallen Minimum, Mittelwert und Maximum. Alter und Statistik
+gehören zum aktiven Lauf, sonst zu `last` (ohne Lauf: `cycles` ist `0`).
+
+**Grenzen:** Der Status ist eine Momentaufnahme, keine Garantie für den Zustand
+jetzt. Weder Busquittung noch Textübereinstimmung belegen die Stellung des
+Hilfskontakts. Lauf-ID und Hash sind keine Authentifizierung. Status und Vergleich
+schalten nichts ab und ersetzen keine unabhängige physische Abschaltung.
+
+### Socketfreie Statusprüfungen
+
+- `python3 -m unittest test_program_status` prüft mit Fake-Uhr und In-Memory-Handler
+  u. a. Abrundung und Begrenzung von `wait_ms`, seine Position im JSON, `0` beim
+  direkten GET und bei ausbleibendem Warten, das Aufwecken bei Stopp und Laufende
+  sowie die Entwertung nach einem Teilwarte-Timeout ohne Wecksignal.
+- `node --test test_live_panel.cjs` prüft mit simulierten Antworten und Uhren
+  u. a. die 350-ms-Grenze (knapp darunter und exakt darauf), den Umgang mit fehlenden
+  und unplausiblen Werten sowie das Ignorieren von `wait_ms` beim direkten GET.
 
 ## Dienstbetrieb
 

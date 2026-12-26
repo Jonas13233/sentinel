@@ -25,7 +25,7 @@ class WireDouble:
     def confirm_isolated_bench(self):
         pass
 
-    def run_program(self, evaluate, cancel, notify, record):
+    def run_program(self, evaluate, cancel, notify, record, *, record_ack_time=False, ended=None):
         self.results = [evaluate(i) for i in range(4)]
         self.started.set()
         for _ in range(500):
