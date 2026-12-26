@@ -71,15 +71,16 @@ function fixture({ mounted = true, ready = true } = {}) {
     setInterval(callback, ms) { assert.ok(ms > 0); f.timers.push(callback); },
     async fetch(path, options) {
       f.calls.push({ path, ...options });
-      return options.method === "GET" ? f.get(path) : f.post();
+      return options.method === "GET" ? f.get(path) : f.post(path);
     },
   });
   if (!ready) {
     assert.equal(f.calls.length, 0);
     document.dispatchEvent(new Event("DOMContentLoaded"));
   }
-  const [start, stop] = root.children.filter((node) => node.tag === "button");
-  return Object.assign(f, { start, stop, posts: () => f.calls.filter((call) => call.method === "POST") });
+  const [start, stop, reset] = root.children.filter((node) => node.tag === "button");
+  const stopResult = reset && root.children[root.children.indexOf(reset) + 2];
+  return Object.assign(f, { start, stop, reset, stopResult, posts: () => f.calls.filter((call) => call.method === "POST") });
 }
 
 test("optional; beim Laden nur GET, mit Datum, Scan-Alter und Ident/Typ", async () => {
@@ -346,6 +347,82 @@ test("Stopp ist eine getrennte Anforderung ohne Token, auch bei verlorener Pulse
   assert.equal(stop.body, "{}");
   assert.match(f.root.text, /keine physische Abschaltung/);
 });
+
+const STOP_GENERIC = "Stoppanforderung beantwortet. Das bestätigt keine physische Abschaltung.";
+const STOP_RESET_DECIDED = "Stoppanforderung beantwortet. Reset bereits entschieden. Das bestätigt keine physische Abschaltung.";
+const stopReply = (body) => ({ ok: true, status: 200, json: async () => body });
+
+test("STOP zeigt die Reset-Entscheidung aus seiner Antwort auch nach weiteren Statusabfragen", async () => {
+  const f = fixture();
+  Object.assign(f.state, { locked: true, enabled: false });
+  await flush();
+  f.post = () => stopReply({ reset_already_decided: true });
+  f.stop.click();
+  await flush();
+  assert.equal(f.stopResult.textContent, STOP_RESET_DECIDED);
+  assert.equal(f.start.disabled, true);
+
+  f.state.message = "Neuer Status nach STOP";
+  f.state.reset_already_decided = false;
+  await f.tick();
+  assert.match(f.root.text, /Neuer Status nach STOP/);
+  assert.equal(f.stopResult.textContent, STOP_RESET_DECIDED);
+  assert.equal(f.start.disabled, true);
+  assert.equal(f.confirmations.length, 0);
+  assert.deepEqual(f.calls.map(({ method, path }) => [method, path]), [
+    ["GET", "/api/live"], ["POST", "/api/live/stop"], ["GET", "/api/live"], ["GET", "/api/live"],
+  ]);
+});
+
+test("STOP wertet weder Statusfeld noch fehlende, ungültige oder nicht boolesche Antwortfelder als Reset-Entscheidung", async () => {
+  for (const [label, post, expected = STOP_GENERIC] of [
+    ["204", () => ({ ok: true, status: 204 })],
+    ["fehlendes Feld", () => stopReply({})],
+    ["false", () => stopReply({ reset_already_decided: false })],
+    ["String", () => stopReply({ reset_already_decided: "true" })],
+    ["Zahl", () => stopReply({ reset_already_decided: 1 })],
+    ["null", () => stopReply(null)],
+    ["ungültiges JSON", () => ({ ok: true, status: 200, json: async () => { throw new SyntaxError(); } })],
+    ["HTTP-Fehler", () => ({ ...stopReply({ reset_already_decided: true }), ok: false, status: 500 }),
+      "Stoppanforderung nicht bestätigt. Live-Status prüfen."],
+  ]) {
+    const f = fixture();
+    f.state.reset_already_decided = true;
+    await flush();
+    f.post = post;
+    f.stop.click();
+    await flush();
+    assert.equal(f.stopResult.textContent, expected, label);
+    assert.deepEqual(f.calls.map(({ method, path }) => [method, path]), [
+      ["GET", "/api/live"], ["POST", "/api/live/stop"], ["GET", "/api/live"],
+    ], label);
+  }
+});
+
+for (const ok of [true, false]) {
+  test(`Verspätete Reset-Antwort (${ok ? "Erfolg" : "Fehler"}) überschreibt das STOP-Ergebnis nicht`, async () => {
+    const f = fixture();
+    Object.assign(f.state, { locked: true, can_reset: true, enabled: false });
+    f.approve = () => true;
+    await flush();
+    let finishReset;
+    f.post = (path) => path === "/api/live/reset"
+      ? new Promise((resolve) => { finishReset = resolve; })
+      : stopReply({ reset_already_decided: true });
+    f.reset.click();
+    f.stop.click();
+    await flush();
+    assert.equal(f.stopResult.textContent, STOP_RESET_DECIDED);
+    finishReset({ ok, status: ok ? 204 : 409 });
+    await flush();
+    assert.equal(f.stopResult.textContent, STOP_RESET_DECIDED);
+    assert.equal(f.start.disabled, true);
+    assert.deepEqual(f.calls.map(({ method, path }) => [method, path]), [
+      ["GET", "/api/live"], ["POST", "/api/live/reset"], ["POST", "/api/live/stop"],
+      ["GET", "/api/live"], ["GET", "/api/live"],
+    ]);
+  });
+}
 
 const DEFAULT_ST = "S2.Q0 := S3.I0;";
 const TEXT_MATCH = /ST-Text stimmt mit dem quittierten Programmstand der letzten bestätigten Abfrage überein/;

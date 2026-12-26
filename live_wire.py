@@ -53,6 +53,7 @@ class Wire:
         self._contended = False
         self._faulted = False
         self._fc = {}
+        self._cycle_write_cancel = None
 
     @contextmanager
     def _exclusive(self):
@@ -157,9 +158,14 @@ class Wire:
         address = request.da
         request.fc = self._fc.get(address, 0x6D)
         raw = request.toFdlTelegram().getRawData()
+        write = self._serial.write
+        cancel = self._cycle_write_cancel
         if latest is not None and monotonic() >= latest:
             raise _Deadline()
-        if self._serial.write(raw) != len(raw):
+        # Letzte Softwareprüfung: Ein bereits begonnener write ist nicht rückrufbar.
+        if cancel is not None and cancel():
+            raise _Stop()
+        if write(raw) != len(raw):
             raise WireError(f"S{address}: Unvollständiger Schreibvorgang.")
         # Kein potentiell unbeschränktes tcdrain()/flush(). Empfang und
         # Wartefrist schließen die Übertragung auf der Leitung mit ein.
@@ -264,6 +270,14 @@ class Wire:
         self._accepted(q)
         return f.du[0]
 
+    def _read_s3(self, cancel=None):
+        sample = self._io(3)
+        if cancel is not None:
+            self._stop(cancel)
+        if type(sample) is not int or not 0 <= sample <= 65535:
+            raise WireError("S3: Eingangswort muss int von 0 bis 65535 sein.")
+        return sample
+
     def verify_reset(self, cancel):
         """Nur die Eingangsstation parametrieren/lesen; kein Ausgangsabbild senden."""
         with self._exclusive():
@@ -282,7 +296,7 @@ class Wire:
             samples = 0
             while True:
                 self._stop(cancel)
-                sample = self._io(3)
+                sample = self._read_s3(cancel)
                 if sample & _SWITCH:
                     raise WireError("Schalter S3.I0 ist EIN.")
                 if sample & _FEEDBACK:
@@ -299,7 +313,7 @@ class Wire:
             self._stop(cancel)
             self._io(2, 0)
             self._stop(cancel)
-            if self._io(3) & (_FEEDBACK | _SWITCH):
+            if self._read_s3(cancel) & (_FEEDBACK | _SWITCH):
                 raise WireError("Ruhelage fehlt: S3.I0 nicht Null oder Kontakt S3.I1 nicht offen.")
             now = monotonic()
             start = now if start is None else start
@@ -329,7 +343,7 @@ class Wire:
         opened = None
         while monotonic() < end:
             now = monotonic()
-            if self._io(3) & _FEEDBACK:
+            if self._read_s3() & _FEEDBACK:
                 opened = None
             elif opened is None:
                 opened = now
@@ -347,7 +361,7 @@ class Wire:
         while True:
             self._stop(cancel)
             cycle_start = monotonic()
-            sample = self._io(3)
+            sample = self._read_s3(cancel)
             now = monotonic()
             if now - last >= _MAX_CYCLE_GAP:
                 raise WireError("Programmzyklus verspätet.")
@@ -369,7 +383,13 @@ class Wire:
             try:
                 latest = last + _MAX_CYCLE_GAP
                 submitted = monotonic()
-                self._io(2, int(command), latest=latest)
+                # Zyklische Ausgaben (auch Null) übernehmen STOP bis zum write.
+                # Baseline und Abschaltnullen bleiben davon unabhängig.
+                self._cycle_write_cancel = cancel
+                try:
+                    self._io(2, int(command), latest=latest)
+                finally:
+                    self._cycle_write_cancel = None
                 acknowledged = monotonic()
             except _Deadline:
                 raise WireError("Programmzyklus verspätet.")

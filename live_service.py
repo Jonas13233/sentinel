@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import os
 import secrets
 import signal
 import ssl
@@ -14,17 +15,19 @@ from ipaddress import IPv4Address
 from pathlib import Path
 
 from server import LAN_NETWORKS, ROOT
-from runtime import compile_bench_program
+from runtime import _BenchScan, compile_bench_program
 
 _RESET = object()
 _PROGRAM_FRESH = .350  # Sekunden seit der letzten Busquittung
+_RECORD_RETRY_S = .001  # reale Sekunden, unabhängig von der Diagnoseuhr
+_RECORD_RETRIES = 5
 _WAIT_SLICE_MS = 100
 _WAIT_SLICES = 8
 _WAIT_MAX_MS = _WAIT_SLICE_MS * _WAIT_SLICES
 
 
 class _ProgramRun:
-    def __init__(self, source):
+    def __init__(self, source, program):
         canonical = source.replace("\r\n", "\n").replace("\r", "\n")
         try:
             payload = ("sentinel-bench-st-v1\n" + canonical).encode("utf-8")
@@ -35,15 +38,24 @@ class _ProgramRun:
         else:
             self.identity = {"id": secrets.token_hex(16), "sha256": hashlib.sha256(payload).hexdigest()}
         self.ended = False
+        self.stop_requested = False
         self.stop_at = None
         self.acknowledged_at = None
         self.cycles = self.intervals = 0
         self.min_ms = self.max_ms = None
         self.total_ms = 0.0
+        self.final_note = None
+        self._scan = _BenchScan(program)
+
+    def evaluate(self, sample):
+        if self.ended:
+            raise RuntimeError("Prüfstandslauf ist beendet.")
+        return self._scan(sample)
 
     def finish(self):
-        # Vor Wire._off: nur ein einseitiges Signal, ohne Bench-Sperre oder I/O.
+        # Vor Wire._off: Endsignal und Runtime-STOP, ohne Bench-Sperre oder I/O.
         self.ended = True
+        self._scan.finish()
 
     def record(self, acknowledged_at, cycle_ms):
         self.acknowledged_at = acknowledged_at
@@ -60,6 +72,11 @@ class Bench:
         self.factory = factory
         self.interval = interval
         self.lock = threading.Condition()
+        # Nur für Auftragsübergänge und Abbruchsignal. Darunter nie auf
+        # Bench.lock warten oder I/O ausführen.
+        self._control = threading.Lock()
+        self._stops_in_flight = 0
+        self._reset_decided = False
         self.cancel = threading.Event()
         self.closed = False
         self.busy = "idle"
@@ -68,9 +85,17 @@ class Bench:
         self.expires = 0
         self.scan_error = None
         self.lockfile = lockfile
-        self.lockout = lockfile is not None and lockfile.exists()
-        self.message = ("Schalten gesperrt: " + lockfile.read_text()[:300]
-                        if self.lockout else "Warte auf Diagnose.")
+        self._reset_pending = (lockfile.with_name(f".{lockfile.name}.reset-pending")
+                               if lockfile is not None else None)
+        if self._reset_pending is not None and self._reset_pending.exists():
+            self.lockout = True
+            self.message = "Schalten gesperrt: Vorheriger Reset nicht abgeschlossen. Prüfstand kontrollieren."
+        elif lockfile is not None and lockfile.exists():
+            self.lockout = True
+            self.message = "Schalten gesperrt: " + (lockfile.read_text()[:300] or "Prüfstand kontrollieren.")
+        else:
+            self.lockout = False
+            self.message = "Warte auf Diagnose."
         self.next_scan = 0
         self.pending = None
         self.edges = deque(maxlen=32)
@@ -85,8 +110,8 @@ class Bench:
         self.thread.start()
 
     def ready(self):
-        return (not self.closed and self.busy == "idle" and self.scan_error is None
-                and time.monotonic() < self.expires and self.stations.get(2) == 0x17
+        return (not self.closed and not self._stops_in_flight and self.busy == "idle"
+                and self.scan_error is None and time.monotonic() < self.expires and self.stations.get(2) == 0x17
                 and self.stations.get(3) == 0x15
                 and self.stations in ({2: 23, 3: 21}, {1: 23, 2: 23, 3: 21}))
 
@@ -95,7 +120,9 @@ class Bench:
 
     def state(self):
         with self.lock:
-            return {"enabled": self.enabled(), "busy": self.busy, "message": self.message,
+            message = ("Reset bereits entschieden; Bereinigung noch nicht abgeschlossen. "
+                       "Sperre bleibt bis dahin aktiv." if self._reset_decided else self.message)
+            return {"enabled": self.enabled(), "busy": self.busy, "message": message,
                     "edges": list(self.edges), "cycle_ms": self.cycle_ms, "peak_ms": self.peak_ms,
                     "edge_revision": self.edge_revision, "wait_ms": 0,
                     "locked": self.lockout, "can_reset": self.lockout and self.ready(),
@@ -112,7 +139,7 @@ class Bench:
         identity = dict(active.identity) if active is not None and active.identity is not None else None
         if active is None:
             phase = "idle"
-        elif active.ended or self.closed or self.cancel.is_set():
+        elif active.ended or self._abort_requested(active):
             phase = "stopping"
         elif acknowledged_at is None:
             phase = "checking"
@@ -131,22 +158,20 @@ class Bench:
     def program(self, source, ticket, confirmed):
         if confirmed is not True:
             raise ValueError("Isolierten Prüfstand ausdrücklich bestätigen.")
-        evaluate = compile_bench_program(source)
-        run = _ProgramRun(source)
+        program = compile_bench_program(source)
         with self.lock:
             if not self.enabled() or ticket != self.ticket:
                 raise RuntimeError("Kein frischer passender Scan oder Bus belegt.")
-            self.program_run = run
-            self.pending = evaluate
+            run = _ProgramRun(source, program)
+            next_ticket = secrets.token_hex(16)
+            self._accept_job("program", run.evaluate, run)
             self.edges.clear()
             self.last_bits = self.cycle_ms = None
             self.peak_ms = None
             self.edge_revision += 1
             self.expires = 0
-            self.ticket = secrets.token_hex(16)
-            self.busy = "program"
+            self.ticket = next_ticket
             self.message = "Prüfe Identität und Ausgangszustand."
-            self.cancel.clear()
             self.lock.notify_all()
 
     def reset(self, ticket, confirmed):
@@ -155,38 +180,72 @@ class Bench:
         with self.lock:
             if not self.lockout or not self.ready() or ticket != self.ticket:
                 raise RuntimeError("Kein Reset möglich; neuen Status abwarten.")
-            self.pending = _RESET
-            self.busy = "reset"
-            self.ticket = secrets.token_hex(16)
+            next_ticket = secrets.token_hex(16)
+            self._accept_job("reset", _RESET)
+            self.ticket = next_ticket
             self.expires = 0
-            self.cancel.clear()
             self.message = "Reset prüft die Ruhelage an S3."
             self.lock.notify_all()
 
+    def _accept_job(self, busy, pending, run=None):
+        # Bench.lock ist bereits belegt. Entweder sieht STOP den neuen Auftrag,
+        # oder seine noch ausstehende Ticket-Entwertung verhindert die Annahme.
+        with self._control:
+            if self.closed or self._stops_in_flight:
+                raise RuntimeError("Abbruch läuft; neuen Status abwarten.")
+            self.cancel.clear()
+            self.busy, self.pending, self.program_run = busy, pending, run
+
+    def _abort_requested(self, run=None):
+        # Das Signal gilt schon ohne Zeitstempel; kein Lock im Wire-Rückruf.
+        return (run is not None and run.stop_requested) or self.closed or self.cancel.is_set()
+
     def _cancel_job(self):
-        # Unter der Bench-Sperre; ein wiederholtes STOP verschiebt die Grenze nicht.
+        # Unter _control entscheidet nur der erste Abbruch über den Run-Zeitstempel.
+        if self._reset_decided:
+            return
         run = self.program_run
-        if run is not None and run.stop_at is None:
+        if run is not None and not run.stop_requested:
+            run.stop_requested = True
             run.stop_at = time.monotonic()
         self.cancel.set()
 
     def stop(self):
-        with self.lock:
+        with self._control:
+            self._stops_in_flight += 1
+            reset_already_decided = self._reset_decided
             if self.busy in ("program", "reset"):
                 self._cancel_job()
-                self.message = "Abbruch angefordert."
-            self.ticket = secrets.token_hex(16)
-            self.lock.notify_all()
-
-    def note(self, message):
         with self.lock:
-            self.message = str(message)[:400]
+            try:
+                if (self.busy in ("program", "reset") and not self._reset_decided and self.cancel.is_set()
+                        and (self.program_run is None or not self.program_run.ended)):
+                    self.message = "Abbruch angefordert."
+                self.ticket = secrets.token_hex(16)
+            finally:
+                with self._control:
+                    self._stops_in_flight -= 1
+                self.lock.notify_all()
+        return reset_already_decided
+
+    def note(self, message, *, run=None):
+        if run is not None and run.ended:
+            # Endmeldung erst bei der Auftragsübergabe veröffentlichen, wenn Wire
+            # bereits sicher zurückgekehrt ist. Kein Warten in einem Wire-Rückruf.
+            run.final_note = str(message)[:400]
+        elif self.lock.acquire(blocking=False):
+            try:
+                if not self._abort_requested(run):
+                    self.message = str(message)[:400]
+            finally:
+                self.lock.release()
 
     def wait_state(self, revision):
         # Nur die Wartephase abziehen lassen, nicht Sperrenerwerb, Snapshot oder I/O.
         def changed():
-            return (self.edge_revision != revision or self.closed or self.busy != "program"
-                    or self.cancel.is_set() or (self.program_run is not None and self.program_run.ended))
+            run = self.program_run
+            return (self.edge_revision != revision or self.busy != "program"
+                    or self._abort_requested(run) or (run is not None and run.ended))
 
         wait_ms = 0
         if self.waiters.acquire(blocking=False):
@@ -219,14 +278,31 @@ class Bench:
                 self.lock.release()
 
     def record(self, elapsed, cycle_ms, bits, submitted, acknowledged, *, run=None, acknowledged_at=None):
-        with self.lock:
+        immediate = self.lock.acquire(blocking=False)
+        if not immediate:
+            if run is None or run is not self.program_run or run.ended:
+                return
+            # Nicht auf Bench.lock schlafen: STOP beendet diese kurze Wartephase.
+            for _ in range(_RECORD_RETRIES):
+                if self._abort_requested(run) or self.cancel.wait(_RECORD_RETRY_S):
+                    return
+                if self.lock.acquire(blocking=False):
+                    break
+            else:
+                if run.ended or self._abort_requested(run):
+                    return
+                # Ohne STOP darf kein quittierter Zyklus lautlos verloren gehen.
+                raise RuntimeError("Diagnosesperre belegt; Programmzyklus abgebrochen.")
+        try:
             if run is not None:
                 if run is not self.program_run or run.ended:
                     return
-                if self.closed or self.cancel.is_set():
-                    # Die Busquittung zählt, nicht der Zeitpunkt nach Sperrenerwerb.
-                    if not (acknowledged_at is not None and run.stop_at is not None
-                            and acknowledged_at < run.stop_at):
+                if self._abort_requested(run):
+                    # Bei Konflikt hat die Nullphase Vorrang. Ohne Sperrwartezeit
+                    # zählt eine nachweislich vor STOP eingegangene Busquittung.
+                    stop_at = run.stop_at
+                    if not (immediate and acknowledged_at is not None and stop_at is not None
+                            and acknowledged_at < stop_at):
                         return
                 if acknowledged_at is not None:
                     run.record(acknowledged_at, cycle_ms)
@@ -239,28 +315,93 @@ class Bench:
                 self.edges.append((round(elapsed * 1000), *map(int, bits),
                                    round(submitted * 1000), round(acknowledged * 1000)))
                 self.last_bits = bits
-                if not self.cancel.is_set():
+                if not self._abort_requested(run):
                     i, q, fb, waiting = bits
                     self.message = (f"Programm-RUN · S3.I0={int(i)} · S2.Q0 Soll={int(q)} · "
                                     f"S3.I1 Rückmeldung={int(fb)}" + (" · Warte auf stabil offenen S3.I1" if waiting else ""))
                 self.edge_revision += 1
                 self.lock.notify_all()
+        finally:
+            self.lock.release()
+
+    def _stage_reset_marker(self, marker, pending):
+        try:
+            # Gleicher Inhalt für einen atomaren Rückweg ohne Überschreiben.
+            os.link(marker, pending)
+        except FileExistsError:
+            if marker.exists() and not pending.samefile(marker):
+                raise RuntimeError("Sperrdatei und Reset-Schutzmarker unterscheiden sich; manuell prüfen.")
+        except FileNotFoundError:
+            # Nur der Schutzmarker blieb übrig oder die Sperre bestand nur im Speicher.
+            try:
+                pending.touch(mode=0o600, exist_ok=False)
+            except FileExistsError:
+                pass
+
+    def _commit_reset(self):
+        if self._abort_requested():
+            raise RuntimeError("Reset abgebrochen.")
+        marker, pending = self.lockfile, self._reset_pending
+        if pending is not None:
+            self._stage_reset_marker(marker, pending)
+        try:
+            if marker is not None:
+                marker.unlink(missing_ok=True)
+            with self._control:
+                # Entscheidungspunkt gegenüber STOP/close; erst nach Entfernen
+                # des Rückwegmarkers wird die Freigabe bei Übergabe sichtbar.
+                committed = not self._abort_requested()
+                self._reset_decided = committed
+            if not committed:
+                raise RuntimeError("Reset abgebrochen.")
+        except Exception as exc:
+            if pending is not None:
+                try:
+                    try:
+                        os.link(pending, marker)
+                    except FileExistsError:
+                        if not marker.samefile(pending):
+                            raise
+                    pending.unlink(missing_ok=True)
+                except OSError as rollback:
+                    raise RuntimeError(f"{exc} Rückweg für die Sperrdatei fehlgeschlagen; "
+                                       f"Reset-Schutzmarker bleibt aktiv: {rollback.strerror or rollback}") from rollback
+            raise
+        if pending is not None:
+            try:
+                pending.unlink(missing_ok=True)
+            except OSError as exc:
+                raise RuntimeError(f"Reset-Schutzmarker blieb aktiv: {exc.strerror or exc}") from exc
+        return committed
 
     def worker(self):
         while True:
             with self.lock:
                 while not self.closed and self.pending is None and time.monotonic() < self.next_scan:
                     self.lock.wait(max(0, self.next_scan - time.monotonic()))
-                if self.closed:
-                    self.program_run = None
-                    return
-                job, self.pending = self.pending, None
-                run = self.program_run
-                if job is None:
+                with self._control:
+                    closed, run = self.closed, self.program_run
+                    job, self.pending = self.pending, None
+                    if closed:
+                        self.program_run = None
+                    elif job is None:
+                        self.busy = "scan"
+                        self.cancel.clear()
+                if not closed and job is None:
                     self.ticket = secrets.token_hex(16)
-                    self.busy = "scan"
-                    self.cancel.clear()
+            if closed:
+                if run is not None:
+                    run.finish()
+                return
+            final_note = None
+            reset_committed = False
             try:
+                if self._abort_requested(run):
+                    if job is _RESET:
+                        raise RuntimeError("Reset abgebrochen.")
+                    if run is not None:
+                        final_note = "STOP vor Parametrierung, kein EIN gesendet."
+                    continue
                 with self.factory() as wire:
                     if job is None:
                         found = wire.discover(self.cancel.is_set)
@@ -272,16 +413,20 @@ class Bench:
                             self.expires = time.monotonic() + self.interval + 5
                             self.scan_error = None
                     elif job is _RESET:
+                        if self._abort_requested():
+                            raise RuntimeError("Reset abgebrochen.")
                         wire.confirm_isolated_bench()
-                        wire.verify_reset(self.cancel.is_set)
-                    elif not self.cancel.is_set():
+                        wire.verify_reset(self._abort_requested)
+                    elif self._abort_requested(run):
+                        run.final_note = "STOP vor Parametrierung, kein EIN gesendet."
+                    else:
                         # Only reached for an explicitly confirmed request with a fresh ticket.
                         wire.confirm_isolated_bench()
                         if self.lockfile is not None:
                             with self.lockfile.open("x") as marker:
                                 marker.write("Vorheriger Programmlauf nicht sauber beendet. Prüfstand kontrollieren.")
                         try:
-                            wire.run_program(job, self.cancel.is_set, self.note,
+                            wire.run_program(job, partial(self._abort_requested, run), partial(self.note, run=run),
                                              partial(self.record, run=run), record_ack_time=True,
                                              ended=partial(self._finish_program, run))
                         finally:
@@ -290,20 +435,17 @@ class Bench:
                         if self.lockfile is not None:
                             self.lockfile.unlink()
                 if job is _RESET:
-                    with self.lock:
-                        if self.closed or self.cancel.is_set():
-                            raise RuntimeError("Reset abgebrochen.")
-                        if self.lockfile is not None:
-                            self.lockfile.unlink(missing_ok=True)
-                        self.lockout = False
-                        self.message = "Ruhelage bestätigt. Sperre zurückgesetzt; Programm bleibt gestoppt."
+                    reset_committed = self._commit_reset()
+                    final_note = "Ruhelage bestätigt. Sperre zurückgesetzt; Programm bleibt gestoppt."
+                elif run is not None:
+                    final_note = run.final_note
             except Exception as exc:
                 with self.lock:
                     if job is None:
                         self.scan_error = str(exc)[:400]
                         self.stations = {}
                     elif job is _RESET:
-                        self.message = "Sperre bleibt bestehen: " + (str(exc) or "Reset abgebrochen.")[:300]
+                        final_note = "Sperre bleibt bestehen: " + (str(exc) or "Reset abgebrochen.")[:300]
                     else:
                         self.lockout = True
                         self.message = f"Schalten gesperrt: {exc} Prüfstand vor Freigabe kontrollieren."[:400]
@@ -314,16 +456,26 @@ class Bench:
                                 pass  # aktuelle Instanz bleibt gesperrt
                     self.expires = 0
             finally:
+                # Auch ein Abbruch vor run_program oder ein Fehler beim Öffnen beendet den Auftrag.
+                if run is not None and not run.ended:
+                    self._finish_program(run)
                 with self.lock:
-                    self.program_run = None
-                    self.busy = "idle"
+                    if final_note is not None:
+                        self.message = final_note
+                    with self._control:
+                        if reset_committed:
+                            self.lockout = False
+                        self._reset_decided = False
+                        self.program_run = None
+                        self.busy = "idle"
                     self.lock.notify_all()
                     self.next_scan = time.monotonic() + (self.interval if job is None else 0)
 
     def close(self):
-        with self.lock:
+        with self._control:
             self.closed = True
             self._cancel_job()
+        with self.lock:
             self.lock.notify_all()
         self.thread.join()
 
@@ -376,6 +528,7 @@ class LiveHandler(BaseHTTPRequestHandler):
             return self.reply(415, {"error":"JSON erforderlich."})
         if not self.path.endswith("/stop") and self.headers.get("Origin") != "https://" + self.headers["Host"]:
             return self.reply(403, {"error":"Start nur von der HTTPS-Bedienseite."})
+        reset_already_decided = None
         try:
             size = int(self.headers.get("Content-Length", 0))
             if not 0 < size <= (32768 if self.path.endswith("/program") else 128):
@@ -383,7 +536,7 @@ class LiveHandler(BaseHTTPRequestHandler):
             self.connection.settimeout(2)
             data = json.loads(self.rfile.read(size))
             if self.path.endswith("/stop") and data == {}:
-                self.server.bench.stop()
+                reset_already_decided = self.server.bench.stop()
             elif self.path.endswith("/reset") and isinstance(data, dict) and set(data) == {"ticket","confirmed"}:
                 self.server.bench.reset(data["ticket"], data["confirmed"])
             elif self.path.endswith("/program") and isinstance(data, dict) and set(data) == {"source","ticket","confirmed"}:
@@ -394,7 +547,10 @@ class LiveHandler(BaseHTTPRequestHandler):
             return self.reply(400, {"error":str(exc)})
         except RuntimeError as exc:
             return self.reply(409, {"error":str(exc)})
-        self.reply(202, self.server.bench.state())
+        state = self.server.bench.state()
+        if reset_already_decided is not None:
+            state["reset_already_decided"] = reset_already_decided
+        self.reply(202, state)
 
     def log_request(self, code="-", size="-"):
         if self.command != "GET" or code != 200:

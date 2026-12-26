@@ -804,17 +804,36 @@ def parse_stateless_assignment(source, addresses, symbols):
     return (target, mask), steps, lambda inputs: _evaluate(steps, inputs)
 
 
-def compile_bench_program(source):
-    """Gleiche ST-Auswertung; Prüfstandsausgang und -eingänge getrennt prüfen."""
+_BENCH_ADDRESSES = (2, 3)
+
+
+def _check_bench_sample(sample):
+    if type(sample) is not int or not 0 <= sample <= 0xFFFF:
+        raise ValueError("S3-Eingangswort muss int von 0 bis 65535 sein.")
+
+
+@dataclass(frozen=True)
+class _BenchProgram:
+    source: str
+    instructions: tuple
+
+    def __call__(self, sample):
+        # Die bisherige zustandslose Schnittstelle bleibt unabhängig vom Live-Lauf.
+        _check_bench_sample(sample)
+        return _evaluate(self.instructions[0][2], {3: sample})
+
+
+def compile_bench_program(source) -> _BenchProgram:
+    """Prüft das feste Prüfstandsprofil und liefert das kompilierte Programm."""
     if not isinstance(source, str) or len(source) > 4096:
         raise ValueError("Hardwareprogramm: höchstens 4096 Zeichen.")
-    instructions = _Parser(source, (2, 3)).compile()
+    instructions = _Parser(source, _BENCH_ADDRESSES).compile()
     if len(instructions) != 1 or instructions[0][:2] != (2, 1):
         raise ValueError("Genau eine Zuweisung an den verdrahteten Ausgang S2.Q0 erforderlich.")
     steps = instructions[0][2]
     if any(isinstance(s, tuple) and s not in ((3, 1), (3, 2)) for s in steps):
         raise ValueError("Nur die verdrahteten Eingänge S3.I0 und S3.I1 sind freigegeben.")
-    return lambda sample: _evaluate(steps, {3: sample})
+    return _BenchProgram(source, instructions)
 
 
 class Runtime:
@@ -828,6 +847,11 @@ class Runtime:
 
     def __init__(self, addresses=_ADDRESSES, *, clock_ns=monotonic_ns):
         self._addresses = _validate_addresses(addresses)
+        self._init_state(clock_ns)
+        first = self._addresses[0]
+        self.set_program(f"S{first}.Q0 := S{first}.I0;")
+
+    def _init_state(self, clock_ns):
         self._mode = "STOP"
         self._stop_generation = 0
         self._clock_ns = clock_ns
@@ -838,8 +862,11 @@ class Runtime:
         self._outputs = dict.fromkeys(self._addresses, 0)
         self._symbols = ()
         self._program = None
-        first = self._addresses[0]
-        self.set_program(f"S{first}.Q0 := S{first}.I0;")
+        self._instructions = ()
+        self._local_initial = self._locals = None
+        self._definitions = _NO_POUS
+        self._block_types = {}
+        self._retained_names = ()
 
     def _copy_inputs(self, input_words):
         addresses_error = "Eingangsabbild muss genau die konfigurierten Stationsadressen enthalten."
@@ -1049,3 +1076,51 @@ class Runtime:
         self._block_types = block_types
         self._retained_names = retained_names
         self._scan_error = None
+
+
+class _BenchScan:
+    """Auftragsgebundene Auswertung; nur Wire entscheidet über Freigabe und Senden."""
+
+    def __init__(self, program):
+        if type(program) is not _BenchProgram:
+            raise TypeError("Kompiliertes Prüfstandsprogramm erforderlich.")
+        # Separater, fester Aufbau aus geprüftem IR. Der öffentliche Simulator-
+        # Konstruktor sperrt Master S2 weiterhin; kein neues Laden oder Remapping.
+        runtime = Runtime.__new__(Runtime)
+        runtime._addresses = _BENCH_ADDRESSES
+        runtime._init_state(monotonic_ns)
+        runtime._program = program.source
+        runtime._instructions = program.instructions
+        self._runtime = runtime
+        self._started = self._ended = False
+
+    def __call__(self, sample):
+        if self._ended:
+            raise RuntimeError("Prüfstandslauf ist beendet.")
+        runtime = self._runtime
+        try:
+            _check_bench_sample(sample)
+            if not self._started:
+                # Wire ruft erst nach bestätigter Ruhelage mit einem zyklischen Sample auf.
+                self._started = True
+                runtime.set_mode("RUN")
+            if runtime.mode != "RUN":
+                raise RuntimeError("Prüfstandslauf ist gestoppt.")
+            # S2-Eingänge werden nicht gelesen; das vollständige Abbild setzt sie auf null.
+            outputs = runtime.scan({2: 0, 3: sample})
+            if (type(outputs) is not dict or len(outputs) != 2
+                    or any(type(address) is not int for address in outputs)
+                    or type(command := outputs.get(2)) is not int or command not in (0, 1)
+                    or type(unused := outputs.get(3)) is not int or unused != 0):
+                raise ValueError("Ungültiges Ausgangsabbild.")
+            if self._ended or runtime.mode != "RUN":
+                raise RuntimeError("Prüfstandslauf ist gestoppt.")
+            return bool(command)
+        except BaseException:
+            self.finish()
+            raise
+
+    def finish(self):
+        self._ended = True
+        if self._runtime.mode != "STOP":
+            self._runtime.set_mode("STOP")

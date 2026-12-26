@@ -693,22 +693,43 @@ Zum Abschalten: `systemctl --user disable --now sentinel-web`.
 
 ## Simulation und realer Bus
 
-RUN im Projekteditor startet **nur die Simulation**. Über den Link
-**Separaten Hardware-Prüfstand öffnen (HTTPS)** ist der separat laufende Dienst auf Port 8443
-erreichbar. Er erkennt reale Stationen per PROFIBUS-Diagnose und führt nach
-Bestätigung ein eigenes ST-Programm für den fest verdrahteten Schütz-Prüfpfad
-bis STOP oder Schutzabschaltung aus, **ohne feste Gesamtlaufzeit**. Er teilt
-ST-Auswertung, aber weder `Runtime.scan()` noch die Laufzeitgrenze der
-lokalen DP-CLI (`dp_runner.py`, 1–60 s inklusive Synchronisation, danach
-Nullphase). Editorprogramme werden nicht automatisch auf den Bus übertragen.
-Symboltabelle, V2-Import und Entwurfsprüfung ändern weder reale Hardware
-noch den separaten Bus-Runner. Für die Beispiele hier den Hardware-Prüfstand
-nicht öffnen. Details zum Live-Dienst: [LIVE.md](LIVE.md).
-Kein Internet-Portforwarding, kein Hardware-Autostart und keine Eignung als
-sicherheitsgerichtete Steuerung. Vorgehen am Prüfstand: [PROFIBUS.md](PROFIBUS.md).
+RUN im Projekteditor startet **nur die Simulation**. Entwurf, Vorschau,
+Bestätigung des Offline-Downloads und Import in den separaten Live-Editor
+schalten nichts. Es gibt keine automatische Zuordnung oder Umadressierung von
+Projektkanälen für den Bus. Die Masteradresse S2 bleibt als Stationsadresse
+im Simulator und in der DP-CLI gesperrt.
+
+Der getrennte HTTPS-Dienst auf Port 8443 verarbeitet nur das feste
+Prüfstandsprofil: eine boolesche Zuweisung an `S2.Q0`, als Eingänge nur `S3.I0`
+und `S3.I1`, höchstens 4096 Zeichen, ohne `VAR`, Funktionen, Funktionsbausteine
+oder Aliase. Ein ausdrücklicher Start mit Bestätigung und aktuellem Ticket
+benötigt eine frische passende Diagnose und einen freien, ungesperrten Dienst.
+Jeder angenommene Auftrag beginnt mit einer neuen Laufzeit in STOP. Erst nach
+von `Wire` bestätigter Ruhelage geht sie mit dem ersten gültigen zyklischen
+Eingangsabbild in RUN und berechnet die Sollausgänge mit `Runtime.scan()`.
+Ungültige Ein- oder Ausgangsabbilder ergeben keinen Programmbefehl, und
+ungültige S3-Antworten bestätigen auch außerhalb des Zyklus keine Ruhelage.
+STOP wird vor der Auswertung und bis unmittelbar vor dem seriellen Schreiben
+geprüft, auch bei zyklischen Nullbefehlen. Statusstatistik und Busquittungen
+sind keine physische Rückmeldung.
+
+Der Browser fordert den Start an und zeigt Status, authentifiziert aber keine
+Benutzer. Der Dienst läuft ohne Browser bis STOP oder Schutzabschaltung, anders
+als die zeitbegrenzte lokale DP-CLI (`dp_runner.py`, 1–60 s inklusive
+Synchronisation, danach Nullphase). Beim Laufende geht die Laufzeit auf STOP;
+nach begonnener Parametrierung folgt die separate Nullphase auch bei STOP oder
+abgelaufener Zyklusfrist. Nach Fehlern gibt es keinen automatischen Wiederanlauf. Kein
+Internet-Portforwarding, kein Hardware-Autostart und keine Eignung als
+sicherheitsgerichtete Steuerung. Für die Beispiele hier den Hardware-Prüfstand
+nicht öffnen. Einzelheiten und Grenzen: [LIVE.md](LIVE.md).
 
 ## Abnahmetests
 
+- `python3 -B -m unittest -v test_bench_scan test_wire_stop`: Offline-Prüfweg
+  für Freigabe, echten Scan-Kern, STOP, Fehler und Nullphase mit kontrollierter
+  Uhr und Transportdoubles. Prüft auch die Abbruch- und Fristgrenze vor dem
+  simulierten seriellen Schreiben. Kein Browser, Netzwerk oder Gerätezugriff,
+  keine Freigabe für echte Bedienung.
 - `python3 -B -m unittest -v test_scan_core.ScanTest test_dp_runner`: prüft
   Scanabbilder, STOP und Zeitfehler sowie DP-Runden, Fristen und den Nullpfad
   mit Testbussen, ohne HTTP-Server, echte Geräte oder Netzwerk. Der optionale

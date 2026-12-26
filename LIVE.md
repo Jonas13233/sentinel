@@ -9,14 +9,42 @@ Der HTTP-Simulator auf Port 8080 und die TLS-Bedienseite auf 8443 sind getrennte
 3. Einziger Master, Schütz-Lastkreise getrennt, keine anderen angeschlossenen Verbraucher an S2, unabhängige physische Abschaltung in Reichweite. Es gibt keine Anmeldung: Jeder mit Netzwerkzugriff kann das Hardwareprogramm starten und stoppen. Nur im vertrauenswürdigen Heimnetz betreiben, ohne Portweiterleitung. Programm prüfen und Start vor Ort bestätigen.
 4. Bei regulärem Ablauf verifiziert der Pi das Öffnen des Hilfskontakts nach AUS. Auf STOP wird die Nullphase angefordert. Der Gerätewatchdog ist auf eine Sekunde parametriert. Busfehler, Betriebssystempausen und klebende Kontakte können eine bestätigte Abschaltung verhindern; ein Softwarestopp ersetzt keinen Not-Halt. Bei unklarem AUS physisch abschalten. Nach einem Fehler oder unsauberen Abbruch bleibt die Freigabe über Neustarts hinweg gesperrt. Kein automatischer Wiederanlauf. Nach Behebung der Ursache am Prüfstand „Sperre zurücksetzen“ bestätigen. Der Pi prüft die Stationsidentitäten und liest S3.I0 und S3.I1 mehrfach; beide müssen stabil AUS sein. Der Reset schreibt keine Ausgänge und startet kein Programm. Danach den nächsten Diagnosescan abwarten.
 
+### Schaltsperre zurücksetzen
+
+Neben `live.lockout` legt der Dienst im selben Verzeichnis den Schutzmarker
+`.live.lockout.reset-pending` an. Das Dateisystem muss Hardlinks über `os.link`
+unterstützen. Schon der Schutzmarker allein hält die Schaltsperre beim nächsten
+Dienststart aufrecht. Keine der beiden Dateien von Hand löschen, um die
+Schaltsperre aufzuheben. Die Freigabe erfolgt nur über den bestätigten Reset
+nach Kontrolle des Prüfstands.
+
+Nach bestandener Ruhelageprüfung entfernt der Dienst zuerst `live.lockout`.
+Erst danach fällt unter `_control` die Entscheidung gegenüber STOP und dem Ende
+des Dienstes. Bei einem Abbruch vor dieser Entscheidung bleibt die alte Sperre
+bestehen: Wurde `live.lockout` schon entfernt, stellt der Dienst sie aus dem
+Schutzmarker wieder her. Schlägt die Wiederherstellung fehl, bleibt der
+Schutzmarker aktiv. Trifft STOP erst nach der Entscheidung während der
+Bereinigung ein, meldet der Dienst „Reset bereits entschieden“; STOP macht
+diese Entscheidung nicht rückgängig. Erst wenn auch der Schutzmarker entfernt
+ist, kann der Dienst die alte Sperre aufheben. Schlägt die Bereinigung fehl,
+bleibt der Prüfstand gesperrt.
+
+Der Reset startet kein Programm, auch nicht nach einem Dienstneustart. Die
+Markerverwaltung garantiert keine Dateidauerhaftigkeit bei Stromausfall.
+
 ## Hardware im Browser programmieren
 
-Auf Port 8443 im Feld **ST-Programm für die reale Hardware** schreiben, z. B.
-`S2.Q0 := S3.I0;`. **Programm auf Hardware starten** überträgt nach Bestätigung
-genau diesen Stand. Der Pi kompiliert vor dem Buszugriff; falsche Adressen oder Syntax
-werden abgelehnt. Kein Python, kein Shellcode: eine boolesche ST-Zuweisung an S2.Q0,
-mit S3.I0, S3.I1, TRUE/FALSE, NOT, AND, XOR, OR und Klammern.
-Ein Editorentwurf wird nach Möglichkeit nur im selben Browser wiederhergestellt.
+Der separate Live-Editor **ST-Programm für die reale Hardware** hält zunächst nur
+Text, z. B. `S2.Q0 := S3.I0;`. Ein Editorentwurf wird nach Möglichkeit nur im
+selben Browser wiederhergestellt. `compile_bench_program` prüft den Text vor
+jedem programmbedingten Buszugriff: höchstens 4096 Zeichen, genau eine boolesche
+ST-Zuweisung an `S2.Q0`, als Eingänge nur `S3.I0` und `S3.I1`. Zulässig sind
+`TRUE`/`FALSE`, `NOT`, `AND`, `XOR`, `OR` und Klammern; keine `VAR`-Deklarationen,
+Funktionen, Funktionsbausteine oder Aliase. Die zustandslose Schnittstelle
+`callable(sample) -> bool` bleibt bestehen: Das Eingabewort muss ein `int` von
+0 bis 65535 sein (`bool` ist nicht zulässig). Ein Aufruf dieser Schnittstelle
+allein scannt oder schaltet nichts.
+
 **Offline-Prüfstandsentwurf:** Im Simulator ordnet man die verwendeten Kanäle
 von Hand zu. Beispielsweise wird aus `Start` (`S5.I0`) → `S3.I0` und
 `Lampe` (`S5.Q0`) → `S2.Q0` in [`examples/symbolik.json`](examples/symbolik.json)
@@ -34,26 +62,85 @@ Freigabe oder Inbetriebnahme. Sie schalten nichts und übertragen kein Programm
 an die Steuerung. Nach dem Import kann die Live-Seite den neuen Editorinhalt
 mit dem zuletzt frisch quittierten Programmstand vergleichen (siehe unten).
 
-Ruhelage vor RUN: Schalter AUS, Hilfskontakt offen. Danach liest der Pi S3,
-wertet den Ausdruck aus und schreibt das Ausgangsabbild von S2 zyklisch.
-Auch konstantes TRUE kann sofort anziehen. Die Anzeige trennt Sollwert und
-Hilfskontakt. Der Pi führt das Programm ohne Browser bis STOP oder Fehler weiter.
-Bei STOP fordert er AUS an und prüft den Kontakt. Ein dauerhafter EIN-Befehl
-hat im Web-Programmbetrieb kein Zeitlimit. Rückmeldeprüfung, Zyklusüberwachung
-und Gerätewatchdog bleiben aktiv.
-**Schließen des Tabs ist kein STOP.** AUS wird ohne absichtliche Verzögerung angefordert.
-Es gibt keine feste Wiedereinschaltzeit. Nach AUS muss S3.I1 in zwei aufeinanderfolgenden
-Abtastungen offen sein. Dann zählt der aktuelle Programmwert; kurze EIN-Wünsche werden
-nicht zum späteren Schalten gespeichert. Schnelle Schalterwechsel
-sperren das Programm nicht; Rückmeldefehler und verspätete Zyklen weiterhin schon.
+### Freigabe, Scan und Ausgabe
+
+**Programm auf Hardware starten** sendet nach ausdrücklicher Bestätigung den
+für diesen Start gewählten Editorstand, Ticket und Bestätigung. Der Dienst nimmt den Auftrag
+nur bei gültigem Programm, aktuellem Ticket, frischer passender Diagnose,
+freiem Busauftrag und ohne Schaltsperre an. Das Ticket wird bei Annahme ersetzt;
+es ist keine Benutzerauthentifizierung. Die Antwort bestätigt nur die Annahme,
+nicht RUN oder eine physische Ausgabe. Ist die Antwort unklar, kann der Auftrag
+bereits angenommen worden sein. Der Browser erteilt Aufträge und zeigt den zuletzt
+abgefragten Status; die Entscheidung über Freigabe und Ausgabe liegt beim Dienst.
+
+Für jeden angenommenen Auftrag entsteht eine eigene Laufzeit in STOP. `Wire`
+verbraucht die Einmalfreigabe im exklusiven Prüfstandslauf, prüft Busruhe und
+Stationsidentitäten erneut und parametriert S3/S2 mit Watchdog. In `Wire._baseline`
+schreibt der Dienst S2 null und prüft über mehrere Abtastungen die stabile
+Ruhelage: S3.I0 AUS und S3.I1 offen. Erst das erste gültige zyklische Sample
+**nach** dieser Prüfung setzt die Laufzeit auf RUN. Je verarbeitetem Sample ruft
+der Live-Worker tatsächlich `Runtime.scan()` mit dem vollständigen Abbild
+`{2: 0, 3: sample}` auf. S2-Eingänge werden nicht gelesen und sind im Abbild
+null; `Wire` liefert aus der geprüften S3-Antwort das erste Datenbyte. Zugelassen
+ist ausschließlich das feste Prüfstandsprofil: keine textuelle Umadressierung,
+keine automatische Projektkanalzuordnung und kein allgemeines Hardwareprofil.
+Die Master-Adresssperre für S2 im Simulator und in der DP-CLI bleibt bestehen.
+
+Nur ein gültiges Scan-Ergebnis `{2: 0 oder 1, 3: 0}` mit exakten `int`-Schlüsseln
+und -Werten kann einen Programmsollwert liefern. Ungültige zyklische Eingaben oder
+Ausgangsabbilder brechen den Lauf ab; aus ihnen wird kein zyklischer Schaltbefehl
+gebildet. Auch Ruhelageprüfung (`_baseline`), Reset und Abschaltprüfung (`_off`)
+weisen ungültige S3-Antworten ab: Sie zählen nicht als AUS-Abtastung und können
+keine stabile Ruhelage bestätigen. Der Sollwert ist noch keine Ausgabe: `Wire`
+prüft Zeit und Rückmeldung und hält bei Bedarf den Ausgang auf null (Anzeige
+**Warte auf stabil offenen S3.I1**). Nach AUS muss S3.I1 in zwei aufeinanderfolgenden Abtastungen offen sein.
+Dann zählt der aktuelle Sollwert; kurze EIN-Wünsche werden nicht gespeichert.
+Auch konstantes `TRUE` kann nach bestandener Ruhelage im ersten Zyklus anziehen.
+Die Anzeige unterscheidet den befohlenen Ausgang, Warten und die Rückmeldung des
+Hilfskontakts. Eine Busquittung ist keine Kontaktbestätigung.
+
+Der Pi führt den Lauf ohne Browser bis STOP oder Schutzabschaltung weiter; ein
+dauerhaftes EIN hat im Web-Programmbetrieb kein Zeitlimit. Rückmeldeprüfung,
+Zyklusüberwachung und der Gerätewatchdog bleiben aktiv. **Schließen des Tabs ist
+kein STOP.** `Wire` prüft STOP nach dem zyklischen S3-Lesen vor der
+Programmauswertung und erneut nach der Berechnung vor dem S2-Auftrag. Nach der
+Serialisierung prüft `Wire` STOP und Frist nochmals unmittelbar vor dem seriellen
+`.write()` – auch bei einem zyklischen Nullbefehl. Ein bereits begonnener
+Schreibaufruf lässt sich dadurch nicht zurückrufen.
+
+Bei Laufende, STOP oder Fehler geht die auftragsgebundene Laufzeit zurück nach STOP
+und wird nicht wiederverwendet. `Bench` koordiniert die Steuerung über `_control`;
+STOP und `close()` signalisieren den Abbruch unabhängig von `Bench.lock`. Der
+Diagnoseweg ist beschränkt: Er erfasst Stationen, parametriert aber nicht und
+schreibt keine Ausgänge. Nach begonnener Parametrierung folgt die separate
+Nullphase: Weder STOP noch eine abgelaufene Zyklusfrist unterdrücken sie, und der
+Übergang zu `_off()` wartet nicht auf `Bench.lock`. Das ist keine Garantie für
+eine maximale Abschaltzeit: Der Worker kann zuvor noch in einem Busaufruf oder
+einem Status-Callback sein. Die Nullphase
+fordert S2 zweimal mit null an und prüft, ob der Hilfskontakt stabil offen ist;
+Bus- oder Rückmeldefehler können die Bestätigung verhindern. Nach einem Fehler gibt es keinen
+automatischen Wiederanlauf; ein Reset prüft die Ruhelage und startet keinen
+Lauf. Ist die Diagnosesperre bei der Zykluserfassung belegt, wartet `record()`
+nur in einer begrenzten Zahl kurzer, durch STOP abbrechbarer Versuche
+(`_RECORD_RETRIES`). Bleibt die Sperre ohne STOP belegt, bricht der Lauf ab und
+geht in die Nullphase; das ist keine garantierte Abschaltfrist.
+
+Die JSON-Antwort auf `POST /api/live/stop` enthält zusätzlich das boolesche Feld
+`reset_already_decided`. Dieses Feld gehört nur zur STOP-POST-Antwort, nicht zu
+den GET-Statusantworten. `true` bedeutet, dass die Reset-Entscheidung bereits
+gefallen ist und STOP sie nicht rückgängig macht. `false` meldet keine solche
+bereits getroffene Entscheidung. Keiner der beiden Werte bestätigt AUS.
+Die UI meldet „Stoppanforderung beantwortet“ und ergänzt „Reset bereits
+entschieden“ nur beim booleschen Wert `true`. Den weiteren Zustand übernimmt sie aus
+der nächsten Statusabfrage, nicht aus der STOP-Antwort; auch `stopping` ist
+kein AUS-Beleg.
 
 Im RUN nutzt die Seite bei verfügbarer `edge_revision` den Longpoll. Bei bereits
 geänderter Revision wartet er nicht; andernfalls endet das Warten bei einem
 Zustandswechsel, bei Stopp oder Laufende oder nach insgesamt höchstens 800 ms
 Wartebudget. Der Server wartet in höchstens acht Abschnitten von je maximal
 100 ms Timeout und berücksichtigt das verbleibende Budget. Dadurch erkennt er
-ein Laufende auch ohne Wecksignal. Der erneute Sperrenerwerb kann länger dauern;
-die Nullphase wartet dafür nicht auf die Bench-Sperre.
+ein Laufende auch ohne Wecksignal. Der erneute Sperrenerwerb kann länger dauern.
 Sind bereits vier Warteplätze belegt, folgt die Abfrage ohne Warten. Ohne Longpoll
 fragt die Seite im RUN alle 200 ms ab. Im Hintergrundtab folgen nach Abschluss
 der laufenden Anfrage keine weiteren Abfragen; die Steuerung läuft unabhängig weiter.
@@ -117,9 +204,20 @@ nicht überschreiten. Fehlende oder unplausible Werte zählen als `0`; beim dire
 GET rechnet die UI immer mit `0`. Die allgemeine Entwertung bei 1.500 ms bleibt
 unverändert und verwendet die ungekürzte Anfragedauer bzw. die Zeit seit Empfang.
 
-`cycles` zählt quittierte Programmzyklen, nicht die
-Nullphase. `min_ms`, `mean_ms` und `max_ms` beschreiben die Abstände zwischen
-aufeinanderfolgenden S3-Abtastungen in quittierten Programmzyklen. Der erste
+`stop_at` ist die interne monotone Grenzzeit für die Zykluserfassung. Bei
+laufendem Programm setzt der Dienst zuerst `stop_requested`, das bereits vor
+dem Abruf der Grenzzeit als Abbruchsignal wirkt. Erst nach dem Erfassen von
+`stop_at` setzt er das Abbruch-Event mit `cancel.set()`, ohne auf `Bench.lock`
+zu warten. `age_ms` wird weiterhin
+bis zum jeweiligen Snapshot berechnet und friert an `stop_at` nicht ein.
+Die Grenzzeit bezeichnet weder das Ende eines laufenden Schreibaufrufs noch
+den Zeitpunkt, zu dem der Ausgang oder der Hilfskontakt physisch abschaltet.
+
+`cycles` zählt die im Status erfassten quittierten Programmzyklen, nicht die
+Nullphase. Fällt STOP in eine Sperrwartezeit der Statuserfassung, kann der Zähler
+hinter der Zahl der Transportquittungen zurückbleiben. `min_ms`, `mean_ms` und
+`max_ms` beschreiben die Abstände zwischen aufeinanderfolgenden S3-Abtastungen
+in den erfassten Programmzyklen, keine physisch gemessenen Schaltzeiten. Der erste
 Zyklus zählt mit, hat aber noch kein Intervall; bis zum zweiten Zyklus sind
 alle drei Werte `null`. Die Live-Seite zeigt die Zykluszahl und ergänzt bei
 vorliegenden Intervallen Minimum, Mittelwert und Maximum. Alter und Statistik
@@ -129,6 +227,23 @@ gehören zum aktiven Lauf, sonst zu `last` (ohne Lauf: `cycles` ist `0`).
 jetzt. Weder Busquittung noch Textübereinstimmung belegen die Stellung des
 Hilfskontakts. Lauf-ID und Hash sind keine Authentifizierung. Status und Vergleich
 schalten nichts ab und ersetzen keine unabhängige physische Abschaltung.
+
+### Offline-Prüfweg mit Testdoubles
+
+Im Projektverzeichnis, ohne Browser, Listener, Netzwerk oder Geräte:
+
+```sh
+python3 -B -m unittest -v test_bench_scan test_wire_stop test_bench_interlocks
+```
+
+`test_bench_scan` führt Diagnose, Start mit Ticket und Bestätigung, Ruhelage,
+zyklische `Runtime.scan()`-Aufrufe und STOP bzw. Fehler bis zur Nullphase mit
+kontrollierter Uhr und Transportdouble aus. `test_wire_stop` prüft separat die
+Grenze am simulierten Schreibaufruf: STOP in der Berechnung oder Serialisierung,
+Fristablauf vor dem Senden und STOP in einem bereits begonnenen Schreibaufruf.
+`test_bench_interlocks.py` prüft mit Testdoubles unter anderem STOP und das
+Schließen des Dienstes während des Resets sowie die Schaltsperre beim Neustart.
+Die Prüfungen liefern weder Messwerte vom Bus noch eine Freigabe für echte Bedienung.
 
 ### Socketfreie Statusprüfungen
 

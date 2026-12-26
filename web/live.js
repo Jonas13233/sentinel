@@ -160,6 +160,7 @@
     let reading = false;
     let starting = false;
     let stopping = false;
+    let stopRevision = 0;
     let generation = 0;
     let lastQuery = -Infinity;
     let stationVersion = "";
@@ -397,14 +398,15 @@
     reset.addEventListener("click", async () => {
       if (reset.disabled || !window.confirm("Prüfstand vor Ort kontrolliert, Fehlerursache behoben, Schalter AUS und Schütz abgefallen? Der Pi prüft die Ruhelage. Es wird kein Programm gestartet.")) return;
       const ticket = data.ticket;
+      const revision = stopRevision;
       starting = true;
       invalidateStatus();
       try {
         await request(API + "/reset", {method:"POST", headers:{"Content-Type":"application/json"},
           body:JSON.stringify({ticket, confirmed:true})});
-        stopResult.textContent = "Reset angefordert. Das Ergebnis steht im Hardwarestatus.";
+        if (revision === stopRevision) stopResult.textContent = "Reset angefordert. Das Ergebnis steht im Hardwarestatus.";
       } catch {
-        stopResult.textContent = "Reset nicht bestätigt. Aktuellen Status prüfen.";
+        if (revision === stopRevision) stopResult.textContent = "Reset nicht bestätigt. Aktuellen Status prüfen.";
       } finally {
         starting = false;
         invalidateStatus();
@@ -415,15 +417,24 @@
     stop.addEventListener("click", async () => {
       if (stopping) return;
       stopping = true;
+      stopRevision++;
       invalidateStatus();
       stopResult.textContent = "Stopp wird angefordert …";
       try {
-        await request(API + "/stop", {
+        const response = await request(API + "/stop", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: "{}",
         });
-        stopResult.textContent = "Stoppanforderung beantwortet. Das bestätigt keine physische Abschaltung.";
+        let resetAlreadyDecided = false;
+        if (response.status !== 204) {
+          try { resetAlreadyDecided = (await response.json())?.reset_already_decided === true; } catch {
+            // Auch ohne lesbaren JSON-Body wurde die Anfrage beantwortet.
+          }
+        }
+        stopResult.textContent = "Stoppanforderung beantwortet. "
+          + (resetAlreadyDecided ? "Reset bereits entschieden. " : "")
+          + "Das bestätigt keine physische Abschaltung.";
       } catch {
         stopResult.textContent = "Stoppanforderung nicht bestätigt. Live-Status prüfen.";
       } finally {

@@ -14,6 +14,7 @@ from unittest.mock import Mock, patch
 
 from live_service import Bench, LiveHandler
 from live_wire import Wire, WireError
+from runtime import Runtime
 
 
 SOURCE = "S2.Q0 := S3.I0;"
@@ -422,18 +423,27 @@ class ProgramStatusTests(unittest.TestCase):
             with self.subTest(acknowledged=acknowledged):
                 bench, wire = self.new_bench()
                 error = RuntimeError("Scriptfehler im Test")
-                evaluate = Mock(side_effect=[False, error] if acknowledged else [error])
-                with patch("live_service.compile_bench_program", return_value=evaluate):
+                scan = Runtime.scan
+                inputs = []
+
+                def fail_scan(runtime, image):
+                    inputs.append(image)
+                    if acknowledged and len(inputs) == 1:
+                        return scan(runtime, image)
+                    raise error
+
+                with patch.object(Runtime, "scan", fail_scan):
                     accepted, run = self.accept(bench, wire)
-                expected = EMPTY
-                if acknowledged:
-                    run.evaluate(0)
-                    run.ack(self.clock.now)
-                    expected = {**EMPTY, "last": accepted["candidate"], "age_ms": 0.0, "cycles": 1}
-                    self.assertEqual(self.status(bench)["current"], accepted["candidate"])
-                run.on_release = lambda: run.evaluate(0)
-                wire.release.release()
-                self.wait_ready(bench)
+                    expected = EMPTY
+                    if acknowledged:
+                        self.assertIs(run.evaluate(0), False)
+                        run.ack(self.clock.now)
+                        expected = {**EMPTY, "last": accepted["candidate"], "age_ms": 0.0, "cycles": 1}
+                        self.assertEqual(self.status(bench)["current"], accepted["candidate"])
+                    run.on_release = lambda: run.evaluate(0)
+                    wire.release.release()
+                    self.wait_ready(bench)
+                self.assertEqual(inputs, [{2: 0, 3: 0}] * (2 if acknowledged else 1))
                 actual = bench.state()
                 self.assertTrue(actual["locked"])
                 self.assertIn(str(error), actual["message"])
