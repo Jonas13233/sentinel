@@ -108,6 +108,53 @@ test("case-insensitive ST tokens and literal DOM text, including split addresses
   ]);
 });
 
+test("declarations, FB calls and time literals are colored without changing the source", () => {
+  const program = [
+    "(* VAR *) vAr",
+    "  M : bOoL := TRUE;",
+    "  DB1 : Struct Lampe : BOOL; Frei : BOOL := TRUE; End_Struct;",
+    "  T1 : (* Timer *) tOn; T2 : TOF; T3 : TP;",
+    "  C1 : CTU; C2 : CTD; E1 : R_TRIG; F1 : F_TRIG;",
+    "eNd_VaR",
+    "t1 (* call *) (PT := t#100MS, IN := TON);",
+    "T2(IN := DB1.Frei, PT := T#1s); T3(IN := M, PT := T#0ms);",
+    "C1(PV := 3, CU := M, R := FALSE); C2(PV := 3, CD := M, LD := TRUE);",
+    "E1(CLK := M); F1(CLK := t1.Q);",
+    "S5.Q0 := T1.Q AND TON AND TOF AND TP AND CTU AND CTD AND R_TRIG AND F_TRIG;",
+  ].join("\n");
+  const { editor, highlight } = fixture(program);
+  assert.equal(editor.value, program);
+  assert.equal(highlight.textContent, program);
+  const spans = highlighted(highlight);
+  assert.deepEqual(spans.filter(([kind]) => kind === "st-keyword").map(([, text]) => text), [
+    "vAr", "bOoL", "TRUE", "Struct", "BOOL", "BOOL", "TRUE", "End_Struct",
+    "tOn", "TOF", "TP", "CTU", "CTD", "R_TRIG", "F_TRIG", "eNd_VaR",
+    "t1", "T2", "T3", "C1", "FALSE", "C2", "TRUE", "E1", "F1",
+  ]);
+  assert.deepEqual(spans.filter(([kind]) => kind === "st-number").map(([, text]) => text),
+    ["t#100MS", "T#1s", "T#0ms", "3", "3"]);
+  for (const name of ["TON", "TOF", "TP", "CTU", "CTD", "R_TRIG", "F_TRIG", "Frei", "T1", "Q"]) {
+    assert.ok(spans.some(([kind, text]) => kind === "st-symbol" && text === name), name);
+  }
+  assert.ok(spans.some(([kind, text]) => kind === "st-address" && text === "S5.Q0"));
+  assert.ok(spans.some(([kind, text]) => kind === "st-operator" && text === ":"));
+  assert.ok(spans.some(([kind, text]) => kind === "st-operator" && text === ","));
+});
+
+test("extensions require a leading VAR and never color a partial time literal", () => {
+  const legacy = fixture("(* VAR *) TON := TOF OR TP; S5.Q0 := TON;");
+  assert.deepEqual(highlighted(legacy.highlight).filter(([kind]) => kind === "st-symbol"), [
+    ["st-symbol", "TON"], ["st-symbol", "TOF"], ["st-symbol", "TP"], ["st-symbol", "TON"],
+  ]);
+  const program = "VAR T1 : TON; END_VAR T1(IN := TRUE, PT := T#1msExtra);" +
+    " T1(IN := TRUE, PT := T #1s); Unknown(IN := TRUE, PT := T#1.5s);";
+  const { highlight } = fixture(program);
+  assert.equal(highlight.textContent, program);
+  const spans = highlighted(highlight);
+  assert.ok(spans.some(([kind, text]) => kind === "st-symbol" && text === "Unknown"));
+  assert.ok(!spans.some(([kind, text]) => kind === "st-number" && /^t#/i.test(text)));
+});
+
 test("comments span lines, close on the first terminator and can be unfinished", () => {
   const first = "(* TRUE\n(* S5.Q0 *)";
   const unfinished = "(* <script>\nNOT FALSE";

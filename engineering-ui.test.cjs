@@ -76,9 +76,21 @@ class Element extends EventTarget {
 const START = { name: "Start", address: 5, port: "I", bit: 0 };
 const LAMP = { name: "Lamp", address: 6, port: "Q", bit: 15 };
 const BASE = { addresses: [5, 6], program: "S5.Q0 := Start;", symbols: [START] };
-const stateOf = (project = BASE, { mode = "STOP", io = {}, scanError } = {}) => ({
+const LOCAL_PROJECT = { ...BASE, program: `VAR
+  M : BOOL;
+  DB1 : STRUCT Lampe : BOOL; END_STRUCT;
+  T1 : TON;
+  C1 : CTU;
+END_VAR
+M := Start;
+T1(IN := M, PT := T#100ms);
+C1(CU := M, R := FALSE, PV := 3);
+DB1.Lampe := T1.Q;
+S5.Q0 := DB1.Lampe;` };
+const stateOf = (project = BASE, { mode = "STOP", io = {}, scanError, locals } = {}) => ({
   mode, cycle_ms: 0.125, program: project.program,
   ...(scanError === undefined ? {} : { scan_error: scanError }),
+  ...(locals === undefined ? {} : { locals }),
   ...(project.symbols === undefined ? {} : { symbols: project.symbols }),
   stations: project.addresses.map((address) => ({ address, inputs: 0, outputs: 0, ...io[address] })),
 });
@@ -96,14 +108,15 @@ async function fixture(state = stateOf()) {
     createElement: (tag) => new Element(tag, document),
   };
   for (const [tag, ids] of Object.entries({
-    a: "open-live", textarea: "editor", input: "addresses project-file", tbody: "symbol-rows",
-    button: "add-symbol validate run stop save discard export import",
+    a: "open-live", textarea: "editor", input: "addresses project-file", tbody: "symbol-rows local-rows",
+    section: "local-observation", button: "add-symbol validate run stop save discard export import",
     div: "diagnostics draft mode cycle connection feedback scan-error station-cards station-links station-summary " +
       "hardware-status hardware-message hardware-timestamp hardware-summary hardware-stations hardware-details",
   })) {
     for (const id of ids.split(" ")) nodes.set(id, document.createElement(tag));
   }
   const $ = document.getElementById;
+  $("local-observation").hidden = true;
   const calls = [];
   const locations = [];
   const intervals = [];
@@ -142,6 +155,7 @@ async function fixture(state = stateOf()) {
   assert.equal($("connection").textContent, "Simulator verbunden");
   return {
     $, document, locations, exports,
+    localRows: () => $("local-rows").children.map((row) => row.children.map((cell) => cell.textContent)),
     row(index) {
       const [name, address, port, bit, value, remove] = $("symbol-rows").children[index].children
         .map((cell) => cell.children[0]);
@@ -494,6 +508,75 @@ test("BOOL blendet bei Namensmehrdeutigkeit unabhängig von der Schreibweise und
   assert.deepEqual([start.value.textContent, lamp.value.textContent], ["—", "—"]);
   await f.poll(live(0));
   assert.deepEqual([start.value.textContent, lamp.value.textContent], ["FALSE", "FALSE"]);
+});
+
+test("Lokale Beobachtung zeigt BOOL, .ET in ms und .CV nur aus aktuellem Simulatorzustand", async () => {
+  const html = readFileSync(join(__dirname, "web", "index.html"), "utf8");
+  assert.match(html, /<section\b[^>]*id="local-observation"[^>]*\bhidden\b/);
+  assert.match(html, /<tbody id="local-rows">/);
+  const f = await fixture();
+  const panel = f.$("local-observation");
+  assert.equal(panel.hidden, true);
+
+  const live = (locals) => stateOf(LOCAL_PROJECT, { mode: "RUN", locals });
+  await f.poll(live({ M: true, "DB1.LAMPE": false, "T1.Q": false, "T1.ET": 0, "C1.CV": 1 }));
+  assert.equal(panel.hidden, false);
+  assert.deepEqual(f.localRows(), [
+    ["C1.CV", "1"], ["DB1.LAMPE", "FALSE"], ["M", "TRUE"], ["T1.ET", "0 ms"], ["T1.Q", "FALSE"],
+  ]);
+  await f.poll(live({ M: true, "DB1.LAMPE": true, "T1.Q": true, "T1.ET": 100, "C1.CV": 2 }));
+  assert.deepEqual(f.localRows(), [
+    ["C1.CV", "2"], ["DB1.LAMPE", "TRUE"], ["M", "TRUE"], ["T1.ET", "100 ms"], ["T1.Q", "TRUE"],
+  ]);
+
+  await f.poll(new Error("Offline-Fixture"));
+  assert.match(f.$("connection").textContent, /Zustand nicht aktuell/);
+  assert.equal(panel.hidden, true);
+  assert.deepEqual(f.localRows(), []);
+  await f.poll(live({ "C1.CV": 0 }));
+  assert.equal(panel.hidden, false);
+  assert.deepEqual(f.localRows(), [["C1.CV", "0"]]);
+
+  for (const locals of [undefined, null, {}, [true], { M: null }]) {
+    await f.poll(live(locals));
+    assert.equal(f.$("connection").textContent, "Simulator verbunden");
+    assert.equal(panel.hidden, true);
+    assert.deepEqual(f.localRows(), []);
+  }
+  await f.poll(live({ "<img src=x onerror=alert(1)>": true, M: "<b>kein BOOL</b>" }));
+  assert.deepEqual(f.localRows(), [["<img src=x onerror=alert(1)>", "TRUE"]]);
+  assert.equal(f.$("local-rows").querySelector("img"), null);
+});
+
+test("Änderungen lokaler Laufwerte ändern weder Entwurf noch Projektkonflikt oder Export", async () => {
+  const live = (project, locals) => stateOf(project, { mode: "RUN", locals });
+  const f = await fixture(live(LOCAL_PROJECT, { M: false }));
+  const { $ } = f;
+  const clean = $("draft").textContent;
+  assert.match(clean, /Entspricht dem zuletzt gelesenen Simulatorprojekt/);
+  await f.poll(live(LOCAL_PROJECT, { M: true }));
+  assert.equal($("draft").textContent, clean);
+  assert.equal($("discard").disabled, true);
+
+  const program = "VAR\n  AndererName : BOOL;\nEND_VAR\nAndererName := TRUE;";
+  edit($("editor"), program);
+  await f.poll(live(LOCAL_PROJECT, { M: false, "T1.ET": 0 }));
+  assert.equal($("editor").value, program);
+  assert.match($("draft").textContent, /Ungespeicherte Änderungen/);
+  assert.deepEqual(f.localRows(), [["M", "FALSE"], ["T1.ET", "0 ms"]]);
+  $("export").click();
+  const exported = { version: 2, ...LOCAL_PROJECT, program };
+  assert.deepEqual(JSON.parse(await f.exports[0].text()), exported);
+
+  const newer = { ...LOCAL_PROJECT, program: "VAR\n  N : BOOL;\nEND_VAR\nN := Start;" };
+  await f.poll(live(newer, { N: false }));
+  const conflict = $("draft").textContent;
+  assert.match(conflict, /Serverprojekt geändert/);
+  await f.poll(live(newer, { N: true }));
+  assert.equal($("draft").textContent, conflict);
+  assert.equal($("editor").value, program);
+  assert.deepEqual(f.localRows(), [["N", "TRUE"]]);
+  assert.deepEqual(f.posts(), []);
 });
 
 test("Import lehnt unbekannte Top-Level-Felder in V1 und V2 ab und erhält den Entwurf", async () => {

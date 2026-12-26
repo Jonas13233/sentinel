@@ -105,8 +105,38 @@
           <p id="example" class="hint"><code>:=</code> weist einen Wert zu; <code>TRUE</code> und <code>FALSE</code>
             stehen für 1 und 0. <code>NOT</code> kehrt den Wert um, z. B. <code>S5.Q0 := NOT S5.I0;</code>.
             In ST bedeutet <code>AND</code> „beide wahr“, <code>OR</code> „mindestens einer wahr“
-            und <code>XOR</code> „genau einer wahr“ (bei zwei Operanden).
-            Welche Ausdrücke akzeptiert werden, hängt vom ST-Parser des Simulators ab.</p>
+            und <code>XOR</code> „genau einer wahr“ (bei zwei Operanden).</p>
+          <p class="hint">Im Simulator können Sie vor den Anweisungen mit <code>VAR … END_VAR</code> lokale Namen
+            deklarieren: pro Deklaration ein Name. <code>BOOL</code> startet ohne Initialwert mit <code>FALSE</code>.
+            Eine flache <code>STRUCT</code> fasst BOOL-Felder zusammen; Zugriff z.&nbsp;B. mit <code>DB1.Lampe</code>.</p>
+          <p class="hint">Funktionsbausteine zuerst deklarieren (z.&nbsp;B. <code>T1 : TON;</code>), dann pro Zyklus
+            genau einmal mit allen benannten Eingängen aufrufen. Die Reihenfolge der Eingänge ist frei:</p>
+          <ul class="hint st-pins">
+            <li><code>R_TRIG</code> / <code>F_TRIG</code>: <code>CLK := BOOL-Ausdruck</code> (steigende / fallende Flanke).</li>
+            <li><code>TON</code> / <code>TOF</code> / <code>TP</code>: <code>IN := BOOL-Ausdruck, PT := T#100ms</code>
+              (Einschaltverzögerung / Ausschaltverzögerung / Impuls). Für <code>PT</code> sind ganze Millisekunden
+              (<code>ms</code>) oder Sekunden (<code>s</code>) von 0 bis 24 Stunden zulässig.</li>
+            <li><code>CTU</code>: <code>CU := BOOL-Ausdruck, R := BOOL-Ausdruck, PV := 3</code> (hochzählen / rücksetzen).</li>
+            <li><code>CTD</code>: <code>CD := BOOL-Ausdruck, LD := BOOL-Ausdruck, PV := 3</code> (herunterzählen / laden).
+              <code>PV</code> ist eine ganze Zahl von 0 bis 65535.</li>
+          </ul>
+          <p class="hint">Lesen Sie <code>.Q</code> als BOOL nach dem Aufruf; auf <code>.Q</code> kann man nicht
+            schreiben. <code>.ET</code> (Millisekunden) und <code>.CV</code> (Zählerstand) sind nur in der Beobachtung
+            sichtbar. STOP, ein Laufzeitfehler und ein Projektwechsel setzen den Laufzustand zurück.</p>
+          <p class="hint">Mini-Beispiel für Station 5: Bleibt <code>I0</code> bei gesetzter Freigabe 100 ms an,
+            schaltet der Timer <code>Q0</code> ein. Entwurf prüfen, in STOP speichern, dann RUN starten.</p>
+          <pre class="st-example" tabindex="0"><code>VAR
+  M : BOOL;
+  DB1 : STRUCT
+    Freigabe : BOOL := TRUE;
+    Lampe : BOOL;
+  END_STRUCT;
+  T1 : TON;
+END_VAR
+M := S5.I0 AND DB1.Freigabe;
+T1(IN := M, PT := T#100ms);
+DB1.Lampe := T1.Q;
+S5.Q0 := DB1.Lampe;</code></pre>
         </details>
         <div class="project-footer">
           <p id="draft" role="status"></p>
@@ -120,6 +150,16 @@
           <button id="import" type="button" disabled>JSON als Entwurf importieren</button>
           <input id="project-file" type="file" accept=".json,application/json" hidden>
         </div>
+        <section id="local-observation" aria-labelledby="local-title" hidden>
+          <h3 id="local-title">Beobachtung · Lokale Werte</h3>
+          <p class="hint">Werte aus dem gespeicherten Simulatorprogramm, nicht aus dem Entwurf.</p>
+          <div class="table-scroll" role="region" aria-label="Lokale Laufwerte" tabindex="0">
+            <table aria-labelledby="local-title">
+              <thead><tr><th scope="col">Name</th><th scope="col">Wert</th></tr></thead>
+              <tbody id="local-rows"></tbody>
+            </table>
+          </div>
+        </section>
       </section>
       <section id="symbols" class="panel" aria-labelledby="symbols-title" tabindex="-1">
         <header class="module-head">

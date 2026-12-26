@@ -351,6 +351,16 @@ button:disabled { opacity: .6; }
 .simulator .operation-help { color: var(--muted); font-size: .84rem; }
 .simulator .operation-help[open] { flex: 1 0 100%; }
 .simulator .operation-help p, .simulator .st-help p { margin: .35rem 0 0 .85rem; max-width: 75ch; }
+.simulator .st-pins { margin: .35rem 0 0 .85rem; padding-inline-start: 1.2rem; max-width: 75ch; }
+.simulator .st-example {
+  margin: .4rem 0 0 .85rem;
+  padding: .5rem .65rem;
+  border: 1px solid var(--edge);
+  border-radius: .3rem;
+  background: var(--wash);
+  font: .84rem/1.45 var(--mono);
+  overflow: auto;
+}
 .simulator .operation-help summary, .simulator .st-help summary, .simulator .builder-panel summary {
   color: var(--ink-blue);
   font-size: .87rem;
@@ -503,7 +513,7 @@ button:disabled { opacity: .6; }
 .simulator #logic-builder select { max-width: 100%; }
 
 .simulator #symbols { grid-template-columns: minmax(0, 1fr); }
-.simulator #symbols .table-scroll {
+.simulator :is(#symbols, #local-observation) .table-scroll {
   min-inline-size: 0;
   max-inline-size: 100%;
   overflow: auto;
@@ -518,6 +528,15 @@ button:disabled { opacity: .6; }
 .simulator #symbols td:first-child { width: 38%; }
 .simulator #symbols td:first-child input { width: 100%; min-width: 8rem; }
 .simulator #symbols td:nth-child(5) { color: #314b65; font-family: var(--mono); font-variant-numeric: tabular-nums; }
+
+.simulator #local-observation { min-width: 0; border-top: 1px solid var(--edge); padding-top: .5rem; }
+.simulator #local-observation .table-scroll { margin-top: .3rem; max-block-size: 13rem; }
+.simulator #local-observation table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: .82rem; }
+.simulator #local-observation :is(th, td) { padding: .18rem .55rem; text-align: start; }
+.simulator #local-observation thead th { position: sticky; inset-block-start: 0; background: #eaf1f8; color: #2e4a66; }
+.simulator #local-observation tbody :is(th, td) { border-top: 1px solid #d6e1ec; font-family: var(--mono); }
+.simulator #local-observation tbody th { width: 65%; font-weight: 400; overflow-wrap: anywhere; }
+.simulator #local-observation td { white-space: nowrap; font-variant-numeric: tabular-nums; }
 
 .simulator #station-summary { font-size: .83rem; }
 .simulator .station {

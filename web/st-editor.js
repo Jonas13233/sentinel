@@ -8,12 +8,16 @@
   const container = editor?.closest(".st-editor");
   if (!container || !gutter || !highlight || !cursor) return;
 
+  const blockTypes = new Set(["R_TRIG", "F_TRIG", "TON", "TOF", "TP", "CTU", "CTD"]);
+
   function tokenize(source) {
     // Like the parser, take whole ASCII words and consume non-nested comments
     // before recognizing anything inside them. Keep unfinished comments visible.
     const scan = /\(\*|:=|[A-Za-z0-9_]+|\S/gu;
+    const durationSuffix = /#[0-9]+(?:ms|s)(?![A-Za-z0-9_])/iy;
     const tokens = [];
     const significant = [];
+    let extended = false;
     for (let match; (match = scan.exec(source));) {
       const token = { start: match.index, end: scan.lastIndex, kind: "" };
       tokens.push(token);
@@ -24,12 +28,20 @@
         continue;
       }
       token.word = match[0].toUpperCase();
-      if (/^(TRUE|FALSE)$/.test(token.word)) token.kind = "keyword";
+      if (!significant.length) extended = token.word === "VAR";
+      durationSuffix.lastIndex = token.end;
+      if (extended && token.word === "T" && durationSuffix.test(source)) {
+        token.end = scan.lastIndex = durationSuffix.lastIndex;
+        token.word = source.slice(token.start, token.end).toUpperCase();
+        token.kind = "number";
+      } else if (/^(TRUE|FALSE)$/.test(token.word)) token.kind = "keyword";
       else if (/^(AND|OR|XOR|NOT|:=|[().;])$/.test(token.word)) token.kind = "operator";
       else if (/^[0-9]+$/.test(match[0])) token.kind = "number";
       else if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(match[0])) token.kind = "symbol";
       significant.push(token);
     }
+
+    if (extended) highlightDeclarationsAndCalls(significant);
 
     // Whitespace and comments can separate the three tokens of an address.
     for (let i = 0; i + 2 < significant.length; i++) {
@@ -40,6 +52,46 @@
       }
     }
     return tokens;
+  }
+
+  function highlightDeclarationsAndCalls(tokens) {
+    const instances = new Set();
+    let declarations = true;
+    let struct = false;
+    tokens[0].kind = "keyword"; // The leading VAR (comments are not in this list).
+    for (let i = 1; i < tokens.length; i++) {
+      const token = tokens[i];
+      const previous = tokens[i - 1];
+      const next = tokens[i + 1];
+      if (declarations) {
+        if (token.word === "END_VAR") {
+          token.kind = "keyword";
+          declarations = false;
+        } else if (struct && token.word === "END_STRUCT") {
+          token.kind = "keyword";
+          struct = false;
+        } else if (token.word === ":") {
+          token.kind = "operator";
+        } else if (previous.word === ":") {
+          // FB type names also remain legal V2 I/O aliases. Color them as
+          // types only after a declaration colon, not as ordinary operands.
+          if (token.word === "BOOL") token.kind = "keyword";
+          else if (!struct && token.word === "STRUCT") {
+            token.kind = "keyword";
+            struct = true;
+          } else if (!struct && blockTypes.has(token.word)) {
+            token.kind = "keyword";
+            const name = tokens[i - 2];
+            if (name?.kind === "symbol") instances.add(name.word);
+          }
+        }
+      } else if (token.word === ",") {
+        token.kind = "operator";
+      } else if ((previous.word === "END_VAR" || previous.word === ";") &&
+                 next?.word === "(" && instances.has(token.word)) {
+        token.kind = "keyword";
+      }
+    }
   }
 
   let source;

@@ -14,6 +14,7 @@ from runtime import Runtime, ScanError
 ADDRESSES = (5, 6)
 PROJECT = {"version": 1, "addresses": list(ADDRESSES),
            "program": "S5.Q15 := S6.I15; S6.Q0 := S5.I0;"}
+VAR_PROGRAM = "VAR M : BOOL := TRUE; END_VAR S5.Q0 := M;"
 
 
 class FakeBus:
@@ -367,6 +368,26 @@ class RunnerTest(unittest.TestCase):
                 self.assertTrue(all(not any(out.values()) for _, out in self.bus.calls))
                 self.assert_null_phase()
 
+    def test_direct_run_rejects_var_and_still_confirms_null_phase(self):
+        for enable in (False, True):
+            with self.subTest(enable=enable):
+                self.bus = FakeBus()
+                self.status.clear()
+                self.runtime = Runtime(ADDRESSES)
+                self.runtime.set_program(VAR_PROGRAM)
+                self.runtime.set_mode("RUN")
+                with patch.object(self.runtime, "scan") as scan:
+                    code, message = dp.run(self.bus, self.runtime, ADDRESSES, 1,
+                                           enable_outputs=enable, clock=self.bus.clock,
+                                           pause=self.bus.pause, publish=self.status.append)
+                self.assertEqual(code, 1)
+                self.assertIn("VAR-Deklarationen", message)
+                self.assertNotIn("Nulltransfer nicht bestätigt", message)
+                scan.assert_not_called()
+                self.assertEqual(self.bus.null_start, 0)
+                self.assertEqual([status["active"] for status in self.status], [False])
+                self.assert_null_phase()
+
     def test_write_boundary_requires_current_poll_authorization(self):
         bus = WriteBoundaryBus()
         with self.assertRaisesRegex(dp.RunnerError, "Live-Telegramm gesperrt"):
@@ -508,7 +529,7 @@ class RunnerTest(unittest.TestCase):
                 dp.load_project(self.path)
 
     def test_runtime_with_address_parameter_gets_explicit_tuple(self):
-        project = {**PROJECT, "addresses": [9, 8], "program": "S9.Q0 := S8.I0;"}
+        project = {**PROJECT, "addresses": [9, 8], "program": "(* VAR *) S9.Q0 := S8.I0;"}
         self.path.write_text(json.dumps(project), encoding="utf-8")
         addresses, runtime = dp.load_project(self.path)
         self.assertEqual(addresses, (9, 8))
@@ -527,6 +548,21 @@ class RunnerTest(unittest.TestCase):
                 with self.subTest(args=args), self.assertRaises(SystemExit) as exc:
                     dp.main([str(self.path), "--port", str(port), *args])
                 self.assertEqual(exc.exception.code, 2)
+            open_bus.assert_not_called()
+
+    def test_cli_rejects_var_before_opening_port(self):
+        project = {**PROJECT, "addresses": [5], "program": VAR_PROGRAM}
+        self.path.write_text(json.dumps(project), encoding="utf-8")
+        port = self.path.with_name("fake-serial-port")
+        with (patch.object(Path, "is_char_device", autospec=True,
+                           side_effect=lambda path: path == port),
+              patch.object(dp, "open_bus") as open_bus):
+            for args in ([], ["--enable-outputs"]):
+                with self.subTest(args=args), contextlib.redirect_stderr(io.StringIO()) as stderr:
+                    with self.assertRaises(SystemExit) as exc:
+                        dp.main([str(self.path), "--port", str(port), *args])
+                    self.assertEqual(exc.exception.code, 2)
+                    self.assertIn("VAR-Deklarationen", stderr.getvalue())
             open_bus.assert_not_called()
 
     def test_atomic_status_replaces_snapshot_and_cleans_failed_temp_file(self):

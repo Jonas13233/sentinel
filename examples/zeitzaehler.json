@@ -1,0 +1,12 @@
+{
+  "version": 2,
+  "addresses": [5],
+  "program": "VAR\n    DB1 : STRUCT\n        Freigabe : BOOL := TRUE;\n        Lampe : BOOL;\n    END_STRUCT;\n    T1 : TON;\n    C1 : CTU;\nEND_VAR\n\nT1(IN := Start AND DB1.Freigabe, PT := T#1s);\nC1(CU := Zaehlimpuls, R := Reset, PV := 3);\nDB1.Lampe := T1.Q;\nZeitFertig := DB1.Lampe;\nZaehlerFertig := C1.Q;\n",
+  "symbols": [
+    {"name": "Start", "address": 5, "port": "I", "bit": 0},
+    {"name": "Zaehlimpuls", "address": 5, "port": "I", "bit": 1},
+    {"name": "Reset", "address": 5, "port": "I", "bit": 2},
+    {"name": "ZeitFertig", "address": 5, "port": "Q", "bit": 0},
+    {"name": "ZaehlerFertig", "address": 5, "port": "Q", "bit": 1}
+  ]
+}

@@ -32,6 +32,7 @@ const symbolControls = { name: "Name", address: "Station", port: "Port", bit: "B
 const diagnosticFields = { program: "Programm", symbols: "Symbole", addresses: "Stationsadressen", project: "Projekt" };
 const stationViews = new Map();
 const symbolViews = [];
+const localViews = new Map();
 let state = null;
 let baseline = null;
 let online = false;
@@ -373,6 +374,32 @@ function renderStations(stations) {
     : "Keine Stationen im Simulationszustand.");
 }
 
+function renderLocals() {
+  const values = online ? state?.locals : null;
+  const entries = values && typeof values === "object" && !Array.isArray(values)
+    ? Object.entries(values).filter(([, value]) => typeof value === "boolean" || Number.isSafeInteger(value))
+    : [];
+  byId("local-observation").hidden = entries.length === 0;
+  const rows = byId("local-rows");
+  if (entries.length !== localViews.size || entries.some(([name]) => !localViews.has(name))) {
+    localViews.clear();
+    rows.replaceChildren(...entries.map(([name]) => name).sort().map((name) => {
+      const row = element("tr");
+      const heading = element("th", name);
+      heading.scope = "row";
+      const value = element("td");
+      localViews.set(name, value);
+      row.append(heading, value);
+      return row;
+    }));
+  }
+  for (const [name, value] of entries) {
+    const text = typeof value === "boolean" ? (value ? "TRUE" : "FALSE")
+      : name.endsWith(".ET") ? `${value} ms` : String(value);
+    setText(localViews.get(name), text);
+  }
+}
+
 function setProgram(program) {
   const value = normalizeProgram(program);
   if (editor.value !== value) {
@@ -417,6 +444,7 @@ function renderRuntime() {
     ? `Scanfehler – Simulator in STOP: ${scanError} Erneut starten nur mit RUN.`
     : `Zuletzt gemeldeter Scanfehler (STOP): ${scanError}`);
   if (state) renderStations(state.stations);
+  renderLocals();
 }
 
 function markOffline(message) {

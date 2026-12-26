@@ -28,6 +28,7 @@ SYNC_SECONDS = 4.0
 INPUT_TIMEOUT = 0.30
 ZERO_SECONDS = 0.60
 MAX_PROJECT_BYTES = 65536
+_VAR_UNSUPPORTED = "VAR-Deklarationen sind im PROFIBUS-DP-Runner nicht erlaubt."
 
 
 class RunnerError(Exception):
@@ -65,6 +66,8 @@ def load_project(path):
         raise ValueError("Projektversion muss die Ganzzahl 1 sein.")
     del obj["version"]
     runtime = build_runtime(obj)
+    if runtime.uses_locals:
+        raise ValueError(_VAR_UNSUPPORTED)
     return tuple(obj["addresses"]), runtime
 
 
@@ -351,6 +354,9 @@ def run(bus, runtime, addresses, duration, *, enable_outputs=False, publish=None
         if stop_requested():
             raise _RunSignal
         now = clock()
+        # Auch Aufrufer ohne CLI-Lader dürfen kein VAR-Programm betreiben.
+        if runtime.uses_locals:
+            raise RunnerError(_VAR_UNSUPPORTED)
         if enable_outputs and (startup_stop or
                                ((ready or require_round) and runtime.mode != "RUN") or
                                runtime.stop_generation != stop_generation):

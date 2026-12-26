@@ -129,6 +129,128 @@ von Groß-/Kleinschreibung eindeutig sein. ST-Schlüsselwörter und Namen wie `S
 Bit) darf nur einmal in der Symboltabelle vorkommen. Wie bei direkten Adressen
 sind `I`-Symbole nur lesbar und `Q`-Symbole nur als Zuweisungsziel erlaubt.
 
+## Lokale BOOL-Daten und Standard-Funktionsbausteine
+
+Diese Erweiterung gibt es nur im Simulatorprofil (`Runtime` und Browser-Simulator),
+nicht im Live-Prüfstand oder in der DP-CLI. Sie ist nur aktiv, wenn das erste
+Token nach Leerraum und Kommentaren `VAR` ist. Ein einzelner Block
+`VAR ... END_VAR` steht vor allen Anweisungen und muss mindestens eine
+Deklaration enthalten. Ein leerer Block (auch mit nur Leerraum oder Kommentaren)
+ist ein ST-Fehler. Ohne `VAR` gilt die bisherige Sprache. Das JSON-Projektformat bleibt V1 ohne bzw. V2 mit E/A-Symbolen.
+
+```st
+VAR
+    M : BOOL := TRUE;
+    DB1 : STRUCT
+        Lampe : BOOL;
+        Frei : BOOL := TRUE;
+    END_STRUCT;
+    T1 : TON;
+END_VAR
+T1(IN := S5.I0 AND DB1.Frei, PT := T#1s);
+DB1.Lampe := M AND T1.Q;
+S5.Q0 := DB1.Lampe;
+```
+
+- Je Deklaration genau ein Name. `BOOL` und BOOL-Felder starten ohne
+  Initialwert mit `FALSE`; nach `:=` sind in Deklarationen nur `TRUE` oder
+  `FALSE` erlaubt. Ein `STRUCT` enthält mindestens ein benanntes BOOL-Feld,
+  keine verschachtelten Strukturen. `DB1.Frei` ist les- und schreibbar, `DB1`
+  als Ganzes nicht.
+- ASCII-Bezeichner nach `[A-Za-z_][A-Za-z0-9_]*`, ohne Unterscheidung der
+  Groß-/Kleinschreibung. Lokale Bezeichner dürfen je Namensteil höchstens
+  64 Zeichen lang sein: Bei `DB1.Frei` gilt die Grenze separat für `DB1`
+  und `Frei`. Für V2-E/A-Aliase ändert sich die Namenslänge nicht.
+  Lokale Namen sind im Deklarationsblock eindeutig, Feldnamen innerhalb ihrer
+  Struktur. Beide dürfen nicht mit E/A-Symbolen,
+  ST-Schlüsselwörtern, FB-Typnamen oder `S` gefolgt von Ziffern kollidieren.
+  Als V2-E/A-Symbole bleiben `TON`, `TOF`, `TP`, `CTU`, `CTD`, `R_TRIG` und
+  `F_TRIG` weiterhin zulässig.
+- Höchstens 256 BOOL-Speicherplätze einschließlich Strukturfeldern und
+  zusätzlich höchstens 64 FB-Instanzen. Die bisherigen ST-Grenzen gelten
+  weiter (65 536 Zeichen, 65 536 Auswertungsschritte pro Programm, 256 pro
+  Ausdruck, 32 Verschachtelungsebenen). Direkte E/A-Adressen und Symbole
+  behalten ihre Regeln: Eingänge nur lesen, Ausgänge nur schreiben. Fehler
+  im ST werden weiterhin mit 1-basierter Zeile und Spalte gemeldet.
+- Jede deklarierte FB-Instanz muss genau einmal im Programm aufgerufen werden
+  und läuft damit genau einmal pro RUN-Scan. Alle Pins sind Pflicht und werden
+  mit `:=` benannt, in beliebiger Reihenfolge, ohne doppelte oder unbekannte
+  Pins. `.Q` ist als BOOL lesbar, aber nicht schreibbar. Anweisungen laufen in
+  Quellreihenfolge: Vor einem FB-Aufruf liest man an `.Q` den bisherigen
+  Wert, danach den neu berechneten. Mehrfaches Lesen führt den FB nicht erneut
+  aus. Auch lokale Zuweisungen wirken für alle folgenden Anweisungen sofort.
+
+| Typ | Aufrufbeispiel (Instanz zuvor deklarieren) | Verhalten pro Scan |
+| --- | --- | --- |
+| `R_TRIG` | `F1(CLK := S5.I0);` | `.Q` ist einen Scan lang wahr, wenn `CLK` von `FALSE` auf `TRUE` wechselt. Das Flankengedächtnis startet bei `FALSE`; schon ein erstes `TRUE` zählt. |
+| `F_TRIG` | `F1(CLK := S5.I0);` | `.Q` ist einen Scan lang wahr beim Wechsel von `TRUE` auf `FALSE`. Ein anfängliches `FALSE` ist keine Flanke. |
+| `TON` | `T1(IN := S5.I0, PT := T#100ms);` | Beim ersten Scan mit `IN = TRUE` startet die Zeit. `.Q` wird ab `PT` wahr, bei `PT = 0` sofort. `IN = FALSE` setzt `.Q` und `.ET` zurück. |
+| `TOF` | `T1(IN := S5.I0, PT := T#100ms);` | Bei hohem `IN` ist `.Q` sofort wahr und `.ET = 0`. Ab fallender Flanke bleibt `.Q` bis **vor** `PT` wahr, am Grenzwert wird es falsch. Bei `PT = 0` gibt es keine Nachlaufzeit. Bleibt `IN` niedrig, bleibt `.ET` nach Ablauf auf `PT`. |
+| `TP` | `T1(IN := S5.I0, PT := T#100ms);` | Eine steigende Flanke startet einen Impuls bis **vor** `PT`, auch wenn `IN` zwischendurch fällt. Flanken während des Impulses und im Scan, der den Ablauf feststellt, starten ihn nicht neu. Bei `PT = 0` entsteht kein Impuls. Nach Ablauf bleibt `.ET` auf `PT`, solange `IN` hoch ist; bei niedrigem `IN` geht `.ET` auf 0 und die nächste steigende Flanke kann starten. |
+| `CTU` | `C1(CU := S5.I1, R := S5.I2, PV := 3);` | Start bei `.CV = 0`, steigende `CU`-Flanken zählen bis `PV`. `R` hat Vorrang und setzt `.CV = 0`. Nach dem Aufruf ist `.Q` bei `.CV >= PV` wahr, bei `PV = 0` also auch beim Reset. |
+| `CTD` | `C1(CD := S5.I1, LD := S5.I2, PV := 3);` | Start bei `.CV = 0` und `.Q = TRUE`. `LD` hat Vorrang und lädt `PV`; steigende `CD`-Flanken zählen abwärts bis 0. `.Q` ist bei `.CV = 0` wahr. |
+
+Die BOOL-Pins akzeptieren boolesche Ausdrücke. `PT` verlangt ein Zeitliteral
+`T#<Ganzzahl>ms` oder `T#<Ganzzahl>s` ohne Leerzeichen, Vorzeichen oder
+Nachkommastellen; der Bereich ist 0 bis 86 400 000 ms einschließlich
+(`T#86400s`). `PV` verlangt ein dezimales Ganzzahlliteral zwischen 0 und
+65535, beide Grenzen eingeschlossen. Reset (`R`) und Laden (`LD`) übernehmen
+den aktuellen Pegel des Zähleingangs ins Flankengedächtnis: Bleibt der
+Eingang danach hoch, zählt das nicht als neue Flanke.
+
+Alle Bausteine eines Scans verwenden denselben `now_ns`-Zeitpunkt. Timer
+werden nur im Scan ausgewertet; `.ET` zeigt ganze abgelaufene Millisekunden,
+nach unten gerundet und auf `PT` begrenzt. BOOL-Werte und FB-Zustände bleiben
+innerhalb eines RUN erhalten. STOP, ein Scanfehler oder eine erfolgreiche
+Projekt-/Programmübernahme setzen sie auf die Initialwerte zurück. Es gibt
+kein `RETAIN`; Laufzustand wird weder gespeichert noch exportiert.
+
+Bei aktivem `VAR`-Profil enthält `Runtime.state()` (auch über `/api/state`)
+zusätzlich `locals`, eine flache Map mit Namen in Großbuchstaben, etwa
+`{"M":true,"DB1.FREI":true,"T1.Q":false,"T1.ET":10,"C1.Q":false,"C1.CV":1}`.
+Ohne `VAR` fehlt die Map. Die Zahlen `.ET` (Timer) und `.CV` (Zähler) dienen
+nur der Anzeige im Zustand; sie sind keine ST-Ausdrücke und keine
+Zuweisungsziele.
+
+Im Browser-Simulator zeigt der **Projekteditor** unter **Beobachtung · Lokale
+Werte** die Laufwerte des gespeicherten Simulatorprogramms, nicht die des
+ungespeicherten Entwurfs. Der Browser fragt den Zustand alle 750 ms ab;
+kurze Impulse, etwa ein nur einen Scan lang gesetztes `.Q`, können zwischen
+zwei Abfragen liegen und in der Anzeige fehlen.
+
+Lokale Prüfbefehle im Projektverzeichnis:
+
+```sh
+python3 -m unittest test_st_program
+python3 -m unittest test_st_blocks
+```
+
+### Beispiel: Einschaltverzögerung und Aufwärtszähler
+
+Nur im Simulator ausprobieren, nicht am Hardware-Prüfstand. Die Sollausgänge
+stehen im E/A-Monitor; die internen Werte sind unter **Beobachtung · Lokale
+Werte** im Projekteditor ablesbar.
+
+1. **STOP** wählen, über **JSON als Entwurf importieren**
+   [`examples/zeitzaehler.json`](examples/zeitzaehler.json) laden,
+   **ST prüfen** und **Projekt speichern** wählen. Im E/A-Monitor `S5.I0`,
+   `S5.I1` und `S5.I2` auf 0 stellen, dann **RUN** wählen. Beide Sollausgänge
+   `S5.Q0` und `S5.Q1` bleiben 0.
+2. `S5.I0` (`Start`) auf 1 stellen und halten. `S5.Q0` bleibt zunächst 0 und
+   wird im ersten Scan ab einer Sekunde nach Erfassung des hohen Eingangs 1.
+   `DB1.LAMPE` folgt `T1.Q`; `T1.ET` erreicht 1000. `S5.I0` wieder auf 0
+   stellen: Im nächsten Scan sind `S5.Q0` und `T1.ET` wieder 0.
+3. `S5.I1` (`Zaehlimpuls`) dreimal von 0 auf 1 schalten, dazwischen wieder auf
+   0. Jeden Pegel bis zur Übernahme im E/A-Monitor stehen lassen. `C1.CV`
+   steigt auf 1, 2 und 3; `S5.Q1` wird erst beim dritten Impuls 1. Ein
+   gehaltenes `S5.I1` zählt nicht weiter.
+4. `S5.I1` nach dem dritten Impuls auf 1 lassen und `S5.I2` (`Reset`) auf
+   1 stellen: `C1.CV` und `S5.Q1` gehen auf 0. `S5.I2` wieder auf 0 stellen,
+   nachdem der Reset im Scan übernommen wurde. Solange `S5.I1` auf 1 bleibt,
+   zählt der Zähler nicht neu. `S5.I1` wieder auf 0 stellen und **STOP**
+   wählen. Beide Sollausgänge sind 0; `DB1.FREIGABE` hat wieder den
+   Initialwert `TRUE`.
+
 ## Projektverwaltung und Neustart
 
 Stationen haben eindeutige Adressen von 0 bis 125; die 2 ist für den Master

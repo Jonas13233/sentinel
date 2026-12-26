@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
+from dataclasses import dataclass
 from time import monotonic_ns, perf_counter
+
+from st_blocks import PINS, BlockState, advance
 
 
 _ADDRESSES = (5, 6)
@@ -13,6 +16,11 @@ _MAX_PROGRAM_LENGTH = 65536
 _MAX_EXPRESSION_STEPS = 256
 _MAX_PROGRAM_STEPS = 65536
 _MAX_NESTING = 32
+_MAX_BOOL_SLOTS = 256
+_MAX_BLOCKS = 64
+_MAX_LOCAL_NAME_LENGTH = 64
+_BLOCK_CALL_STEPS = 8
+_MAX_TIME_MS = 86_400_000
 _TOKEN = re.compile(r"\(\*|:=|[A-Za-z0-9_]+|\S")
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _STATION_NAME = re.compile(r"S[0-9]+")
@@ -126,10 +134,11 @@ class _Parser:
                 self.error("Kommentar nicht geschlossen (erwartet: '*)')")
             self.end = close + 2
 
-    def error(self, expected):
-        line = self.source.count("\n", 0, self.offset) + 1
-        column = self.offset - self.source.rfind("\n", 0, self.offset)
-        found = "Programmende" if self.token is None else repr(self.token[:40])
+    def error(self, expected, *, at=None):
+        offset, token = (self.offset, self.token) if at is None else at
+        line = self.source.count("\n", 0, offset) + 1
+        column = offset - self.source.rfind("\n", 0, offset)
+        found = "Programmende" if token is None else repr(token[:40])
         raise ValidationError(f"{expected}; gefunden: {found}", "program", line=line, column=column)
 
     def accept(self, token):
@@ -142,8 +151,11 @@ class _Parser:
         if not self.accept(token):
             self.error(f"{token!r} erwartet")
 
+    def identifier_token(self):
+        return _IDENTIFIER.fullmatch(self.source, self.offset, self.end)
+
     def symbol_token(self):
-        return self.symbols and _IDENTIFIER.fullmatch(self.source, self.offset, self.end)
+        return self.symbols and self.identifier_token()
 
     def reference(self, port):
         if self.symbol_token() and self.token in self.symbols:
@@ -188,10 +200,13 @@ class _Parser:
         elif self.token in ("TRUE", "FALSE"):
             self.emit(steps, self.token == "TRUE")
             self.advance()
-        elif (self.token or "").startswith("S") or self.symbol_token():
-            self.emit(steps, self.reference("I"))
         else:
-            self.error("Boolescher Ausdruck erwartet (TRUE, FALSE, Stationseingang, NOT oder '(')")
+            self.emit(steps, self.input_reference())
+
+    def input_reference(self):
+        if (self.token or "").startswith("S") or self.symbol_token():
+            return self.reference("I")
+        self.error("Boolescher Ausdruck erwartet (TRUE, FALSE, Stationseingang, NOT oder '(')")
 
     def expression(self, steps, depth=0, minimum=1):
         self.unary(steps, depth)
@@ -201,25 +216,240 @@ class _Parser:
             self.expression(steps, depth, precedence + 1)
             self.emit(steps, operator)
 
+    def charge(self, total, cost):
+        total += cost
+        if total > _MAX_PROGRAM_STEPS:
+            self.error(f"Programm zu komplex (höchstens {_MAX_PROGRAM_STEPS} Schritte)")
+        return total
+
+    def assignment(self, target, mask):
+        self.expect(":=")
+        steps = []
+        self.expression(steps)
+        return target, mask, tuple(steps)
+
     def compile(self):
+        if self.token == "VAR":
+            self.error("VAR ist nur im Simulatorprofil erlaubt")
         instructions = []
         total_steps = 0
         while self.token is not None:
-            target, mask = self.reference("Q")
-            self.expect(":=")
-            steps = []
-            self.expression(steps)
+            instruction = self.assignment(*self.reference("Q"))
             # Jeder Schritt belegt ein eigenes Quelltoken (Zuweisung: ':=').
             # Damit schränkt das Gesamtbudget gültige V1/V2-Texte nicht weiter ein.
-            total_steps += 1 + len(steps)
-            if total_steps > _MAX_PROGRAM_STEPS:
-                self.error(f"Programm zu komplex (höchstens {_MAX_PROGRAM_STEPS} Schritte)")
+            total_steps = self.charge(total_steps, 1 + len(instruction[2]))
             self.expect(";")
-            instructions.append((target, mask, tuple(steps)))
+            instructions.append(instruction)
         return tuple(instructions)
 
 
-def _evaluate(steps, inputs):
+@dataclass(frozen=True)
+class _LocalRef:
+    name: str
+    block_q: bool = False
+
+
+@dataclass(frozen=True)
+class _BlockCall:
+    name: str
+    kind: str
+    pins: tuple[tuple[str, tuple | int], ...]
+
+
+class _LocalParser(_Parser):
+    """Separates Simulatorprofil, ausschließlich nach einem führenden VAR."""
+
+    def __init__(self, source, addresses, symbols):
+        super().__init__(source, addresses, symbols)
+        self.names = {}
+        self.initial = {}
+        self.block_declarations = {}
+        self.bool_slots = 0
+
+    def declaration_name(self, scope):
+        name = self.token
+        if not self.identifier_token():
+            self.error("ASCII-Bezeichner erwartet")
+        if len(name) > _MAX_LOCAL_NAME_LENGTH:
+            self.error(f"Lokaler Bezeichner darf höchstens {_MAX_LOCAL_NAME_LENGTH} ASCII-Zeichen haben")
+        if name in _ST_KEYWORDS or name in PINS or _STATION_NAME.fullmatch(name):
+            self.error("Bezeichner ist reserviert")
+        if name in self.symbols:
+            self.error("Bezeichner kollidiert mit einem E/A-Symbol")
+        if name in scope:
+            self.error("Bezeichner ist bereits deklariert")
+        self.advance()
+        return name
+
+    def bool_declaration(self, name, at):
+        if self.bool_slots >= _MAX_BOOL_SLOTS:
+            self.error(f"Höchstens {_MAX_BOOL_SLOTS} BOOL-Speicherplätze erlaubt", at=at)
+        self.bool_slots += 1
+        value = False
+        if self.accept(":="):
+            if self.token not in ("TRUE", "FALSE"):
+                self.error("BOOL-Initialwert TRUE oder FALSE erwartet")
+            value = self.token == "TRUE"
+            self.advance()
+        self.initial[name] = value
+
+    def declarations(self):
+        self.expect("VAR")
+        if self.token == "END_VAR":
+            self.error("VAR benötigt mindestens eine Deklaration")
+        while not self.accept("END_VAR"):
+            if self.token is None:
+                self.error("'END_VAR' erwartet")
+            at = self.offset, self.token
+            name = self.declaration_name(self.names)
+            self.expect(":")
+            kind = self.token
+            if self.accept("BOOL"):
+                self.bool_declaration(name, at)
+            elif self.accept("STRUCT"):
+                fields = set()
+                if self.token == "END_STRUCT":
+                    self.error("STRUCT benötigt mindestens ein BOOL-Feld")
+                while not self.accept("END_STRUCT"):
+                    if self.token in (None, "END_VAR"):
+                        self.error("'END_STRUCT' erwartet")
+                    field_at = self.offset, self.token
+                    field = self.declaration_name(fields)
+                    self.expect(":")
+                    self.expect("BOOL")
+                    self.bool_declaration(f"{name}.{field}", field_at)
+                    self.expect(";")
+                    fields.add(field)
+            elif kind in PINS:
+                if len(self.block_declarations) >= _MAX_BLOCKS:
+                    self.error(f"Höchstens {_MAX_BLOCKS} FB-Instanzen erlaubt", at=at)
+                self.block_declarations[name] = at
+                # CTD ist bei initialem CV=0 bereits am unteren Grenzwert.
+                self.initial[name] = BlockState(q=True) if kind == "CTD" else BlockState()
+                self.advance()
+            else:
+                self.error("BOOL, STRUCT oder Standard-FB-Typ erwartet")
+            self.expect(";")
+            self.names[name] = kind
+
+    def local_reference(self):
+        name = self.token
+        kind = self.names[name]
+        self.advance()
+        if kind == "BOOL":
+            return _LocalRef(name)
+        self.expect(".")
+        if kind == "STRUCT":
+            field = f"{name}.{self.token}"
+            if not self.identifier_token() or field not in self.initial:
+                self.error(f"Unbekanntes BOOL-Feld in {name}")
+            ref = _LocalRef(field)
+        else:
+            if self.token != "Q" or not self.identifier_token():
+                self.error("Nur Q ist als BOOL-FB-Ausgang lesbar")
+            ref = _LocalRef(name, block_q=True)
+        self.advance()
+        return ref
+
+    def input_reference(self):
+        if self.token in self.names and self.identifier_token():
+            return self.local_reference()
+        return super().input_reference()
+
+    def literal(self, pin_type):
+        if pin_type == "TIME":
+            msg = "Zeitliteral T#<Ganzzahl>ms oder T#<Ganzzahl>s erwartet"
+            if self.token != "T":
+                self.error(msg)
+            end = self.end
+            self.advance()
+            if self.offset != end or self.token != "#":
+                self.error(msg)
+            end = self.end
+            self.advance()
+            match = re.fullmatch(r"([0-9]+)(MS|S)", self.token or "")
+            if self.offset != end or match is None:
+                self.error(msg)
+            digits, unit = match.groups()
+            scale, limit = (1000 if unit == "S" else 1), _MAX_TIME_MS
+            range_message = f"PT muss zwischen 0 und {limit} ms liegen"
+        else:
+            digits = self.token or ""
+            if not re.fullmatch(r"[0-9]+", digits):
+                self.error("Ganzzahliges PV-Literal erwartet")
+            scale, limit = 1, 65535
+            range_message = f"PV muss zwischen 0 und {limit} liegen"
+        # Auch sehr lange Literale bleiben reguläre Validierungsfehler.
+        digits = digits.lstrip("0") or "0"
+        if len(digits) > len(str(limit)) or (value := int(digits) * scale) > limit:
+            self.error(range_message)
+        self.advance()
+        return value
+
+    def block_pins(self, kind):
+        types = PINS[kind]
+        pins = {}
+        cost = _BLOCK_CALL_STEPS
+        self.expect("(")
+        if self.token != ")":
+            while True:
+                pin = self.token
+                if pin not in types or not self.identifier_token():
+                    self.error(f"Unbekannter Pin für {kind}")
+                if pin in pins:
+                    self.error(f"Pin {pin} ist doppelt angegeben")
+                self.advance()
+                self.expect(":=")
+                if types[pin] == "BOOL":
+                    steps = []
+                    self.expression(steps)
+                    pins[pin] = tuple(steps)
+                    cost += len(steps)
+                else:
+                    pins[pin] = self.literal(types[pin])
+                    cost += 1
+                if not self.accept(","):
+                    break
+        if self.token == ")" and (missing := [pin for pin in types if pin not in pins]):
+            self.error(f"Pflichtpins fehlen: {', '.join(missing)}")
+        self.expect(")")
+        return tuple(pins.items()), cost
+
+    def compile_with_locals(self):
+        self.declarations()
+        instructions = []
+        called = set()
+        total = 0
+        while self.token is not None:
+            name = self.token if self.identifier_token() else None
+            if name in self.block_declarations:
+                at = self.offset, name
+                self.advance()
+                if self.accept("."):
+                    self.error("FB-Ausgänge können nicht geschrieben werden")
+                if name in called:
+                    self.error(f"FB-Instanz {name} wird mehrfach aufgerufen", at=at)
+                kind = self.names[name]
+                pins, cost = self.block_pins(kind)
+                instruction = _BlockCall(name, kind, pins)
+                called.add(name)
+            else:
+                if name in self.names:
+                    instruction = self.assignment(self.local_reference().name, None)
+                else:
+                    instruction = self.assignment(*self.reference("Q"))
+                cost = 1 + len(instruction[2])
+            total = self.charge(total, cost)
+            self.expect(";")
+            instructions.append(instruction)
+        for name, at in self.block_declarations.items():
+            if name not in called:
+                self.error(f"FB-Instanz {name} benötigt genau einen Aufruf", at=at)
+        block_types = {name: self.names[name] for name in self.block_declarations}
+        return tuple(instructions), self.initial, block_types
+
+
+def _evaluate(steps, inputs, locals_=None):
     stack = []
     for step in steps:
         if isinstance(step, tuple):
@@ -227,6 +457,9 @@ def _evaluate(steps, inputs):
             stack.append(bool(inputs[address] & mask))
         elif isinstance(step, bool):
             stack.append(step)
+        elif locals_ is not None and isinstance(step, _LocalRef):
+            value = locals_[step.name]
+            stack.append(value.q if step.block_q else value)
         elif step == "NOT":
             stack[-1] = not stack[-1]
         else:
@@ -238,6 +471,27 @@ def _evaluate(steps, inputs):
             else:  # OR
                 stack[-1] |= right
     return stack[0]
+
+
+def _scan_locals(instructions, inputs, outputs, locals_, now_ns):
+    # BlockState ist unveränderlich; eine flache Arbeitskopie genügt.
+    pending = locals_.copy()
+    for instruction in instructions:
+        if isinstance(instruction, _BlockCall):
+            name = instruction.name
+            pins = {pin: _evaluate(value, inputs, pending) if isinstance(value, tuple) else value
+                    for pin, value in instruction.pins}
+            pending[name] = advance(instruction.kind, pending[name], pins, now_ns)
+        else:
+            target, mask, steps = instruction
+            value = _evaluate(steps, inputs, pending)
+            if mask is None:
+                pending[target] = value
+            elif value:
+                outputs[target] |= mask
+            else:
+                outputs[target] &= ~mask
+    return pending
 
 
 def compile_bench_program(source):
@@ -306,12 +560,16 @@ class Runtime:
                 raise ValueError("Scanzeit ist in RUN rückläufig.")
             inputs = self._copy_inputs(input_words)
             outputs = dict.fromkeys(self._addresses, 0)
+            pending = self._locals
             if running:
-                for target, mask, steps in self._instructions:
-                    if _evaluate(steps, inputs):
-                        outputs[target] |= mask
-                    else:
-                        outputs[target] &= ~mask
+                if pending is None:
+                    for target, mask, steps in self._instructions:
+                        if _evaluate(steps, inputs):
+                            outputs[target] |= mask
+                        else:
+                            outputs[target] &= ~mask
+                else:
+                    pending = _scan_locals(self._instructions, inputs, outputs, pending, now)
             result = outputs.copy()
             cycle_ms = (perf_counter() - start) * 1000
             # Auch STOP mit anschließendem RUN verwirft den begonnenen Zyklus.
@@ -327,6 +585,8 @@ class Runtime:
             raise ScanError(self._scan_error) from exc
         self._cycle_ms = cycle_ms
         self._inputs, self._outputs = inputs, outputs
+        if running:
+            self._locals = pending
         self._last_scan_ns = now if running else None
         return result
 
@@ -353,9 +613,27 @@ class Runtime:
         if self._symbols:
             state["symbols"] = [dict(name=name, address=address, port=port, bit=bit)
                                 for name, address, port, bit in self._symbols]
+        if self._locals is not None:
+            visible = {}
+            for name, value in self._locals.items():
+                kind = self._block_types.get(name)
+                if kind is None:
+                    visible[name] = value
+                else:
+                    visible[f"{name}.Q"] = value.q
+                    if kind in ("TON", "TOF", "TP"):
+                        visible[f"{name}.ET"] = value.et
+                    elif kind in ("CTU", "CTD"):
+                        visible[f"{name}.CV"] = value.cv
+            state["locals"] = visible
         if self._scan_error is not None:
             state["scan_error"] = self._scan_error
         return state
+
+    @property
+    def uses_locals(self) -> bool:
+        """Kennzeichnet das erweiterte Simulatorprofil auch bei leerem VAR."""
+        return self._local_initial is not None
 
     @property
     def mode(self) -> str:
@@ -373,6 +651,7 @@ class Runtime:
         if mode == "STOP":
             self._stop_generation += 1
             self._outputs = dict.fromkeys(self._addresses, 0)
+            self._locals = self._local_initial
             self._last_scan_ns = None
         else:
             self._scan_error = None
@@ -398,8 +677,16 @@ class Runtime:
         if len(text) > _MAX_PROGRAM_LENGTH:
             raise ValidationError(f"Programm zu lang (höchstens {_MAX_PROGRAM_LENGTH} Zeichen)", "program")
         mapping = self._symbols if symbols is _KEEP_SYMBOLS else _validate_symbols(symbols, self._addresses)
-        instructions = _Parser(text, self._addresses, mapping).compile()
+        parser = _Parser(text, self._addresses, mapping)
+        local_initial, block_types = None, {}
+        if parser.token == "VAR":
+            local_parser = _LocalParser(text, self._addresses, mapping)
+            instructions, local_initial, block_types = local_parser.compile_with_locals()
+        else:
+            instructions = parser.compile()
         self._program = text
         self._symbols = mapping
         self._instructions = instructions
+        self._local_initial = self._locals = local_initial
+        self._block_types = block_types
         self._scan_error = None
