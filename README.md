@@ -164,15 +164,16 @@ Prüfung die Hardwareseite nicht öffnen.
 ## Lokale BOOL-Daten und Standard-Funktionsbausteine
 
 Diese Erweiterung gibt es nur im Simulatorprofil (`Runtime` und Browser-Simulator),
-nicht im Live-Prüfstand, in der DP-CLI oder in der Transfervorschau. Sie ist nur
-aktiv, wenn das erste Token nach Leerraum und Kommentaren `VAR` ist. Vor allen
-Anweisungen darf je ein Abschnitt `VAR ... END_VAR` und
+nicht im Live-Prüfstand, in der DP-CLI oder in der Transfervorschau. Das erweiterte
+Simulatorprofil wird aktiv, wenn das erste Token nach Leerraum und Kommentaren
+`VAR`, `FUNCTION` oder `FUNCTION_BLOCK` ist. Vor allen Anweisungen des
+Hauptprogramms darf je ein Abschnitt `VAR ... END_VAR` und
 `VAR RETAIN ... END_VAR` stehen, einzeln oder in beliebiger Reihenfolge.
 Doppelte oder leere Abschnitte (auch mit nur Leerraum oder Kommentaren) sind
 ST-Fehler. `VAR RETAIN` erlaubt nur `BOOL` und flache BOOL-Strukturen, die
 jeweils als Ganze markiert sind, keine Timer, Zähler oder anderen FBs.
-Ohne `VAR` gilt die bisherige Sprache. Das JSON-Projektformat bleibt V1 ohne
-bzw. V2 mit E/A-Symbolen.
+Ohne `VAR` und ohne eigene Definitionen gilt die bisherige Sprache. Das
+JSON-Projektformat bleibt V1 ohne bzw. V2 mit E/A-Symbolen.
 
 ```st
 VAR
@@ -253,10 +254,11 @@ nur der markierten Werte mit kanonischen Großbuchstabennamen, z. B.
 und echten `bool`-Werten (keine `0`/`1`); ungültige Abbilder werden nicht
 teilweise übernommen. Beide Methoden machen keine Datei-E/A.
 
-Bei aktivem `VAR`-Profil enthält `Runtime.state()` (auch über `/api/state`)
+Im erweiterten Simulatorprofil enthält `Runtime.state()` (auch über `/api/state`)
 zusätzlich `locals`, eine flache Map mit Namen in Großbuchstaben, etwa
 `{"M":true,"DB1.FREI":true,"T1.Q":false,"T1.ET":10,"C1.Q":false,"C1.CV":1}`.
-Ohne `VAR` fehlt die Map. Die Zahlen `.ET` (Timer) und `.CV` (Zähler) dienen
+Im bisherigen Profil ohne `VAR` und ohne eigene Definitionen fehlt die Map.
+Die Zahlen `.ET` (Timer) und `.CV` (Zähler) dienen
 nur der Anzeige im Zustand; sie sind keine ST-Ausdrücke und keine
 Zuweisungsziele.
 
@@ -329,6 +331,90 @@ Hardware-Prüfstand öffnen.
 5. `S5.I1` auf 1 stellen, bis `S5.Q0` auf 0 geht und `MERKZUSTAND` `FALSE`
    anzeigt. `S5.I1` wieder auf 0 stellen: Beides bleibt zurückgesetzt. **STOP**
    wählen und den Simulator geordnet beenden.
+
+## Eigene BOOL-Funktionen und Funktionsbausteine
+
+Eine oder mehrere Definitionen stehen am Programmanfang, noch vor den
+Deklarationen und Anweisungen des Hauptprogramms. Eine `FUNCTION Name : BOOL`
+endet mit `END_FUNCTION` und muss dem eigenen Namen ausdrücklich das Ergebnis
+zuweisen. Sie ist zustandslos: `VAR`-Werte werden bei jedem Aufruf frisch
+initialisiert. Funktionen dürfen auch verschachtelt in BOOL-Ausdrücken und in
+FB-Körpern aufgerufen werden. Ein Hauptprogramm, das nur eine Funktion aufruft,
+braucht kein eigenes `VAR`.
+
+Ein `FUNCTION_BLOCK Name` endet mit `END_FUNCTION_BLOCK`. Seine Instanzen werden
+nur im normalen `VAR` des Hauptprogramms deklariert und müssen je einmal
+aufgerufen werden. In RUN behalten `VAR` und `VAR_OUTPUT` ihren Stand je
+Instanz über Scans hinweg. Aus dem Hauptprogramm sind nur die Ausgänge
+lesbar, z. B. `A.Aktiv`. Vor dem Aufruf liest eine Anweisung den bisherigen
+Ausgangswert, danach den neu berechneten: Maßgeblich ist die Quellreihenfolge.
+Mehrfaches Lesen führt den FB nicht erneut aus. STOP und Scanfehler setzen
+nicht remanente Werte einschließlich der FB-Instanzen zurück. In `state()["locals"]`
+sind die Ausgänge als `A.AKTIV` usw. sichtbar, nicht die privaten Werte.
+
+- Je Deklaration ein ASCII-Name und nur `BOOL`. `VAR_INPUT` ist schreibgeschützt;
+  alle Eingangspins müssen einmal mit `:=` benannt werden, in beliebiger
+  Reihenfolge und ohne unbekannte Pins. `VAR_OUTPUT` gibt es nur in FBs.
+  `VAR` und `VAR_OUTPUT` starten ohne Initialwert mit `FALSE`; als Initialwert
+  ist nur `TRUE` oder `FALSE` zulässig. Keine Schleifen oder Rekursion, kein
+  `RETAIN` in Definitionen oder für FB-Instanzen.
+- Definitionen können weder direkt noch über Aliase auf E/A zugreifen. Ein
+  lokaler Pin darf wie ein E/A-Alias im Projekt heißen; er bezeichnet dann
+  nur den Pin. Namen werden ohne Beachtung der Groß-/Kleinschreibung verglichen;
+  lokale Namen in Definitionen dürfen keinen globalen Bausteinnamen verdecken.
+- Höchstens 32 eigene Definitionen, 8 Funktionsebenen (auch in Argumenten),
+  256 BOOL-Plätze pro Definition (einschließlich Pins und ggf. Ergebnis),
+  256 BOOL-Plätze und insgesamt 64 eigene oder Standard-FB-Instanzen im
+  Hauptprogramm. Die bisherigen Text- und Ausdrucksgrenzen gelten weiter.
+  ST prüfen begrenzt die transitive Arbeit pro Scan auf 65 536 Schritte:
+  Wiederholte Aufrufe, Argumente, Frame-Aufwand und aufgerufene Körper zählen
+  mit. ST-Fehler wie fehlende Pins oder überschrittene Aufrufgrenzen erscheinen
+  in **ST prüfen** mit 1-basierter Zeile und Spalte.
+
+Eigene Definitionen aktivieren auch ohne `VAR` im Hauptprogramm das erweiterte
+Simulatorprofil (`Runtime.uses_locals`). Die DP-CLI lehnt solche Programme ab,
+bevor sie den Bus öffnet. Bei einem direkten Runner-Aufruf mit bereits geöffnetem
+Bus startet kein aktiver Pollbetrieb; die Abschaltung führt weiterhin die
+Nullphase mit Nullpolls aus. Live-Prüfstand und Transfervorschau akzeptieren
+diese Programme ebenfalls nicht. Daraus entsteht keine Hardwarefreigabe.
+
+### Beispiel: Zwei unabhängige Merker
+
+Nur im Simulator: **STOP** wählen, [`examples/bausteine.json`](examples/bausteine.json)
+über **JSON als Entwurf importieren** laden, **ST prüfen** und **Projekt speichern**.
+Das V1-Projekt enthält nur Station 5. `Freigabe` berechnet `Start AND NOT Sperre`;
+`MerkerFB` nutzt die Funktion, um sich ein Setzsignal bis zum Löschen zu merken.
+`A` verwendet `S5.I0` zum Setzen und `S5.I1` zum Löschen, `B` entsprechend
+`S5.I2` und `S5.I3`. Beide Ausgänge werden im Beispiel nach dem jeweiligen
+Aufruf gelesen.
+
+Alle vier Eingänge zunächst auf 0 stellen und **RUN** wählen. Dann die Tabelle
+von oben nach unten abarbeiten; nur die genannten Bits sind jeweils auf 1.
+Jeden Pegel bis zur nächsten Übernahme in der Anzeige stehen lassen. Die
+Sollausgänge stehen im E/A-Monitor; `A.AKTIV` und `B.AKTIV` unter
+**Beobachtung · Lokale Werte** müssen den beiden Ausgängen entsprechen.
+
+| Eingänge auf 1 | `S5.Q0`, `S5.Q1` | Nachweis |
+| --- | --- | --- |
+| keine | 0, 0 | Startzustand |
+| `S5.I0` | 1, 0 | A setzen |
+| keine | 1, 0 | A hält |
+| `S5.I2` | 1, 1 | B unabhängig setzen |
+| `S5.I0`, `S5.I1` | 0, 1 | Löschen hat bei A Vorrang |
+| keine | 0, 1 | B hält weiter, A bleibt gelöscht |
+
+Für die Vorrangzeile zuerst `S5.I2` ausschalten und `S5.I0` einschalten, dann
+`S5.I1` zuschalten. Beim Übergang zur letzten Zeile zuerst `S5.I0` ausschalten,
+dann `S5.I1`, damit A nicht erneut gesetzt wird. In **STOP** sind beide
+Sollausgänge 0 und beide beobachteten FB-Ausgänge `FALSE`; mit Eingängen auf 0
+bleibt das auch nach erneutem **RUN** so. Als Diagnoseprobe im Entwurf
+`Loeschen` nur im Aufruf `A(...)` in `Falsch` ändern: **ST prüfen** meldet
+an diesem Pin einen Fehler; den Entwurf nicht speichern.
+
+### Neue Kernabhängigkeit
+
+`st_pou.py` ist eine neue Pflichtabhängigkeit des ST-Kerns, auch für Altprogramme
+ohne eigene Funktionen oder Funktionsbausteine.
 
 ## Projektverwaltung und Neustart
 
@@ -499,6 +585,10 @@ sicherheitsgerichtete Steuerung. Vorgehen am Prüfstand: [PROFIBUS.md](PROFIBUS.
   ohne Netzwerk oder Geräte. Der Browser-Ablauf oben ist ein separater
   manueller Wiederanlaufnachweis am Simulator: alter Merkzustand trotz leerer
   Eingänge und null Sollausgängen in STOP, danach Ausgang 1 erst in RUN.
+- Eigene BOOL-Bausteine: `python3 -B -m unittest -v test_st_pou` prüft
+  Instanzzustand, STOP-Reset, Diagnosen, transitive Grenzen und die Sperren
+  mit Offline-Tests ohne Geräte. Den Importentwurf und die Signalfolge im
+  Simulator wie oben beschrieben prüfen.
 - `node --test st-editor.test.cjs`: ST-Editor.
 - Optional `node browser-smoke.cjs` mit installiertem jsdom 26 im Node-Modulpfad:
   headless DOM-Test gegen einen temporären Loopback-Server, ohne Schreibzugriff

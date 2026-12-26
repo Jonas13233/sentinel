@@ -120,7 +120,8 @@ test("declarations, FB calls and time literals are colored without changing the 
     "T2(IN := DB1.Frei, PT := T#1s); T3(IN := M, PT := T#0ms);",
     "C1(PV := 3, CU := M, R := FALSE); C2(PV := 3, CD := M, LD := TRUE);",
     "E1(CLK := M); F1(CLK := t1.Q);",
-    "S5.Q0 := T1.Q AND TON AND TOF AND TP AND CTU AND CTD AND R_TRIG AND F_TRIG;",
+    "S5.Q0 := T1.Q AND TON AND TOF AND TP AND CTU AND CTD AND R_TRIG AND F_TRIG " +
+      "AND IN AND PT AND PV AND CU AND R AND CD AND LD AND CLK;",
   ].join("\n");
   const { editor, highlight } = fixture(program);
   assert.equal(editor.value, program);
@@ -129,8 +130,12 @@ test("declarations, FB calls and time literals are colored without changing the 
   assert.deepEqual(spans.filter(([kind]) => kind === "st-keyword").map(([, text]) => text), [
     "vAr", "bOoL", "TRUE", "Struct", "BOOL", "BOOL", "TRUE", "End_Struct",
     "tOn", "TOF", "TP", "CTU", "CTD", "R_TRIG", "F_TRIG", "eNd_VaR",
-    "t1", "T2", "T3", "C1", "FALSE", "C2", "TRUE", "E1", "F1",
+    "t1", "PT", "IN", "T2", "IN", "PT", "T3", "IN", "PT",
+    "C1", "PV", "CU", "R", "FALSE", "C2", "PV", "CD", "LD", "TRUE", "E1", "CLK", "F1", "CLK",
   ]);
+  const pinNames = ["IN", "PT", "PV", "CU", "R", "CD", "LD", "CLK"];
+  assert.deepEqual(spans.filter(([kind, text]) => kind === "st-symbol" && pinNames.includes(text))
+    .map(([, text]) => text), pinNames);
   assert.deepEqual(spans.filter(([kind]) => kind === "st-number").map(([, text]) => text),
     ["t#100MS", "T#1s", "T#0ms", "3", "3"]);
   for (const name of ["TON", "TOF", "TP", "CTU", "CTD", "R_TRIG", "F_TRIG", "Frei", "T1", "Q"]) {
@@ -151,8 +156,8 @@ test("leading VAR RETAIN sections are colored alone or in either order with VAR"
   const call = "T1(IN := DB1.Lampe, PT := T#1s);";
   for (const [body, keywords, hasCall] of [
     [`${retain}\nS5.Q0 := M;`, retainKeywords, false],
-    [`${retain}\n(* between *)\n${regular}\n${call}`, [...retainKeywords, ...regularKeywords, "T1"], true],
-    [`${regular}\n(* between *)\n${retain}\n${call}`, [...regularKeywords, ...retainKeywords, "T1"], true],
+    [`${retain}\n(* between *)\n${regular}\n${call}`, [...retainKeywords, ...regularKeywords, "T1", "IN", "PT"], true],
+    [`${regular}\n(* between *)\n${retain}\n${call}`, [...regularKeywords, ...retainKeywords, "T1", "IN", "PT"], true],
   ]) {
     const program = `(* VAR RETAIN *)\n${body}`;
     const { highlight } = fixture(program);
@@ -164,7 +169,7 @@ test("leading VAR RETAIN sections are colored alone or in either order with VAR"
   }
 });
 
-test("extensions require a leading VAR and never color a partial time literal", () => {
+test("standard extensions require a leading declaration and never color a partial time literal", () => {
   const legacy = fixture("(* VAR RETAIN *) TON := TOF OR TP; S5.Q0 := TON AND RETAIN;");
   assert.deepEqual(highlighted(legacy.highlight).filter(([kind]) => kind === "st-symbol"), [
     ["st-symbol", "TON"], ["st-symbol", "TOF"], ["st-symbol", "TP"], ["st-symbol", "TON"],
@@ -177,6 +182,127 @@ test("extensions require a leading VAR and never color a partial time literal", 
   const spans = highlighted(highlight);
   assert.ok(spans.some(([kind, text]) => kind === "st-symbol" && text === "Unknown"));
   assert.ok(!spans.some(([kind, text]) => kind === "st-number" && /^t#/i.test(text)));
+});
+
+test("custom definitions, VAR sections, nested calls and FB outputs are highlighted in context", () => {
+  const program = [
+    "(* FUNCTION Fake : BOOL *) fuNcTion Freigabe : bOoL",
+    "  vAr_iNpUt Start : BOOL; Sperre : BOOL; eNd_VaR",
+    "  VAR Temp : BOOL; END_VAR",
+    "  Temp := Start AND NOT Sperre; Freigabe := Temp;",
+    "eNd_FuNcTiOn",
+    "FUNCTION_BLOCK MerkerFB",
+    "  VAR_INPUT Setzen : BOOL; Loeschen : BOOL; END_VAR",
+    "  VAR_OUTPUT Aktiv : BOOL; END_VAR",
+    "  VAR Gemerkt : BOOL; END_VAR",
+    "  Gemerkt := freigabe (* call *) (Start := (Gemerkt OR Setzen), Sperre := Loeschen);",
+    "  Aktiv := Gemerkt;",
+    "END_FUNCTION_BLOCK",
+    "VAR RETAIN DB1 : STRUCT Aktiv : BOOL; END_STRUCT; END_VAR",
+    "VAR A : merkerfb; T1 : TON; END_VAR",
+    "a(Setzen := Freigabe(Sperre := S5.I1, Start := S5.I0), Loeschen := FALSE);",
+    "T1(IN := A.aktiv, PT := T#1s);",
+    "S5.Q0 := A.Aktiv AND DB1.Aktiv AND TON AND MerkerFB;",
+  ].join("\n");
+  const { highlight } = fixture(program);
+  assert.equal(highlight.textContent, program);
+  const spans = highlighted(highlight);
+  assert.deepEqual(spans.filter(([kind]) => kind === "st-keyword").map(([, text]) => text), [
+    "fuNcTion", "Freigabe", "bOoL", "vAr_iNpUt", "BOOL", "BOOL", "eNd_VaR",
+    "VAR", "BOOL", "END_VAR", "eNd_FuNcTiOn", "FUNCTION_BLOCK", "MerkerFB",
+    "VAR_INPUT", "BOOL", "BOOL", "END_VAR", "VAR_OUTPUT", "Aktiv", "BOOL", "END_VAR",
+    "VAR", "BOOL", "END_VAR", "freigabe", "Start", "Sperre", "END_FUNCTION_BLOCK",
+    "VAR", "RETAIN", "STRUCT", "BOOL", "END_STRUCT", "END_VAR",
+    "VAR", "merkerfb", "TON", "END_VAR", "a", "Setzen", "Freigabe", "Sperre", "Start", "Loeschen", "FALSE",
+    "T1", "IN", "aktiv", "PT", "Aktiv",
+  ]);
+  assert.deepEqual(spans.filter(([kind]) => kind === "st-address").map(([, text]) => text),
+    ["S5.I1", "S5.I0", "S5.Q0"]);
+  for (const name of ["Gemerkt", "Temp", "Freigabe", "Start", "Sperre", "MerkerFB", "TON", "Aktiv"]) {
+    assert.ok(spans.some(([kind, text]) => kind === "st-symbol" && text === name), name);
+  }
+  assert.ok(spans.some(([kind, text]) => kind === "st-number" && text === "T#1s"));
+});
+
+test("custom FB type references must be ASCII symbol tokens before case folding", () => {
+  const program = "FUNCTION_BLOCK SS VAR_OUTPUT Q : BOOL; END_VAR Q := TRUE; END_FUNCTION_BLOCK\n" +
+    "VAR Falsch : ß; Gueltig : sS; END_VAR\n" +
+    "Falsch(); Gueltig(); S5.Q0 := Falsch.Q AND Gueltig.Q;";
+  const { highlight } = fixture(program);
+  assert.equal(highlight.textContent, program);
+  const spans = highlighted(highlight);
+  assert.deepEqual(spans.filter(([, text]) => ["SS", "ß", "sS", "Falsch", "Gueltig", "Q"].includes(text)), [
+    ["st-keyword", "SS"], ["st-keyword", "Q"], ["st-symbol", "Q"],
+    ["st-symbol", "Falsch"], ["st-symbol", "Gueltig"], ["st-keyword", "sS"],
+    ["st-symbol", "Falsch"], ["st-keyword", "Gueltig"],
+    ["st-symbol", "Falsch"], ["st-symbol", "Q"], ["st-symbol", "Gueltig"], ["st-keyword", "Q"],
+  ]);
+});
+
+test("scanner skips Python re whitespace but keeps FEFF significant", () => {
+  for (const space of ["\u0085", "\u001c", "\u001d", "\u001e", "\u001f"]) {
+    const program = `${space}VAR${space}T1 :${space}TON; END_VAR T1(IN := S5${space}.${space}I0, PT := T#1s);`;
+    const { highlight } = fixture(program);
+    assert.equal(highlight.textContent, program);
+    const spans = highlighted(highlight);
+    assert.deepEqual(spans.filter(([kind]) => kind === "st-keyword").map(([, text]) => text),
+      ["VAR", "TON", "END_VAR", "T1", "IN", "PT"]);
+    assert.deepEqual(spans.filter(([kind]) => kind === "st-address").map(([, text]) => text), ["S5", ".", "I0"]);
+  }
+  const program = "\ufeffVAR T1 : TON; END_VAR T1(IN := S5\ufeff.I0, PT := T#1s);";
+  const { highlight } = fixture(program);
+  assert.equal(highlight.textContent, program);
+  const spans = highlighted(highlight);
+  assert.ok(spans.some(([kind, text]) => kind === "st-symbol" && text === "VAR"));
+  assert.ok(!spans.some(([kind]) => kind === "st-keyword" || kind === "st-address"));
+});
+
+test("optional semicolons after definitions preserve following declarations and calls", () => {
+  const program = [
+    "FUNCTION Konstante : BOOL Konstante := TRUE; END_FUNCTION (* Trenner *);",
+    "FUNCTION_BLOCK Merker VAR_OUTPUT Q : BOOL; END_VAR Q := Konstante(); END_FUNCTION_BLOCK;",
+    "VAR RETAIN Zustand : BOOL; END_VAR",
+    "VAR Instanz : Merker; END_VAR",
+    "Instanz(); S5.Q0 := Instanz.Q;",
+  ].join("\n");
+  const { highlight } = fixture(program);
+  assert.equal(highlight.textContent, program);
+  assert.deepEqual(highlighted(highlight).filter(([kind]) => kind === "st-keyword").map(([, text]) => text), [
+    "FUNCTION", "Konstante", "BOOL", "TRUE", "END_FUNCTION",
+    "FUNCTION_BLOCK", "Merker", "VAR_OUTPUT", "Q", "BOOL", "END_VAR", "Konstante", "END_FUNCTION_BLOCK",
+    "VAR", "RETAIN", "BOOL", "END_VAR", "VAR", "Merker", "END_VAR", "Instanz", "Q",
+  ]);
+});
+
+test("function calls work without main VAR; aliases and unknown call names stay symbols", () => {
+  const program = "FUNCTION Negiere : BOOL VAR_INPUT Wert : BOOL; END_VAR Negiere := NOT Wert; END_FUNCTION\n" +
+    "S5.Q0 := Negiere(Wert := Negiere(Wert := VAR_OUTPUT)) AND FUNCTION_BLOCK; Unknown(Wert := TRUE);";
+  const { highlight } = fixture(program);
+  assert.equal(highlight.textContent, program);
+  const spans = highlighted(highlight);
+  assert.deepEqual(spans.filter(([kind]) => kind === "st-keyword").map(([, text]) => text), [
+    "FUNCTION", "Negiere", "BOOL", "VAR_INPUT", "BOOL", "END_VAR", "END_FUNCTION",
+    "Negiere", "Wert", "Negiere", "Wert", "TRUE",
+  ]);
+  assert.deepEqual(spans.filter(([kind]) => kind === "st-symbol").map(([, text]) => text), [
+    "Wert", "Negiere", "Wert", "VAR_OUTPUT", "FUNCTION_BLOCK", "Unknown", "Wert",
+  ]);
+  for (const name of ["FUNCTION", "FUNCTION_BLOCK", "VAR"]) {
+    const legacy = fixture(`${name} := VAR_INPUT AND END_FUNCTION;`);
+    assert.deepEqual(highlighted(legacy.highlight).filter(([kind]) => kind === "st-symbol")
+      .map(([, text]) => text), [name, "VAR_INPUT", "END_FUNCTION"]);
+  }
+});
+
+test("an unfinished custom definition keeps its completed header and calls highlighted", () => {
+  const program = "FUNCTION Echo : BOOL VAR_INPUT Pin : BOOL; END_VAR Echo := Pin; END_FUNCTION\n" +
+    "FUNCTION_BLOCK InArbeit\nVAR_OUTPUT Q : BOOL; END_VAR\nQ := Echo(Pin := (* noch offen";
+  const { highlight } = fixture(program);
+  assert.equal(highlight.textContent, program);
+  assert.deepEqual(highlighted(highlight).slice(-7), [
+    ["st-symbol", "Q"], ["st-operator", ":="], ["st-keyword", "Echo"], ["st-operator", "("],
+    ["st-keyword", "Pin"], ["st-operator", ":="], ["st-comment", "(* noch offen"],
+  ]);
 });
 
 test("comments span lines, close on the first terminator and can be unfinished", () => {

@@ -9,11 +9,14 @@
   if (!container || !gutter || !highlight || !cursor) return;
 
   const blockTypes = new Set(["R_TRIG", "F_TRIG", "TON", "TOF", "TP", "CTU", "CTD"]);
+  const definitionEnds = new Map([["FUNCTION", "END_FUNCTION"], ["FUNCTION_BLOCK", "END_FUNCTION_BLOCK"]]);
+  const definitionSections = new Set(["VAR_INPUT", "VAR_OUTPUT", "VAR"]);
 
   function tokenize(source) {
     // Like the parser, take whole ASCII words and consume non-nested comments
     // before recognizing anything inside them. Keep unfinished comments visible.
-    const scan = /\(\*|:=|[A-Za-z0-9_]+|\S/gu;
+    // Python re's \s includes U+001C–U+001F and excludes U+FEFF.
+    const scan = /\(\*|:=|[A-Za-z0-9_]+|[^\p{White_Space}\x1c-\x1f]/gu;
     const durationSuffix = /#[0-9]+(?:ms|s)(?![A-Za-z0-9_])/iy;
     const tokens = [];
     const significant = [];
@@ -28,7 +31,7 @@
         continue;
       }
       token.word = match[0].toUpperCase();
-      if (!significant.length) extended = token.word === "VAR";
+      if (!significant.length) extended = token.word === "VAR" || definitionEnds.has(token.word);
       durationSuffix.lastIndex = token.end;
       if (extended && token.word === "T" && durationSuffix.test(source)) {
         token.end = scan.lastIndex = durationSuffix.lastIndex;
@@ -55,46 +58,118 @@
   }
 
   function highlightDeclarationsAndCalls(tokens) {
-    const instances = new Set();
+    const functions = new Set();
+    const blocks = new Map();
+    const instances = new Map();
+    const bodies = [];
     let i = 0;
-    // Only leading declaration sections are special. Comments are not in this list.
-    for (let section = 0; section < 2 && tokens[i]?.word === "VAR"; section++) {
+
+    // Recognize a header, not an assignment to an alias with the same spelling.
+    const hasHeader = (index) => !tokens[index + 1] || tokens[index + 1].kind === "symbol";
+    while (definitionEnds.has(tokens[i]?.word) && hasHeader(i)) {
+      const endWord = definitionEnds.get(tokens[i].word);
       tokens[i++].kind = "keyword";
-      if (tokens[i]?.word === "RETAIN") tokens[i++].kind = "keyword";
+      const name = tokens[i++];
+      if (!name) return;
+      name.kind = "keyword";
+      const outputs = new Set();
+      if (endWord === "END_FUNCTION") {
+        functions.add(name.word);
+        if (tokens[i]?.word === ":") {
+          tokens[i++].kind = "operator";
+          if (tokens[i]?.word === "BOOL") tokens[i++].kind = "keyword";
+        }
+      } else {
+        blocks.set(name.word, outputs);
+      }
+      let end = i;
+      for (; end < tokens.length; end++) {
+        const previous = tokens[end - 1]?.word;
+        if (tokens[end].word === endWord && (end === i || previous === ";" || previous === "END_VAR") &&
+            ![":", ":=", "("].includes(tokens[end + 1]?.word)) break;
+      }
+      while (i < end && definitionSections.has(tokens[i].word) && hasHeader(i)) {
+        const fields = tokens[i].word === "VAR_OUTPUT" ? outputs : null;
+        i = highlightSection(i, end, false, fields);
+      }
+      bodies.push([i, end]);
+      if (tokens[end]) tokens[end].kind = "keyword";
+      i = end + 1;
+      if (tokens[i]?.word === ";") i++;
+    }
+
+    // Only leading declaration sections are special, including after definitions.
+    for (let section = 0; section < 2 && tokens[i]?.word === "VAR" && hasHeader(i); section++) {
+      i = highlightSection(i, tokens.length, true, null);
+    }
+    for (const [start, end] of bodies) highlightBody(start, end, false);
+    highlightBody(i, tokens.length, true);
+
+    function highlightSection(start, end, main, outputs) {
+      tokens[start++].kind = "keyword";
+      if (main && tokens[start]?.word === "RETAIN") tokens[start++].kind = "keyword";
       let struct = false;
-      for (; i < tokens.length; i++) {
-        const token = tokens[i];
+      for (let j = start; j < end; j++) {
+        const token = tokens[j];
         if (token.word === "END_VAR") {
-          tokens[i++].kind = "keyword";
-          break;
+          token.kind = "keyword";
+          return j + 1;
         } else if (struct && token.word === "END_STRUCT") {
           token.kind = "keyword";
           struct = false;
         } else if (token.word === ":") {
           token.kind = "operator";
-        } else if (tokens[i - 1].word === ":") {
-          // FB type names also remain legal V2 I/O aliases. Color them as
-          // types only after a declaration colon, not as ordinary operands.
-          if (token.word === "BOOL") token.kind = "keyword";
-          else if (!struct && token.word === "STRUCT") {
+        } else if (j > start && tokens[j - 1].word === ":") {
+          const name = tokens[j - 2];
+          // Types and pin names are contextual; ordinary operands stay symbols.
+          if (token.word === "BOOL") {
+            token.kind = "keyword";
+            if (outputs && name?.kind === "symbol") {
+              outputs.add(name.word);
+              name.kind = "keyword";
+            }
+          } else if (main && !struct && token.word === "STRUCT") {
             token.kind = "keyword";
             struct = true;
-          } else if (!struct && blockTypes.has(token.word)) {
+          } else if (main && !struct && token.kind === "symbol" &&
+              (blockTypes.has(token.word) || blocks.has(token.word))) {
             token.kind = "keyword";
-            const name = tokens[i - 2];
-            if (name?.kind === "symbol") instances.add(name.word);
+            if (name?.kind === "symbol") instances.set(name.word, blocks.get(token.word));
           }
         }
       }
+      return end;
     }
-    for (; i < tokens.length; i++) {
-      const token = tokens[i];
-      const previous = tokens[i - 1];
-      if (token.word === ",") {
-        token.kind = "operator";
-      } else if ((previous.word === "END_VAR" || previous.word === ";") &&
-                 tokens[i + 1]?.word === "(" && instances.has(token.word)) {
-        token.kind = "keyword";
+
+    function highlightBody(start, end, main) {
+      const calls = [];
+      for (let j = start; j < end; j++) {
+        const token = tokens[j];
+        const previous = tokens[j - 1];
+        const next = tokens[j + 1];
+        const atStatement = j === start || previous?.word === ";";
+        if (token.kind === "symbol" && next?.word === "(" && previous?.word !== "." &&
+            (functions.has(token.word) || (main && atStatement && instances.has(token.word)))) {
+          token.kind = "keyword";
+          calls.push(true);
+          highlightPin(j + 2, end);
+          j++; // Opening parenthesis already counted for this call.
+        } else if (token.word === "(") {
+          calls.push(false);
+        } else if (token.word === ")") {
+          calls.pop();
+        } else if (token.word === ",") {
+          token.kind = "operator";
+          if (calls[calls.length - 1]) highlightPin(j + 1, end);
+        } else if (main && token.word === "." && instances.get(previous?.word)?.has(next?.word)) {
+          next.kind = "keyword";
+        }
+      }
+    }
+
+    function highlightPin(index, end) {
+      if (index + 1 < end && tokens[index].kind === "symbol" && tokens[index + 1].word === ":=") {
+        tokens[index].kind = "keyword";
       }
     }
   }

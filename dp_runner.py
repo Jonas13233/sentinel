@@ -28,7 +28,10 @@ SYNC_SECONDS = 4.0
 INPUT_TIMEOUT = 0.30
 ZERO_SECONDS = 0.60
 MAX_PROJECT_BYTES = 65536
-_VAR_UNSUPPORTED = "VAR-Deklarationen sind im PROFIBUS-DP-Runner nicht erlaubt."
+_VAR_UNSUPPORTED = (
+    "VAR-Deklarationen sowie eigene Definitionen mit FUNCTION oder FUNCTION_BLOCK "
+    "sind im PROFIBUS-DP-Runner nicht erlaubt."
+)
 
 
 class RunnerError(Exception):

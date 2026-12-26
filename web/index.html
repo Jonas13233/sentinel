@@ -151,6 +151,39 @@ M := S5.I0 AND DB1.Freigabe;
 T1(IN := M, PT := T#100ms);
 DB1.Lampe := T1.Q;
 S5.Q0 := DB1.Lampe;</code></pre>
+          <p class="hint">Eigene <code>FUNCTION</code>- und <code>FUNCTION_BLOCK</code>-Definitionen stehen am Programmanfang,
+            vor den Deklarationen des Hauptprogramms. Eine Funktion liefert <code>BOOL</code>: Weisen Sie das Ergebnis
+            ausdrücklich dem Funktionsnamen zu. Ihre lokalen BOOL-Werte sind bei jedem Aufruf frisch; Funktionsaufrufe
+            dürfen in BOOL-Ausdrücken verschachtelt werden. Ein eigener Funktionsbaustein hält seine privaten BOOL-Werte
+            je Instanz bis zum nächsten Zyklus; STOP setzt sie zurück. Instanzen gehören in das normale <code>VAR</code>
+            des Hauptprogramms. Rufen Sie jede Instanz einmal pro Zyklus auf; die Aufrufe laufen in Quellreihenfolge.
+            Ausgänge wie <code>M.Aktiv</code> sind im Hauptprogramm nur lesbar und in der Beobachtung sichtbar.</p>
+          <pre class="st-example" tabindex="0"><code>FUNCTION Freigabe : BOOL
+VAR_INPUT Start : BOOL; Sperre : BOOL; END_VAR
+Freigabe := Start AND NOT Sperre;
+END_FUNCTION
+
+FUNCTION_BLOCK MerkerFB
+VAR_INPUT Setzen : BOOL; Loeschen : BOOL; END_VAR
+VAR_OUTPUT Aktiv : BOOL; END_VAR
+VAR Gemerkt : BOOL; END_VAR
+Gemerkt := Freigabe(Start := Gemerkt OR Setzen, Sperre := Loeschen);
+Aktiv := Gemerkt;
+END_FUNCTION_BLOCK
+
+VAR M : MerkerFB; END_VAR
+M(Setzen := S5.I0, Loeschen := S5.I1);
+S5.Q0 := M.Aktiv;</code></pre>
+          <p class="hint">Alle Eingänge beim Aufruf einmal mit Namen angeben; die Reihenfolge ist frei.
+            Innerhalb der Definition sind Eingänge aus <code>VAR_INPUT</code> schreibgeschützt. In Definitionen sind
+            nur BOOL-Deklarationen mit je einem Namen erlaubt; kein direkter Zugriff auf E/A oder E/A-Aliase,
+            kein <code>RETAIN</code>, keine Schleifen und keine Rekursion. Auch Instanzen dürfen nicht remanent sein.
+            ASCII-Namen werden ohne Beachtung der Groß-/Kleinschreibung verglichen. Grenzen: 32 Definitionen,
+            64 Instanzen, 256 BOOL-Speicherplätze im Hauptprogramm und 256 je Definition (einschließlich Ein- und
+            Ausgängen sowie gegebenenfalls dem Funktionsergebnis), 8 Funktionsaufrufebenen und 65&nbsp;536
+            Ausführungsschritte pro Zyklus einschließlich verschachtelter oder wiederholter Aufrufe.
+            Eigene Definitionen sind auch ohne <code>VAR</code> im Hauptprogramm nur im erweiterten Simulatorprofil
+            zulässig, nicht für den Prüfstand oder die Transfervorschau.</p>
         </details>
         <div class="project-footer">
           <p id="draft" role="status"></p>

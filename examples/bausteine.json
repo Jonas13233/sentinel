@@ -1,0 +1,5 @@
+{
+  "version": 1,
+  "addresses": [5],
+  "program": "FUNCTION Freigabe : BOOL\nVAR_INPUT Start : BOOL; Sperre : BOOL; END_VAR\nFreigabe := Start AND NOT Sperre;\nEND_FUNCTION\n\nFUNCTION_BLOCK MerkerFB\nVAR_INPUT Setzen : BOOL; Loeschen : BOOL; END_VAR\nVAR_OUTPUT Aktiv : BOOL; END_VAR\nVAR Gemerkt : BOOL; END_VAR\nGemerkt := Freigabe(Start := Gemerkt OR Setzen, Sperre := Loeschen);\nAktiv := Gemerkt;\nEND_FUNCTION_BLOCK\n\nVAR A : MerkerFB; B : MerkerFB; END_VAR\nA(Setzen := S5.I0, Loeschen := S5.I1);\nB(Setzen := S5.I2, Loeschen := S5.I3);\nS5.Q0 := A.Aktiv;\nS5.Q1 := B.Aktiv;\n"
+}

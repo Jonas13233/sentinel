@@ -6,8 +6,11 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from time import monotonic_ns, perf_counter
+from types import MappingProxyType
 
 from st_blocks import PINS, BlockState, advance
+from st_pou import (MAX_DEFINITIONS, MAX_FRAME_SLOTS, Budget, Definition, FrameRef,
+                    FunctionCall)
 
 
 _ADDRESSES = (5, 6)
@@ -25,6 +28,9 @@ _TOKEN = re.compile(r"\(\*|:=|[A-Za-z0-9_]+|\S")
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _STATION_NAME = re.compile(r"S[0-9]+")
 _PRECEDENCE = {"OR": 1, "XOR": 2, "AND": 3}
+_POU_END = {"FUNCTION": "END_FUNCTION", "FUNCTION_BLOCK": "END_FUNCTION_BLOCK"}
+_POU_BOUNDARY = frozenset(_POU_END) | frozenset(_POU_END.values())
+_NO_POUS = MappingProxyType({})
 _ST_KEYWORDS = frozenset("""
     ABSTRACT ACTION AND ANY ANY_BIT ANY_DATE ANY_DERIVED ANY_ELEMENTARY ANY_INT
     ANY_MAGNITUDE ANY_NUM ANY_REAL ANY_STRING ARRAY AS AT BOOL BYTE BY CASE CHAR
@@ -140,8 +146,9 @@ class _Parser:
 
     def error(self, expected, *, at=None):
         offset, token = (self.offset, self.token) if at is None else at
-        line = self.source.count("\n", 0, offset) + 1
-        column = offset - self.source.rfind("\n", 0, offset)
+        prefix = _normalize_program_line_endings(self.source[:offset])
+        line = prefix.count("\n") + 1
+        column = len(prefix) - prefix.rfind("\n")
         found = "Programmende" if token is None else repr(token[:40])
         raise ValidationError(f"{expected}; gefunden: {found}", "program", line=line, column=column)
 
@@ -205,7 +212,10 @@ class _Parser:
             self.emit(steps, self.token == "TRUE")
             self.advance()
         else:
-            self.emit(steps, self.input_reference())
+            self.operand(steps, depth)
+
+    def operand(self, steps, depth):
+        self.emit(steps, self.input_reference())
 
     def input_reference(self):
         if (self.token or "").startswith("S") or self.symbol_token():
@@ -235,6 +245,8 @@ class _Parser:
     def compile(self):
         if self.token == "VAR":
             self.error("VAR ist nur im Simulatorprofil erlaubt")
+        if self.token in _POU_END:
+            self.error("Eigene Definitionen sind nur im Simulatorprofil erlaubt")
         instructions = []
         total_steps = 0
         while self.token is not None:
@@ -251,17 +263,18 @@ class _Parser:
 class _LocalRef:
     name: str
     block_q: bool = False
+    block_slot: int | None = None
 
 
 @dataclass(frozen=True)
 class _BlockCall:
     name: str
     kind: str
-    pins: tuple[tuple[str, tuple | int], ...]
+    pins: tuple[tuple[str | int, tuple | int], ...]
 
 
 class _LocalParser(_Parser):
-    """Separates Simulatorprofil, ausschließlich nach einem führenden VAR."""
+    """Hauptprogramm des erweiterten Simulatorprofils."""
 
     def __init__(self, source, addresses, symbols):
         super().__init__(source, addresses, symbols)
@@ -269,9 +282,10 @@ class _LocalParser(_Parser):
         self.initial = {}
         self.retained_names = []
         self.block_declarations = {}
+        self.pou_headers = {}
         self.bool_slots = 0
 
-    def declaration_name(self, scope):
+    def declaration_name(self, scope, *, in_definition=False):
         name = self.token
         if not self.identifier_token():
             self.error("ASCII-Bezeichner erwartet")
@@ -279,7 +293,7 @@ class _LocalParser(_Parser):
             self.error(f"Lokaler Bezeichner darf höchstens {_MAX_LOCAL_NAME_LENGTH} ASCII-Zeichen haben")
         if name in _ST_KEYWORDS or name in PINS or _STATION_NAME.fullmatch(name):
             self.error("Bezeichner ist reserviert")
-        if name in self.symbols:
+        if not in_definition and name in self.symbols:
             self.error("Bezeichner kollidiert mit einem E/A-Symbol")
         if name in scope:
             self.error("Bezeichner ist bereits deklariert")
@@ -308,8 +322,11 @@ class _LocalParser(_Parser):
                 self.error("'END_VAR' erwartet")
             at = self.offset, self.token
             name = self.declaration_name(self.names)
+            if name in self.pou_headers:
+                self.error("Bezeichner verdeckt einen globalen Bausteinnamen", at=at)
             self.expect(":")
             kind = self.token
+            pou = self.pou_headers.get(kind)
             if self.accept("BOOL"):
                 self.bool_declaration(name, at, retained)
             elif self.accept("STRUCT"):
@@ -328,15 +345,16 @@ class _LocalParser(_Parser):
                     fields.add(field)
             elif retained:
                 self.error("Nur BOOL und flache BOOL-STRUCTs sind in VAR RETAIN erlaubt")
-            elif kind in PINS:
+            elif kind in PINS or (pou is not None and pou.block and self.identifier_token()):
                 if len(self.block_declarations) >= _MAX_BLOCKS:
                     self.error(f"Höchstens {_MAX_BLOCKS} FB-Instanzen erlaubt", at=at)
                 self.block_declarations[name] = at
                 # CTD ist bei initialem CV=0 bereits am unteren Grenzwert.
-                self.initial[name] = BlockState(q=True) if kind == "CTD" else BlockState()
+                self.initial[name] = pou.initial if pou else BlockState(q=kind == "CTD")
                 self.advance()
             else:
-                self.error("BOOL, STRUCT oder Standard-FB-Typ erwartet")
+                self.error("BOOL, STRUCT oder FB-Typ erwartet" if self.pou_headers
+                           else "BOOL, STRUCT oder Standard-FB-Typ erwartet")
             self.expect(";")
             self.names[name] = kind
 
@@ -352,6 +370,11 @@ class _LocalParser(_Parser):
             if not self.identifier_token() or field not in self.initial:
                 self.error(f"Unbekanntes BOOL-Feld in {name}")
             ref = _LocalRef(field)
+        elif kind in self.pou_headers:
+            outputs = self.pou_headers[kind].outputs
+            if self.token not in outputs or not self.identifier_token():
+                self.error(f"Unbekannter BOOL-Ausgang von {name}")
+            ref = _LocalRef(name, block_slot=outputs[self.token])
         else:
             if self.token != "Q" or not self.identifier_token():
                 self.error("Nur Q ist als BOOL-FB-Ausgang lesbar")
@@ -412,7 +435,7 @@ class _LocalParser(_Parser):
                     steps = []
                     self.expression(steps)
                     pins[pin] = tuple(steps)
-                    cost += len(steps)
+                    cost += self.expression_cost(steps)
                 else:
                     pins[pin] = self.literal(types[pin])
                     cost += 1
@@ -422,6 +445,12 @@ class _LocalParser(_Parser):
             self.error(f"Pflichtpins fehlen: {', '.join(missing)}")
         self.expect(")")
         return tuple(pins.items()), cost
+
+    def expression_cost(self, steps):
+        return len(steps)
+
+    def initial_scan_cost(self):
+        return 0
 
     def compile_with_locals(self):
         seen = set()
@@ -436,7 +465,7 @@ class _LocalParser(_Parser):
             self.declarations(retained)
         instructions = []
         called = set()
-        total = 0
+        total = self.initial_scan_cost()
         while self.token is not None:
             name = self.token if self.identifier_token() else None
             if name in self.block_declarations:
@@ -455,7 +484,7 @@ class _LocalParser(_Parser):
                     instruction = self.assignment(self.local_reference().name, None)
                 else:
                     instruction = self.assignment(*self.reference("Q"))
-                cost = 1 + len(instruction[2])
+                cost = 1 + self.expression_cost(instruction[2])
             total = self.charge(total, cost)
             self.expect(";")
             instructions.append(instruction)
@@ -466,7 +495,199 @@ class _LocalParser(_Parser):
         return tuple(instructions), self.initial, block_types, tuple(self.retained_names)
 
 
-def _evaluate(steps, inputs, locals_=None):
+@dataclass(frozen=True)
+class _PouHeader:
+    # Nur für die Übersetzung; die Laufzeit behält ausschließlich Definition-IR.
+    block: bool
+    at: tuple[int, str]
+    body_start: int
+    end_token: str
+    cells: dict[str, tuple[int, tuple[int, str]]]
+    inputs: dict[str, int]
+    outputs: dict[str, int]
+    initial: tuple[bool, ...]
+
+
+class _PouParser(_LocalParser):
+    """Eigene flache BOOL-Definitionen vor dem Hauptprogramm.
+
+    VAR_INPUT ist schreibgeschützt; alle Eingänge sind Pflichtpins. VAR und
+    VAR_OUTPUT beginnen mit FALSE oder einem BOOL-Literal. Der implizite
+    Funktionswert (Slot 0) muss im geradlinigen Körper zugewiesen werden.
+    FB-Körper und Funktionen sehen keine Namen aus dem Hauptprogramm.
+    """
+
+    def _seek(self, offset):
+        self.end = offset
+        self.advance()
+
+    def _read_header(self):
+        if len(self.pou_headers) == MAX_DEFINITIONS:
+            self.error(f"Höchstens {MAX_DEFINITIONS} eigene Definitionen erlaubt")
+        start_token = self.token
+        self.advance()
+        at = self.offset, self.token
+        name = self.declaration_name(self.pou_headers)
+        block = start_token == "FUNCTION_BLOCK"
+        if not block:
+            self.expect(":")
+            self.expect("BOOL")
+        cells = {} if block else {name: (0, at)}
+        initial = [] if block else [False]
+        inputs, outputs = {}, {}
+        sections = set()
+        while self.token in ("VAR_INPUT", "VAR_OUTPUT", "VAR"):
+            section = self.token
+            if section in sections:
+                self.error(f"Abschnitt {section} ist bereits deklariert")
+            if section == "VAR_OUTPUT" and not block:
+                self.error("VAR_OUTPUT ist nur in FUNCTION_BLOCK erlaubt")
+            sections.add(section)
+            self.advance()
+            if self.token == "RETAIN":
+                self.error("RETAIN ist in eigenen Definitionen nicht erlaubt")
+            if self.token == "END_VAR":
+                self.error(f"{section} benötigt mindestens eine Deklaration")
+            while not self.accept("END_VAR"):
+                if self.token is None:
+                    self.error("'END_VAR' erwartet")
+                cell_at = self.offset, self.token
+                cell = self.declaration_name(cells, in_definition=True)
+                self.expect(":")
+                self.expect("BOOL")
+                if len(initial) == MAX_FRAME_SLOTS:
+                    self.error(f"Höchstens {MAX_FRAME_SLOTS} BOOL-Speicherplätze pro Definition erlaubt",
+                               at=cell_at)
+                slot = len(initial)
+                value = False
+                if section == "VAR_INPUT":
+                    inputs[cell] = slot
+                else:
+                    if section == "VAR_OUTPUT":
+                        outputs[cell] = slot
+                    if self.accept(":="):
+                        if self.token not in ("TRUE", "FALSE"):
+                            self.error("BOOL-Initialwert TRUE oder FALSE erwartet")
+                        value = self.token == "TRUE"
+                        self.advance()
+                self.expect(";")
+                cells[cell] = slot, cell_at
+                initial.append(value)
+        body_start = self.offset
+        end_token = _POU_END[start_token]
+        # Erster Durchgang: nur Deklarationen und Körperpositionen erfassen,
+        # damit alle Signaturen einschließlich Vorwärtsreferenzen bekannt sind.
+        while self.token is not None and self.token not in _POU_BOUNDARY:
+            self.advance()
+        self.expect(end_token)
+        self.accept(";")
+        self.pou_headers[name] = _PouHeader(block, at, body_start, end_token, cells, inputs,
+                                            outputs, tuple(initial))
+
+    def _frame_name(self):
+        if self.identifier_token() and self.token in self.header.cells:
+            return self.token
+        if self.token in self.symbols or _STATION_NAME.fullmatch(self.token or ""):
+            self.error("E/A und E/A-Symbole sind in Definitionen nicht erlaubt")
+        self.error("Lokale BOOL-Variable in Definition erwartet")
+
+    def input_reference(self):
+        if self.header is not None:
+            name = self._frame_name()
+            self.advance()
+            return FrameRef(self.header.cells[name][0])
+        return super().input_reference()
+
+    def _named_arguments(self, kind, read_value):
+        inputs = self.pou_headers[kind].inputs
+        pins = {}
+        self.expect("(")
+        if self.token != ")":
+            while True:
+                pin = self.token
+                if not self.identifier_token() or pin not in inputs:
+                    self.error(f"Unbekannter Pin für {kind}")
+                if pin in pins:
+                    self.error(f"Pin {pin} ist doppelt angegeben")
+                self.advance()
+                self.expect(":=")
+                pins[pin] = read_value()
+                if not self.accept(","):
+                    break
+        if self.token == ")" and (missing := [pin for pin in inputs if pin not in pins]):
+            self.error(f"Pflichtpins fehlen: {', '.join(missing)}")
+        self.expect(")")
+        return tuple((inputs[pin], value) for pin, value in pins.items())
+
+    def operand(self, steps, depth):
+        name = self.token
+        pou = self.pou_headers.get(name)
+        if pou is None or pou.block or not self.identifier_token():
+            return super().operand(steps, depth)
+        at = self.offset, name
+        self.advance()
+        # Im eigenen Körper ist der Funktionsname ohne '(' der Ergebnis-Slot.
+        if self.token != "(" and self.header is pou:
+            self.emit(steps, FrameRef(0))
+            return
+        args = self._named_arguments(name, lambda: self.expression(steps, depth + 1))
+        self.emit(steps, FunctionCall(name, tuple(slot for slot, _ in args), at))
+
+    def block_pins(self, kind):
+        if kind in PINS:
+            return super().block_pins(kind)
+
+        def read_value():
+            steps = []
+            self.expression(steps)
+            return tuple(steps)
+
+        pins = self._named_arguments(kind, read_value)
+        return pins, self.budget.block_cost(kind, pins, _BLOCK_CALL_STEPS)
+
+    def expression_cost(self, steps):
+        return self.budget.expression_cost(steps)
+
+    def initial_scan_cost(self):
+        return len(self.initial)  # Arbeitskopie des Hauptprogramms
+
+    def _compile_body(self, name, header):
+        self.header = header
+        self._seek(header.body_start)
+        body = []
+        assigned_result = header.block
+        while self.token != header.end_token:
+            cell = self._frame_name()
+            if cell in header.inputs:
+                self.error("VAR_INPUT kann nicht geschrieben werden")
+            slot = header.cells[cell][0]
+            self.advance()
+            _, _, steps = self.assignment(slot, None)
+            self.expect(";")
+            body.append((slot, steps))
+            assigned_result = assigned_result or slot == 0
+        if not assigned_result:
+            self.error(f"Funktion {name} muss ihr BOOL-Ergebnis explizit zuweisen")
+        return Definition(header.block, header.initial, tuple(header.outputs.items()),
+                          tuple(body), header.at)
+
+    def compile_with_pous(self):
+        while self.token in _POU_END:
+            self._read_header()
+        main_start = self.offset
+        for name, header in self.pou_headers.items():
+            for cell, (_, at) in header.cells.items():
+                if cell in self.pou_headers and (header.block or cell != name):
+                    self.error("Bezeichner verdeckt einen globalen Bausteinnamen", at=at)
+        definitions = MappingProxyType({name: self._compile_body(name, header)
+                                        for name, header in self.pou_headers.items()})
+        self.header = None
+        self.budget = Budget(definitions, _MAX_PROGRAM_STEPS, self.error)
+        self._seek(main_start)
+        return (*self.compile_with_locals(), definitions)
+
+
+def _evaluate(steps, inputs, locals_=None, *, definitions=_NO_POUS, frame=None):
     stack = []
     for step in steps:
         if isinstance(step, tuple):
@@ -476,7 +697,17 @@ def _evaluate(steps, inputs, locals_=None):
             stack.append(step)
         elif locals_ is not None and isinstance(step, _LocalRef):
             value = locals_[step.name]
-            stack.append(value.q if step.block_q else value)
+            stack.append(value[step.block_slot] if step.block_slot is not None
+                         else value.q if step.block_q else value)
+        elif isinstance(step, FrameRef):
+            stack.append(frame[step.slot])
+        elif isinstance(step, FunctionCall):
+            definition = definitions[step.name]
+            call_frame = list(definition.initial)
+            for slot in reversed(step.argument_slots):
+                call_frame[slot] = stack.pop()
+            _execute_pou_body(definition, call_frame, definitions)
+            stack.append(call_frame[0])
         elif step == "NOT":
             stack[-1] = not stack[-1]
         else:
@@ -490,18 +721,31 @@ def _evaluate(steps, inputs, locals_=None):
     return stack[0]
 
 
-def _scan_locals(instructions, inputs, outputs, locals_, now_ns):
-    # BlockState ist unveränderlich; eine flache Arbeitskopie genügt.
+def _execute_pou_body(definition, frame, definitions):
+    for slot, steps in definition.body:
+        frame[slot] = _evaluate(steps, None, definitions=definitions, frame=frame)
+
+
+def _scan_locals(instructions, inputs, outputs, locals_, now_ns, definitions=_NO_POUS):
+    # BlockState und eigene FB-Frames sind unveränderlich. Jede Anweisung sieht
+    # frühere Aktualisierungen dieses Scans; vor dem Aufruf ist der FB-Wert alt.
     pending = locals_.copy()
     for instruction in instructions:
         if isinstance(instruction, _BlockCall):
-            name = instruction.name
-            pins = {pin: _evaluate(value, inputs, pending) if isinstance(value, tuple) else value
-                    for pin, value in instruction.pins}
-            pending[name] = advance(instruction.kind, pending[name], pins, now_ns)
+            name, kind = instruction.name, instruction.kind
+            if kind in definitions:
+                frame = list(pending[name])
+                for slot, steps in instruction.pins:
+                    frame[slot] = _evaluate(steps, inputs, pending, definitions=definitions)
+                _execute_pou_body(definitions[kind], frame, definitions)
+                pending[name] = tuple(frame)
+            else:
+                pins = {pin: _evaluate(value, inputs, pending, definitions=definitions)
+                        if isinstance(value, tuple) else value for pin, value in instruction.pins}
+                pending[name] = advance(kind, pending[name], pins, now_ns)
         else:
             target, mask, steps = instruction
-            value = _evaluate(steps, inputs, pending)
+            value = _evaluate(steps, inputs, pending, definitions=definitions)
             if mask is None:
                 pending[target] = value
             elif value:
@@ -518,8 +762,9 @@ def parse_stateless_assignment(source, addresses, symbols):
     addresses = _validate_addresses(addresses)
     symbols = _validate_symbols(symbols, addresses)
     parser = _Parser(source, addresses, symbols)
-    if parser.token == "VAR":
-        parser.error("VAR und Funktionsbausteine sind bei der Übertragung nicht erlaubt")
+    if parser.token == "VAR" or parser.token in _POU_END:
+        parser.error("VAR und Funktionsbausteine sind bei der Übertragung nicht erlaubt"
+                     if parser.token == "VAR" else "Eigene Definitionen sind bei der Übertragung nicht erlaubt")
     instructions = parser.compile()
     if len(instructions) != 1:
         raise ValidationError("Genau eine zustandslose Ausgangszuweisung erforderlich.", "program")
@@ -603,7 +848,7 @@ class Runtime:
                         else:
                             outputs[target] &= ~mask
                 else:
-                    pending = _scan_locals(self._instructions, inputs, outputs, pending, now)
+                    pending = _scan_locals(self._instructions, inputs, outputs, pending, now, self._definitions)
             result = outputs.copy()
             cycle_ms = (perf_counter() - start) * 1000
             # Auch STOP mit anschließendem RUN verwirft den begonnenen Zyklus.
@@ -653,6 +898,9 @@ class Runtime:
                 kind = self._block_types.get(name)
                 if kind is None:
                     visible[name] = value
+                elif kind in self._definitions:
+                    for pin, slot in self._definitions[kind].outputs:
+                        visible[f"{name}.{pin}"] = value[slot]
                 else:
                     visible[f"{name}.Q"] = value.q
                     if kind in ("TON", "TOF", "TP"):
@@ -696,7 +944,7 @@ class Runtime:
 
     @property
     def uses_locals(self) -> bool:
-        """Kennzeichnet das erweiterte Simulatorprofil mit Deklarationen."""
+        """Kennzeichnet das erweiterte Simulatorprofil (VAR oder eigene Definitionen)."""
         return self._local_initial is not None
 
     @property
@@ -752,8 +1000,11 @@ class Runtime:
             self._scan_error = None
             return
         parser = _Parser(text, self._addresses, mapping)
-        local_initial, block_types, retained_names = None, {}, ()
-        if parser.token == "VAR":
+        local_initial, block_types, retained_names, definitions = None, {}, (), _NO_POUS
+        if parser.token in _POU_END:
+            pou_parser = _PouParser(text, self._addresses, mapping)
+            instructions, local_initial, block_types, retained_names, definitions = pou_parser.compile_with_pous()
+        elif parser.token == "VAR":
             local_parser = _LocalParser(text, self._addresses, mapping)
             instructions, local_initial, block_types, retained_names = local_parser.compile_with_locals()
         else:
@@ -762,6 +1013,7 @@ class Runtime:
         self._symbols = mapping
         self._instructions = instructions
         self._local_initial = self._locals = local_initial
+        self._definitions = definitions
         self._block_types = block_types
         self._retained_names = retained_names
         self._scan_error = None
