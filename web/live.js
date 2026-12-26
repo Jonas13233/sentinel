@@ -50,7 +50,9 @@
     editor.spellcheck = false;
     editor.value = "S2.Q0 := S3.I0;";
     try { editor.value = window.localStorage.getItem("sentinel.live.st") ?? editor.value; } catch {}
+    let draftRevision = 0;
     editor.addEventListener("input", () => {
+      draftRevision++;
       try { window.localStorage.setItem("sentinel.live.st", editor.value); } catch {}
     });
     editorLabel.append(editor);
@@ -64,17 +66,23 @@
       const selected = file.files?.[0];
       file.value = "";
       if (!selected) return;
+      const revision = ++draftRevision;
       try {
         if (selected.size > 65536) throw new Error();
-        const project = JSON.parse(await selected.text());
+        const text = await selected.text();
+        if (revision !== draftRevision) return;
+        const project = JSON.parse(text);
         if (project?.version !== 1 || !Array.isArray(project.addresses)
             || typeof project.program !== "string" || project.program.length > editor.maxLength) throw new Error();
-        if (!window.confirm("Aktuellen ST-Entwurf durch den Import ersetzen? Es wird nichts geschaltet.")) return;
+        if (!window.confirm("Aktuellen ST-Entwurf durch den Import ersetzen? Es wird nichts geschaltet.")
+            || revision !== draftRevision) return;
         editor.value = project.program;
         try { window.localStorage.setItem("sentinel.live.st", editor.value); } catch {}
         importResult.textContent = "Nur Entwurf geladen. Simulierte Adressen an die reale Verdrahtung anpassen.";
       } catch {
-        importResult.textContent = "Kein gültiger SENTINEL-Projektexport (ST maximal 4096 Zeichen).";
+        if (revision === draftRevision) {
+          importResult.textContent = "Kein gültiger SENTINEL-Projektexport (ST maximal 4096 Zeichen).";
+        }
       }
     });
     const deploy = element("button", "Programm auf Hardware starten …");

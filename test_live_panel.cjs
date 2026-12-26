@@ -116,6 +116,116 @@ test("Hardware-Editor überträgt nur den explizit bestätigten ST-Schnappschuss
   assert.deepEqual(JSON.parse(f.posts()[0].body), {source: editor.value, ticket:"status-version", confirmed:true});
 });
 
+function importControls(f) {
+  const { children } = f.root;
+  const importIndex = children.findIndex((node) => node.children.some((child) => child.type === "file"));
+  const file = children[importIndex].children[0];
+  const editor = children.flatMap((node) => node.children).find((node) => node.tag === "textarea");
+  const writes = [];
+  f.window.localStorage = { setItem: (key, value) => writes.push([key, value]) };
+  return {
+    editor, result: children[importIndex + 1], writes,
+    select() {
+      let resolve, reject;
+      const reading = new Promise((ok, fail) => { resolve = ok; reject = fail; });
+      file.files = [{ size: 100, text: () => reading }];
+      file.dispatchEvent(new Event("change"));
+      return { finish: (program) => resolve(JSON.stringify({ version: 1, addresses: [5], program })), reject };
+    },
+  };
+}
+
+for (const [outcome, finishA] of [
+  ["gültig", (a) => a.finish("S5.Q0 := FALSE;")],
+  ["Lesefehler", (a) => a.reject(new Error("Datei nicht lesbar"))],
+]) {
+  test(`Verspäteter Import A (${outcome}) lässt bestätigten Import B und seine Meldung unverändert`, async () => {
+    const f = fixture();
+    await flush();
+    const { editor, result, select, writes } = importControls(f);
+    f.approve = () => true;
+    const a = select();
+    const b = select();
+    const programB = "S5.Q0 := TRUE;";
+    b.finish(programB);
+    await flush();
+    assert.equal(editor.value, programB);
+    assert.equal(f.confirmations.length, 1);
+    const messageB = result.textContent;
+    assert.match(messageB, /^Nur Entwurf geladen\./);
+
+    finishA(a);
+    await flush();
+    assert.equal(editor.value, programB);
+    assert.equal(result.textContent, messageB);
+    assert.equal(f.confirmations.length, 1);
+    assert.deepEqual(writes, [["sentinel.live.st", programB]]);
+    assert.deepEqual(f.calls.map(({ method, path }) => [method, path]), [["GET", "/api/live"]]);
+  });
+}
+
+test("Verzögerte Live-Status-GETs rund um den bestätigten Import lassen den Entwurf unverändert", async () => {
+  const f = fixture();
+  await flush();
+  const { editor, result, select, writes } = importControls(f);
+  const replies = [];
+  f.get = () => new Promise((resolve) => {
+    replies.push((message) => resolve({ ok: true, json: async () => ({ ...f.state, message }) }));
+  });
+  f.approve = () => true;
+  await f.tick();
+  assert.equal(replies.length, 1);
+
+  const program = "S5.Q0 := TRUE;";
+  select().finish(program);
+  await flush();
+  assert.equal(f.confirmations.length, 1);
+  const importMessage = result.textContent;
+  assert.match(importMessage, /^Nur Entwurf geladen\./);
+  const assertImportUnchanged = () => {
+    assert.equal(editor.value, program);
+    assert.deepEqual(writes, [["sentinel.live.st", program]]);
+    assert.equal(result.textContent, importMessage);
+    assert.equal(f.posts().length, 0);
+  };
+  assertImportUnchanged();
+
+  await f.tick();
+  assert.equal(replies.length, 1); // Kein zweiter Poll, solange der erste GET offen ist.
+  replies[0]("Verspäteter Status von vor dem Import");
+  await flush();
+  assert.match(f.root.text, /Verspäteter Status von vor dem Import/);
+  assertImportUnchanged();
+
+  await f.tick();
+  assert.equal(replies.length, 2);
+  replies[1]("Neuer Status nach dem Import");
+  await flush();
+  assert.match(f.root.text, /Neuer Status nach dem Import/);
+  assertImportUnchanged();
+  assert.deepEqual(f.calls.map(({ method, path }) => [method, path]), Array.from(
+    { length: 3 }, () => ["GET", "/api/live"],
+  ));
+});
+
+test("Manuelle Bearbeitung während des Dateilesens verwirft den ausstehenden Import", async () => {
+  const f = fixture();
+  await flush();
+  const { editor, result, select, writes } = importControls(f);
+  f.approve = () => true;
+  const pending = select();
+  const manual = "S2.Q0 := NOT S3.I0;";
+  editor.value = manual;
+  editor.dispatchEvent(new Event("input"));
+  pending.finish("S5.Q0 := TRUE;");
+  await flush();
+  assert.equal(editor.value, manual);
+  assert.equal(result.textContent, "");
+  assert.equal(f.confirmations.length, 0);
+  assert.deepEqual(writes, [["sentinel.live.st", manual]]);
+  assert.deepEqual(f.calls.map(({ method, path }) => [method, path]), [["GET", "/api/live"]]);
+});
+
 test("RUN: Änderungsabfrage zeigt Rückmeldewechsel und getrennte Buszeitpunkte", async () => {
   const f = fixture();
   await flush();

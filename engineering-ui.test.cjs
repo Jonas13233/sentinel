@@ -103,20 +103,28 @@ function deferred() {
 
 async function fixture(state = stateOf()) {
   const nodes = new Map();
+  const downloads = [];
   const document = {
     getElementById: (id) => nodes.get(id) ?? null,
-    createElement: (tag) => new Element(tag, document),
+    createElement(tag) {
+      const node = new Element(tag, document);
+      if (tag === "a") node.addEventListener("click", () => downloads.push({ href: node.href, filename: node.download }));
+      return node;
+    },
   };
   for (const [tag, ids] of Object.entries({
-    a: "open-live", textarea: "editor", input: "addresses project-file", tbody: "symbol-rows local-rows",
-    section: "local-observation", button: "add-symbol validate run stop save discard export import",
+    a: "open-live", textarea: "editor", input: "addresses project-file bench-confirm",
+    tbody: "symbol-rows local-rows bench-truth", section: "local-observation bench-result",
+    details: "bench-transfer", ul: "bench-channels", pre: "bench-program", p: "bench-status bench-warning",
+    button: "add-symbol validate run stop save discard export import bench-inspect bench-preview bench-download",
     div: "diagnostics draft mode cycle connection feedback scan-error station-cards station-links station-summary " +
-      "hardware-status hardware-message hardware-timestamp hardware-summary hardware-stations hardware-details",
+      "hardware-status hardware-message hardware-timestamp hardware-summary hardware-stations hardware-details bench-mapping",
   })) {
     for (const id of ids.split(" ")) nodes.set(id, document.createElement(tag));
   }
   const $ = document.getElementById;
-  $("local-observation").hidden = true;
+  for (const id of ["local-observation", "bench-mapping", "bench-result", "bench-warning"]) $(id).hidden = true;
+  $("bench-confirm").checked = false;
   const calls = [];
   const locations = [];
   const intervals = [];
@@ -142,9 +150,9 @@ async function fixture(state = stateOf()) {
       revokeObjectURL() {},
     },
     AbortSignal: { timeout() {} },
-    async fetch(path, { method, body }) {
+    async fetch(path, { method, body, mode, redirect }) {
       const payload = body === undefined ? undefined : JSON.parse(body);
-      calls.push({ method, path, payload });
+      calls.push({ method, path, payload, mode, redirect });
       const reply = replies.get(`${method} ${path}`);
       if (!reply) throw new Error(`Keine Mock-Antwort für ${method} ${path}`);
       const { data, status = 200 } = await reply(payload);
@@ -154,7 +162,7 @@ async function fixture(state = stateOf()) {
   await flush();
   assert.equal($("connection").textContent, "Simulator verbunden");
   return {
-    $, document, locations, exports,
+    $, document, locations, exports, downloads, calls,
     localRows: () => $("local-rows").children.map((row) => row.children.map((cell) => cell.textContent)),
     row(index) {
       const [name, address, port, bit, value, remove] = $("symbol-rows").children[index].children
@@ -634,4 +642,208 @@ test("Eine reine Serversymboländerung erzeugt einen Konflikt, ohne den Entwurf 
   assert.equal($("discard").disabled, true);
   assert.equal($("run").disabled, false);
   assert.deepEqual(f.posts(), []);
+});
+
+const BENCH_PROJECT = { ...BASE, program: "S5.Q0 := NOT (Start OR S6.I15);" };
+const BENCH_CHANNELS = [
+  { source: "S5.I0", name: START.name },
+  { source: "S6.I15", name: null },
+  { source: "S5.Q0", name: null },
+];
+const BENCH_MAPPING = { "S5.I0": "S3.I1", "S6.I15": "S3.I0", "S5.Q0": "S2.Q0" };
+const BENCH_PREVIEW = {
+  channels: BENCH_CHANNELS.map((channel) => ({ ...channel, target: BENCH_MAPPING[channel.source] })),
+  program: "S2.Q0 := NOT (S3.I1 OR S3.I0);",
+  starts_on: true,
+  truth: [
+    { switch: true, feedback: true, command: false },
+    { switch: false, feedback: true, command: false },
+    { switch: true, feedback: false, command: false },
+    { switch: false, feedback: false, command: true },
+  ],
+};
+
+function benchTargets({ $ }) {
+  return $("bench-channels").children.map((row) => row.querySelector("select"));
+}
+
+function confirmBenchPreview({ $ }) {
+  const confirm = $("bench-confirm");
+  assert.equal(confirm.disabled, false);
+  confirm.checked = true;
+  confirm.dispatchEvent(new Event("change"));
+  assert.equal($("bench-download").disabled, false);
+}
+
+function assertBenchRequests(f, checks) {
+  // Die beiden regulären GETs sind gemockt; kein Live-, Schalt- oder Speichervorgang.
+  assert.deepEqual(f.calls.map(({ method, path }) => `${method} ${path}`), [
+    "GET /api/state", "GET /api/hardware", ...Array(checks).fill("POST /api/bench-preview"),
+  ]);
+  for (const { method, mode, redirect } of f.calls) {
+    if (method === "POST") assert.deepEqual({ mode, redirect }, { mode: "same-origin", redirect: "error" });
+  }
+}
+
+test("Prüfstandsentwurf: manuelle eindeutige Zuordnung, Warnvorschau und bestätigter V1-Download", async () => {
+  const f = await fixture();
+  const { $ } = f;
+  f.reply("bench-preview", ({ mapping }) => mapping ? BENCH_PREVIEW : { channels: BENCH_CHANNELS });
+  edit($("editor"), BENCH_PROJECT.program);
+  $("bench-transfer").open = true;
+  $("bench-transfer").dispatchEvent(new Event("toggle"));
+  await flush();
+  assert.equal($("bench-mapping").hidden, true);
+  assert.equal($("bench-preview").disabled, true);
+  assert.equal($("bench-download").disabled, true);
+  assertBenchRequests(f, 0);
+
+  $("bench-inspect").click();
+  await flush();
+  assert.equal($("bench-mapping").hidden, false);
+  assert.deepEqual(f.posts(), [{ path: "/api/bench-preview", payload: { project: BENCH_PROJECT } }]);
+  const targets = benchTargets(f);
+  assert.deepEqual(targets.map((select) => [select.dataset.source, select.value]),
+    BENCH_CHANNELS.map(({ source }) => [source, ""]));
+  assert.deepEqual(targets.map((select) => select.children.map((option) => option.value)), [
+    ["", "S3.I0", "S3.I1"], ["", "S3.I0", "S3.I1"], ["", "S2.Q0"],
+  ]);
+  assert.match($("bench-channels").textContent, /S5\.I0 · Start/);
+
+  const [first, second, output] = targets;
+  edit(first, "S3.I1");
+  edit(output, "S2.Q0");
+  assert.equal($("bench-preview").disabled, true);
+  edit(second, "S3.I1");
+  assert.match($("bench-status").textContent, /nur einmal belegt/);
+  assert.equal($("bench-preview").disabled, true);
+  $("bench-preview").click();
+  assertBenchRequests(f, 1);
+
+  edit(second, "S3.I0");
+  await flush();
+  assert.equal($("bench-preview").disabled, false);
+  assert.equal($("bench-result").hidden, true);
+  assertBenchRequests(f, 1);
+  $("bench-preview").click();
+  await flush();
+  assert.deepEqual(f.posts()[1], {
+    path: "/api/bench-preview", payload: { project: BENCH_PROJECT, mapping: BENCH_MAPPING },
+  });
+  assert.equal($("bench-result").hidden, false);
+  assert.equal($("bench-program").textContent, BENCH_PREVIEW.program);
+  assert.deepEqual($("bench-truth").children.map((row) => row.children.map((cell) => cell.textContent)), [
+    ["AUS", "AUS", "EIN"], ["AUS", "EIN", "AUS"], ["EIN", "AUS", "AUS"], ["EIN", "EIN", "AUS"],
+  ]);
+  assert.equal($("bench-warning").hidden, false);
+  assert.match($("bench-warning").textContent, /Schütz-Soll.*Schalter AUS.*offenem Hilfskontakt EIN/);
+  assert.equal($("bench-confirm").checked, false);
+  assert.equal($("bench-download").disabled, true);
+  $("bench-download").click();
+  assert.deepEqual(f.exports, []);
+  assert.deepEqual(f.downloads, []);
+
+  confirmBenchPreview(f);
+  assert.deepEqual(f.downloads, []);
+  $("bench-download").click();
+  assert.deepEqual(f.downloads, [{ href: "blob:sentinel.invalid/test", filename: "sentinel-pruefstand-entwurf.json" }]);
+  assert.equal(f.exports.length, 1);
+  assert.equal(f.exports[0].type, "application/json");
+  assert.deepEqual(JSON.parse(await f.exports[0].text()), { version: 1, addresses: [2, 3], program: BENCH_PREVIEW.program });
+  assert.equal($("editor").value, BENCH_PROJECT.program);
+  assertBenchRequests(f, 2);
+});
+
+for (const [action, change, keepsChannels = false] of [
+  ["Programmänderung", ({ $ }) => edit($("editor"), "S5.Q0 := Start;")],
+  ["Adressänderung", ({ $ }) => edit($("addresses"), "5, 6, 7")],
+  ["Symboländerung", (f) => edit(f.row(0).bit, "1")],
+  ["Zuordnungsänderung", (f) => edit(benchTargets(f)[0], ""), true],
+  ["Import desselben Entwurfs", (f) => f.importProject({ version: 2, ...BENCH_PROJECT })],
+]) {
+  for (const late of [false, true]) {
+    test(`Prüfstandsentwurf: ${action} verwirft ${late ? "verspätete" : "bestätigte"} Vorschau`, async () => {
+      const f = await fixture(stateOf(BENCH_PROJECT));
+      const { $ } = f;
+      const pending = deferred();
+      f.reply("bench-preview", ({ mapping }) => !mapping ? { channels: BENCH_CHANNELS }
+        : late ? pending.promise : BENCH_PREVIEW);
+      $("bench-inspect").click();
+      await flush();
+      for (const select of benchTargets(f)) edit(select, BENCH_MAPPING[select.dataset.source]);
+      assert.equal($("bench-preview").disabled, false);
+      $("bench-preview").click();
+      if (late) assert.equal($("bench-status").getAttribute("aria-busy"), "true");
+      else {
+        await flush();
+        confirmBenchPreview(f);
+      }
+
+      await change(f);
+      assert.equal($("bench-status").getAttribute("aria-busy"), null);
+      assert.match($("bench-status").textContent, keepsChannels ? /für jeden Kanal ein Ziel/ : /Kanäle erneut/);
+      const assertCleared = (canPreview = false) => {
+        assert.equal($("bench-mapping").hidden, !keepsChannels);
+        assert.equal(benchTargets(f).length, keepsChannels ? BENCH_CHANNELS.length : 0);
+        assert.equal($("bench-preview").disabled, !canPreview);
+        assert.equal($("bench-result").hidden, true);
+        assert.equal($("bench-program").textContent, "");
+        assert.equal($("bench-truth").children.length, 0);
+        assert.equal($("bench-warning").hidden, true);
+        assert.equal($("bench-confirm").checked, false);
+        assert.equal($("bench-confirm").disabled, true);
+        assert.equal($("bench-download").disabled, true);
+        $("bench-download").click();
+        assert.deepEqual(f.exports, []);
+        assert.deepEqual(f.downloads, []);
+      };
+      assertCleared();
+      if (late) {
+        // Auch die Rückkehr zur alten Zuordnung darf die alte Antwort nicht wieder gültig machen.
+        if (keepsChannels) {
+          const [select] = benchTargets(f);
+          edit(select, BENCH_MAPPING[select.dataset.source]);
+        }
+        const status = $("bench-status").textContent;
+        pending.resolve(BENCH_PREVIEW);
+        await flush();
+        assertCleared(keepsChannels);
+        assert.equal($("bench-status").textContent, status);
+        assert.equal($("bench-status").getAttribute("aria-busy"), null);
+      }
+      assertBenchRequests(f, 2);
+    });
+  }
+}
+
+test("Prüfstandsentwurf: eine verspätete Kanalliste überschreibt nach Import keine neue Anfrage", async () => {
+  const f = await fixture(stateOf(BENCH_PROJECT));
+  const { $ } = f;
+  const old = deferred();
+  const current = deferred();
+  f.reply("bench-preview", () => old.promise);
+  $("bench-inspect").click();
+  assert.equal($("bench-status").getAttribute("aria-busy"), "true");
+  await f.importProject({ version: 2, ...BENCH_PROJECT });
+  assert.match($("feedback").textContent, /Nur als Entwurf importiert/);
+  assert.equal($("bench-status").getAttribute("aria-busy"), null);
+
+  f.reply("bench-preview", () => current.promise);
+  $("bench-inspect").click();
+  const status = $("bench-status").textContent;
+  old.resolve({ channels: BENCH_CHANNELS.slice(0, 1) });
+  await flush();
+  assert.equal($("bench-status").textContent, status);
+  assert.equal($("bench-status").getAttribute("aria-busy"), "true");
+  assert.equal($("bench-mapping").hidden, true);
+  assert.deepEqual(benchTargets(f), []);
+
+  current.resolve({ channels: BENCH_CHANNELS });
+  await flush();
+  assert.equal($("bench-status").getAttribute("aria-busy"), null);
+  assert.equal($("bench-mapping").hidden, false);
+  assert.deepEqual(benchTargets(f).map((select) => [select.dataset.source, select.value]),
+    BENCH_CHANNELS.map(({ source }) => [source, ""]));
+  assert.equal($("bench-preview").disabled, true);
+  assertBenchRequests(f, 2);
 });

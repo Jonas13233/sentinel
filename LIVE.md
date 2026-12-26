@@ -17,9 +17,21 @@ genau diesen Stand. Der Pi kompiliert vor dem Buszugriff; falsche Adressen oder 
 werden abgelehnt. Kein Python, kein Shellcode: eine boolesche ST-Zuweisung an S2.Q0,
 mit S3.I0, S3.I1, TRUE/FALSE, NOT, AND, XOR, OR und Klammern.
 Ein Editorentwurf wird nach Möglichkeit nur im selben Browser wiederhergestellt.
-Mit „Entwurf als JSON exportieren“ im Simulator lässt sich der ST-Text auf
-der Hardwareseite als Entwurf importieren. Es gibt keinen automatischen Start
-und keine automatische Adressumsetzung vom Simulator.
+**Offline-Prüfstandsentwurf:** Im Simulator ordnet man die verwendeten Kanäle
+von Hand zu. Beispielsweise wird aus `Start` (`S5.I0`) → `S3.I0` und
+`Lampe` (`S5.Q0`) → `S2.Q0` in [`examples/symbolik.json`](examples/symbolik.json)
+die Ziellogik `S2.Q0 := S3.I0;`. Die Simulator-API `POST /api/bench-preview`
+prüft die Ziellogik und liefert die Wahrheitstabelle für Schalter und
+Hilfskontakt. Die Simulator-UI warnt, wenn das Schütz-Soll bereits bei Schalter
+AUS und offenem Hilfskontakt EIN ist. Die Bestätigung von Zuordnung, Ziel-ST
+und Tabelle schaltet nur den Download von `sentinel-pruefstand-entwurf.json` frei.
+[Simulator-Ablauf und Prüfbefehle](README.md#offline-prüfstandsentwurf-ausprobieren).
+
+**Simulator-Export als ST-Entwurf laden (JSON)** übernimmt nur den ST-Text
+in den separaten Live-Editor. Ein gewöhnlicher Simulator-Export wird dabei
+nicht umadressiert. Vorschau, Bestätigung, Download und Import sind keine
+Freigabe oder Inbetriebnahme. Sie schalten nichts, übertragen kein Programm
+an die Steuerung und vergleichen nichts mit einem laufenden Programm.
 
 Ruhelage vor RUN: Schalter AUS, Hilfskontakt offen. Danach liest der Pi S3,
 wertet den Ausdruck aus und schreibt das Ausgangsabbild von S2 zyklisch.

@@ -361,7 +361,8 @@ button:disabled { opacity: .6; }
   font: .84rem/1.45 var(--mono);
   overflow: auto;
 }
-.simulator .operation-help summary, .simulator .st-help summary, .simulator .builder-panel summary {
+.simulator .operation-help summary, .simulator .st-help summary, .simulator .builder-panel summary,
+.simulator #bench-transfer summary {
   color: var(--ink-blue);
   font-size: .87rem;
   font-weight: 650;
@@ -378,7 +379,7 @@ button:disabled { opacity: .6; }
   background: var(--wash);
 }
 .simulator .station-config label { font-weight: 700; font-size: .85rem; }
-.simulator :is(#addresses, #symbols input, #symbols select, #logic-builder select) {
+.simulator :is(#addresses, #symbols input, #symbols select, #logic-builder select, #bench-channels select) {
   min-height: 2rem;
   border: 1px solid #aebfd0;
   border-radius: .25rem;
@@ -506,11 +507,32 @@ button:disabled { opacity: .6; }
 .simulator #diagnostics button { text-align: start; max-width: 100%; }
 .simulator #draft { font-size: .84rem; overflow-wrap: anywhere; }
 .simulator .project-footer .actions { margin-inline-start: auto; }
-.simulator .st-help, .simulator .builder-panel, .simulator .project-transfer { border-top: 1px solid var(--edge); padding-top: .4rem; }
+.simulator .st-help, .simulator .builder-panel, .simulator .project-transfer,
+.simulator #bench-transfer { border-top: 1px solid var(--edge); padding-top: .4rem; }
 .simulator #logic-builder > * + * { margin-top: .5rem; }
 .simulator #logic-builder fieldset { min-width: 0; margin: 0; border: 1px solid var(--edge); border-radius: .3rem; }
 .simulator #logic-builder label { display: inline-flex; gap: .3rem; align-items: center; flex-wrap: wrap; }
 .simulator #logic-builder select { max-width: 100%; }
+
+.simulator .bench-body { min-width: 0; padding-block: .3rem; }
+.simulator .bench-body > * + *, .simulator #bench-result > * + * { margin-top: .4rem; }
+.simulator #bench-channels { display: grid; gap: .3rem; margin: 0 0 .4rem; padding: 0; list-style: none; }
+.simulator #bench-channels label, .simulator .bench-confirm { display: flex; gap: .35rem .6rem; }
+.simulator #bench-channels label { flex-wrap: wrap; align-items: center; justify-content: space-between; max-width: 36rem; }
+.simulator #bench-channels :is(span, select) { max-width: 100%; overflow-wrap: anywhere; }
+.simulator #bench-status { font-size: .84rem; overflow-wrap: anywhere; }
+.simulator #bench-status:empty { margin: 0; }
+.simulator #bench-result { padding: .55rem .65rem; border: 1px solid var(--edge); border-radius: .3rem; background: var(--wash); }
+.simulator #bench-program { margin-bottom: 0; padding: .4rem .55rem; background: #fff; overflow: auto; font: .85rem/1.5 var(--mono); }
+.simulator #bench-result .table-scroll { overflow: auto; }
+.simulator #bench-result table { border-collapse: collapse; font-size: .83rem; }
+.simulator #bench-result :is(caption, th, td) { padding: .2rem .55rem; text-align: start; }
+.simulator #bench-result caption { color: var(--muted); }
+.simulator #bench-result td { border-top: 1px solid var(--edge); }
+.simulator #bench-truth td[data-command="true"], .simulator .bench-warning { color: #7d2235; background: #fff3f4; font-weight: 700; }
+.simulator .bench-warning { padding: .35rem .55rem; border: 1px solid #b37785; border-radius: .25rem; }
+.simulator .bench-confirm { align-items: baseline; font-size: .85rem; }
+.simulator .bench-confirm input { flex: none; margin-inline: 0; }
 
 .simulator #symbols { grid-template-columns: minmax(0, 1fr); }
 .simulator :is(#symbols, #local-observation) .table-scroll {

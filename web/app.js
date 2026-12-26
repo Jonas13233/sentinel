@@ -171,6 +171,7 @@ function updateControls() {
   }
   updateSymbolRows(draft, problem);
   if (validationDraft && (!online || !validationIsCurrent(validationDraft, draft))) clearValidation();
+  bench?.sync(draft);
 }
 
 function setInputValue(field, value) {
@@ -409,6 +410,7 @@ function setProgram(program) {
 }
 
 function showDraft(project) {
+  bench?.invalidateDraft();
   setProgram(project.program);
   setInputValue(addressesField, project.addresses.join(", "));
   setDraftSymbols(project.symbols, project.addresses);
@@ -453,16 +455,17 @@ function markOffline(message) {
   renderRuntime();
 }
 
-async function requestJSON(path, payload) {
+async function requestJSON(path, payload, options = {}) {
   const response = await fetch("/api/" + path, {
     method: payload === undefined ? "GET" : "POST",
     headers: payload === undefined ? undefined : { "Content-Type": "application/json" },
     body: payload === undefined ? undefined : JSON.stringify(payload),
     cache: "no-store",
     signal: AbortSignal.timeout(5000),
+    ...options,
   });
   const data = await response.json().catch(() => null);
-  if (response.status === 404 && ["project", "validate", "hardware"].includes(path)) {
+  if (response.status === 404 && ["project", "validate", "hardware", "bench-preview"].includes(path)) {
     throw new Error("/api/" + path + " auf diesem Server nicht verfügbar (HTTP 404).");
   }
   if (typeof data?.error === "string") throw new Error(data.error);
@@ -616,6 +619,194 @@ async function validateDraft() {
   }
 }
 
+function mountBenchTransfer() {
+  const inspectButton = byId("bench-inspect");
+  const mappingPanel = byId("bench-mapping");
+  const channelList = byId("bench-channels");
+  const previewButton = byId("bench-preview");
+  const status = byId("bench-status");
+  const result = byId("bench-result");
+  const program = byId("bench-program");
+  const truth = byId("bench-truth");
+  const warning = byId("bench-warning");
+  const confirmation = byId("bench-confirm");
+  const download = byId("bench-download");
+  const inputTargets = [["S3.I0", "Schalter"], ["S3.I1", "Hilfskontakt"]];
+  const outputTargets = [["S2.Q0", "Schütz"]];
+  let snapshot = null;
+  let channels = [];
+  let pending = null;
+  let preview = null;
+
+  function projectMatches(draft = readDraft()) {
+    return snapshot && snapshot.addressText === addressesField.value && snapshot.project.program === draft.program
+      && sameSymbols(snapshot.project.symbols, draft.symbols);
+  }
+
+  function currentMapping() {
+    const entries = channels.map(({ source, select }) => [source, select.value]);
+    const targets = entries.map(([, target]) => target);
+    return targets.length && targets.every(Boolean) && new Set(targets).size === targets.length
+      ? Object.fromEntries(entries) : null;
+  }
+
+  function mappingMatches(mapping) {
+    const current = currentMapping();
+    return current !== null && channels.every(({ source }) => mapping[source] === current[source]);
+  }
+
+  function clearPreview() {
+    preview = null;
+    confirmation.checked = false;
+    result.hidden = true;
+    program.textContent = "";
+    truth.replaceChildren();
+    warning.hidden = true;
+    warning.textContent = "";
+  }
+
+  function clearRequest() {
+    // Eine verspätete Antwort darf weder einen neueren Stand noch dessen Meldung ersetzen.
+    pending = null;
+    status.removeAttribute("aria-busy");
+  }
+
+  function invalidateDraft() {
+    if (!snapshot) return;
+    snapshot = null;
+    channels = [];
+    channelList.replaceChildren();
+    mappingPanel.hidden = true;
+    clearRequest();
+    clearPreview();
+    setText(status, "Entwurf geändert oder neu geladen. Ermitteln Sie die Kanäle erneut.");
+  }
+
+  function sync(draft = readDraft()) {
+    if (snapshot && !projectMatches(draft)) invalidateDraft();
+    const disabled = !state || importing;
+    inspectButton.disabled = disabled || pending !== null;
+    previewButton.disabled = disabled || pending !== null || !currentMapping();
+    confirmation.disabled = disabled || !preview;
+    download.disabled = confirmation.disabled || !confirmation.checked;
+  }
+
+  function mappingChanged() {
+    clearRequest();
+    clearPreview();
+    const targets = channels.map(({ select }) => select.value).filter(Boolean);
+    setText(status, new Set(targets).size !== targets.length ? "Jeder Zielkanal darf nur einmal belegt sein."
+      : targets.length === channels.length ? "Zuordnung vollständig. Prüfen Sie die Vorschau."
+        : "Wählen Sie für jeden Kanal ein Ziel.");
+    sync();
+  }
+
+  function showChannels(data) {
+    const allowed = new Set(snapshot.project.addresses.flatMap((address) =>
+      ["I", "Q"].flatMap((port) => Array.from({ length: bits }, (_, bit) => `S${address}.${port}${bit}`))));
+    if (!Array.isArray(data?.channels) || data.channels.length === 0
+        || !data.channels.every((entry) => entry && allowed.has(entry.source)
+          && (entry.name === null || typeof entry.name === "string"))
+        || new Set(data.channels.map(({ source }) => source)).size !== data.channels.length) {
+      throw new Error("Ungültige Kanalantwort");
+    }
+    channels = data.channels.map(({ source, name }, index) => {
+      const select = element("select");
+      select.id = `bench-target-${index}`;
+      select.dataset.source = source;
+      const targets = source.includes(".I") ? inputTargets : outputTargets;
+      select.append(option("", "Ziel wählen"), ...targets.map(([target, role]) => option(target, `${target} · ${role}`)));
+      select.addEventListener("input", mappingChanged);
+      select.addEventListener("change", mappingChanged);
+      const label = element("label");
+      label.append(element("span", name === null ? source : `${source} · ${name}`), select);
+      const row = element("li");
+      row.append(label);
+      channelList.append(row);
+      return { source, name, select };
+    });
+    mappingPanel.hidden = false;
+    setText(status, "Wählen Sie für jeden Kanal ein Ziel.");
+  }
+
+  function showPreview(data, mapping) {
+    const rank = ({ switch: sw, feedback }) => Number(sw) * 2 + Number(feedback);
+    if (typeof data?.program !== "string" || !data.program.trim() || typeof data.starts_on !== "boolean"
+        || !Array.isArray(data.channels) || data.channels.length !== channels.length
+        || !channels.every(({ source, name }) => data.channels.some((entry) =>
+          entry && entry.source === source && entry.name === name && entry.target === mapping[source]))
+        || !Array.isArray(data.truth) || data.truth.length !== 4
+        || !data.truth.every((row) => row && [row.switch, row.feedback, row.command].every((v) => typeof v === "boolean"))
+        || new Set(data.truth.map(rank)).size !== 4
+        || data.truth.find((row) => rank(row) === 0).command !== data.starts_on) {
+      throw new Error("Ungültige Vorschauantwort");
+    }
+    program.textContent = data.program;
+    truth.replaceChildren(...[...data.truth].sort((a, b) => rank(a) - rank(b)).map(({ switch: sw, feedback, command }) => {
+      const row = element("tr");
+      row.append(...[sw, feedback, command].map((value) => element("td", value ? "EIN" : "AUS")));
+      row.children[2].dataset.command = String(command);
+      return row;
+    }));
+    warning.hidden = !data.starts_on;
+    if (data.starts_on) setText(warning, "Warnung: Das Schütz-Soll ist bereits bei Schalter AUS und offenem Hilfskontakt EIN.");
+    preview = { program: data.program, mapping };
+    result.hidden = false;
+    setText(status, "Vorschau geprüft. Vergleichen Sie die Ziellogik und bestätigen Sie den Entwurf vor dem Download.");
+  }
+
+  async function check(mapping) {
+    const request = {};
+    pending = request;
+    status.setAttribute("aria-busy", "true");
+    setText(status, mapping ? "Prüfe Ziellogik …" : "Ermittle verwendete Kanäle …");
+    sync();
+    try {
+      const payload = { project: snapshot.project };
+      if (mapping) payload.mapping = mapping;
+      const data = await requestJSON("bench-preview", payload, { mode: "same-origin", redirect: "error" });
+      if (pending !== request || !projectMatches() || (mapping && !mappingMatches(mapping))) return;
+      if (mapping) showPreview(data, mapping);
+      else showChannels(data);
+    } catch (error) {
+      if (pending === request && projectMatches() && (!mapping || mappingMatches(mapping))) {
+        setText(status, "Prüfstandsentwurf nicht verfügbar: " + errorText(error));
+      }
+    } finally {
+      if (pending === request) {
+        clearRequest();
+        sync();
+      }
+    }
+  }
+
+  inspectButton.addEventListener("click", () => {
+    if (inspectButton.disabled) return;
+    invalidateDraft();
+    const project = readDraft();
+    const problem = symbolProblem(project.symbols, project.addresses);
+    if (!project.addresses || problem) {
+      setText(status, !project.addresses ? addressMessage : problem.message);
+      sync();
+      return;
+    }
+    snapshot = { project, addressText: addressesField.value };
+    void check();
+  });
+  previewButton.addEventListener("click", () => {
+    const mapping = currentMapping();
+    if (previewButton.disabled || !mapping || !projectMatches()) return;
+    clearPreview();
+    void check(mapping);
+  });
+  confirmation.addEventListener("change", () => sync());
+  download.addEventListener("click", () => {
+    if (download.disabled || !preview || !confirmation.checked || !projectMatches() || !mappingMatches(preview.mapping)) return;
+    downloadJSON({ version: 1, addresses: [2, 3], program: preview.program }, "sentinel-pruefstand-entwurf.json");
+  });
+  return { sync, invalidateDraft };
+}
+
 editor.addEventListener("input", updateControls);
 addressesField.addEventListener("input", updateControls);
 validateButton.addEventListener("click", () => void validateDraft());
@@ -643,18 +834,22 @@ byId("run").addEventListener("click", () => {
 });
 byId("stop").addEventListener("click", () => void write("mode", { mode: "STOP" }));
 
-byId("export").addEventListener("click", () => {
-  const { addresses, program, symbols } = readDraft();
-  if (!addresses || symbolProblem(symbols, addresses)) return;
-  const project = symbols.length ? { version: 2, addresses, program, symbols } : { version: 1, addresses, program };
+function downloadJSON(project, filename) {
   const url = URL.createObjectURL(new Blob([JSON.stringify(project, null, 2) + "\n"], {
     type: "application/json",
   }));
   const link = element("a");
   link.href = url;
-  link.download = "sentinel-projekt.json";
+  link.download = filename;
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+byId("export").addEventListener("click", () => {
+  const { addresses, program, symbols } = readDraft();
+  if (!addresses || symbolProblem(symbols, addresses)) return;
+  const project = symbols.length ? { version: 2, addresses, program, symbols } : { version: 1, addresses, program };
+  downloadJSON(project, "sentinel-projekt.json");
 });
 
 byId("import").addEventListener("click", () => projectFile.click());
@@ -663,6 +858,7 @@ projectFile.addEventListener("change", async () => {
   projectFile.value = "";
   if (!file || importing) return;
   importing = true;
+  bench?.invalidateDraft();
   updateControls();
   try {
     const project = JSON.parse(await file.text());
@@ -716,6 +912,7 @@ async function pollHardware() {
   }
 }
 
+const bench = byId("bench-transfer") ? mountBenchTransfer() : null;
 updateControls();
 poll();
 setInterval(poll, 750);

@@ -494,6 +494,22 @@ def _scan_locals(instructions, inputs, outputs, locals_, now_ns):
     return pending
 
 
+def parse_stateless_assignment(source, addresses, symbols):
+    """Liefert Ziel (Station, Maske), Postfix und die reine Auswertung dazu."""
+    if not isinstance(source, str) or len(source) > _MAX_PROGRAM_LENGTH:
+        raise ValidationError(f"Programmtext mit höchstens {_MAX_PROGRAM_LENGTH} Zeichen erforderlich.", "program")
+    addresses = _validate_addresses(addresses)
+    symbols = _validate_symbols(symbols, addresses)
+    parser = _Parser(source, addresses, symbols)
+    if parser.token == "VAR":
+        parser.error("VAR und Funktionsbausteine sind bei der Übertragung nicht erlaubt")
+    instructions = parser.compile()
+    if len(instructions) != 1:
+        raise ValidationError("Genau eine zustandslose Ausgangszuweisung erforderlich.", "program")
+    target, mask, steps = instructions[0]
+    return (target, mask), steps, lambda inputs: _evaluate(steps, inputs)
+
+
 def compile_bench_program(source):
     """Gleiche ST-Auswertung; Prüfstandsausgang und -eingänge getrennt prüfen."""
     if not isinstance(source, str) or len(source) > 4096:

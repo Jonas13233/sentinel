@@ -7,6 +7,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from bench_transfer import inspect_project, prepare_transfer
 from project_store import build_runtime, load_project, project_of, save_project, validate_project
 from runtime import ValidationError
 
@@ -21,6 +22,15 @@ ASSETS = {
     "/logic-builder.js": ("logic-builder.js", "text/javascript"),
     "/style.css": ("style.css", "text/css"),
 }
+
+
+def _unique_json_object(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError("Doppelter JSON-Schlüssel in der Transfervorschau.")
+        obj[key] = value
+    return obj
 
 
 def _matches_project(expected, current):
@@ -74,8 +84,12 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.end_headers()
+            self.wfile.write(body)
+        except OSError:
+            # Headers or body may already be on the wire. Do not retry the response.
+            self.close_connection = True
 
     def local(self):
         port = self.server.server_port
@@ -128,18 +142,33 @@ class Handler(BaseHTTPRequestHandler):
                   "/api/project": ("set_project", ("addresses", "program", "expected")),
                   "/api/program": ("set_program", ("program", "expected")),
                   "/api/input": ("set_input", ("address", "bit", "value"))}
-        if self.path != "/api/validate" and self.path not in routes:
+        preview = self.path == "/api/bench-preview"
+        if not preview and self.path != "/api/validate" and self.path not in routes:
             return self.send(404, {"error": "Unbekannter Pfad."})
         if self.headers.get_content_type() != "application/json":
-            return self.send(415, {"error": "JSON erforderlich."})
+            return self.send(400 if preview else 415, {"error": "JSON erforderlich."})
         try:
             length = int(self.headers.get("Content-Length", "0"))
             # ASCII escapes can at most triple a 64 KiB saved project. Two projects
             # (expected + draft) and the compact JSON framing fit under 1 MiB.
             if not 0 < length <= 1024 * 1024:
-                return self.send(413, {"error": "Ungültige Anfragegröße."})
-            self.connection.settimeout(3)
-            data = json.loads(self.rfile.read(length))
+                return self.send(400 if preview else 413, {"error": "Ungültige Anfragegröße."})
+            try:
+                self.connection.settimeout(3)
+                body = self.rfile.read(length)
+            except TimeoutError:
+                self.close_connection = True
+                return self.send(400, {"error": "Zeitüberschreitung beim Lesen der Anfrage."})
+            if preview:
+                if len(body) != length:
+                    raise ValueError("Unvollständige JSON-Anfrage.")
+                data = json.loads(body, object_pairs_hook=_unique_json_object)
+                if not isinstance(data, dict) or set(data) not in ({"project"}, {"project", "mapping"}):
+                    raise ValueError("Transfervorschau benötigt project und optional mapping.")
+                if "mapping" in data:
+                    return self.send(200, prepare_transfer(data["project"], data["mapping"]))
+                return self.send(200, {"channels": inspect_project(data["project"])})
+            data = json.loads(body)
             if self.path == "/api/validate":
                 try:
                     validate_project(data)
@@ -150,6 +179,7 @@ class Handler(BaseHTTPRequestHandler):
             optional = {"set_project": {"symbols"}, "set_mode": {"expected"}}.get(method, set())
             if not isinstance(data, dict) or set(data) - optional != set(keys):
                 raise ValueError("Unerwartete Felder.")
+            status = 200
             with self.server.lock:
                 runtime = self.server.runtime
                 if method == "set_mode":
@@ -185,16 +215,19 @@ class Handler(BaseHTTPRequestHandler):
                             for bit in range(16):
                                 if station["inputs"] & (1 << bit):
                                     replacement.set_input(station["address"], bit, True)
-                    save_project(self.server.project, replacement)
-                    self.server.runtime = runtime = replacement
+                    try:
+                        save_project(self.server.project, replacement)
+                    except OSError:
+                        status, state = 503, {"error": "Projekt konnte nicht gespeichert werden."}
+                    else:
+                        self.server.runtime = runtime = replacement
                 else:
                     getattr(runtime, method)(*(data[k] for k in keys))
-                state = runtime.state()
-        except (ValueError, TypeError, RecursionError, TimeoutError) as exc:
+                if status == 200:
+                    state = runtime.state()
+        except (ValueError, TypeError, RecursionError) as exc:
             return self.send(400, {"error": str(exc)})
-        except OSError:
-            return self.send(503, {"error": "Projekt konnte nicht gespeichert werden."})
-        self.send(200, state)
+        self.send(status, state)
 
 
 if __name__ == "__main__":

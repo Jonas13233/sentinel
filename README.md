@@ -129,6 +129,35 @@ von Groß-/Kleinschreibung eindeutig sein. ST-Schlüsselwörter und Namen wie `S
 Bit) darf nur einmal in der Symboltabelle vorkommen. Wie bei direkten Adressen
 sind `I`-Symbole nur lesbar und `Q`-Symbole nur als Zuweisungsziel erlaubt.
 
+## Offline-Prüfstandsentwurf ausprobieren
+
+1. Im Simulator [`examples/symbolik.json`](examples/symbolik.json) über
+   **JSON als Entwurf importieren** laden. Nicht speichern oder RUN wählen:
+   **Prüfstandsentwurf → Verwendete Kanäle ermitteln** prüft den aktuellen
+   Editorentwurf. Unterstützt wird genau eine zustandslose BOOL-Zuweisung
+   mit höchstens zwei verwendeten Eingängen, ohne `VAR` oder Funktionsbausteine.
+2. Jeden verwendeten Kanal ausdrücklich zuordnen: für dieses Beispiel
+   `S5.I0` (`Start`) → `S3.I0` (Schalter) und `S5.Q0` (`Lampe`) → `S2.Q0`
+   (Schütz). `S3.I1` (Hilfskontakt) ist das zweite mögliche Eingangsziel
+   und bleibt hier unbelegt. Jedes Ziel darf nur einmal belegt sein.
+3. **Vorschau prüfen** zeigt `S2.Q0 := S3.I0;` und alle vier Kombinationen
+   aus Schalter und Hilfskontakt: Das Schütz-Soll folgt dem Schalter, unabhängig
+   vom Kontakt. Die Tabelle zeigt berechnete Sollwerte, keine Messwerte.
+   Für einen Warnungstest im Entwurf `Lampe := NOT Start;` einsetzen, die
+   Kanäle neu ermitteln, gleich zuordnen und erneut prüfen: Bei Schalter AUS
+   und offenem Hilfskontakt ist das Schütz-Soll bereits EIN; die UI warnt davor.
+4. Zuordnung, Ziel-ST und Tabelle prüfen und das Kontrollkästchen bestätigen.
+   Erst dann ist **Prüfstandsentwurf herunterladen** verfügbar. Änderungen am
+   Entwurf oder Mapping machen die Vorschau und Bestätigung ungültig. Der
+   Download `sentinel-pruefstand-entwurf.json` ist eine separate V1-Datei
+   mit `addresses: [2, 3]` und dem Ziel-ST, nicht der Simulator-Projektexport.
+
+Die Vorschau benötigt nur den Simulator, keinen Live-Dienst. Sie ändert
+weder das gespeicherte Projekt noch den Simulatorzustand. Die Bestätigung
+schaltet nur den Download frei: weder Freigabe noch Inbetriebnahme,
+Online-Transfer oder Vergleich mit einem laufenden Programm. Für diese
+Prüfung die Hardwareseite nicht öffnen.
+
 ## Lokale BOOL-Daten und Standard-Funktionsbausteine
 
 Diese Erweiterung gibt es nur im Simulatorprofil (`Runtime` und Browser-Simulator),
@@ -294,6 +323,17 @@ zusätzlich `symbols`, z. B. `[{"name":"Start","address":5,"port":"I","bit":0}]`
   Position auch `line` und `column`. Positionen sind 1-basiert und zählen
   Unicode-Codepoints im LF-normalisierten Editortext. Die Prüfung kann beim
   ersten Fehler enden.
+- `POST /api/bench-preview` (`application/json`) arbeitet nur mit den
+  Anfragedaten. `{project: {addresses, program, symbols}}` (ohne `version`,
+  `symbols` optional) liefert HTTP 200 mit `channels` (`source`, `name`;
+  `name` ist der Alias oder `null`). Mit zusätzlichem `mapping`, z. B.
+  `{"S5.I0":"S3.I0","S5.Q0":"S2.Q0"}`, muss genau jeder verwendete
+  physische Quellkanal ein zulässiges, eindeutiges Ziel haben. Die Antwort
+  enthält `program` (Ziel-ST), `channels` mit `target`, `truth` (vier Zeilen
+  mit den Booleans `switch`, `feedback`, `command`) und `starts_on` (Sollwert
+  für Schalter AUS und offenen Hilfskontakt). Die Prüfung gleicht die
+  Ziellogik für diese vier Fälle mit dem eingesandten Entwurf ab. Ungültige
+  Anfragen liefern HTTP 400 mit `error`.
 
 ## Heimnetz-Betrieb als Benutzerdienst
 
@@ -341,6 +381,9 @@ sicherheitsgerichtete Steuerung. Vorgehen am Prüfstand: [PROFIBUS.md](PROFIBUS.
   Projektformate und Validierungs-API.
 - `node --test logic-builder.test.cjs`: grafischer Assistent.
 - `node --test engineering-ui.test.cjs`: Projektverwaltung und Bedienabläufe im Simulator.
+- Prüfstandsentwurf: Browser-Ablauf oben im Simulator auf Loopback prüfen;
+  für Regressionen `python3 -B -m unittest -v test_engineering test_st_program`
+  und `node --test engineering-ui.test.cjs test_live_panel.cjs`.
 - `node --test st-editor.test.cjs`: ST-Editor.
 - Optional `node browser-smoke.cjs` mit installiertem jsdom 26 im Node-Modulpfad:
   headless DOM-Test gegen einen temporären Loopback-Server, ohne Schreibzugriff

@@ -150,6 +150,39 @@ S5.Q0 := DB1.Lampe;</code></pre>
           <button id="import" type="button" disabled>JSON als Entwurf importieren</button>
           <input id="project-file" type="file" accept=".json,application/json" hidden>
         </div>
+        <details id="bench-transfer">
+          <summary>Prüfstandsentwurf</summary>
+          <div class="bench-body">
+            <p class="hint">Ordnen Sie die verwendeten E/A aus dem aktuellen Simulatorentwurf von Hand zu.
+              Die Prüfung schaltet nichts und benötigt keinen Hardware-Dienst.</p>
+            <p class="hint"><code>S3.I0</code>: Schalter · <code>S3.I1</code>: Hilfskontakt · <code>S2.Q0</code>: Schütz</p>
+            <div class="actions">
+              <button id="bench-inspect" type="button" disabled>Verwendete Kanäle ermitteln</button>
+            </div>
+            <div id="bench-mapping" hidden>
+              <ul id="bench-channels" aria-label="Kanalzuordnung"></ul>
+              <button id="bench-preview" type="button" disabled>Vorschau prüfen</button>
+            </div>
+            <p id="bench-status" role="status" aria-atomic="true"></p>
+            <section id="bench-result" aria-labelledby="bench-result-title" hidden>
+              <h3 id="bench-result-title">Geprüfte Ziellogik (ST)</h3>
+              <pre id="bench-program" tabindex="0" aria-labelledby="bench-result-title"></pre>
+              <div class="table-scroll" role="region" aria-label="Wahrheitstabelle" tabindex="0">
+                <table>
+                  <caption>Wahrheitstabelle · AUS = FALSE, EIN = TRUE</caption>
+                  <thead><tr><th scope="col">Schalter (S3.I0)</th><th scope="col">Hilfskontakt (S3.I1)</th><th scope="col">Schütz-Soll (S2.Q0)</th></tr></thead>
+                  <tbody id="bench-truth"></tbody>
+                </table>
+              </div>
+              <p id="bench-warning" class="bench-warning" hidden></p>
+              <p class="hint">Die Datei ist nur für den Import als Entwurf in den separaten Live-Editor bestimmt.
+                Download und Import starten nichts. Die Tabelle zeigt Sollwerte, keine physische Rückmeldung.</p>
+              <label class="bench-confirm"><input id="bench-confirm" type="checkbox" disabled>
+                Ich habe Zuordnung, Ziellogik und Wahrheitstabelle geprüft und bestätige den Entwurf.</label>
+              <div class="actions"><button id="bench-download" type="button" disabled>Prüfstandsentwurf herunterladen</button></div>
+            </section>
+          </div>
+        </details>
         <section id="local-observation" aria-labelledby="local-title" hidden>
           <h3 id="local-title">Beobachtung · Lokale Werte</h3>
           <p class="hint">Werte aus dem gespeicherten Simulatorprogramm, nicht aus dem Entwurf.</p>
