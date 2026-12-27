@@ -306,6 +306,10 @@ def main(argv=None):
             return 0
         if len(scan.plan.stations) > 3:
             parser.error("Maximal drei Stationen im aktiven Prüflauf.")
+        from project_store import parse_project_json
+        from runner_service import canonical_json
+        target = job.target if job else canonical_json(parse_project_json(raw.decode("utf-8")))
+        target_digest = sha256(target).hexdigest()
         print(f"AKTIVER BUSZUGRIFF · {str(port)!r} · {rounds} Rechenrunden · 19200 Baud 8E1")
         print("Parametriert Stationen mit Watchdog und sendet Nullanforderungen. Ausgänge können abschalten!")
         print("Nur mit gesonderter Freigabe, bestätigter Verdrahtung, isoliertem Bus, freiem Master,")
@@ -320,6 +324,8 @@ def main(argv=None):
         events = ShadowEvents(digest, job.installation if job else None)
         try:
             trace = _run(port, scan, rounds, events=events)
+            if trace.count != rounds:
+                raise WireError("Anzahl der bestätigten Rechenrunden stimmt nicht.")
         except (Exception, KeyboardInterrupt) as exc:
             events.failed(exc)
             print(events.report(), file=sys.stderr)
@@ -336,6 +342,7 @@ def main(argv=None):
     if job is not None:
         print(f"Geprüfter RAM-Stand: {job.installation} · Datei SHA-256: {digest}")
     print(trace.report())
+    print(events.comparison_line(rounds, target_digest))
     return 0
 
 

@@ -427,6 +427,9 @@ Der getrennte [Mischprofil-Prüflauf](PROFIBUS.md#begrenzter-mischprofil-prüfla
 ist mit Port- und Rundenoption **aktiver Busbetrieb**: Parametrierung,
 Watchdog und Nullanforderungen, kein Schalten nach Rechenergebnis.
 Nur mit Testdoubles geprüft, keine Inbetriebnahmefreigabe.
+Die letzte Zeile eines erfolgreichen Prüflaufs lässt sich im Mischprofil-Editor
+[lokal mit dem Entwurf vergleichen](PROFIBUS.md#entwurf-mit-abgeschlossenem-lauf-vergleichen).
+Das ist kein Online-Status.
 
 Für den **Runner-Festplan V2** gibt es eine eigene lokale Zuordnung.
 Im Busentwurf [Stationen 5 und 9](examples/et200l-runner.bus.json) laden und

@@ -177,6 +177,10 @@ class ProfileConsoleTests(unittest.TestCase):
         self.assertIn(f"Geprüfter RAM-Stand: {JOB} · Datei SHA-256: {sha256(self.raw).hexdigest()}", result)
         self.assertRegex(result, rf"Prüfprotokoll · Lauf [0-9a-f]{{16}} · RAM-Stand {JOB} · Datei SHA-256: "
                                  + sha256(self.raw).hexdigest())
+        run = result.split("Prüfprotokoll · Lauf ")[1].split()[0]
+        canonical = json.dumps(json.loads(self.raw), sort_keys=True, separators=(",", ":")).encode()
+        self.assertEqual(result.splitlines()[-1], f"SENTINEL-MISCHLAUF 1 {run} {JOB} 2 "
+                         f"{sha256(self.raw).hexdigest()} {sha256(canonical).hexdigest()}")
         self.assertIn("berechnet=32768", result)
 
     def test_missing_opt_in_stale_id_or_wrong_dialog_never_opens_port(self):
@@ -238,6 +242,7 @@ class ProfileConsoleTests(unittest.TestCase):
                   patch.object(sys, "stdin", script),
                   patch.object(dp_shadow.secrets, "token_hex", side_effect=[CODE, JOB, NONCE]),
                   patch.object(dp_shadow, "_run") as run):
+                run.return_value.count = 2
                 code = dp_shadow.main(["--console", "--port", "/synthetic", "--rounds", "2"])
             self.assertIn(key, output.getvalue())
             self.assertEqual(code, expected)

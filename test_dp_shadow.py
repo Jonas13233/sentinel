@@ -3,6 +3,7 @@
 from contextlib import nullcontext, redirect_stdout, redirect_stderr
 from hashlib import sha256
 from io import StringIO
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -370,6 +371,7 @@ class ShadowTests(unittest.TestCase):
         self.assertNotIn(key, result + err)
         if code:
             self.assertNotIn("vollständige Scans", result)
+            self.assertNotIn("SENTINEL-MISCHLAUF", result + err)
             self.assertNotIn(" IW=", result + err)
             self.assertNotIn("Versuch beendet", result + err)
         return code, result, err
@@ -458,6 +460,7 @@ class ShadowTests(unittest.TestCase):
         code, result, _, calls = self.invoke([])
         self.assertEqual((code, calls), (0, 0))
         self.assertIn("Nur Plananzeige", result)
+        self.assertNotIn("SENTINEL-MISCHLAUF", result)
         self.assertNotIn("Prüfprotokoll", result)
         args = ["--port", "/synthetic", "--rounds", "2"]
         key = f"NULLRUN M0 S1 S2 S3 2 {sha256(encode()).hexdigest()[:12]} " + "ab"*8
@@ -472,4 +475,16 @@ class ShadowTests(unittest.TestCase):
         self.assertEqual((code, calls), (0, 1), err)
         self.assertIn("STOP", result)
         self.assertIn("berechnet=32768", result)
+        run = result.split("Prüfprotokoll · Lauf ")[1].split()[0]
+        canonical = json.dumps(json.loads(encode()), sort_keys=True, separators=(",", ":")).encode()
+        self.assertEqual(result.splitlines()[-1], f"SENTINEL-MISCHLAUF 1 {run} - 2 "
+                         f"{sha256(encode()).hexdigest()} {sha256(canonical).hexdigest()}")
         self.assertTrue(self.bus.closed)
+
+    def test_incomplete_trace_never_yields_receipt(self):
+        with patch.object(cli, "_run", return_value=SimpleNamespace(count=1)):
+            key = f"NULLRUN M0 S1 S2 S3 2 {sha256(encode()).hexdigest()[:12]} " + "ab"*8
+            code, out, err, calls = self.invoke(["--port", "/synthetic", "--rounds", "2"], tty=True, answer=key)
+        self.assertEqual((code, calls), (1, 0))
+        self.assertIn("Anzahl der bestätigten Rechenrunden", err)
+        self.assertNotIn("SENTINEL-MISCHLAUF", out + err)

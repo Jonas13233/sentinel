@@ -32,7 +32,12 @@
   border-radius: .35rem;
 }
 .simulator #dp-profile :focus-visible { outline: 2px solid #176191; outline-offset: 2px; }
-.simulator #mp-status[data-error="true"] { padding: .45rem; background: #fff3f4; color: #7d2235; }
+.simulator #dp-profile #mp-receipt { min-height: 5rem; height: 6rem; font: .9rem/1.4 var(--mono); }
+.simulator #dp-profile #mp-compare { border-color: #647c93; }
+.simulator #dp-profile #mp-comparison { white-space: pre-line; }
+.simulator #dp-profile :is(#mp-status, #mp-comparison)[data-error="true"] {
+  padding: .45rem; background: #fff3f4; color: #7d2235;
+}
 .simulator #mp-result { display: grid; gap: .45rem; padding: .55rem; background: #eef5fb; color: #162f47; }
 .simulator #mp-result p { font-family: var(--mono); }
 @media (max-width: 1020px) {

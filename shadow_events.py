@@ -61,6 +61,10 @@ class ShadowEvents:
         self.mark("Versuch fehlgeschlagen · Zustand vor Ort prüfen",
                   error=None if already_reported else error)
 
+    def comparison_line(self, rounds, target_digest):
+        return (f"SENTINEL-MISCHLAUF 1 {self._id} {self._installation or '-'} "
+                f"{rounds} {self._digest} {target_digest}")
+
     def report(self):
         stand = "RAM-Stand " + self._installation if self._installation else "Dateiaufruf"
         lines = [f"Prüfprotokoll · Lauf {self._id} · {stand} · Datei SHA-256: {self._digest}"]

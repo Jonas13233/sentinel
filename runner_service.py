@@ -24,7 +24,7 @@ class _Offer(NamedTuple):
     checked: bytes
 
 
-def _encode(data):
+def canonical_json(data):
     return json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
 
@@ -34,7 +34,7 @@ def _read(path):
 
 
 def _compare(job, raw, report):
-    return raw == job.source, _encode(report["target"]) == job.target
+    return raw == job.source, canonical_json(report["target"]) == job.target
 
 
 class Station:
@@ -58,7 +58,7 @@ class Station:
         path = Path(path).absolute()
         raw, report = self._read(path)
         key = secrets.token_hex(8)
-        self._offer = _Offer(key, path, raw, _encode(report))
+        self._offer = _Offer(key, path, raw, canonical_json(report))
         job = self.installed
         return {"confirmation": key, "report": report, "sha256": hashlib.sha256(raw).hexdigest(),
                 "replaces": job.installation if job else None,
@@ -70,10 +70,10 @@ class Station:
         if not offer or type(confirmation) is not str or confirmation != offer.confirmation:
             raise ValueError("Keine passende offene Prüfung. Erneut prüfen.")
         raw, report = self._read(offer.path)
-        if raw != offer.source or _encode(report) != offer.checked:
+        if raw != offer.source or canonical_json(report) != offer.checked:
             raise ValueError("Datei oder Prüfergebnis geändert. Erneut prüfen.")
         # Erst nach der vollständigen zweiten Prüfung den einzigen Stand austauschen.
-        job = Installation(secrets.token_hex(16), raw, _encode(report["target"]))
+        job = Installation(secrets.token_hex(16), raw, canonical_json(report["target"]))
         self._installed = job
         return job
 

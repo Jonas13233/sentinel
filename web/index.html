@@ -685,6 +685,15 @@ S5.Q0 := M.Aktiv;</code></pre>
         <div class="actions"><button type="button" id="mp-check" disabled>Beispielrunde am Simulatorserver prüfen</button></div>
         <p id="mp-status" role="status" aria-atomic="true" tabindex="-1">Mischprofil-Editor nicht verfügbar.</p>
         <div id="mp-result" hidden></div>
+        <h3>Mit abgeschlossenem Prüflauf vergleichen</h3>
+        <p class="hint" id="mp-history-hint">Nur lokal: letzte Zeile ab SENTINEL-MISCHLAUF einfügen.
+          Keine Verbindung zum Gerät. Die Zeile kann veraltet oder verändert sein und belegt weder
+          den aktuellen Zustand noch die Echtheit des Laufs.</p>
+        <label for="mp-receipt">Vergleichszeile aus dem Terminal</label>
+        <textarea id="mp-receipt" rows="3" spellcheck="false" autocomplete="off"
+          aria-describedby="mp-history-hint" disabled></textarea>
+        <div class="actions"><button type="button" id="mp-compare" disabled>Entwurf lokal vergleichen</button></div>
+        <p id="mp-comparison" role="status" aria-atomic="true" tabindex="-1">Kein Lauf verglichen.</p>
       </section>
       <section id="hmi-panel" class="panel" aria-labelledby="hmi-title" tabindex="-1">
         <h2 id="hmi-title">HMI-Bild</h2>

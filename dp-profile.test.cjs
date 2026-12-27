@@ -3,6 +3,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const { webcrypto, createHash } = require("node:crypto");
 const profile = require("./web/dp-profile.js");
 const bus = require("./web/bus-plan.js");
 const { htmlDocument } = require("./test-support/offline-dom.cjs");
@@ -25,7 +26,7 @@ function fixture() {
   const get = id => document.getElementById("mp-" + id);
   const win = Object.assign(new EventTarget(), {
     confirm(message) { dialogs.push(message); return win.yes; },
-    yes: true, Blob, AbortSignal,
+    yes: true, Blob, AbortSignal, crypto: webcrypto,
     URL: { createObjectURL(blob) { win.saved = blob; return "blob:test"; }, revokeObjectURL() {} },
     setTimeout() {},
     fetch(url, options) {
@@ -54,6 +55,88 @@ function fixture() {
   profile.mount(document.getElementById("dp-profile"), bus, win);
   return { document, get, win, click, calls, files, dialogs, edit, rows, load, sample };
 }
+
+// Mit ShadowEvents.comparison_line über die Beispieldatei und deren kompakten Download erzeugt.
+const run = "b1370ee6a2826835", stand = "a".repeat(32);
+const original = "0c3a8db0b43e7d1b428a93f29401ae7271db08c00ec1237eced581ea82880e96";
+const exported = "b6ce49b528d8a2af331692fd3727689913278a675ac17d6dca0333ed98d7de54";
+const plan = "e2e9c6338f4690b3e4f608103e91a7ea300dffb071bfcc9290e5f1dcd598706f";
+const line = "SENTINEL-MISCHLAUF 1 " + run + " " + stand + " 2 " + original + " " + plan;
+const exact = line.replace(original, exported);
+const sha = text => createHash("sha256").update(text).digest("hex");
+
+test("Laufvergleich: Datei, Download und Plan mit ST unterscheiden, keine Aktualität ableiten", async () => {
+  const compare = (text, draft = doc) => profile.compareReceipt(text, draft, webcrypto.subtle);
+  assert.equal(sha(example), original);
+  assert.equal(sha(profile.encode(doc)), exported);
+  const base = { run, installation: stand, rounds: 2, sameBytes: false, samePlan: true };
+  assert.deepEqual(await compare(line + "\r\n"), base);
+  assert.deepEqual(await compare(exact), { ...base, sameBytes: true });
+  assert.deepEqual(await compare(exact.replace(stand + " 2", "- 256")),
+    { ...base, installation: "-", rounds: 256, sameBytes: true });
+  for (const change of [{master: 1}, {stations: [...doc.stations].reverse()},
+    {program: doc.program + " "}, {program: doc.program.replace("\n", "\r\n")}]) {
+    assert.deepEqual(await compare(exact, { ...doc, ...change }), { ...base, samePlan: false });
+  }
+});
+
+test("Laufvergleich: falsche Version, Form, Rundenzahl, widersprüchliche Hashes und fehlendes SHA-256", async () => {
+  for (const value of ["", line.repeat(2), line + "\n\n", line + " ", line.replace(" 1 ", " 2 "),
+    line.replace(run, "XYZ"), line.replace(stand, "abc"), line.replace(original, original.toUpperCase()),
+    ...["257", "0", "01", "1.5"].map(n => line.replace(" 2 ", " " + n + " "))]) {
+    await assert.rejects(profile.compareReceipt(value, doc, webcrypto.subtle), /Vergleichszeile/);
+  }
+  await assert.rejects(profile.compareReceipt(exact.replace(plan, original), doc, webcrypto.subtle), /Widersprüchlich/);
+  await assert.rejects(profile.compareReceipt(line, doc), /sicheren Browserkontext/);
+  await assert.rejects(profile.compareReceipt(line, doc, { digest: async () => new Uint8Array(0) }), /fehlgeschlagen/);
+});
+
+test("Laufvergleich: lokaler Klick, Ergebnis und Fokus, Eingabe- und Entwurfsänderungen", async () => {
+  const f = fixture();
+  f.win.crypto = { subtle: { digest: async (_, data) => Buffer.from(sha(data), "hex") } };
+  const result = f.get("comparison"), receipt = f.get("receipt");
+  assert.ok(f.get("compare").disabled);
+  f.sample();
+  f.edit(receipt, exact);
+  f.click("compare");
+  assert.equal(f.document.activeElement, result);
+  await flush();
+  assert.match(result.textContent, /kein Online-Status/);
+  assert.match(result.textContent, /Plan und ST: gleich/);
+  assert.match(result.textContent, /bytegleich/);
+  f.edit(f.get("master"), "1");
+  assert.equal(result.textContent, "Kein Lauf verglichen.");
+  f.click("compare");
+  await flush();
+  assert.match(result.textContent, /Plan und ST: abweichend/);
+  f.edit(receipt, "");
+  assert.equal(result.textContent, "Kein Lauf verglichen.");
+  assert.ok(f.get("compare").disabled);
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.dialogs.length, 1);
+});
+
+test("Laufvergleich: verzögerte Hashes und Fehler dürfen neueren Stand nicht überschreiben", async () => {
+  const f = fixture(), pending = [], result = f.get("comparison");
+  f.sample();
+  f.win.crypto = { subtle: { digest: () => new Promise((ok, fail) => pending.push({ok, fail})) } };
+  f.edit(f.get("receipt"), exact);
+  f.click("compare");
+  f.edit(f.get("program"), "S5.Q1 := TRUE;");
+  pending[0].ok(Buffer.from(exported, "hex"));
+  pending[1].ok(Buffer.from(plan, "hex"));
+  await flush();
+  assert.equal(result.textContent, "Kein Lauf verglichen.");
+  f.click("compare");
+  f.edit(f.get("receipt"), "falsch");
+  f.click("compare");
+  await flush();
+  pending[2].fail(Error("veraltet"));
+  pending[3].fail(Error("veraltet"));
+  await flush();
+  assert.match(result.textContent, /Vollständige Vergleichszeile/);
+  assert.equal(f.calls.length, 0);
+});
 
 test("Mischprofil: Originaldatei, Unicode, Duplikate, strikte Zahlen und Größenlimit", () => {
   const decode = text => profile.decode(Buffer.from(text), bus);

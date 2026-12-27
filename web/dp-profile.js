@@ -61,6 +61,28 @@
     return { lines, warning };
   }
 
+  async function compareReceipt(text, doc, subtle) {
+    const invalid = () => { throw Error("Vollständige Vergleichszeile eines Mischprofil-Prüflaufs erforderlich."); };
+    if (typeof text !== "string" || text.length > 220) invalid();
+    const match = /^SENTINEL-MISCHLAUF 1 ([0-9a-f]{16}) (-|[0-9a-f]{32}) ([1-9]\d{0,2}) ([0-9a-f]{64}) ([0-9a-f]{64})(?:\r?\n)?$/.exec(text);
+    if (!match || Number(match[3]) > 256) invalid();
+    if (!subtle?.digest) throw Error("Kein lokales SHA-256 verfügbar. Vergleich benötigt einen sicheren Browserkontext.");
+    const [, run, installation, rounds, source, target] = match;
+    const profile = encode(doc);
+    // Feldreihenfolge wie canonical_json in runner_service.py (sortierte Schlüssel).
+    const canonical = JSON.stringify({ format: doc.format, master: doc.master, program: doc.program,
+      stations: doc.stations.map(({address, ident}) => ({address, ident})), version: doc.version });
+    const hash = async raw => {
+      const digest = new Uint8Array(await subtle.digest("SHA-256", bytes(raw)));
+      if (digest.length !== 32) throw Error("Lokaler Vergleich fehlgeschlagen.");
+      return Array.from(digest, b => b.toString(16).padStart(2, "0")).join("");
+    };
+    const [download, plan] = await Promise.all([hash(profile), hash(canonical)]);
+    if (download === source && plan !== target) throw Error("Widersprüchliche Vergleichszeile.");
+    if (plan === target && doc.stations.length > 3) invalid();
+    return { run, installation, rounds: Number(rounds), sameBytes: download === source, samePlan: plan === target };
+  }
+
   function mount(root, bus, browser) {
     if (!bus?.readStrictJson) return;
     const document = root.ownerDocument;
@@ -73,8 +95,17 @@
     const master = get("master"), program = get("program"), list = get("stations");
     const status = get("status"), result = get("result"), file = get("file");
     const add = get("add"), save = get("save"), check = get("check");
+    const receipt = get("receipt"), compare = get("compare"), comparison = get("comparison");
     const rows = [];
     let generation = 0, dirty = false, confirming = false;
+    let comparisonId = 0;
+
+    function clearComparison() {
+      comparisonId++;
+      comparison.dataset.error = "false";
+      comparison.textContent = "Kein Lauf verglichen.";
+      compare.disabled = !rows.length || !receipt.value;
+    }
 
     function say(text, error = false) {
       status.dataset.error = String(error);
@@ -82,6 +113,7 @@
     }
     function clear() {
       generation++;
+      clearComparison();
       result.replaceChildren();
       result.hidden = true;
       save.disabled = check.disabled = !rows.length;
@@ -161,6 +193,34 @@
       say("Profil geladen · ST noch nicht geprüft. Alle Prüfbytes sind 0.");
       master.focus();
     }
+    receipt.disabled = false;
+    receipt.addEventListener("input", clearComparison);
+    compare.addEventListener("click", async () => {
+      if (compare.disabled || confirming) return;
+      const id = ++comparisonId, text = receipt.value;
+      comparison.dataset.error = "false";
+      comparison.textContent = "Vergleich läuft …";
+      comparison.focus();
+      compare.disabled = true;
+      try {
+        const {doc, profile} = snapshot();
+        const result = await compareReceipt(text, doc, browser.crypto?.subtle);
+        if (id !== comparisonId) return;
+        if (text !== receipt.value || profile !== snapshot().profile) return clearComparison();
+        const stand = result.installation === "-" ? "Dateiaufruf" : "RAM-Stand " + result.installation;
+        comparison.dataset.error = String(!result.samePlan);
+        comparison.textContent = "Historischer Vergleich · kein Online-Status\nLauf " + result.run +
+          " · " + stand + " · Rechenrunden: " + result.rounds +
+          "\nPlan und ST: " + (result.samePlan ? "gleich" : "abweichend") +
+          "\nAktueller Download gegenüber Laufdatei: " + (result.sameBytes ? "bytegleich" : "abweichend");
+      } catch (error) {
+        if (id !== comparisonId) return;
+        comparison.dataset.error = "true";
+        comparison.textContent = error.message || "Vergleich fehlgeschlagen.";
+      } finally {
+        if (id === comparisonId) compare.disabled = !rows.length || !receipt.value;
+      }
+    });
     master.addEventListener("input", edited);
     program.addEventListener("input", edited);
     add.addEventListener("click", () => {
@@ -253,7 +313,7 @@
     say("Leerer Entwurf. Beispiel laden oder Master und Stationen eintragen.");
   }
 
-  const api = Object.freeze({ encode, decode, results, mount });
+  const api = Object.freeze({ encode, decode, results, compareReceipt, mount });
   if (typeof module === "object" && module.exports) module.exports = api;
   else {
     const root = document.getElementById("dp-profile");

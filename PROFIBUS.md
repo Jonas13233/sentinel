@@ -328,6 +328,39 @@ keine Garantie einer Ausgabe bei Prozessabbruch oder Terminalverlust.
 `test_dp_shadow.py` und `test_profile_console.py` prüfen unter anderem
 Doppelfehler, Teilbereitschaft und eine rückwärts springende Wanduhr.
 
+### Entwurf mit abgeschlossenem Lauf vergleichen
+
+Nur nach erfolgreichem Abschluss und vollständiger Rundenzahl gibt
+`dp_shadow.py` als letzte Zeile aus:
+
+```text
+SENTINEL-MISCHLAUF 1 LAUF STAND RUNDEN DATEIHASH PLANHASH
+```
+
+1. Im Simulator unter **ET 200L · Mischprofil** den gewünschten Entwurf
+   laden oder bearbeiten. Die gesamte Zeile aus dem Terminal unter
+   **Mit abgeschlossenem Prüflauf vergleichen** einfügen. Nicht die
+   Bestätigungszeile für den Start verwenden.
+2. **Entwurf lokal vergleichen** wählen. Der Browser verwendet WebCrypto
+   (sicherer Browserkontext erforderlich). Weder die Zeile noch der
+   Entwurf werden dafür versendet. Kein Ersatz durch einen Serveraufruf.
+3. **Plan und ST** vergleicht den strukturierten Inhalt einschließlich
+   Stationsreihenfolge und vollständigem Programm. **Aktueller Download**
+   vergleicht die Bytes, die der Editor jetzt exportieren würde, nicht die
+   ursprünglich importierte Datei. Eine eingerückte JSON-Datei kann also
+   beim Plan gleich und beim Download abweichend sein. Der Editor wandelt
+   CRLF im ST in LF um; dieser Unterschied zählt auch beim Plan.
+   Änderungen entfernen das Ergebnis, ein neuer Vergleich ist nötig.
+
+Lauf-ID (16 Hexziffern), RAM-Stand (32 Hexziffern, bei Dateiaufruf
+`-`) und Rechenrunden (1–256) stammen aus der eingegebenen Zeile.
+Die beiden SHA-256-Werte beziehen sich auf die Datei und auf kompaktes
+UTF-8-JSON mit sortierten Objektschlüsseln wie in der RAM-Konsole.
+Prüfbytes und Messwerte sind nicht enthalten. Die Zeile ist **nicht
+authentifiziert**. Ein Gleichstand besagt nichts über den heutigen
+Dienststand, die Anlage, die Aktualität des Laufs oder eine Freigabe.
+Der Vergleich ersetzt weder die ST-Prüfung noch den Startdialog.
+
 ## Ablauf
 
 1. Stationsliste und Programm zunächst in der Web-IDE simulieren. STOP, speichern,
