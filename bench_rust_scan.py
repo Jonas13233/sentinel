@@ -110,6 +110,30 @@ def block_scenario(count, backend, *, display=False):
             display=display, timed=True)
 
 
+def pou_analog_program(count, *, pid):
+    declarations, calls = [], []
+    for i in range(count):
+        declarations.append(f"M{i}: STD.SCALE_U16;")
+        calls.append(f"M{i}(IN := S5.IW, RAW_MIN := 0, RAW_MAX := 65535, OUT_MIN := 0, OUT_MAX := 10000);")
+        if pid:
+            declarations.append(f"A{i}: Speicher; T{i}: TON; R{i}: STD.PID_U16;")
+            calls.extend([f"A{i}(Setzen := S6.I0, Loeschen := NOT S6.I0);",
+                          f"T{i}(IN := A{i}.Aktiv, PT := T#20ms);",
+                          f"R{i}(EN := Weiter(Start := T{i}.Q, Sperre := NOT M{i}.VALID), PV := M{i}.VALUE, "
+                          "SP := 5000, KP := 1000, KI := 500, KD := 10, TS := T#10ms, MAX := 10000);",
+                          f"S{i+7}.QW := R{i}.OUT;"])
+        else:
+            calls.append(f"S{i+7}.QW := M{i}.VALUE; S{5+i//16}.Q{i%16} := "
+                         f"Weiter(Start := M{i}.VALID, Sperre := S6.I0);")
+    return range(5, 7 + count), "\n".join([_POU, *declarations, "END_VAR", *calls])
+
+
+def pou_analog_scenario(count, backend, *, pid, display):
+    addresses, source = pou_analog_program(count, pid=pid)
+    compare(addresses, source, count, backend, display=display,
+            label="FB+TON+SCALE+PID" if pid else "Funktion+SCALE", timed=True, controllers=True)
+
+
 def analog_program(count, *, pid):
     declarations, calls = [], []
     for i in range(count):
@@ -248,6 +272,11 @@ if __name__ == "__main__":
         for pid in (False, True):
             for count in ((1, 3, 4, 8, 16, 32) if pid else (1, 4, 9, 10, 16, 32, 64)):
                 analog_scenario(count, RustScan(force=True), pid=pid, display=display)
+    for display in (False, True):
+        print("Eigene und Analog-FBs · 10 ms Prüfuhr · Rust erzwungen ·", "Scan + state()" if display else "Scan")
+        for pid in (False, True):
+            for count in (1, 2, 4, 8, 16 if pid else 32):
+                pou_analog_scenario(count, RustScan(force=True), pid=pid, display=display)
     for display in (False, True):
         print("Gemischte Standard-/Analog-FBs (10 ms Prüfuhr) · Rust erzwungen ·",
               "Scan + state()" if display else "Scan")

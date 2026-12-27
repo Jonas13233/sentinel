@@ -1311,8 +1311,6 @@ class Runtime:
             return False
         standard = any(kind in PINS for kind in self._block_types.values())
         analog = any(kind in _QUALIFIED_PINS for kind in self._block_types.values())
-        if analog and self._definitions:
-            return False
         allowed = PINS.keys() | _QUALIFIED_PINS.keys() | self._definitions.keys()
         if any(kind not in allowed for kind in self._block_types.values()):
             return False
@@ -1320,11 +1318,11 @@ class Runtime:
         instructions, initial = self._instructions, self._local_initial
         if self._graph is not None:
             evaluate = backend.compile_graph(self._graph[0], instructions, self.addresses)
+        elif (analog or standard) and self._definitions:
+            bind = getattr(backend, "compile_pou_analog" if analog else "compile_pou_blocks", None)
+            evaluate = None if bind is None else bind(instructions, self.addresses, initial, self._definitions)
         elif analog:
             evaluate = backend.compile_analog(instructions, self.addresses, initial)
-        elif standard and self._definitions:
-            bind = getattr(backend, "compile_pou_blocks", None)
-            evaluate = None if bind is None else bind(instructions, self.addresses, initial, self._definitions)
         elif standard:
             evaluate = backend.compile_blocks(instructions, self.addresses, initial)
         elif self._definitions:

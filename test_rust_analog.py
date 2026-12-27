@@ -5,13 +5,14 @@ import random
 import unittest
 from unittest.mock import patch
 
-from bench_rust_scan import analog_program, mixed_program
+from bench_rust_scan import analog_program, mixed_program, pou_analog_program
 from project_store import decode_project
 from runtime import Runtime, ScanError
 from rust_analog import AnalogImage
 from rust_scan import LIBRARY, RustScan
 from test_pid import ADDRESSES, DECL, FLAGS, MS, SCALE, SOURCE, WORD, call, inputs
 from test_rust_blocks import SOURCE as STANDARD
+from test_st_pou import DEFINITIONS, FREIGABE
 
 
 U64 = (1 << 64) - 1
@@ -41,6 +42,159 @@ class NativeAnalogTests(unittest.TestCase):
         self.assertEqual(a.retained_values(), b.retained_values())
         self.assertEqual(list(a.state()["locals"].items()), list(b.state()["locals"].items()))
         return actual
+
+    def test_pou_example_alarm_acknowledgement_and_pid_restart(self):
+        raw = Path(__file__).with_name("examples").joinpath("reglermeldung.json").read_bytes()
+        a, b = decode_project(raw), decode_project(raw)
+        self.assertTrue(b.enable_rust_scan(RustScan()))
+        for core in (a, b):
+            core.set_mode("RUN")
+            with self.assertRaises(ValueError):
+                core.stateless_assignments()
+        steps = [(1000, 0, 0, 0), (1000, 1, 4000, 1), (2000, 1, 3050, 1),
+                 (12000, 1, 0, 6), (1000, 3, 0, 2), (1000, 2, 0, 0), (1000, 1, 4000, 1)]
+        for i, (value, command, out, flags) in enumerate(steps):
+            result = self.compare(a, b, i*100*MS, inputs(value, command))
+            self.assertEqual((result[6], result[9]), (out, flags))
+        for core in (a, b):
+            core.set_mode("STOP")
+            self.assertFalse(any(core.state()["locals"].values()))
+            core.set_mode("RUN")
+        self.assertEqual(self.compare(a, b, 0, inputs(1000, 1))[6], 0)
+
+    def test_pou_counter_before_and_after_functions_in_both_pins(self):
+        source = (DEFINITIONS + SAVED + "VAR C : CTD; A : MerkerFB; Messung : STD.SCALE_U16; END_VAR\n"
+                  + SCALE + """
+S9.Q0 := C.Q;
+C(LD := Freigabe(Start := C.Q, Sperre := S9.I1), PV := 2,
+  CD := Freigabe(Start := Messung.VALID, Sperre := S9.I0));
+A(Setzen := NOT C.Q, Loeschen := C.Q);
+Saved := Saved OR A.Aktiv;
+S9.Q1 := A.Aktiv;
+S6.QW := Messung.VALUE;
+""")
+        a, b = self.pair(source, auto=True)
+        for i, (word, expected, cv) in enumerate([(1, 3, 2), (0, 2, 1), (1, 2, 1), (0, 0, 0), (2, 1, 0)]):
+            self.assertEqual(self.compare(a, b, i, inputs(123, word))[9], expected)
+            self.assertEqual(b.state()["locals"]["C.CV"], cv)
+        for core in (a, b):
+            core.set_mode("STOP")
+            self.assertTrue(core.retained_values()["SAVED"])
+            self.assertTrue(core.state()["locals"]["C.Q"])
+            self.assertFalse(core.state()["locals"]["A.AKTIV"])
+            core.set_mode("RUN")
+        self.assertEqual(self.compare(a, b, 0, inputs(10001, 0))[9], 3)
+
+    def test_pou_pid_fault_limit_u64_and_declaration_order(self):
+        source = (DEFINITIONS + SAVED + DECL.replace("Messung :", "A : MerkerFB; Messung :")
+                  + SCALE + call().replace("EN := S9.I0", "EN := Freigabe(Start := S9.I0, Sperre := S9.I1)")
+                  .replace("MAX := 10000", "MAX := 1000") + WORD + FLAGS + """
+A(Setzen := Regler.LIMIT, Loeschen := Regler.FAULT);
+Saved := Freigabe(Start := A.Aktiv, Sperre := NOT Regler.VALID);
+""")
+        a, b = self.pair(source, auto=True)
+        for stamp, value, en in [(0, 1000, 0), (1, 1000, 1), (300*MS + 1, 1000, 1),
+                                 (600*MS + 2, 1000, 1), (U64 - 2, 10, 0), (U64, 10, 1),
+                                 (U64+1, 500, 1), (U64+2, 10001, 1)]:
+            self.compare(a, b, stamp, inputs(value, en))
+            self.assertEqual(b.retained_values()["SAVED"], stamp in (1, 300*MS + 1, U64, U64+1))
+        self.assertTrue(b.state()["locals"]["REGLER.FAULT"])
+
+    def test_pou_workspace_boundary_empty_instance_and_legacy_backend(self):
+        fields = "".join(f"Z{i}:BOOL;" for i in range(255))
+        prefix = ("FUNCTION_BLOCK Leer END_FUNCTION_BLOCK\nFUNCTION_BLOCK Breit "
+                  "VAR_OUTPUT Aktiv:BOOL:=TRUE; END_VAR VAR " + fields +
+                  " END_VAR Aktiv:=NOT Aktiv; END_FUNCTION_BLOCK\n")
+        for extra in ("", "X:BOOL;"):
+            source = (prefix + "VAR A:Breit; B:Breit; C:Breit; D:Breit; L:Leer; " + extra +
+                      "Messung:STD.SCALE_U16; END_VAR\n" + SCALE +
+                      "A(); B(); C(); D(); L(); S9.Q0:=D.Aktiv AND Messung.VALID;")
+            core = Runtime(ADDRESSES)
+            core.set_program(source)
+            self.assertEqual(core.enable_rust_scan(RustScan(force=True)), not extra)
+            core.set_mode("RUN")
+            for i in range(2):
+                self.assertEqual(core.scan(inputs(11, 0), now_ns=i)[9], i)
+                self.assertEqual(core._locals["L"], ())
+        core = Runtime(ADDRESSES)
+        core.set_program(FREIGABE + SOURCE)
+        old = RustScan(force=True)
+        old._execute_pou_analog = None
+        for backend in (object(), old):
+            self.assertTrue(core.enable_rust_scan(RustScan(force=True)))
+            self.assertFalse(core.enable_rust_scan(backend))
+            self.assertIsNone(core._native_scan)
+        a, b = self.pair("FUNCTION_BLOCK Leer END_FUNCTION_BLOCK\n" +
+                         SOURCE.replace("Messung :", "L:Leer; Messung :") + "L();")
+        self.compare(a, b, 0, inputs(0, 0))
+        self.assertEqual(b._locals["L"], ())
+
+    def test_pou_restored_bit_and_private_frame_have_separate_lifetimes(self):
+        source = (DEFINITIONS + SAVED + "VAR A:MerkerFB; Messung:STD.SCALE_U16; END_VAR\n"
+                  + SCALE + "A(Setzen := Saved AND Messung.VALID, Loeschen := FALSE); "
+                  "Saved := FALSE; S9.Q0 := A.Aktiv;")
+        a, b = self.pair(source)
+        for core in (a, b):
+            core.set_mode("STOP")
+            core.restore_retained({"SAVED": True})
+            core.set_mode("RUN")
+        for i in range(2):
+            self.assertEqual(self.compare(a, b, i, inputs(100, 0))[9], 1)
+            self.assertFalse(b.retained_values()["SAVED"])
+        for core in (a, b):
+            core.set_mode("STOP")
+            core.set_mode("RUN")
+        self.assertEqual(self.compare(a, b, 0, inputs(100, 0))[9], 0)
+
+    def test_pou_failed_publication_never_replays_or_keeps_partial_state(self):
+        for fault in ("stop", "restart", "abi", "missing", "time"):
+            source = (DEFINITIONS + SAVED + DECL.replace("Regler :", "A : MerkerFB; Regler :")
+                      + SCALE + call() + WORD +
+                      "A(Setzen := Regler.VALID, Loeschen := FALSE); Saved := NOT Saved;")
+            core = Runtime(ADDRESSES)
+            core.set_program(source)
+            backend = RustScan(force=True)
+            execute = backend._execute_pou_analog
+            calls = []
+
+            def intercept(*args):
+                rc = execute(*args)
+                calls.append((rc, args[3][1]))
+                if len(calls) == 2:
+                    if fault == "abi":
+                        return 2
+                    core.set_mode("STOP")
+                    if fault == "restart":
+                        core.set_mode("RUN")
+                return rc
+
+            backend._execute_pou_analog = intercept
+            self.assertTrue(core.enable_rust_scan(backend))
+            core.set_mode("RUN")
+            with patch("runtime._scan_locals", side_effect=AssertionError):
+                core.scan(inputs(0, 0), now_ns=1)
+                with self.assertRaises(ScanError):
+                    core.scan({} if fault == "missing" else inputs(1000, 1), now_ns=0 if fault == "time" else 2)
+            self.assertEqual(calls, [(0, 0)] if fault in ("time", "missing") else [(0, 0), (0, 4000)])
+            self.assertEqual(core.mode, "STOP")
+            self.assertEqual(core._scan_seq, 1)
+            self.assertTrue(core.retained_values()["SAVED"])
+            self.assertFalse(core.state()["locals"]["A.AKTIV"])
+            self.assertFalse(core.state()["locals"]["REGLER.ARMED"])
+            self.assertFalse(any(row[2] for row in core.station_words()))
+
+    def test_pou_selection_and_64_instances(self):
+        for pid in (False, True):
+            for count in (1, 2, 16 if pid else 32):
+                addresses, source = pou_analog_program(count, pid=pid)
+                a, b = self.pair(source, addresses)
+                b.set_mode("STOP")
+                self.assertEqual(b.enable_rust_scan(RustScan()), pid or count > 1)
+                self.assertTrue(b.enable_rust_scan(RustScan(force=True)))
+                b.set_mode("RUN")
+                for i in range(20):
+                    image = {address: (i * 331 + address) & 65535 for address in addresses}
+                    self.compare(a, b, i*10*MS, image)
 
     def test_exact_example_reference_boundaries_and_reset(self):
         example = Path(__file__).with_name("examples") / "regler.json"

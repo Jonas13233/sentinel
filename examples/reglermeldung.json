@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "addresses": [
+    5,
+    6,
+    9
+  ],
+  "program": "FUNCTION Erlaubt : BOOL\nVAR_INPUT Befehl : BOOL; Sperre : BOOL; END_VAR\nErlaubt := Befehl AND NOT Sperre;\nEND_FUNCTION\nFUNCTION_BLOCK Stoermelder\nVAR_INPUT Fehler : BOOL; Quittung : BOOL; END_VAR\nVAR_OUTPUT Aktiv : BOOL; END_VAR\nAktiv := Fehler OR (Aktiv AND NOT Quittung);\nEND_FUNCTION_BLOCK\nVAR\n    Messung : STD.SCALE_U16;\n    Regler : STD.PID_U16;\n    Meldung : Stoermelder;\n    Flanke : R_TRIG;\nEND_VAR\nMessung(IN := S5.IW, RAW_MIN := 0, RAW_MAX := 10000, OUT_MIN := 0, OUT_MAX := 10000);\nRegler(EN := Erlaubt(Befehl := S9.I0, Sperre := Meldung.Aktiv), PV := Messung.VALUE, SP := 5000, KP := 1000, KI := 500, KD := 10, TS := T#100ms, MAX := 10000);\nMeldung(Fehler := Regler.FAULT, Quittung := S9.I1 AND NOT S9.I0 AND Messung.VALID);\nFlanke(CLK := Meldung.Aktiv);\nS6.QW := Regler.OUT;\nS9.Q0 := Regler.VALID;\nS9.Q1 := Meldung.Aktiv;\nS9.Q2 := Flanke.Q;\n"
+}

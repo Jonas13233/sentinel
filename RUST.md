@@ -41,6 +41,8 @@ Für Programme aus eigenen Definitionen und Standard-FBs ist zusätzlich
 `sentinel_pou_blocks_scan_v1` nötig. Fehlt dieser Einstiegspunkt, bleibt
 dieses Programm vollständig in Python; reine Standard- und reine eigene
 BOOL-Bausteine verwenden weiterhin die bisherigen Schnittstellen.
+Für eigene Definitionen mit Skalierer oder PID, auch zusammen mit
+Standard-FBs, gilt dasselbe für `sentinel_pou_analog_scan_v1`.
 `scan_kernel.rs` bindet `scan_blocks.rs`, `scan_analog.rs`, `scan_dp.rs`, `modbus_codec.rs`,
 `mqtt_codec.rs` und `station_image.rs` aus demselben Verzeichnis ein.
 Nur der [Modbus-Codec](MODBUS.md#optionaler-rust-codec) benötigt zusätzlich
@@ -191,8 +193,17 @@ oder Bedienoberfläche; kein Beleg für Pi-, Bus- oder Echtzeitleistung.
   bleiben bis zum gemeinsamen Aufruf getrennt. Temporäre Zellen werden
   nicht in den nächsten Scan übernommen. Ein Fehler oder STOP verwirft
   das gesamte begonnene Abbild, nicht nur den letzten Baustein.
-- Kleinere Programme, Mischungen aus eigenen Definitionen und Analogbausteinen
-  sowie SFC laufen vollständig in Python.
+- Eigene BOOL-Funktionen und FBs mit Analogbausteinen und optionalen
+  Standard-FBs: [Reglermeldung](examples/reglermeldung.json). Die ersten
+  1024 BOOL-Zellen stehen maximal für Merker, private Instanzen und
+  temporäre Funktionswerte zur Verfügung. Das erste Planwort gibt die
+  Anzahl dauerhafter Zellen an. Danach folgt der gemischte Analogplan
+  mit beiden Maskenwörtern (auch ohne Standard-FBs). Zusätzlich zwei
+  Hilfszellen sowie je Standard- oder Analogaufruf drei BOOL-Zellen
+  und ein 25-Byte-Datensatz. Automatische Auswahl ab
+  `42 + 2 × Stationszahl` Planwörtern, maximal 65.536. Aufrufreihenfolge,
+  Reglerfreigabe und STOP-Verhalten bleiben gleich.
+- Kleinere Programme, zu große Pläne und SFC laufen vollständig in Python.
   Ein Projektwechsel verwirft den bisherigen Code. Direkte Runtime-Nutzer
   müssen Änderungen und Scans wie bisher extern synchronisieren.
 - Python prüft Eingänge und Zeit. Rust rechnet mit separaten Puffern, höchstens
@@ -282,6 +293,50 @@ Eine einzelne Funktion mit Flanke war einschließlich Zustandsabfrage
 **langsamer**. Der Test erzwingt deshalb auch Fälle unter der Auswahlgrenze;
 dieses kleine Programm bleibt automatisch in Python. Keine Aussage über
 Pi-, Bus- oder Echtzeitverhalten.
+
+Für eigene Definitionen zusammen mit Analogbausteinen verwendet
+`pou_analog_scenario` eine 10-ms-Prüfuhr und eine gemeinsame Rohwertfolge.
+Pro Gruppe entweder eine Funktion und einen Skalierer oder einen eigenen
+Speicher-FB, TON, Funktion, Skalierer und PID. Das separate Beispiel
+„Reglermeldung“ nutzt die unveränderten Testwörter aller drei Stationen
+mit 1-ms-Prüfuhr, nicht die 100-ms-Bedienfolge. Jeweils vollständige
+`Runtime.scan()`-Aufrufe samt Übergabe, optional mit anschließender
+Zustandsabfrage, sechs wechselnde Messblöcke nach 256 Vergleichsscans.
+Lokale x86-64-Messung mit `-O -C codegen-units=1`:
+
+```sh
+taskset -c 3 python3 -B - <<'PY'
+import json
+from pathlib import Path
+from bench_rust_scan import RustScan, compare, pou_analog_scenario
+source = json.loads(Path("examples/reglermeldung.json").read_bytes())["program"]
+for display in (False, True):
+    print("Scan + state()" if display else "Scan")
+    for pid in (False, True):
+        for count in (1, 2, 4, 8, 16 if pid else 32):
+            pou_analog_scenario(count, RustScan(force=True), pid=pid, display=display)
+    compare([5,6,9], source, 1, RustScan(force=True), display=display, label="Reglermeldung", timed=True)
+PY
+```
+
+| Gruppen | Scan Python → Rust (µs) | Scan + state() Python → Rust (µs) |
+|---|---:|---:|
+| 1 Funktion + SCALE | 5,10 → 4,94 | 6,22 → 7,57 |
+| 2 Funktion + SCALE | 7,75 → 5,38 | 9,62 → 8,73 |
+| 4 Funktion + SCALE | 13,47 → 6,07 | 16,97 → 12,22 |
+| 8 Funktion + SCALE | 23,92 → 6,95 | 29,93 → 17,58 |
+| 32 Funktion + SCALE | 89,64 → 13,22 | 108,83 → 44,78 |
+| 1 Gruppe mit PID | 12,74 → 5,47 | 18,21 → 12,41 |
+| 2 Gruppen mit PID | 22,99 → 5,68 | 32,74 → 17,03 |
+| 4 Gruppen mit PID | 44,50 → 6,76 | 60,74 → 29,54 |
+| 8 Gruppen mit PID | 86,95 → 8,62 | 113,67 → 51,06 |
+| 16 Gruppen mit PID | 168,90 → 11,87 | 203,19 → 85,52 |
+| Beispiel Reglermeldung | 10,60 → 5,20 | 13,29 → 11,04 |
+
+Bei einer Funktion mit Skalierer war Rust mit Zustandsabfrage **langsamer**.
+Dieser Plan bleibt mit 28 Wörtern unter der automatischen Grenze von 48.
+Zwei Gruppen erreichen bei vier Stationen die Grenze von 50. Keine
+Vorhersage für andere Programme, Raspberry Pi, PROFIBUS oder Echtzeit.
 
 Der Standard-FB-Vergleich wechselt zwischen TON, TOF, TP, CTU, CTD, R_TRIG
 und F_TRIG. Jeder FB steuert ein eigenes Ausgangsbit. Beide Varianten erhalten

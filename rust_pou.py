@@ -2,9 +2,10 @@
 
 from struct import Struct
 
-from runtime import _BlockCall, _LocalRef
+from runtime import _BlockCall, _LocalRef, _WordAssignment
+from rust_analog import compile_analog
 from rust_blocks import BlockImage, compile_blocks, unpack_block
-from st_blocks import BlockState, PINS
+from st_blocks import BlockState
 from st_pou import FrameRef, FunctionCall
 
 
@@ -79,6 +80,9 @@ class BooleanFrames:
                 stack.append((_LocalRef(str(start)),))
             elif isinstance(step, FrameRef):
                 stack.append((_LocalRef(str(frame + step.slot)),))
+            elif isinstance(step, _LocalRef) and step.block_attr and step.name not in self._offset:
+                # Analogplan: Q, VALID, LIMIT und FAULT liegen hinter den BOOL-Frames.
+                stack.append((step,))
             elif isinstance(step, _LocalRef):
                 slot = self._offset[step.name] + (step.block_slot or 0)
                 stack.append((_LocalRef(str(slot)),))
@@ -95,15 +99,18 @@ class BooleanFrames:
         self._next = self._persistent
         self._emit(target, mask, self._expression(steps, frame))
 
-    def lower(self, instructions):
+    def lower(self, instructions, *, allow_empty=False):
         for instruction in instructions:
-            if isinstance(instruction, _BlockCall) and instruction.kind in PINS:
+            if isinstance(instruction, _WordAssignment):
+                self.instructions.append(instruction)
+            elif isinstance(instruction, _BlockCall) and instruction.kind not in self._definitions:
                 # Alle Funktionsresultate beider Pins bis zum gemeinsamen
                 # Aufruf erhalten; ein Reset darf das Signal nicht überschreiben.
                 self._next = self._persistent
                 pins = tuple((pin, self._expression(value, None) if isinstance(value, tuple) else value)
                              for pin, value in instruction.pins)
-                self.instructions.append(_BlockCall(str(self._offset[instruction.name]), instruction.kind, pins))
+                name = str(self._offset.get(instruction.name, instruction.name))
+                self.instructions.append(_BlockCall(name, instruction.kind, pins))
             elif isinstance(instruction, _BlockCall):
                 start = self._offset[instruction.name]
                 # FB-Pins sind nur im FB selbst lesbar, Ausgänge erst im
@@ -117,7 +124,7 @@ class BooleanFrames:
                 if mask is None:
                     target = str(self._offset[target])
                 self._assignment(target, mask, steps)
-        if not self.size:
+        if not self.size and not allow_empty:
             raise CapacityError
         # Nur die Speicheraufteilung wird während der Scans noch gebraucht.
         result, self.instructions = self.instructions, []
@@ -135,6 +142,21 @@ class BooleanFrames:
                 # Auch ein leerer FB ist zulässig und belegt keinen Slot.
                 layout[name] = (start, None, False, Struct(f"{end - start}?"))
         return [self._persistent, *code], layout, size
+
+
+def compile_pou_analog(instructions, addresses, initial, definitions, encode):
+    # Nur BOOL-Merker und eigene Instanzen flach ablegen. Alle übrigen
+    # Bausteine behalten ihre Namen und das gemeinsame Analog-Zustandsformat.
+    variables = {name: v for name, v in initial.items() if type(v) in (bool, tuple)}
+    frames = BooleanFrames(variables, definitions)
+    lowered = frames.lower(instructions, allow_empty=True)
+    slots = [str(i) for i in range(frames.size)]
+    slots.extend(name for name in initial if name not in variables)
+    code, records, size, _ = compile_analog(lowered, addresses, slots, encode, framed=True)
+    layout = {name: records.get(name) for name in initial}
+    for name, start, end in frames._fields:
+        layout[name] = (start, None, None if end is None else Struct(f"{end - start}?"))
+    return [frames._persistent, *code], layout, size
 
 
 class TimedFrames(BlockImage):

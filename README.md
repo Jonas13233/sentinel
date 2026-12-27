@@ -148,6 +148,43 @@ für den Wiederanlauf. Siehe [Bedienprobe und zeitgenaue Offline-Referenzfolge](
 Nur für das erweiterte ST-Simulatorprofil; keine Anlagenfreigabe und kein
 Einsatz in DP, Live-Betrieb oder am Prüfstand.
 
+## PID mit eigener Störmeldung ausprobieren
+
+In **STOP** [reglermeldung.json](examples/reglermeldung.json) importieren,
+**ST prüfen** und **Projekt speichern**. Diese Variante hat eine andere
+Belegung von S9 als das vorige Beispiel. Sie läuft nur im Simulator.
+
+1. Nur `S5.I12` setzen (4096), `S9.I0` und `S9.I1` aus. **RUN** wählen,
+   auf `REGLER.ARMED` warten und dann mit `S9.I0` starten. `S9.Q0` meldet
+   einen gültigen Reglerausgang. `S6.QW` enthält den Stellwert.
+2. Zusätzlich `S5.I13` setzen (12288, außerhalb von 0 bis 10000).
+   Das Stellwort fällt auf 0. Der eigene FB speichert die Störung in
+   `MELDUNG.AKTIV` (`S9.Q1`). Er sperrt ab dem nächsten Scan die Freigabe.
+   Dann erlischt `REGLER.FAULT`, die Meldung bleibt. Der Flankenimpuls
+   `S9.Q2` dauert nur einen Scan und kann im Browser unsichtbar bleiben.
+3. `S5.I13` ausschalten. Bei weiter gesetztem Start löscht `S9.I1` die
+   Meldung nicht. Quittierung wieder aus, Start aus, danach `S9.I1`
+   einschalten: Bei gültiger Messung erlischt die Meldung. Quittierung
+   ausschalten, dann erneut starten. Die Quittierung ist pegelgesteuert.
+   **STOP** löscht auch den Meldespeicher. Er ist weder remanent noch
+   eine unabhängige Abschaltung.
+
+Referenz mit genau 100 ms zwischen Scans (nicht durch Klicktempo erzeugen):
+
+| Scan | S5.IW | S9.IW | S6.QW | S9.QW |
+|---:|---:|---:|---:|---:|
+| 1 | 1000 | 0 | 0 | 0 |
+| 2 | 1000 | 1 | 4000 | 1 |
+| 3 | 2000 | 1 | 3050 | 1 |
+| 4 | 12000 | 1 | 0 | 6 |
+| 5 | 1000 | 3 | 0 | 2 |
+| 6 | 1000 | 2 | 0 | 0 |
+| 7 | 1000 | 1 | 4000 | 1 |
+
+Nach dem [lokalen Rust-Bau](RUST.md) prüft
+`python3 -B -m unittest -v -k test_pou_example test_rust_analog`
+diese Folge mit beiden Kernen. Ohne die Bibliothek wird der Test übersprungen.
+
 ## Simulator-Signalaufzeichnung ausprobieren
 
 Im Simulator **Signalaufzeichnung** öffnen, eine bestätigte Station wählen

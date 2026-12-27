@@ -9,7 +9,7 @@ import warnings
 from runtime import _LocalRef
 from rust_analog import AnalogImage, compile_analog, pack_stopped as pack_analog
 from rust_blocks import BlockImage, compile_blocks, pack_stopped
-from rust_pou import BooleanFrames, CapacityError, TimedFrames
+from rust_pou import BooleanFrames, CapacityError, TimedFrames, compile_pou_analog
 
 
 LIBRARY = Path(__file__).resolve().with_name("libsentinel_scan.so")
@@ -141,6 +141,7 @@ class RustScan:
             self._execute_blocks = self._lib.sentinel_blocks_scan_v1
             self._execute_pou_blocks = getattr(self._lib, "sentinel_pou_blocks_scan_v1", None)
             self._execute_analog = self._lib.sentinel_analog_scan_v1
+            self._execute_pou_analog = getattr(self._lib, "sentinel_pou_analog_scan_v1", None)
             self._execute_mixed = getattr(self._lib, "sentinel_mixed_scan_v1", None)
             self._execute_dp = getattr(self._lib, "sentinel_dp_scan_v1", None)
         except (OSError, AttributeError) as exc:
@@ -160,6 +161,9 @@ class RustScan:
             self._execute_pou_blocks.restype = ctypes.c_int
         self._execute_analog.argtypes = self._execute_blocks.argtypes
         self._execute_analog.restype = ctypes.c_int
+        if self._execute_pou_analog is not None:
+            self._execute_pou_analog.argtypes = self._execute_blocks.argtypes
+            self._execute_pou_analog.restype = ctypes.c_int
         if self._execute_mixed is None:
             warnings.warn("Älterer Rust-Kern: Standard-/Analog-Mischprogramme bleiben in Python.",
                           RuntimeWarning, stacklevel=2)
@@ -231,6 +235,18 @@ class RustScan:
         if len(code) > 65536 or (not self._force and len(code) < 56 + 2 * len(addresses)):
             return None
         return self._bind(code, addresses, blocks=(fields, size, BlockImage, pack_stopped, self._execute_blocks))
+
+    def compile_pou_analog(self, instructions, addresses, initial, definitions):
+        if self._execute_pou_analog is None:
+            return None
+        try:
+            code, fields, size = compile_pou_analog(instructions, addresses, initial, definitions, _encode)
+        except CapacityError:
+            return None
+        if len(code) > 65536 or (not self._force and len(code) < 42 + 2 * len(addresses)):
+            return None
+        blocks = (fields, size, AnalogImage, pack_analog, self._execute_pou_analog)
+        return self._bind(code, addresses, blocks=blocks)
 
     def compile_analog(self, instructions, addresses, initial):
         code, fields, size, mixed = compile_analog(instructions, addresses, initial, _encode)

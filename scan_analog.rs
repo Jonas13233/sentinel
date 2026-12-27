@@ -2,12 +2,13 @@
 use super::{
     evaluate,
     scan_blocks::{self, timed},
-    MAX_LOCALS, MAX_STATIONS,
+    MAX_LOCALS, MAX_POU, MAX_STATIONS,
 };
 
 const BLOCKS: usize = 64;
 const RECORD: usize = 25;
 const MAX_IMAGE: usize = MAX_LOCALS + BLOCKS * (3 + RECORD) + 1;
+const MAX_POU_IMAGE: usize = MAX_POU + BLOCKS * (3 + RECORD) + 2;
 const UNIT: i64 = 1_000_000;
 
 fn scale(raw: u32, params: &[u32]) -> Result<(u16, bool), ()> {
@@ -107,19 +108,26 @@ fn pid(
     Ok(())
 }
 
-fn run_plan<const MIXED: bool>(
+fn run_plan<const MIXED: bool, const FRAMES: bool>(
     plan: &[u32],
     inputs: &[u32],
     outputs: &mut [u32],
     image: &mut [u8],
     now: u64,
 ) -> Result<(), ()> {
+    let (persistent, plan) = if FRAMES {
+        let (&keep, tail) = plan.split_first().ok_or(())?;
+        (keep as usize, tail)
+    } else {
+        (0, plan)
+    };
     let &[n, locals, words, ref body @ ..] = plan else {
         return Err(());
     };
     let (count, locals, words) = (n as usize, locals as usize, words as usize);
     if !(1..=BLOCKS).contains(&count)
-        || locals > MAX_LOCALS
+        || locals > if FRAMES { MAX_POU } else { MAX_LOCALS }
+        || persistent > locals
         || words > outputs.len()
         || body.len() < 2 * words
         || image.len() != locals + count * (3 + RECORD) + 1 + usize::from(MIXED)
@@ -133,7 +141,7 @@ fn run_plan<const MIXED: bool>(
             return Err(());
         };
         let mask = u64::from(lo) | (u64::from(hi) << 32);
-        if mask == 0
+        if (mask == 0 && !FRAMES)
             || mask.count_ones() as usize >= count
             || (count < 64 && mask >> count != 0)
             || tail.len() < 2 * words
@@ -197,6 +205,9 @@ fn run_plan<const MIXED: bool>(
     if bits.iter().any(|&v| v > 1) {
         return Err(());
     }
+    if FRAMES {
+        bits[persistent..locals].fill(0);
+    }
     let mut measurements = [None; BLOCKS];
     let mut values = [0u16; BLOCKS];
     for i in 0..count {
@@ -257,6 +268,10 @@ fn run_plan<const MIXED: bool>(
     }
     check_segment(rest, count, 0)?;
     evaluate(rest, inputs, outputs, bits)?;
+    if FRAMES {
+        bits[persistent..locals].fill(0);
+        bits[en..].fill(0);
+    }
     for i in 0..words {
         outputs[targets[2 * i + 1] as usize] = u32::from(values[targets[2 * i] as usize]);
     }
@@ -290,7 +305,7 @@ pub unsafe extern "C" fn sentinel_analog_scan_v1(
             count,
             (memory, size),
             now,
-            run_plan::<false>,
+            run_plan::<false, false>,
         )
     }
 }
@@ -319,7 +334,37 @@ pub unsafe extern "C" fn sentinel_mixed_scan_v1(
             count,
             (memory, size),
             now,
-            run_plan::<true>,
+            run_plan::<true, false>,
+        )
+    }
+}
+
+/// Eigene BOOL-Frames mit Analog- und optionalen Standardbausteinen.
+/// Erstes Wort: dauerhafte BOOL-Zellen. Beide Maskenwörter sind immer vorhanden.
+///
+/// # Safety
+/// Gleiche Puffer- und Lebensdauerbedingungen wie sentinel_analog_scan_v1.
+#[no_mangle]
+pub unsafe extern "C" fn sentinel_pou_analog_scan_v1(
+    code: *const u32,
+    len: usize,
+    inputs: *const u32,
+    outputs: *mut u32,
+    count: usize,
+    memory: *mut u8,
+    size: usize,
+    now: u64,
+) -> i32 {
+    // SAFETY: identischer Puffervertrag; eigene Grenze für die BOOL-Frames.
+    unsafe {
+        timed::<MAX_POU_IMAGE>(
+            (code, len),
+            inputs,
+            outputs,
+            count,
+            (memory, size),
+            now,
+            run_plan::<true, true>,
         )
     }
 }
@@ -361,7 +406,7 @@ mod tests {
             [1, 0, 1, 0, 0, 0, 1, 0, 0, 65535, 0, 10000, 0x10000, 0x70000],
             [1, 0, 1, 0, 0, 0, 1, 0, 0, 65535, 0, 10000, 0, 0x90000],
         ] {
-            assert!(run_plan::<false>(&code, &[0, 0], &mut outputs, &mut image, 0).is_err());
+            assert!(run_plan::<false, false>(&code, &[0, 0], &mut outputs, &mut image, 0).is_err());
         }
     }
 
@@ -424,6 +469,71 @@ mod tests {
             assert_eq!(invoke(&code, &mut pending), (2, 777));
             assert_eq!(pending, broken);
         }
+    }
+
+    #[test]
+    fn pou_scratch_is_fresh_and_flags_cannot_be_overwritten() {
+        // Zelle 0 bleibt, Zelle 1 ist temporär; SCALE.VALID liegt auf 2.
+        let code = [
+            1, 1, 2, 0, 0, 0, 2, 1, 0, 0, 65535, 0, 10000, 0x80001, 0x70000, 0x80002, 0x90001,
+            0x80001, 0x90000,
+        ];
+        let mut image = [0; 7 + RECORD];
+        image[1] = 1;
+        let mut outputs = [0];
+        run_plan::<true, true>(&code, &[65535], &mut outputs, &mut image, 0).unwrap();
+        assert_eq!(outputs, [0]);
+        assert_eq!(image[..7], [1, 0, 1, 0, 0, 0, 0]);
+        for (i, bad) in [(0, 3), (4, 1), (5, 1), (13, 0x80002), (16, 0x90002)] {
+            let mut invalid = code;
+            invalid[i] = bad;
+            assert!(run_plan::<true, true>(&invalid, &[1], &mut outputs, &mut image, 0).is_err());
+        }
+    }
+
+    #[test]
+    fn pou_abi_bounds_and_late_error_preserve_both_images() {
+        let invoke = |plan: &[u32], image: &mut [u8]| {
+            let mut output = 123;
+            // SAFETY: disjunkte lokale Puffer mit den angegebenen Längen.
+            let rc = unsafe {
+                sentinel_pou_analog_scan_v1(
+                    plan.as_ptr(),
+                    plan.len(),
+                    &65535,
+                    &mut output,
+                    1,
+                    image.as_mut_ptr(),
+                    image.len(),
+                    0,
+                )
+            };
+            (rc, output)
+        };
+        let mut code = vec![1024, 1, 1024, 1, 0, 0, 0, 0, 0, 1, 0, 0, 65535, 0, 10000];
+        let mut image = [0; MAX_POU + 5 + RECORD];
+        assert_eq!(invoke(&code, &mut image), (0, 10000));
+        let mut full = code.clone();
+        full.extend([0, 0x30000, 0x903ff]); // NOT FALSE in die letzte dauerhafte Zelle.
+        while full.len() < 65_536 {
+            full.extend([0x803ff, 0x903ff]);
+        }
+        assert_eq!(invoke(&full, &mut image), (0, 10000));
+        assert_eq!(image[1023], 1);
+        full.push(0);
+        assert_eq!(invoke(&full, &mut image), (1, 123));
+        assert_eq!(invoke(&code, &mut [0; MAX_POU_IMAGE + 1]), (1, 123));
+        for len in 0..code.len() {
+            assert_eq!(invoke(&code[..len], &mut image), (2, 123));
+        }
+        code[2] = 1025;
+        assert_eq!(invoke(&code, &mut [0; MAX_POU + 6 + RECORD]), (2, 123));
+        code[2] = 1024;
+        code[14] = 20000;
+        code.push(0x80000); // Unvollständige letzte Zuweisung nach SCALE.
+        let old = image;
+        assert_eq!(invoke(&code, &mut image), (2, 123));
+        assert_eq!(image, old);
     }
 
     #[test]

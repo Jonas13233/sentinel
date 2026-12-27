@@ -19,9 +19,10 @@ class AnalogImage(BlockImage):
 
     def __getitem__(self, name):
         slot, offset, kind = self.layout[name]
-        valid = bool(self.data[slot])
         if offset is None:
-            return valid
+            # Eigene FBs können auch leer sein, dann gibt es kein erstes Bit.
+            return bool(self.data[slot]) if kind is None else kind.unpack_from(self.data, slot)
+        valid = bool(self.data[slot])
         if kind in _PINS:
             return unpack_block(self.data, offset, valid, kind in ("CTU", "CTD"))
         if kind == SCALE_U16:
@@ -35,23 +36,26 @@ class AnalogImage(BlockImage):
 def pack_stopped(current, layout, size):
     image = bytearray(size)
     for name, (slot, offset, kind) in layout.items():
-        if offset is None:
+        if isinstance(kind, Struct):
+            kind.pack_into(image, slot, *current[name])
+        elif offset is None:
             image[slot] = current[name]
         elif kind in _PINS:
             image[slot] = current[name].q  # CTD.Q ist nach STOP bereits TRUE.
     return image
 
 
-def compile_analog(instructions, addresses, initial, encode):
+def compile_analog(instructions, addresses, initial, encode, *, framed=False):
     calls = [op for op in instructions if isinstance(op, _BlockCall)]
     indexes = {op.name: i for i, op in enumerate(calls)}
     stations = {a: i for i, a in enumerate(addresses)}
-    variables = [name for name in initial if name not in indexes]
+    variables = {name: i for i, name in enumerate(name for name in initial if name not in indexes)}
     standard = sum(1 << i for i, op in enumerate(calls) if op.kind in _PINS)
+    with_mask = bool(standard) or framed
     flags = [(op.name, attr) for op in calls
              for attr in (("q", None, None) if op.kind in _PINS else _FLAGS)]
     names = (*variables, *flags, "#EN")
-    if standard:
+    if with_mask:
         names += ("#RESET",)
     size = len(names) + len(calls) * _PID.size
     layout = {}
@@ -60,13 +64,13 @@ def compile_analog(instructions, addresses, initial, encode):
             i = indexes[name]
             layout[name] = (len(variables) + i * 3, len(names) + i * _PID.size, calls[i].kind)
         else:
-            layout[name] = (variables.index(name), None, None)
+            layout[name] = (variables[name], None, None)
 
     # QW ist nicht lesbar und hat genau einen Schreiber. Die endgültige
     # Übernahme kann deshalb hinter allen BOOL-Segmenten erfolgen.
     words = [op for op in instructions if isinstance(op, _WordAssignment)]
     code = [len(calls), len(variables), len(words)]
-    if standard:
+    if with_mask:
         code.extend((standard & 0xFFFFFFFF, standard >> 32))
     for op in words:
         code.extend((indexes[op.instance], stations[op.address]))
@@ -100,4 +104,4 @@ def compile_analog(instructions, addresses, initial, encode):
         code.extend(body)
         segment.clear()
     code.extend(encode(segment, addresses, names))
-    return code, layout, size, bool(standard)
+    return code, layout, size, with_mask
