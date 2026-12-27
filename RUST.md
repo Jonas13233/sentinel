@@ -1,7 +1,7 @@
 # Rust-Scankern für den Simulator
 
 Der Simulator kann größere BOOL-Programme in Rust auswerten, auch mit
-Merkern, flachen STRUCTs und VAR RETAIN. Für größere Kontakt- und
+Merkern, flachen STRUCTs, VAR RETAIN und eigenen BOOL-Bausteinen. Für größere Kontakt- und
 Funktionspläne berechnet derselbe Kern die Ausgänge und den Stromfluss.
 Der Parser bleibt derselbe: Er übersetzt das Programm beim Laden in begrenzte
 BOOL-Anweisungen. Der Simulator wählt im STOP für jedes neue Projekt genau
@@ -16,12 +16,12 @@ Quellverzeichnis bauen. Die Bibliothek führt nativen Code im Simulatorprozess
 aus. Weder aus Projektdateien übernehmen noch eine fremde Binärdatei einsetzen.
 Für das Zielsystem selbst bauen; die x86-64-Bibliothek läuft nicht auf ARM.
 Bei geändertem Quellstand neu bauen, **nicht im laufenden Betrieb ersetzen**.
-Benötigt werden `sentinel_bool_scan_v1`, `sentinel_bool_scan_v2` und
-`sentinel_flow_scan_v1`.
+Benötigt werden `sentinel_bool_scan_v1`, `sentinel_bool_scan_v2`,
+`sentinel_pou_scan_v1` und `sentinel_flow_scan_v1`.
 Linux, Rust mit Edition 2021 und ein lokaler Linker genügen; kein Cargo-Download.
 
     rustc --edition=2021 -D warnings -O --crate-type cdylib scan_kernel.rs -o libsentinel_scan.so
-    python3 -B -m unittest -v test_rust_scan test_rust_flow
+    python3 -B -m unittest -v test_rust_scan test_rust_flow test_rust_pou
     python3 -B bench_rust_scan.py
 
 Die Tests verwenden simulierte HTTP-Handler ohne Listener. Ohne Bibliothek
@@ -58,7 +58,16 @@ den passenden Projektstand und die aktuelle RUN-Epoche. STOP bleibt unabhängig.
   in Rust. FUP nutzt Rust ab `52 + 2 × Stationszahl` Blöcken (maximal 64).
   Die Berechnung folgt den Leitungen, die Anzeige der gespeicherten
   Blockreihenfolge. Die Anzeige liest keine neuen Eingänge.
-- Kleinere Programme, Funktionsbausteine und SFC laufen in Python.
+- Eigene BOOL-Funktionen und Funktionsbausteine (auch eingebettete Bibliotheken)
+  übersetzt `rust_pou.py` aus den bereits geprüften Anweisungen. Jede Funktion
+  beginnt mit ihren Initialwerten. Jede FB-Instanz hat eigenen Speicher.
+  Für Hauptmerker, Instanzen und temporäre Funktionsaufrufe zusammen gibt
+  es maximal 1024 BOOL-Zellen im nativen Aufrufplan. Ab
+  `48 + 3 × Stationszahl + Zellenzahl` übersetzten Schritten wird Rust
+  verwendet. Passt der Plan nicht in den Speicher oder das Schrittbudget,
+  bleibt das gesamte gültige Programm in Python. Die ST-Grenzen ändern sich nicht.
+- Kleinere Programme, Programme mit Standardbausteinen (z. B. TON, CTU,
+  Flankenerkennung oder PID) und SFC laufen in Python.
   Ein Projektwechsel verwirft den bisherigen Code. Direkte Runtime-Nutzer
   müssen Änderungen und Scans wie bisher extern synchronisieren.
 - Python prüft Eingänge und Zeit. Rust rechnet mit separaten Puffern, höchstens
@@ -107,6 +116,12 @@ feste Beobachtungsuhr, acht Kontakte pro KOP-Zweig bzw. FUP als NOT-Kette:
 | 256 KOP-Kontakte | 19,99 → 6,79 | 57,31 → 48,68 |
 | 1024 KOP-Kontakte | 74,75 → 18,14 | 298,84 → 253,78 |
 | 64 FUP-Blöcke | 4,17 → 3,35 | 18,97 → 17,95 |
+
+Der letzte Vergleich verwendet eigene Speicher-FBs. Jeder ruft eine
+BOOL-Funktion auf, behält seinen privaten Zustand und steuert ein eigenes
+Ausgangsbit. Der Vergleich erfasst vor der Zeitmessung auch die privaten
+Speicherzellen. Eine Instanz blieb in Python, 16 Instanzen benötigten im
+Scan 37,67 → 6,38 µs und 64 Instanzen an vier Stationen 142,82 → 15,02 µs.
 
 Die Zustandsabfrage baut nach wie vor das vollständige Projekt und die
 Anzeigeobjekte in Python auf. Ihr Aufwand begrenzt den Gesamtgewinn.

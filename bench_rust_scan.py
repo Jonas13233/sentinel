@@ -44,7 +44,30 @@ def flow_scenario(language, size, backend, *, display):
     compare([5], graph, size, backend, display=display)
 
 
-def compare(addresses, program, count, backend, *, display=False):
+def pou_scenario(count, backend):
+    source = """FUNCTION Weiter : BOOL
+VAR_INPUT Start : BOOL; Sperre : BOOL; END_VAR
+Weiter := Start AND NOT Sperre;
+END_FUNCTION
+FUNCTION_BLOCK Speicher
+VAR_INPUT Setzen : BOOL; Loeschen : BOOL; END_VAR
+VAR_OUTPUT Aktiv : BOOL; END_VAR
+VAR Gehalten : BOOL; END_VAR
+Gehalten := Weiter(Start := Gehalten OR Setzen, Sperre := Loeschen);
+Aktiv := Gehalten;
+END_FUNCTION_BLOCK
+VAR
+"""
+    source += "".join(f"A{i}: Speicher;\n" for i in range(count)) + "END_VAR\n"
+    addresses = range(5, 5 + (count + 15) // 16)
+    for i in range(count):
+        a = addresses[i // 16]
+        source += (f"A{i}(Setzen := S{a}.I{i % 16}, Loeschen := S{a}.I{(i+1) % 16}); "
+                   f"S{a}.Q{i % 16} := A{i}.Aktiv;\n")
+    compare(addresses, source, count, backend, label="FB-Instanzen")
+
+
+def compare(addresses, program, count, backend, *, display=False, label="Zuweisungen"):
     graph = isinstance(program, dict)
     options = {"clock_ns": lambda: 5} if graph else {}
     reference = Runtime(addresses, **options)
@@ -63,6 +86,8 @@ def compare(addresses, program, count, backend, *, display=False):
             raise ValueError("Abweichende Ausgangsabbilder")
         if reference.retained_values() != accelerated.retained_values():
             raise ValueError("Abweichende Merkerabbilder")
+        if reference._locals != accelerated._locals:
+            raise ValueError("Abweichende interne Zustände")
         if graph and reference.state()["observation"] != accelerated.state()["observation"]:
             raise ValueError("Abweichender Stromfluss")
     rounds = max(512, 32768 // count)
@@ -83,7 +108,7 @@ def compare(addresses, program, count, backend, *, display=False):
     for core in (reference, accelerated):
         core.set_mode("STOP")
     a, b = median(left), median(right)
-    label = program["language"] if graph else "Zuweisungen"
+    label = program["language"] if graph else label
     print(f"{len(addresses):3} Stationen | {count:4} {label} | Python {a:8.2f} µs | "
           f"{'Rust' if native else 'Python':6} {b:8.2f} µs | {a/b:5.2f}×")
 
@@ -107,3 +132,6 @@ if __name__ == "__main__":
         for language, sizes in (("KOP", (8, 32, 64, 256, 1024)), ("FUP", (8, 32, 56, 64))):
             for size in sizes:
                 flow_scenario(language, size, backend, display=display)
+    print("Eigene FBs mit Funktionsaufruf · automatische Auswahl")
+    for count in (1, 4, 8, 16, 32, 63, 64):
+        pou_scenario(count, backend)

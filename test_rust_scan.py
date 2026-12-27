@@ -266,7 +266,7 @@ class NativeScanTests(unittest.TestCase):
             self.assertEqual(a.retained_values(), b.retained_values())
 
     def test_blocks_and_sfc_are_never_encoded_as_memory(self):
-        for name in ("zeitzaehler", "bausteine", "analogwert", "regler", "schrittkette"):
+        for name in ("zeitzaehler", "analogwert", "regler", "schrittkette"):
             path = Path(__file__).parent / "examples" / (name + ".json")
             core = decode_project(path.read_bytes())
             self.assertFalse(core.enable_rust_scan(self.native))

@@ -6,6 +6,7 @@ from pathlib import Path
 from struct import Struct
 
 from runtime import _LocalRef
+from rust_pou import BooleanFrames, CapacityError
 
 
 LIBRARY = Path(__file__).resolve().with_name("libsentinel_scan.so")
@@ -96,6 +97,7 @@ class RustScan:
             self._execute = self._lib.sentinel_bool_scan_v1
             self._execute_memory = self._lib.sentinel_bool_scan_v2
             self._execute_flow = self._lib.sentinel_flow_scan_v1
+            self._execute_pou = self._lib.sentinel_pou_scan_v1
         except (OSError, AttributeError) as exc:
             raise ValueError("Rust-Scankern nicht verfügbar. libsentinel_scan.so neu bauen.") from exc
         self._execute.argtypes = [_BUFFER, ctypes.c_size_t, _BUFFER, _BUFFER, ctypes.c_size_t]
@@ -104,6 +106,8 @@ class RustScan:
         self._execute_memory.restype = ctypes.c_int
         self._execute_flow.argtypes = self._execute_memory.argtypes
         self._execute_flow.restype = ctypes.c_int
+        self._execute_pou.argtypes = self._execute_memory.argtypes
+        self._execute_pou.restype = ctypes.c_int
 
     def compile_graph(self, language, plan, addresses):
         if language not in ("KOP", "FUP"):
@@ -126,7 +130,20 @@ class RustScan:
         code = _encode(instructions, addresses, names)
         return self._bind(code, addresses, names=names)
 
-    def _bind(self, code, addresses, *, names=(), flow_slots=0):
+    def compile_pous(self, instructions, addresses, initial, definitions):
+        try:
+            frames = BooleanFrames(initial, definitions)
+            assignments = frames.lower(instructions)
+        except CapacityError:
+            return None
+        if not self._force and frames.size + 48 + 3 * len(addresses) > sum(
+                1 + len(steps) for _, _, steps in assignments):
+            return None
+        names = tuple(map(str, range(frames.size)))
+        code = _encode(assignments, addresses, names)
+        return self._bind(code, addresses, names=names, frames=frames)
+
+    def _bind(self, code, addresses, *, names=(), flow_slots=0, frames=None):
         count = len(addresses)
         slots = len(names)
         size = len(code)
@@ -162,17 +179,22 @@ class RustScan:
         if slots:
             memory = ctypes.c_ubyte * slots
             values = Struct(f"={slots}?")
-            get = itemgetter(*names)
-            execute_memory = self._execute_memory
+            get = itemgetter(*names) if frames is None else None
+            execute_memory = self._execute_memory if frames is None else self._execute_pou
 
             def evaluate_memory(inputs, current):
                 before = input_image(inputs)
                 after = image()
-                pending = (memory.from_buffer_copy(values.pack(*get(current))) if slots > 1
-                           else memory(get(current)))
+                if frames is not None:
+                    pending = memory.from_buffer_copy(values.pack(*frames.flatten(current)))
+                else:
+                    pending = (memory.from_buffer_copy(values.pack(*get(current))) if slots > 1
+                               else memory(get(current)))
                 if execute_memory(program, size, before, after, count, pending, slots) != 0:
                     raise ValueError("Rust-Scankern hat das Programm oder Merkerabbild abgewiesen.")
-                return dict(zip(addresses, layout.unpack(after))), dict(zip(names, values.unpack(pending)))
+                cells = values.unpack(pending)
+                state = frames.restore(cells) if frames is not None else dict(zip(names, cells))
+                return dict(zip(addresses, layout.unpack(after))), state
 
             return evaluate_memory
 

@@ -5,6 +5,7 @@ const MAX_STATIONS: usize = 125;
 const MAX_PROGRAM: usize = 65_536;
 const MAX_EXPRESSION: usize = 256;
 const MAX_LOCALS: usize = 256;
+const MAX_POU: usize = 1024;
 // 16 KOP-Netzwerke mit je 64 Rohwerten, 64 Kontaktflüssen und 16 Abschnitten.
 const MAX_FLOW: usize = 16 * (64 * 2 + 16);
 
@@ -122,6 +123,24 @@ pub unsafe extern "C" fn sentinel_bool_scan_v2(
     unsafe { scan::<MAX_LOCALS, true>(code, len, inputs, outputs, count, memory, slots) }
 }
 
+/// Eigene BOOL-POUs: Merker, private Instanzen und temporäre Funktionszellen.
+///
+/// # Safety
+/// Puffer wie bei sentinel_bool_scan_v2, bis zu MAX_POU Bytes für memory.
+#[no_mangle]
+pub unsafe extern "C" fn sentinel_pou_scan_v1(
+    code: *const u32,
+    len: usize,
+    inputs: *const u32,
+    outputs: *mut u32,
+    count: usize,
+    memory: *mut u8,
+    slots: usize,
+) -> i32 {
+    // SAFETY: identischer Puffervertrag, separates Limit für den gesamten Aufrufplan.
+    unsafe { scan::<MAX_POU, true>(code, len, inputs, outputs, count, memory, slots) }
+}
+
 /// KOP/FUP: eigene Nullprobe; keine Eingangsmerker, nur Stromfluss.
 ///
 /// # Safety
@@ -194,6 +213,43 @@ mod tests {
         let rc =
             unsafe { sentinel_bool_scan_v1(code.as_ptr(), code.len(), &input, &mut output, 1) };
         (rc, output)
+    }
+
+    #[test]
+    fn pou_late_error_keeps_prior_memory_and_output() {
+        let code = [0x10000, 0x90000, 0x80000, 0x70000, 0x80001, 0x90000];
+        let mut cell = 0;
+        let mut output = 99;
+        // SAFETY: disjunkte lokale Puffer, je eine Zelle und ein E/A-Wort.
+        let rc = unsafe {
+            sentinel_pou_scan_v1(code.as_ptr(), code.len(), &0, &mut output, 1, &mut cell, 1)
+        };
+        assert_eq!((rc, output, cell), (2, 99, 0));
+    }
+
+    #[test]
+    fn pou_workspace_limit_and_previous_state() {
+        let code = [0x803ff, 0x7000f, 0, 0x903ff];
+        let mut memory = [1u8; MAX_POU + 1];
+        let mut output = 99;
+        for (size, expected) in [(MAX_POU + 1, 1), (MAX_POU - 1, 2), (MAX_POU, 0)] {
+            // SAFETY: lokale, voneinander unabhängige Puffer der angegebenen Länge.
+            let rc = unsafe {
+                sentinel_pou_scan_v1(
+                    code.as_ptr(),
+                    code.len(),
+                    &0,
+                    &mut output,
+                    1,
+                    memory.as_mut_ptr(),
+                    size,
+                )
+            };
+            assert_eq!(rc, expected);
+            assert_eq!(output, if rc == 0 { 32768 } else { 99 });
+            assert_eq!(memory[MAX_POU - 1], u8::from(rc != 0));
+            assert_eq!(memory[MAX_POU], 1);
+        }
     }
 
     #[test]

@@ -1274,12 +1274,15 @@ class Runtime:
         """Geprüfte BOOL-Anweisungen oder Stromflusspläne in STOP beschleunigen."""
         if self._mode != "STOP":
             raise ValueError("Scankern nur in STOP auswählen.")
-        if self._block_types or self._definitions or self._sfc_cursor is not None:
+        if self._sfc_cursor is not None or any(
+                kind not in self._definitions for kind in self._block_types.values()):
             return False
         generation = self._stop_generation
         instructions, initial = self._instructions, self._local_initial
         if self._graph is not None:
             evaluate = backend.compile_graph(self._graph[0], instructions, self.addresses)
+        elif self._definitions:
+            evaluate = backend.compile_pous(instructions, self.addresses, initial, self._definitions)
         elif initial is None:
             evaluate = backend.compile(instructions, self.addresses)
         elif initial and all(type(value) is bool for value in initial.values()):
