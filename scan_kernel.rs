@@ -1,6 +1,8 @@
 //! SENTINEL: ein begrenztes BOOL-Programm pro Aufruf, Zustand beim Aufrufer.
 //! Keine E/A, keine Heap-Allokation, keine Zeiger über die Aufrufgrenze hinweg.
 
+mod scan_blocks;
+
 const MAX_STATIONS: usize = 125;
 const MAX_PROGRAM: usize = 65_536;
 const MAX_EXPRESSION: usize = 256;

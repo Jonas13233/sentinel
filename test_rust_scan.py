@@ -26,6 +26,17 @@ SOURCE = "\n".join(f"S5.Q{i} := (S5.I{i} AND NOT S6.I{i}) OR (S6.I{(i+1) % 16} X
 
 
 class SelectionTests(unittest.TestCase):
+    def test_incomplete_library_fails_before_bind(self):
+        symbols = ("sentinel_bool_scan_v1", "sentinel_bool_scan_v2",
+                   "sentinel_flow_scan_v1", "sentinel_pou_scan_v1")
+        with patch("rust_scan.ctypes.CDLL") as load, patch.object(server, "Simulator") as simulator:
+            load.return_value.mock_add_spec(symbols)
+            with redirect_stderr(io.StringIO()) as errors, self.assertRaises(SystemExit) as exc:
+                server.main(["--rust-scan"])
+            self.assertEqual(exc.exception.code, 1)
+            self.assertIn("neu bauen", errors.getvalue())
+            simulator.assert_not_called()
+
     def test_missing_library_does_not_bind_or_downgrade(self):
         with patch("rust_scan.ctypes.CDLL", side_effect=OSError()), patch.object(server, "Simulator") as simulator:
             with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exc:
@@ -265,8 +276,8 @@ class NativeScanTests(unittest.TestCase):
             self.assertEqual(a.scan(image), b.scan(image))
             self.assertEqual(a.retained_values(), b.retained_values())
 
-    def test_blocks_and_sfc_are_never_encoded_as_memory(self):
-        for name in ("zeitzaehler", "analogwert", "regler", "schrittkette"):
+    def test_analog_blocks_and_sfc_are_never_encoded_as_memory(self):
+        for name in ("analogwert", "regler", "schrittkette"):
             path = Path(__file__).parent / "examples" / (name + ".json")
             core = decode_project(path.read_bytes())
             self.assertFalse(core.enable_rust_scan(self.native))

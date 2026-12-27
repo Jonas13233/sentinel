@@ -1066,7 +1066,9 @@ class Runtime:
             if running and self._last_scan_ns is not None and now < self._last_scan_ns:
                 raise invalid("TIME", "Scanzeit ist in RUN rückläufig.")
             inputs = self._copy_inputs(input_words, invalid)
-            native = self._native_scan if running else None
+            # Synthetische Python-Uhren dürfen auch größer als u64 sein.
+            # Vor der Übergabe entscheiden, niemals einen fehlgeschlagenen Scan wiederholen.
+            native = self._native_scan if running and now < 1 << 64 else None
             outputs = None if native is not None else dict.fromkeys(self._addresses, 0)
             pending = self._locals
             observation = None
@@ -1081,7 +1083,7 @@ class Runtime:
                     elif initial is None:
                         outputs = evaluate(inputs)
                     else:
-                        outputs, pending = evaluate(inputs, pending)
+                        outputs, pending = evaluate(inputs, pending, now)
                 elif sfc_plan is not None:
                     active, _ = sfc_cursor
                     sfc_cursor = scan_sfc(sfc_plan, active, inputs, outputs), active
@@ -1274,13 +1276,18 @@ class Runtime:
         """Geprüfte BOOL-Anweisungen oder Stromflusspläne in STOP beschleunigen."""
         if self._mode != "STOP":
             raise ValueError("Scankern nur in STOP auswählen.")
-        if self._sfc_cursor is not None or any(
-                kind not in self._definitions for kind in self._block_types.values()):
+        if self._sfc_cursor is not None:
+            return False
+        standard = bool(self._block_types) and not self._definitions
+        allowed = PINS if standard else self._definitions
+        if any(kind not in allowed for kind in self._block_types.values()):
             return False
         generation = self._stop_generation
         instructions, initial = self._instructions, self._local_initial
         if self._graph is not None:
             evaluate = backend.compile_graph(self._graph[0], instructions, self.addresses)
+        elif standard:
+            evaluate = backend.compile_blocks(instructions, self.addresses, initial)
         elif self._definitions:
             evaluate = backend.compile_pous(instructions, self.addresses, initial, self._definitions)
         elif initial is None:

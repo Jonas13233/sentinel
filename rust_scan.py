@@ -6,6 +6,7 @@ from pathlib import Path
 from struct import Struct
 
 from runtime import _LocalRef
+from rust_blocks import BlockImage, compile_blocks, pack_stopped
 from rust_pou import BooleanFrames, CapacityError
 
 
@@ -98,6 +99,7 @@ class RustScan:
             self._execute_memory = self._lib.sentinel_bool_scan_v2
             self._execute_flow = self._lib.sentinel_flow_scan_v1
             self._execute_pou = self._lib.sentinel_pou_scan_v1
+            self._execute_blocks = self._lib.sentinel_blocks_scan_v1
         except (OSError, AttributeError) as exc:
             raise ValueError("Rust-Scankern nicht verfügbar. libsentinel_scan.so neu bauen.") from exc
         self._execute.argtypes = [_BUFFER, ctypes.c_size_t, _BUFFER, _BUFFER, ctypes.c_size_t]
@@ -108,6 +110,8 @@ class RustScan:
         self._execute_flow.restype = ctypes.c_int
         self._execute_pou.argtypes = self._execute_memory.argtypes
         self._execute_pou.restype = ctypes.c_int
+        self._execute_blocks.argtypes = [*self._execute_memory.argtypes, ctypes.c_uint64]
+        self._execute_blocks.restype = ctypes.c_int
 
     def compile_graph(self, language, plan, addresses):
         if language not in ("KOP", "FUP"):
@@ -143,7 +147,13 @@ class RustScan:
         code = _encode(assignments, addresses, names)
         return self._bind(code, addresses, names=names, frames=frames)
 
-    def _bind(self, code, addresses, *, names=(), flow_slots=0, frames=None):
+    def compile_blocks(self, instructions, addresses, initial):
+        code, fields, size = compile_blocks(instructions, addresses, initial, _encode)
+        if len(code) > 65536 or (not self._force and len(code) < 56 + 2 * len(addresses)):
+            return None
+        return self._bind(code, addresses, blocks=(fields, size))
+
+    def _bind(self, code, addresses, *, names=(), flow_slots=0, frames=None, blocks=None):
         count = len(addresses)
         slots = len(names)
         size = len(code)
@@ -160,6 +170,27 @@ class RustScan:
         else:
             def input_image(inputs):
                 return image.from_buffer_copy(layout.pack(*words(inputs)))
+
+        if blocks is not None:
+            fields, length = blocks
+            buffer = ctypes.c_ubyte * length
+            execute_blocks = self._execute_blocks
+
+            def evaluate_blocks(inputs, current, now):
+                before = input_image(inputs)
+                after = image()
+                if isinstance(current, BlockImage):
+                    if current.layout is not fields:
+                        raise ValueError("Fremdes Bausteinabbild.")
+                    raw = current.data
+                else:
+                    raw = pack_stopped(current, fields, length)
+                pending = buffer.from_buffer_copy(raw)
+                if execute_blocks(program, size, before, after, count, pending, length, now) != 0:
+                    raise ValueError("Rust-Scankern hat den Standardbausteinplan oder Zustand abgewiesen.")
+                return dict(zip(addresses, layout.unpack(after))), BlockImage(fields, bytes(pending))
+
+            return evaluate_blocks
 
         if flow_slots:
             sample = ctypes.c_ubyte * flow_slots
@@ -182,7 +213,7 @@ class RustScan:
             get = itemgetter(*names) if frames is None else None
             execute_memory = self._execute_memory if frames is None else self._execute_pou
 
-            def evaluate_memory(inputs, current):
+            def evaluate_memory(inputs, current, now):
                 before = input_image(inputs)
                 after = image()
                 if frames is not None:

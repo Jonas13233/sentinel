@@ -67,7 +67,24 @@ VAR
     compare(addresses, source, count, backend, label="FB-Instanzen")
 
 
-def compare(addresses, program, count, backend, *, display=False, label="Zuweisungen"):
+def block_scenario(count, backend, *, display=False):
+    kinds = (("TON", "IN := {bit}, PT := T#4ms"), ("TOF", "IN := {bit}, PT := T#3ms"),
+             ("TP", "IN := {bit}, PT := T#2ms"), ("CTU", "CU := {bit}, R := {reset}, PV := 3"),
+             ("CTD", "CD := {bit}, LD := {reset}, PV := 4"),
+             ("R_TRIG", "CLK := {bit}"), ("F_TRIG", "CLK := {bit}"))
+    declarations, calls = [], []
+    for i in range(count):
+        kind, pattern = kinds[i % len(kinds)]
+        a = 5 + i // 16
+        pins = pattern.format(bit=f"S{a}.I{i % 16}", reset=f"S{a}.I{(i+1) % 16}")
+        declarations.append(f"B{i} : {kind};")
+        calls.append(f"B{i}({pins}); S{a}.Q{i % 16} := B{i}.Q;")
+    source = "\n".join(["VAR", *declarations, "END_VAR", *calls])
+    compare(range(5, 5 + (count + 15) // 16), source, count, backend, label="Standard-FBs",
+            display=display, timed=True)
+
+
+def compare(addresses, program, count, backend, *, display=False, label="Zuweisungen", timed=False):
     graph = isinstance(program, dict)
     options = {"clock_ns": lambda: 5} if graph else {}
     reference = Runtime(addresses, **options)
@@ -81,8 +98,9 @@ def compare(addresses, program, count, backend, *, display=False, label="Zuweisu
     images = [{a: (i * (331 + a * 113) + 77 * a) & 65535 for a in addresses} for i in range(256)]
     for core in (reference, accelerated):
         core.set_mode("RUN")
-    for image in images:
-        if reference.scan(image) != accelerated.scan(image):
+    for i, image in enumerate(images):
+        now = i * 1_000_000 if timed else None
+        if reference.scan(image, now_ns=now) != accelerated.scan(image, now_ns=now):
             raise ValueError("Abweichende Ausgangsabbilder")
         if reference.retained_values() != accelerated.retained_values():
             raise ValueError("Abweichende Merkerabbilder")
@@ -92,10 +110,13 @@ def compare(addresses, program, count, backend, *, display=False, label="Zuweisu
             raise ValueError("Abweichender Stromfluss")
     rounds = max(512, 32768 // count)
 
-    def measure(core):
+    def measure(core, base):
         start = perf_counter_ns()
-        for i in range(rounds):
-            core.scan(images[i & 255])
+        for i in range(base, base + rounds):
+            if timed:
+                core.scan(images[i & 255], now_ns=i * 1_000_000)
+            else:
+                core.scan(images[i & 255])
             if display:
                 core.state()
         return (perf_counter_ns() - start) / rounds / 1000
@@ -104,7 +125,10 @@ def compare(addresses, program, count, backend, *, display=False, label="Zuweisu
     for i in range(6):
         order = [(left, reference), (right, accelerated)]
         for times, core in order if i % 2 else reversed(order):
-            times.append(measure(core))
+            times.append(measure(core, 256 + i * rounds))
+        if timed and (reference._locals != accelerated._locals
+                      or reference.station_words() != accelerated.station_words()):
+            raise ValueError("Abweichende Bausteine nach dem Messblock")
     for core in (reference, accelerated):
         core.set_mode("STOP")
     a, b = median(left), median(right)
@@ -135,3 +159,7 @@ if __name__ == "__main__":
     print("Eigene FBs mit Funktionsaufruf · automatische Auswahl")
     for count in (1, 4, 8, 16, 32, 63, 64):
         pou_scenario(count, backend)
+    for display in (False, True):
+        print("Standard-FBs · 1 ms Prüfuhr ·", "Scan + state()" if display else "Scan")
+        for count in (1, 4, 7, 16, 32, 64):
+            block_scenario(count, backend, display=display)

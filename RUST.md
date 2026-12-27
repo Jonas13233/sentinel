@@ -1,7 +1,8 @@
 # Rust-Scankern für den Simulator
 
 Der Simulator kann größere BOOL-Programme in Rust auswerten, auch mit
-Merkern, flachen STRUCTs, VAR RETAIN und eigenen BOOL-Bausteinen. Für größere Kontakt- und
+Merkern, flachen STRUCTs, VAR RETAIN, Zeit- und Zählfunktionen, Flankenerkennung
+oder eigenen BOOL-Bausteinen. Für größere Kontakt- und
 Funktionspläne berechnet derselbe Kern die Ausgänge und den Stromfluss.
 Der Parser bleibt derselbe: Er übersetzt das Programm beim Laden in begrenzte
 BOOL-Anweisungen. Der Simulator wählt im STOP für jedes neue Projekt genau
@@ -17,11 +18,13 @@ aus. Weder aus Projektdateien übernehmen noch eine fremde Binärdatei einsetzen
 Für das Zielsystem selbst bauen; die x86-64-Bibliothek läuft nicht auf ARM.
 Bei geändertem Quellstand neu bauen, **nicht im laufenden Betrieb ersetzen**.
 Benötigt werden `sentinel_bool_scan_v1`, `sentinel_bool_scan_v2`,
-`sentinel_pou_scan_v1` und `sentinel_flow_scan_v1`.
-Linux, Rust mit Edition 2021 und ein lokaler Linker genügen; kein Cargo-Download.
+`sentinel_pou_scan_v1`, `sentinel_flow_scan_v1` und `sentinel_blocks_scan_v1`.
+Auch für reine BOOL-Projekte muss die Bibliothek alle fünf Symbole enthalten.
+Die Datei `scan_kernel.rs` bindet `scan_blocks.rs` aus demselben Verzeichnis ein.
+Getestet unter Linux mit rustc 1.100.1 (Edition 2021) und lokalem Linker, ohne Cargo-Download.
 
     rustc --edition=2021 -D warnings -O --crate-type cdylib scan_kernel.rs -o libsentinel_scan.so
-    python3 -B -m unittest -v test_rust_scan test_rust_flow test_rust_pou
+    python3 -B -m unittest -v test_rust_scan test_rust_flow test_rust_pou test_rust_blocks
     python3 -B bench_rust_scan.py
 
 Die Tests verwenden simulierte HTTP-Handler ohne Listener. Ohne Bibliothek
@@ -66,8 +69,17 @@ den passenden Projektstand und die aktuelle RUN-Epoche. STOP bleibt unabhängig.
   `48 + 3 × Stationszahl + Zellenzahl` übersetzten Schritten wird Rust
   verwendet. Passt der Plan nicht in den Speicher oder das Schrittbudget,
   bleibt das gesamte gültige Programm in Python. Die ST-Grenzen ändern sich nicht.
-- Kleinere Programme, Programme mit Standardbausteinen (z. B. TON, CTU,
-  Flankenerkennung oder PID) und SFC laufen in Python.
+- TON, TOF, TP, CTU, CTD, R_TRIG und F_TRIG können in einem Scan mit
+  BOOL-Zuweisungen, Merkern, STRUCT und RETAIN zusammenarbeiten. Der Plan
+  braucht mindestens `56 + 2 × Stationszahl` Wörter einschließlich Aufrufdaten
+  und höchstens 65.536 Wörter. Vor einem Aufruf liest das Programm noch den
+  bisherigen Q-Wert, danach den neu berechneten. Alle bis zu 64 Instanzen
+  verwenden denselben Zeitstempel in ns. ET zählt volle Millisekunden ab dem
+  Startzeitpunkt. Für künstliche Zeiten jenseits von 2⁶⁴−1 ns wählt die
+  Runtime vor der Auswertung Python, statt den Zeitstempel abzuschneiden.
+  STOP setzt Startzeiten, Flankenspeicher und Zähler zurück, nicht RETAIN.
+- Kleinere Programme, Mischungen aus eigenen Definitionen und Standard-FBs,
+  Programme mit Analog- oder PID-Bausteinen und SFC laufen in Python.
   Ein Projektwechsel verwirft den bisherigen Code. Direkte Runtime-Nutzer
   müssen Änderungen und Scans wie bisher extern synchronisieren.
 - Python prüft Eingänge und Zeit. Rust rechnet mit separaten Puffern, höchstens
@@ -122,6 +134,19 @@ BOOL-Funktion auf, behält seinen privaten Zustand und steuert ein eigenes
 Ausgangsbit. Der Vergleich erfasst vor der Zeitmessung auch die privaten
 Speicherzellen. Eine Instanz blieb in Python, 16 Instanzen benötigten im
 Scan 37,67 → 6,38 µs und 64 Instanzen an vier Stationen 142,82 → 15,02 µs.
+
+Der Standard-FB-Vergleich wechselt zwischen TON, TOF, TP, CTU, CTD, R_TRIG
+und F_TRIG. Jeder FB steuert ein eigenes Ausgangsbit. Beide Varianten erhalten
+dieselben Eingänge und 1 ms Zeitfortschritt je Scan. Das ist eine Prüfuhr,
+kein erreichter Echtzeittakt. Die ersten 256 Scans und die Endstände der
+Messblöcke werden einschließlich der privaten FB-Zustände verglichen.
+
+| Instanzen | Scan Python → Rust (µs) | Scan + state() Python → Rust (µs) |
+|---|---:|---:|
+| 7 | 11,28 → 3,54 | 12,49 → 9,12 |
+| 16 | 23,84 → 3,74 | 27,09 → 15,51 |
+| 32 | 47,79 → 4,41 | 52,46 → 27,10 |
+| 64 | 94,70 → 5,44 | 104,13 → 50,04 |
 
 Die Zustandsabfrage baut nach wie vor das vollständige Projekt und die
 Anzeigeobjekte in Python auf. Ihr Aufwand begrenzt den Gesamtgewinn.
