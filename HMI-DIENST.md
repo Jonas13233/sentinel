@@ -92,7 +92,7 @@ Wiederholung von Bedienaufträgen, auch nicht nach dem 3-s-Abruflimit.
 Nur `https://127.0.0.1:8444` bzw. `https://localhost:8444` über IPv4.
 TLS ab 1.2. Schreibanfragen benötigen den zum Host passenden HTTPS-Origin,
 eindeutige Längenangabe und UTF-8-JSON bis 512 Bytes. Kein Weiterreichen an
-die allgemeine Simulator-API, keine Projektübernahme, Rezept-, Alarm- oder
+die allgemeine Simulator-API, keine Projektübernahme, Rezept- oder
 Hardware-API. Weder Benutzername noch Rolle kommen aus dem Request-JSON.
 
 | Serverseitige Zuordnung | Zustand mit ST-Projekt lesen | Freigegebene Eingänge setzen | RUN | STOP |
@@ -131,10 +131,47 @@ wechselt die STOP-Generation. Bei Ablehnung (400 ungültige Daten,
 Antwort erneut lesen und prüfen, nicht automatisch wiederholen.
 Eingangsvorgabe und Sollausgang sind kein gemeinsamer Scanbeleg.
 
+## Optionale Scanalarme über die HMI-API
+
+`--local-alarms` beim Start von **hmi_service.py** aktiviert einen eigenen,
+flüchtigen [Alarmring](ALARME.md) für genau diese Simulatorinstanz. Er ist
+vom Engineering-Dienst unabhängig. Ohne Option fehlen die folgenden
+Zusatzfelder und `/api/hmi/ack` ist nicht verfügbar (404).
+
+Alle vier zugeordneten Rollen dürfen die Alarme sehen. Nur **Instandhaltung**
+und **Leitung** dürfen quittieren. Instandhaltung erhält dadurch weder ein
+Eingabe- noch ein RUN-Recht; Bedienung darf zwar Eingänge setzen, aber
+nicht quittieren. Diese Trennung prüft der Server für jede Anfrage.
+
+1. `GET /api/hmi/state` liefert zusätzlich `alarm_status` (Format wie im
+   [Alarmring](ALARME.md#schnittstelle-und-grenzen)), `access.can_ack` und
+   `ack_ticket`. Bei gestörtem Alarmgeber ist `alarm_status: null`, nicht
+   „kein Alarm“. Nur bei Quittierrecht und mindestens einem offenen
+   Vorkommnis ist `ack_ticket` ein eigenes, vom Bedienticket getrenntes
+   Angebot. Es gilt für genau diese Alarminstanz und Revision.
+2. Eine noch offene Zeile wählen. Für die erste Störung in Revision 1:
+   `POST /api/hmi/ack` mit
+   `{"ticket":"<ack_ticket>","project_id":"<alarm_status.project_id>","revision":1,"seq":1}`.
+   Alle vier Felder aus demselben GET verwenden. Kein Aufruf von
+   `/api/alarms/ack`: Diese Engineering-Route gibt es hier nicht.
+3. Erfolg (200) bestätigt `project_id`, `seq`, `acknowledged: true` und
+   die um eins erhöhte `revision`. Danach neu lesen. Ein neuer GET
+   derselben Person ersetzt beide Angebote, die Nutzung eines passenden
+   Tickets verbraucht beide. Die Frist von unter 1.500 ms gilt auch hier.
+   Eine andere Revision, bereits quittierte oder verdrängte Nummer oder
+   ein überholter Stand ergeben 409, fehlendes Recht 403, ein gestörter
+   Alarmgeber beim Quittieren 503. Keine automatische Wiederholung.
+
+Quittieren markiert nur die Bearbeitung, auch bei noch aktiver Störung.
+Es behebt keinen Scanfehler und bewirkt keinen Neustart. Erst ein
+erfolgreicher RUN-Tick beendet die Störung. Auch behobene, noch offene
+Vorkommnisse lassen sich einzeln quittieren. Der Ring ist kein dauerhaftes
+Protokoll darüber, welche Person quittiert hat.
+
 ## Offline prüfen
 
 ```sh
-python3 -B -m unittest test_hmi_service test_live_access test_engineering test_retain_service
+python3 -B -m unittest test_hmi_service test_live_access test_engineering test_retain_service test_alarm_store test_alarms
 node --test hmi-model.test.cjs hmi-panel.test.cjs hmi-operator.test.cjs
 ```
 

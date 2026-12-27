@@ -591,15 +591,20 @@ class Handler(BaseHTTPRequestHandler):
 
     def _ack_alarm_locked(self, project_id, seq):
         self._require_active_locked()
-        unavailable = (503, {"error": "Alarmanzeige nicht verfügbar."})
         snapshot = self._alarm_snapshot_locked()
         if snapshot is None:
-            return unavailable
+            return 503, {"error": "Alarmanzeige nicht verfügbar."}
         if project_id != snapshot["project_id"]:
             return 409, {"error": "Alarminstanz wurde inzwischen gewechselt."}
         index = seq - snapshot["discarded"] - 1
         if not 0 <= index < len(snapshot["alarms"]):
             return 409, {"error": "Alarmvorkommnis ist nicht mehr verfügbar."}
+        return self._commit_alarm_locked(snapshot, index)
+
+    def _commit_alarm_locked(self, snapshot, index):
+        """Nur nach Freigabe und Zeilenauswahl unter derselben Simulatorsperre."""
+        project_id = snapshot["project_id"]
+        seq = snapshot["alarms"][index]["seq"]
         try:
             alarms = self.server.alarms
             if alarms.acknowledge(seq) is not True:
@@ -613,7 +618,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Ungültiger Quittierübergang.")
         except Exception:
             self.server.alarms = None
-            return unavailable
+            return 503, {"error": "Alarmanzeige nicht verfügbar."}
         return 200, {"project_id": project_id, "seq": seq, "acknowledged": True, "revision": after["revision"]}
 
     def _ack_alarm(self):

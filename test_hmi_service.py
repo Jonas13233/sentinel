@@ -37,7 +37,7 @@ def station():
     runtime, project, allowed = hmi._project(RAW, ["Start"])
     return SimpleNamespace(runtime=runtime, server_address=("127.0.0.1", 8444), policy=policy(),
                            done=threading.Event(), lock=threading.Lock(), hmi_project=project,
-                           allowed=allowed, offers={}, stop_requested=lambda: False)
+                           allowed=allowed, offers={}, local_alarms=False, stop_requested=lambda: False)
 
 
 def request(server, path="state", data=None, *, who="Anna", raw=None, headers=None, extra=(),
@@ -104,6 +104,10 @@ class Operations(unittest.TestCase):
         self.assertFalse(self.server.offers)
 
     def test_role_matrix_and_no_unconditional_routes(self):
+        state = self.call()
+        self.assertNotIn("alarm_status", state)
+        self.assertNotIn("ack_ticket", state)
+        self.call("ack", {}, code=404)
         for name, role in ROLES.items():
             state = self.call(who=name)
             operate = role in ("Bedienung", "Leitung")
@@ -364,7 +368,9 @@ class Startup(unittest.TestCase):
                    "--client-ca", "ca", "--users", "mapping"]
         handlers = {}
         def handle(sig, callback):
-            return handlers.setdefault(sig, callback)
+            previous = handlers.get(sig, signal.SIG_DFL)
+            handlers[sig] = callback
+            return previous
 
         with patch("hmi_service.read_regular_file", return_value=RAW), \
                 patch("hmi_service.ssl.SSLContext") as tls, patch("hmi_service.configure_access") as configure, \
@@ -378,9 +384,205 @@ class Startup(unittest.TestCase):
             configure.return_value = policy()
             server = service.return_value.__enter__.return_value
             server.done.is_set.return_value = False
-            server.handle_request.side_effect = lambda: handlers[signal.SIGTERM](None, None)
+            def terminate():
+                self.assertEqual(server.handle_request.call_count, 1)
+                handlers[signal.SIGTERM](None, None)
+            server.handle_request.side_effect = terminate
             hmi.main(options)
             server.handle_request.assert_called_once()
             self.assertEqual(tls.return_value.minimum_version, ssl.TLSVersion.TLSv1_2)
             configure.assert_called_with(tls.return_value, ca_path="ca", users_path="mapping")
             service.return_value.__exit__.assert_called_once()
+            self.assertFalse(service.call_args.kwargs["local_alarms"])
+            server.handle_request.reset_mock()
+            hmi.main(options + ["--local-alarms"])
+            self.assertTrue(service.call_args.kwargs["local_alarms"])
+            server.handle_request.assert_called_once()
+            self.assertEqual(handlers[signal.SIGTERM], signal.SIG_DFL)
+
+
+def ack(state, seq=1):
+    snapshot = state["alarm_status"]
+    return {"ticket": state["ack_ticket"], "project_id": snapshot["project_id"],
+            "revision": snapshot["revision"], "seq": seq}
+
+
+class AlarmOperations(unittest.TestCase):
+    def setUp(self):
+        def memory_only(server, address, handler):
+            self.assertIs(handler, hmi.HMIHandler)
+            server.server_address = address
+            server.socket = object()
+
+        close = patch.object(ThreadingHTTPServer, "server_close")
+        close.start()
+        self.addCleanup(close.stop)
+        with patch.object(ThreadingHTTPServer, "__init__", autospec=True, side_effect=memory_only), \
+                patch("server.threading.Thread") as thread:
+            thread.return_value.ident = None
+            self.server = hmi.HMISimulator(RAW, ["Start"], Mock(), policy(), local_alarms=True)
+        self.addCleanup(self.server.server_close)
+        self.runtime = self.server.runtime
+        clock = patch("hmi_service.time.monotonic_ns", return_value=1000)
+        self.now = clock.start()
+        self.addCleanup(clock.stop)
+
+    def call(self, *args, code=200, **kwargs):
+        status, data = request(self.server, *args, **kwargs)
+        self.assertEqual(status, code, data.get("error"))
+        return data
+
+    def cycle(self):
+        with patch.object(self.server.done, "wait", side_effect=[False, True]):
+            self.server.cycle()
+
+    def fail_tick(self):
+        with patch.object(self.runtime, "_clock_ns", return_value=-1):
+            self.cycle()
+        self.assertEqual(self.runtime.mode, "STOP")
+        self.assertTrue(self.runtime.scan_error)
+
+    def test_active_ack_recovery_and_next_failure(self):
+        empty = self.call()
+        self.assertEqual(empty["alarm_status"]["alarms"], [])
+        self.assertIsNone(empty["ack_ticket"])
+        self.call("input", change(empty))
+        self.call("run", run(self.call()))
+        self.cycle()
+        self.assertEqual(self.runtime.station_words(), ((5, 1, 1),))
+        self.fail_tick()
+        self.fail_tick()
+        before = self.runtime.state(), self.runtime.stop_generation, self.server.trace.sequence
+        state = self.call(who="Carl")
+        self.assertIsNone(state["ticket"])
+        self.assertEqual(state["alarm_status"]["revision"], 1)
+        self.assertTrue(state["scan_error"])
+        data = ack(state)
+        result = self.call("ack", data, who="Carl")
+        self.assertEqual(result, {"project_id": data["project_id"], "seq": 1,
+                                  "acknowledged": True, "revision": 2})
+        self.assertEqual(before, (self.runtime.state(), self.runtime.stop_generation, self.server.trace.sequence))
+        self.assertEqual(self.runtime.station_words(), ((5, 1, 0),))
+        self.call("ack", data, who="Carl", code=409)
+        acknowledged = self.call()
+        self.assertIsNone(acknowledged["ack_ticket"])
+        row = acknowledged["alarm_status"]["alarms"][0]
+        self.assertTrue(row["active"] and row["acknowledged"])
+        self.call("run", run(acknowledged))
+        self.assertTrue(self.call()["alarm_status"]["alarms"][0]["active"])
+        self.cycle()
+        self.assertFalse(self.call()["alarm_status"]["alarms"][0]["active"])
+        self.fail_tick()
+        self.call("run", run(self.call()))
+        self.cycle()
+        recovered = self.call()
+        self.assertEqual(recovered["alarm_status"]["revision"], 5)
+        self.assertEqual(self.call("ack", ack(recovered, 2))["revision"], 6)
+        self.assertEqual(self.runtime.mode, "RUN")
+        self.assertEqual(self.runtime.station_words(), ((5, 1, 1),))
+
+    def test_separate_role_and_action_without_engineering_route(self):
+        self.fail_tick()
+        lead = self.call()
+        self.assertNotEqual(lead["ticket"], lead["ack_ticket"])
+        for name, role in ROLES.items():
+            state = self.call(who=name)
+            allowed = role in ("Leitung", "Instandhaltung")
+            self.assertIs(state["access"]["can_ack"], allowed)
+            self.assertEqual(state["alarm_status"], lead["alarm_status"])
+            self.assertEqual(state["ack_ticket"] is not None, allowed)
+            if not allowed:
+                self.call("ack", ack(lead), who=name, code=403)
+        self.call("ack", ack(lead), who="Unbekannt", code=403)
+        self.call("/api/alarms/ack", ack(lead), code=404)
+        maintenance = self.call(who="Carl")
+        self.call("input", {**change(maintenance), "ticket": maintenance["ack_ticket"]}, who="Carl", code=403)
+        self.call("run", {"ticket": maintenance["ack_ticket"], "confirmed": True}, who="Carl", code=403)
+        lead = self.call()
+        self.call("ack", ack(lead), who="Carl", code=409)
+        self.call("ack", {**ack(lead), "ticket": lead["ticket"]}, code=409)
+        self.call("input", {**change(lead), "ticket": lead["ack_ticket"]}, code=409)
+        self.call("ack", ack(maintenance), who="Carl")
+        self.call("run", run(lead), code=409)
+        self.assertEqual(self.runtime.station_words(), ((5, 0, 0),))
+
+    def test_only_exact_open_row_and_revision(self):
+        self.fail_tick()
+        for bad in ({"seq": True}, {"revision": 1.0}, {"seq": 0}, {"seq": 1 << 53},
+                    {"project_id": "kurz"}, {"role": "Leitung"}):
+            self.call("ack", {**ack(self.call()), **bad}, code=400)
+        for bad in ({"seq": 2}, {"revision": 0}, {"project_id": "f" * 32}):
+            original = ack(self.call())
+            self.call("ack", {**original, **bad}, code=409)
+            self.call("ack", original, code=409)
+        self.call("run", run(self.call()))
+        old = ack(self.call())
+        other = ack(self.call(who="Carl"))
+        self.cycle()  # RUN bleibt RUN; nur die Alarmrevision ändert sich.
+        self.call("ack", old, code=409)
+        self.call("ack", {**other, "revision": 2}, who="Carl", code=409)
+        self.assertFalse(self.call()["alarm_status"]["alarms"][0]["acknowledged"])
+        self.fail_tick()
+        self.call("ack", ack(self.call(), 2))
+        self.call("ack", ack(self.call(), 2), code=409)
+        self.call("ack", ack(self.call(), 1))
+        self.assertIsNone(self.call()["ack_ticket"])
+
+    def test_new_get_input_stop_and_deadline_revoke_ack(self):
+        self.fail_tick()
+        old = ack(self.call())
+        self.call()
+        self.call("ack", old, code=409)
+        for action, body in (("input", change(self.call(who="Ben"))), ("stop", {})):
+            old = ack(self.call())
+            self.call(action, body, who="Ben")
+            self.call("ack", old, code=409)
+        old = ack(self.call())
+        self.now.return_value += 1_500_000_000
+        self.call("ack", old, code=409)
+        current = ack(self.call())
+        self.now.return_value += 1_499_999_999
+        self.assertEqual(self.call("ack", current)["revision"], 2)
+
+    def test_identity_deadline_and_shutdown_rechecked_after_alarm_snapshot(self):
+        self.fail_tick()
+        store = self.server.alarms
+        snapshot = store.snapshot
+        for reason, status in (("time", 409), ("stop", 503), ("identity", 403)):
+            payload = ack(self.call())
+            with patch("hmi_service.time.time", return_value=1_800_000_000) as wall:
+                def interrupted():
+                    if reason == "time":
+                        self.now.return_value += 1_500_000_000
+                    elif reason == "stop":
+                        self.server.stop_requested = lambda: True
+                    else:
+                        wall.return_value = 5_000_000_000
+                    return snapshot()
+                with patch.object(store, "snapshot", side_effect=interrupted):
+                    self.call("ack", payload, code=status)
+            self.server.stop_requested = lambda: False
+            self.assertEqual(snapshot()["revision"], 1)
+
+    def test_instance_change_at_same_sequence_and_revision(self):
+        self.fail_tick()
+        old = ack(self.call())
+        self.server.alarms = type(self.server.alarms)()
+        self.server.alarms.tick(failed=True, running=False)
+        current = self.server.alarms.snapshot()
+        self.assertNotEqual(current["project_id"], old["project_id"])
+        self.assertEqual(current["revision"], old["revision"])
+        self.call("ack", {**old, "project_id": current["project_id"]}, code=409)
+        self.assertEqual(self.server.alarms.snapshot(), current)
+
+    def test_broken_store_isolated_from_runtime_and_stop(self):
+        self.fail_tick()
+        state = self.call()
+        with patch.object(self.server.alarms, "acknowledge", return_value=True):
+            self.call("ack", ack(state), code=503)
+        self.assertIsNone(self.server.alarms)
+        state = self.call()
+        self.assertIsNone(state["alarm_status"])
+        self.assertIsNone(state["ack_ticket"])
+        self.assertTrue(state["scan_error"])
+        self.assertEqual(self.call("stop", {}, who="Unbekannt"), {"mode": "STOP"})
