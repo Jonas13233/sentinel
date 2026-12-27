@@ -37,6 +37,21 @@ class SelectionTests(unittest.TestCase):
             self.assertIn("neu bauen", errors.getvalue())
             simulator.assert_not_called()
 
+    def test_complete_previous_library_keeps_existing_selection(self):
+        symbols = ("sentinel_bool_scan_v1", "sentinel_bool_scan_v2", "sentinel_flow_scan_v1",
+                   "sentinel_pou_scan_v1", "sentinel_blocks_scan_v1", "sentinel_analog_scan_v1")
+        with patch("rust_scan.ctypes.CDLL") as load:
+            load.return_value.mock_add_spec(symbols)
+            with self.assertWarnsRegex(RuntimeWarning, "Mischprogramme"):
+                backend = rust_scan.RustScan(force=True)
+        for extra, expected in (("", True), ("T : TON;", False)):
+            core = Runtime((5,))
+            core.set_program(f"VAR M : STD.SCALE_U16; {extra} END_VAR "
+                             "M(IN := S5.IW, RAW_MIN := 0, RAW_MAX := 10, OUT_MIN := 0, OUT_MAX := 100); "
+                             + ("T(IN := M.VALID, PT := T#1s);" if extra else ""))
+            self.assertIs(core.enable_rust_scan(backend), expected)
+        load.return_value.sentinel_analog_scan_v1.assert_not_called()
+
     def test_missing_library_does_not_bind_or_downgrade(self):
         with patch("rust_scan.ctypes.CDLL", side_effect=OSError()), patch.object(server, "Simulator") as simulator:
             with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exc:

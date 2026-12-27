@@ -39,12 +39,16 @@ class BlockImage(Mapping):
         q = bool(self.data[slot])
         if offset is None:
             return q
-        flags, value, start = _RECORD.unpack_from(self.data, offset)
-        return BlockState(q, 0 if counter else value, value if counter else 0,
-                          bool(flags & 1), start if flags & 2 else None)
+        return unpack_block(self.data, offset, q, counter)
 
     def copy(self):
         return dict(self)
+
+
+def unpack_block(data, offset, q, counter):
+    flags, value, start = _RECORD.unpack_from(data, offset)
+    return BlockState(q, 0 if counter else value, value if counter else 0,
+                      bool(flags & 1), start if flags & 2 else None)
 
 
 def compile_blocks(instructions, addresses, initial, encode):

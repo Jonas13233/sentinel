@@ -1,5 +1,9 @@
 //! Ganzzahl-Skalierer und PID-Regler des Simulators. Keine Gerätezugriffe.
-use super::{evaluate, scan_blocks::timed, MAX_LOCALS, MAX_STATIONS};
+use super::{
+    evaluate,
+    scan_blocks::{self, timed},
+    MAX_LOCALS, MAX_STATIONS,
+};
 
 const BLOCKS: usize = 64;
 const RECORD: usize = 25;
@@ -103,7 +107,7 @@ fn pid(
     Ok(())
 }
 
-fn run(
+fn run_plan<const MIXED: bool>(
     plan: &[u32],
     inputs: &[u32],
     outputs: &mut [u32],
@@ -118,38 +122,78 @@ fn run(
         || locals > MAX_LOCALS
         || words > outputs.len()
         || body.len() < 2 * words
-        || image.len() != locals + count * (3 + RECORD) + 1
+        || image.len() != locals + count * (3 + RECORD) + 1 + usize::from(MIXED)
     {
         return Err(());
     }
+    // Zwei Maskenwörter kennzeichnen Standard-FBs in Aufrufreihenfolge.
+    // Nur ihr Q darf vor dem Aufruf (also aus dem vorigen Scan) gelesen werden.
+    let (standard, body) = if MIXED {
+        let &[lo, hi, ref tail @ ..] = body else {
+            return Err(());
+        };
+        let mask = u64::from(lo) | (u64::from(hi) << 32);
+        if mask == 0
+            || mask.count_ones() as usize >= count
+            || (count < 64 && mask >> count != 0)
+            || tail.len() < 2 * words
+        {
+            return Err(());
+        }
+        (mask, tail)
+    } else {
+        (0, body)
+    };
+    let is_standard = |i: usize| standard & (1u64 << i) != 0;
     let (targets, mut rest) = body.split_at(2 * words);
     let en = locals + count * 3;
     let mut reserved = [false; MAX_STATIONS];
     for i in 0..words {
         let target = targets[2 * i + 1] as usize;
-        if targets[2 * i] as usize >= count || target >= outputs.len() || reserved[target] {
+        let source = targets[2 * i] as usize;
+        if source >= count || is_standard(source) || target >= outputs.len() || reserved[target] {
             return Err(());
         }
         reserved[target] = true;
     }
-    // Kein BOOL-Schreiber auf QW-Ziele oder FB-Status. Der einzige
-    // temporäre Schreibzugriff ist die abschließende EN-Zuweisung eines PID.
-    let check_segment = |code: &[u32], prior: usize, pid: bool| {
-        if pid && code.last() != Some(&(0x90000 | en as u32)) {
-            return Err(());
-        }
-        for (index, &op) in code.iter().enumerate() {
+    // Hilfszellen nur in der Reihenfolge Signal, ggf. Reset, beschreiben.
+    let check_segment = |code: &[u32], prior: usize, pins: usize| {
+        let mut written = 0;
+        for &op in code {
             let slot = (op & 65535) as usize;
             match op >> 16 {
-                7 if reserved.get(slot >> 8).copied().unwrap_or(true) => return Err(()),
-                8 if slot >= locals + prior * 3 => return Err(()),
-                9 if slot >= locals && !(pid && index + 1 == code.len()) => return Err(()),
+                7 if written != 0 || reserved.get(slot >> 8).copied().unwrap_or(true) => {
+                    return Err(())
+                }
+                8 if slot >= locals => {
+                    if slot >= en {
+                        return Err(());
+                    }
+                    let block = (slot - locals) / 3;
+                    if is_standard(block) {
+                        if slot != locals + 3 * block {
+                            return Err(());
+                        }
+                    } else if block >= prior {
+                        return Err(());
+                    }
+                }
+                9 if slot >= locals || written != 0 => {
+                    if written >= pins || slot != en + written {
+                        return Err(());
+                    }
+                    written += 1;
+                }
                 _ => {}
             }
         }
-        Ok(())
+        if written == pins {
+            Ok(())
+        } else {
+            Err(())
+        }
     };
-    let (bits, records) = image.split_at_mut(en + 1);
+    let (bits, records) = image.split_at_mut(en + 1 + usize::from(MIXED));
     if bits.iter().any(|&v| v > 1) {
         return Err(());
     }
@@ -159,38 +203,59 @@ fn run(
         let &[len, kind, source, ref tail @ ..] = rest else {
             return Err(());
         };
-        let (source, len) = (source as usize, len as usize);
-        let size = match kind {
-            1 => 4,
-            2 => 6,
+        let len = len as usize;
+        let (size, pins) = match (is_standard(i), kind) {
+            (false, 1) => (4, 0),
+            (false, 2) => (6, 1),
+            (true, 5 | 6) => (0, 2), // CTU / CTD
+            (true, 3..=9) => (0, 1),
             _ => return Err(()),
         };
         if size > tail.len() || len > tail.len() - size {
             return Err(());
         }
         let (params, body) = tail.split_at(size);
-        check_segment(&body[..len], i, kind == 2)?;
-        bits[en] = 0;
+        check_segment(&body[..len], i, pins)?;
+        bits[en..].fill(0);
         evaluate(&body[..len], inputs, outputs, bits)?;
         rest = &body[len..];
         let enable = bits[en] != 0;
+        let reset = MIXED && bits[en + 1] != 0;
         let flags = &mut bits[locals + 3 * i..locals + 3 * i + 3];
         let state = &mut records[i * RECORD..(i + 1) * RECORD];
         if kind == 1 {
-            let raw = *inputs.get(source).ok_or(())?;
+            let raw = *inputs.get(source as usize).ok_or(())?;
             let (value, valid) = scale(raw, params)?;
             measurements[i] = Some(valid.then_some(value));
             state.fill(0);
             state[..2].copy_from_slice(&value.to_le_bytes());
             state[2..4].copy_from_slice(&(raw as u16).to_le_bytes());
             flags.copy_from_slice(&[u8::from(valid), 0, 0]);
-        } else {
-            let pv = measurements.get(source).copied().flatten().ok_or(())?;
+        } else if kind == 2 {
+            let pv = measurements
+                .get(source as usize)
+                .copied()
+                .flatten()
+                .ok_or(())?;
             pid(state, flags, params, enable, pv, now)?;
+        } else {
+            let (record, padding) = state.split_at_mut(scan_blocks::RECORD);
+            if flags[1..] != [0, 0] || padding.iter().any(|&v| v != 0) {
+                return Err(());
+            }
+            flags[0] = u8::from(scan_blocks::advance(
+                kind - 2,
+                source,
+                enable,
+                reset,
+                now,
+                record,
+            )?);
+            continue;
         }
         values[i] = u16::from_le_bytes([state[0], state[1]]);
     }
-    check_segment(rest, count, false)?;
+    check_segment(rest, count, 0)?;
     evaluate(rest, inputs, outputs, bits)?;
     for i in 0..words {
         outputs[targets[2 * i + 1] as usize] = u32::from(values[targets[2 * i] as usize]);
@@ -225,7 +290,36 @@ pub unsafe extern "C" fn sentinel_analog_scan_v1(
             count,
             (memory, size),
             now,
-            run,
+            run_plan::<false>,
+        )
+    }
+}
+
+/// Gemischter Plan mit zusätzlicher Standard-FB-Maske und zweiter Pin-Hilfszelle.
+///
+/// # Safety
+/// Gleiche Puffer- und Lebensdauerbedingungen wie sentinel_analog_scan_v1.
+#[no_mangle]
+pub unsafe extern "C" fn sentinel_mixed_scan_v1(
+    code: *const u32,
+    len: usize,
+    inputs: *const u32,
+    outputs: *mut u32,
+    count: usize,
+    memory: *mut u8,
+    size: usize,
+    now: u64,
+) -> i32 {
+    // SAFETY: identischer Puffervertrag; zusätzliche Hilfszelle für R/LD.
+    unsafe {
+        timed::<{ MAX_IMAGE + 1 }>(
+            (code, len),
+            inputs,
+            outputs,
+            count,
+            (memory, size),
+            now,
+            run_plan::<true>,
         )
     }
 }
@@ -267,7 +361,68 @@ mod tests {
             [1, 0, 1, 0, 0, 0, 1, 0, 0, 65535, 0, 10000, 0x10000, 0x70000],
             [1, 0, 1, 0, 0, 0, 1, 0, 0, 65535, 0, 10000, 0, 0x90000],
         ] {
-            assert!(run(&code, &[0, 0], &mut outputs, &mut image, 0).is_err());
+            assert!(run_plan::<false>(&code, &[0, 0], &mut outputs, &mut image, 0).is_err());
+        }
+    }
+
+    #[test]
+    fn mixed_scale_and_counter_invalid_plans_leave_both_images_unchanged() {
+        // SCALE.VALID -> CTU.CU, kein Reset, SCALE.VALUE -> QW.
+        let code = [
+            2, 0, 1, 2, 0, 0, 0, 0, 1, 0, 0, 65535, 0, 10000, 4, 5, 9, 0x80000, 0x90006, 0, 0x90007,
+        ];
+        let invoke = |plan: &[u32], image: &mut [u8]| {
+            let mut out = 777;
+            // SAFETY: disjunkte lokale Puffer mit korrekten Längen.
+            let rc = unsafe {
+                sentinel_mixed_scan_v1(
+                    plan.as_ptr(),
+                    plan.len(),
+                    &65535,
+                    &mut out,
+                    1,
+                    image.as_mut_ptr(),
+                    image.len(),
+                    0,
+                )
+            };
+            (rc, out)
+        };
+        let mut image = [0; 8 + 2 * RECORD];
+        assert_eq!(invoke(&code, &mut image), (0, 10000));
+        assert_eq!(image[8 + RECORD + 1], 1);
+        for (index, bad) in [
+            (0, 65),
+            (3, 0),
+            (3, 1),
+            (3, 3),
+            (4, 1),
+            (5, 1),
+            (14, u32::MAX),
+            (15, 2),
+            (15, 10),
+            (16, 65536),
+            (17, 0x80004),
+            (17, 0x80006),
+            (18, 0x90003),
+            (18, 0x90007),
+            (20, 0x90006),
+        ] {
+            let mut broken = code;
+            broken[index] = bad;
+            let mut pending = image;
+            assert_eq!(invoke(&broken, &mut pending), (2, 777));
+            assert_eq!(pending, image);
+        }
+        for size in 0..code.len() {
+            assert_eq!(invoke(&code[..size], &mut image.clone()), (2, 777));
+        }
+        for i in [4, 8 + RECORD + 1, 8 + RECORD + scan_blocks::RECORD] {
+            let mut broken = image;
+            broken[i] = 10;
+            let mut pending = broken;
+            assert_eq!(invoke(&code, &mut pending), (2, 777));
+            assert_eq!(pending, broken);
         }
     }
 

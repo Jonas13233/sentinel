@@ -30,7 +30,11 @@ Bei geändertem Quellstand neu bauen, **nicht im laufenden Betrieb ersetzen**.
 Benötigt werden `sentinel_bool_scan_v1`, `sentinel_bool_scan_v2`,
 `sentinel_pou_scan_v1`, `sentinel_flow_scan_v1`, `sentinel_blocks_scan_v1`
 und `sentinel_analog_scan_v1`. Auch für reine BOOL-Projekte muss die
-Bibliothek alle sechs Symbole enthalten. Ältere Bibliotheken neu bauen.
+Bibliothek alle sechs Symbole enthalten. Für gemeinsame Programme aus
+Standard- und Analogbausteinen kommt `sentinel_mixed_scan_v1` hinzu.
+Fehlt nur dieser siebte Einstiegspunkt, meldet Python beim Laden eine
+Warnung. Die bisherigen sechs Pfade bleiben nutzbar; solche Mischprogramme
+laufen dann wie zuvor vollständig in Python. Für die neuen Tests neu bauen.
 `scan_kernel.rs` bindet `scan_blocks.rs` und `scan_analog.rs` aus demselben Verzeichnis ein.
 Getestet unter Linux mit rustc 1.100.1 (Edition 2021) und lokalem Linker, ohne Cargo-Download.
 
@@ -49,7 +53,7 @@ Der **Simulatorstart** öffnet im Gegensatz zu den Tests einen HTTP-Listener:
     python3 server.py --rust-scan
 
 Ohne Option bleibt Python aktiv. Bei fehlender Bibliothek oder fehlendem
-Einstiegspunkt bricht der angeforderte Start vor dem Listener ab.
+Pflicht-Einstiegspunkt bricht der angeforderte Start vor dem Listener ab.
 Die Startmeldung bestätigt nur das Laden. Mit der Option verlangt jeder RUN
 den passenden Projektstand und die aktuelle RUN-Epoche. STOP bleibt unabhängig.
 
@@ -100,8 +104,16 @@ den passenden Projektstand und die aktuelle RUN-Epoche. STOP bleibt unabhängig.
   der aktive Regler bis zum Rücksetzen gesperrt. Kein Nachholen von Schritten.
   Reglerzustände sind nicht remanent. Zeiten jenseits von 2⁶⁴−1 ns
   wechseln vor der Auswertung mit dem letzten Zustand zu Python.
-- Kleinere Programme, Mischungen aus eigenen Definitionen und Standard-FBs,
-  Kombinationen von Analog- mit Zeit-, Zähl- oder Flankenbausteinen
+- Ein ST-Programm darf Skalierer und PID auch mit den sieben Standard-FBs
+  kombinieren. Die Auswahlgrenze bleibt bei `64 + 2 × Stationszahl`
+  Planwörtern. Maximal 64 Bausteine **zusammen**, ein Zeitstempel und nur
+  eine Übergabe an Rust pro Scan. Zwei zusätzliche Maskenwörter markieren
+  Standard-FBs in Aufrufreihenfolge. So kann z. B. PID.EN den bisherigen
+  Wert von CTD.Q vor dem Zähleraufruf lesen. Ein Analogwert darf dagegen
+  erst nach seinem Bausteinaufruf verwendet werden. Die zweite Hilfszelle
+  enthält R bzw. LD. Die Ausgabe eines ganzen Wortes bleibt Skalierer und
+  Regler vorbehalten. Der Prüfstand unterstützt diese Programme nicht.
+- Kleinere Programme, Mischungen aus eigenen Definitionen und Standard-FBs
   sowie SFC laufen vollständig in Python.
   Ein Projektwechsel verwirft den bisherigen Code. Direkte Runtime-Nutzer
   müssen Änderungen und Scans wie bisher extern synchronisieren.
@@ -189,6 +201,30 @@ Schwelle bei einer anderen Anzahl erreichen.
 | 3 Paare | 10,50 → 4,51 | 15,98 → 13,47 |
 | 4 Paare | 14,00 → 4,65 | 19,77 → 15,48 |
 | 32 Paare | 98,61 → 10,17 | 135,30 → 85,63 |
+
+Der letzte Teil von `bench_rust_scan.py` misst gemischte Programme
+(`mixed_scenario`, 10-ms-Prüfuhr). Pro Gruppe: S5.IW skalieren, VALID
+und S6.I0 über TON mit 20 ms verzögern. Ohne PID auf je ein Ausgangswort
+und ein Bit schreiben, mit PID den Regler über TON.Q freigeben und sein
+Ausgangswort schreiben. Hier mit `-O -C codegen-units=1`, Rust auch
+unterhalb der Auswahlgrenze erzwungen. Vollständige Scans einschließlich
+Eingangsprüfung, Datenübergabe und Zustandsübernahme:
+
+| Gruppen | Scan Python → Rust (µs) | Scan + state() Python → Rust (µs) |
+|---|---:|---:|
+| 1 SCALE + TON | 4,20 → 3,78 | 5,41 → 6,60 |
+| 3 SCALE + TON | 9,58 → 4,28 | 12,06 → 10,05 |
+| 4 SCALE + TON | 12,50 → 4,59 | 15,32 → 11,80 |
+| 32 SCALE + TON | 87,65 → 10,44 | 106,48 → 60,32 |
+| 1 SCALE + TON + PID | 6,21 → 3,84 | 8,62 → 8,55 |
+| 2 SCALE + TON + PID | 10,84 → 4,05 | 14,81 → 11,95 |
+| 3 SCALE + TON + PID | 15,04 → 4,39 | 21,60 → 15,29 |
+| 21 SCALE + TON + PID | 98,42 → 8,88 | 131,68 → 78,49 |
+
+Bei sofortiger Zustandsabfrage war eine einzelne Gruppe ohne PID in Rust
+langsamer. Bei automatischer Auswahl werden diese konkreten Programme
+ab vier Gruppen ohne PID bzw. drei mit PID nativ ausgeführt. Die Auswahl
+richtet sich nach dem Plan, nicht nach der Anzahl der Gruppen.
 
 Die Zustandsabfrage baut nach wie vor das vollständige Projekt und die
 Anzeigeobjekte in Python auf. Ihr Aufwand begrenzt den Gesamtgewinn.

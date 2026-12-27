@@ -4,6 +4,7 @@ import ctypes
 from operator import itemgetter
 from pathlib import Path
 from struct import Struct
+import warnings
 
 from runtime import _LocalRef
 from rust_analog import AnalogImage, compile_analog, pack_stopped as pack_analog
@@ -102,6 +103,7 @@ class RustScan:
             self._execute_pou = self._lib.sentinel_pou_scan_v1
             self._execute_blocks = self._lib.sentinel_blocks_scan_v1
             self._execute_analog = self._lib.sentinel_analog_scan_v1
+            self._execute_mixed = getattr(self._lib, "sentinel_mixed_scan_v1", None)
         except (OSError, AttributeError) as exc:
             raise ValueError("Rust-Scankern nicht verfügbar. libsentinel_scan.so neu bauen.") from exc
         self._execute.argtypes = [_BUFFER, ctypes.c_size_t, _BUFFER, _BUFFER, ctypes.c_size_t]
@@ -116,6 +118,12 @@ class RustScan:
         self._execute_blocks.restype = ctypes.c_int
         self._execute_analog.argtypes = self._execute_blocks.argtypes
         self._execute_analog.restype = ctypes.c_int
+        if self._execute_mixed is None:
+            warnings.warn("Älterer Rust-Kern: Standard-/Analog-Mischprogramme bleiben in Python.",
+                          RuntimeWarning, stacklevel=2)
+        else:
+            self._execute_mixed.argtypes = self._execute_blocks.argtypes
+            self._execute_mixed.restype = ctypes.c_int
 
     def compile_graph(self, language, plan, addresses):
         if language not in ("KOP", "FUP"):
@@ -158,10 +166,13 @@ class RustScan:
         return self._bind(code, addresses, blocks=(fields, size, BlockImage, pack_stopped, self._execute_blocks))
 
     def compile_analog(self, instructions, addresses, initial):
-        code, fields, size = compile_analog(instructions, addresses, initial, _encode)
+        code, fields, size, mixed = compile_analog(instructions, addresses, initial, _encode)
         if len(code) > 65536 or (not self._force and len(code) < 64 + 2 * len(addresses)):
             return None
-        return self._bind(code, addresses, blocks=(fields, size, AnalogImage, pack_analog, self._execute_analog))
+        execute = self._execute_mixed if mixed else self._execute_analog
+        if execute is None:
+            return None
+        return self._bind(code, addresses, blocks=(fields, size, AnalogImage, pack_analog, execute))
 
     def _bind(self, code, addresses, *, names=(), flow_slots=0, frames=None, blocks=None):
         count = len(addresses)

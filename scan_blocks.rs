@@ -2,7 +2,7 @@
 use super::{evaluate, MAX_LOCALS, MAX_PROGRAM, MAX_STATIONS};
 
 const MAX_BLOCKS: usize = 64;
-const RECORD: usize = 13; // Flags, ET oder CV (u32), Startzeit (u64), little endian
+pub(super) const RECORD: usize = 13; // Flags, ET oder CV (u32), Startzeit (u64), little endian
 const MAX_IMAGE: usize = MAX_LOCALS + MAX_BLOCKS + 2 + MAX_BLOCKS * RECORD;
 const R_TRIG: u32 = 1;
 const F_TRIG: u32 = 2;
@@ -12,7 +12,7 @@ const TON: u32 = 5;
 const TOF: u32 = 6;
 const TP: u32 = 7;
 
-fn advance(
+pub(super) fn advance(
     kind: u32,
     preset: u32,
     high: bool,

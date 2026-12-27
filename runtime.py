@@ -1303,8 +1303,8 @@ class Runtime:
         if self._sfc_cursor is not None:
             return False
         standard = bool(self._block_types) and not self._definitions
-        analog = standard and all(kind in _QUALIFIED_PINS for kind in self._block_types.values())
-        allowed = _QUALIFIED_PINS if analog else PINS if standard else self._definitions
+        analog = standard and any(kind in _QUALIFIED_PINS for kind in self._block_types.values())
+        allowed = (PINS.keys() | _QUALIFIED_PINS.keys()) if analog else PINS if standard else self._definitions
         if any(kind not in allowed for kind in self._block_types.values()):
             return False
         generation = self._stop_generation
