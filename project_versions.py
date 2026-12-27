@@ -1,4 +1,4 @@
-"""Lokale Versionen von Simulatorprojekten oder DP-Mischprofilen, ohne Server oder RUN."""
+"""Lokale Versionen von Simulatorprojekten, Bedienprojekten oder DP-Mischprofilen, ohne Server oder RUN."""
 
 import argparse
 import errno
@@ -7,7 +7,9 @@ import json
 import os
 import re
 import secrets
+import shutil
 import stat
+import subprocess
 import sys
 import unicodedata
 from contextlib import ExitStack, contextmanager
@@ -15,10 +17,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, NamedTuple
 
-from project_store import MAX_FILE_BYTES, decode_project
+from project_store import MAX_FILE_BYTES, decode_project, project_of
 
 _MAX_REVISIONS = 256
 _MAX_CONTAINER = 512 * 1024
+_BUNDLE_LIMITS = {"projekt.json": MAX_FILE_BYTES, "bild.hmi.json": 1 << 20, "werte.recipes.json": 1 << 20}
 _FORMAT = "sentinel-project-revision"
 _FIELDS = {"format", "version", "number", "created_utc", "label", "source", "sha256", "checksum"}
 _REV_NAME = re.compile(r"([0-9]{4})\.sentinel-rev")
@@ -208,14 +211,71 @@ def _mixed_version(raw):
     return "Mischprofil V1"
 
 
+def _bundle_bytes(files):
+    if type(files) is not dict or files.keys() != _BUNDLE_LIMITS.keys():
+        raise _Error("Bedienprojekt benötigt genau Projekt, HMI-Bild und Rezeptdatei.")
+    for name, limit in _BUNDLE_LIMITS.items():
+        if not isinstance(files[name], str) or len(files[name].encode("utf-8")) > limit:
+            raise _Error(f"{name}: UTF-8-Text bis {limit // 1024} KiB erforderlich.")
+    return _canonical(files)
+
+
+def _read_bundle(parent, name):
+    with _directory(name, dir_fd=parent) as directory:
+        files = {}
+        for filename, limit in _BUNDLE_LIMITS.items():
+            try:
+                files[filename] = read_regular_file(filename, limit, directory=directory).decode("utf-8")
+            except UnicodeDecodeError:
+                raise _Error(f"{filename}: Ungültiges UTF-8.") from None
+            except (OSError, _Error) as exc:
+                detail = _io_hint(exc) if isinstance(exc, OSError) else str(exc)
+                raise _Error(f"{filename}: {detail}") from None
+        return _bundle_bytes(files)
+
+
+def _bundle_version(raw):
+    files = json.loads(raw)
+    try:
+        runtime = decode_project(files["projekt.json"].encode("utf-8"))
+        project = project_of(runtime)
+        if "graph" in project or not project.get("symbols") or runtime.retained_values():
+            raise ValueError
+        payload = _canonical(dict(project=project, picture=files["bild.hmi.json"], book=files["werte.recipes.json"]))
+    except (ValueError, RecursionError, OverflowError):
+        raise _Error("projekt.json: Symbolisches V2-ST-Projekt ohne RETAIN erforderlich.") from None
+    # Keine zweite Implementierung der HMI- und Rezeptregeln. Nur der feste,
+    # mitgelieferte Prüfer erhält die bereits gelesenen Daten, niemals einen Quellpfad.
+    node = shutil.which("node")
+    if not node or not os.path.isabs(node):
+        raise _Error("Bedienprojekte benötigen lokales Node.js ab 22 im absoluten Suchpfad.")
+    helper = Path(__file__).resolve().with_name("check_operator_bundle.cjs")
+    try:
+        check = subprocess.run([node, "--no-addons", "--no-global-search-paths", "--max-old-space-size=128",
+                                str(helper)], input=payload, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                               cwd=helper.parent, env={}, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        raise _Error("Lokale Prüfung des Bedienprojekts nicht abgeschlossen.") from None
+    if check.returncode != 0 or check.stdout != b"OK":
+        raise _Error({
+            10: "Ungültiges HMI-Bild.",
+            11: "HMI-Bild passt nicht zum geladenen Projekt.",
+            12: "Ungültige Rezeptdatei.",
+            13: "Rezeptdatei passt nicht zum geladenen Projekt.",
+        }.get(check.returncode, "Lokale Modellprüfung fehlgeschlagen (Node.js ab 22 und Prüfer erforderlich)."))
+    return "Bedienprojekt V2"
+
+
 class _Kind(NamedTuple):
     format: str
     filename: str
     validate: Callable[[bytes], str]
+    limit: int = _MAX_CONTAINER
 
 
 _SIMULATOR = _Kind(_FORMAT, "projekt.json", _project_version)
 _MIXED = _Kind("sentinel-dp-shadow-revision", "mischprofil.shadow.json", _mixed_version)
+_BUNDLE = _Kind("sentinel-operator-revision", "Bedienprojekt", _bundle_version, 5 * 1024 * 1024)
 
 
 def _canonical(value):
@@ -258,7 +318,7 @@ def _filename(number):
 
 def _read_revision(directory, number, kind):
     try:
-        raw = read_regular_file(_filename(number), _MAX_CONTAINER, directory=directory)
+        raw = read_regular_file(_filename(number), kind.limit, directory=directory)
         try:
             record = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_object,
                                 parse_int=_small_int, parse_float=_invalid_number,
@@ -274,10 +334,11 @@ def _read_revision(directory, number, kind):
         for field in ("checksum", "sha256"):
             if not isinstance(record[field], str) or not _HEX.fullmatch(record[field]):
                 raise _Error("Ungültige Prüfsumme im Container.")
-        if not isinstance(record["source"], str):
+        if kind is not _BUNDLE and not isinstance(record["source"], str):
             raise _Error("Quellprojekt im Container muss UTF-8-Text sein.")
         try:
-            source = record["source"].encode("utf-8")
+            source = (_bundle_bytes(record["source"]) if kind is _BUNDLE
+                      else record["source"].encode("utf-8"))
         except UnicodeEncodeError:
             raise _Error("Ungültiger Unicode-Text im Container.") from None
         checksum = record.pop("checksum")
@@ -395,7 +456,8 @@ def _save(archive, source_path, label, result, kind):
                 raise _Error("Quelle muss außerhalb des Archivs liegen.")
             metadata = _archive_metadata(directory, kind)
         try:
-            source = read_regular_file(source_path.name, MAX_FILE_BYTES, directory=source_parent)
+            source = (_read_bundle(source_parent, source_path.name) if kind is _BUNDLE
+                      else read_regular_file(source_path.name, MAX_FILE_BYTES, directory=source_parent))
             version = kind.validate(source)
         except (OSError, _Error) as exc:
             detail = _io_hint(exc) if isinstance(exc, OSError) else str(exc)
@@ -410,21 +472,79 @@ def _save(archive, source_path, label, result, kind):
             raise _Error("Archiv ist voll (256 Revisionen).")
         record = dict(format=kind.format, version=1, number=number, label=label,
                       created_utc=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-                      source=source.decode("utf-8"), sha256=_sha(source))
+                      source=json.loads(source) if kind is _BUNDLE else source.decode("utf-8"), sha256=_sha(source))
         record["checksum"] = _sha(_canonical(record))
         data = _canonical(record)
-        if len(data) > _MAX_CONTAINER:
-            raise _Error("Container überschreitet 512 KiB.")
+        if len(data) > kind.limit:
+            raise _Error(f"Container überschreitet {kind.limit // 1024} KiB.")
         _publish(directory, parent, _filename(number), data, result)
     return f"Revision {number:04d} gespeichert ({version})."
+
+
+def _rename_new(parent, temporary, name):
+    # os.rename dürfte ein vorhandenes leeres Zielverzeichnis ersetzen.
+    # Keine Existenzprüfung mit anschließendem unbedingtem rename als Ersatz.
+    try:
+        import ctypes
+        rename = ctypes.CDLL(None, use_errno=True).renameat2
+    except (ImportError, AttributeError, OSError):
+        raise _Error("Bedienprojekt-Restore benötigt Linux mit renameat2.") from None
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    if rename(parent, os.fsencode(temporary), parent, os.fsencode(name), 1) != 0:  # RENAME_NOREPLACE
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code))
+
+
+def _restore_bundle(parent, name, source, result):
+    files = json.loads(source)
+    temporary = ".sentinel-tmp-" + secrets.token_hex(12)
+    with _created_directory(parent, temporary, result) as directory:
+        identity = os.fstat(directory)
+        try:
+            for filename in _BUNDLE_LIMITS:
+                try:
+                    _publish(directory, parent, filename, files[filename].encode("utf-8"), _Publication())
+                except _Published:
+                    raise _Error("Vorbereitung des Bedienprojekts nicht bestätigt.") from None
+            result.uncertain = True
+            try:
+                _rename_new(parent, temporary, name)
+                result.name = "Bedienprojekt"
+            except BaseException:
+                # Auch ein Abbruch direkt nach rename darf keine Aufräumaktion
+                # im bereits veröffentlichten Ziel auslösen.
+                try:
+                    if _same_entry(parent, name, identity):
+                        result.name = "Bedienprojekt"
+                    result.uncertain = False
+                except (OSError, KeyboardInterrupt):
+                    raise _Error("Veröffentlichung des Bedienprojekts nicht bestätigt; "
+                                 "Ziel vor erneutem Versuch prüfen.") from None
+                raise
+            result.uncertain = False
+            try:
+                os.fsync(parent)
+            except (OSError, KeyboardInterrupt):
+                raise _Published("Bedienprojekt angelegt; Dauerhaftigkeit nicht bestätigt. Ziel prüfen.") from None
+        finally:
+            if not result.name and not result.uncertain and _same_entry(parent, temporary, identity):
+                for filename in _BUNDLE_LIMITS:
+                    try:
+                        os.unlink(filename, dir_fd=directory)
+                    except FileNotFoundError:
+                        pass
 
 
 def _restore(archive, number, new_dir, source, result, kind):
     with _directory(new_dir.parent, parent=True) as parent:
         if _within_directory(parent, archive) or _same_entry(parent, new_dir.name, os.fstat(archive)):
             raise _Error("Restore-Ziel muss außerhalb des Archivs liegen.")
-        with _created_directory(parent, new_dir.name, result) as directory:
-            _publish(directory, parent, kind.filename, source, result)
+        if kind is _BUNDLE:
+            _restore_bundle(parent, new_dir.name, source, result)
+        else:
+            with _created_directory(parent, new_dir.name, result) as directory:
+                _publish(directory, parent, kind.filename, source, result)
     return f"Revision {number:04d} als {kind.filename} wiederhergestellt."
 
 
@@ -437,8 +557,11 @@ def _print_success(message):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--mischprofil", action="store_true",
-                        help="Separates Archiv für ET-200L-Mischprofile statt Simulatorprojekte")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--mischprofil", action="store_true",
+                      help="Separates Archiv für ET-200L-Mischprofile statt Simulatorprojekte")
+    mode.add_argument("--bedienprojekt", action="store_true",
+                      help="Separates Archiv für einen Ordner mit projekt.json, bild.hmi.json und werte.recipes.json")
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("save", "list", "check", "restore"):
         command = commands.add_parser(name)
@@ -455,7 +578,7 @@ def main(argv=None):
     except SystemExit as exc:
         return exc.code
 
-    kind = _MIXED if args.mischprofil else _SIMULATOR
+    kind = _BUNDLE if args.bedienprojekt else _MIXED if args.mischprofil else _SIMULATOR
     result = _Publication()
     message = None
     try:
@@ -476,9 +599,11 @@ def main(argv=None):
                             raise _Error("Revisionsnummer muss zwischen 1 und 256 liegen.")
                         record, source, version = _read_revision(directory, args.number, kind)
                         if args.command == "check":
-                            label = version if args.mischprofil else "Simulatorprojekt " + version
+                            label = "Simulatorprojekt " + version if kind is _SIMULATOR else version
                             print(f"Revision {args.number:04d}: Container, Prüfsummen und {label} gültig.")
-                            if args.mischprofil:
+                            if kind is _BUNDLE:
+                                print("Bedienprojekt SHA-256:", record["sha256"])
+                            elif kind is _MIXED:
                                 print("Datei SHA-256:", record["sha256"])
                         else:
                             message = _restore(directory, args.number, _endpoint(args.new_dir), source, result, kind)

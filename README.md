@@ -92,6 +92,10 @@ Klartext: nicht hochladen. Siehe [Befehle, Offline-Beispiel und Grenzen](PROJEKT
 ET-200L-Mischprofile lassen sich mit `--mischprofil` in einem
 [eigenen Archiv](PROJEKTVERSIONEN.md#eigenes-archiv-für-mischprofile)
 versionieren und bytegleich zurückholen. Keine automatische Übernahme.
+Mit `--bedienprojekt` lassen sich [ST-Projekt, HMI-Bild und Rezepte gemeinsam
+sichern und wiederherstellen](PROJEKTVERSIONEN.md#bedienprojekt-mit-hmi-bild-und-rezepten).
+Diese Option prüft die Projektbindung mit den lokalen Browsermodellen
+und benötigt zusätzlich Node.js ab 22.
 
 ## Ein ST-Programm ausprobieren
 

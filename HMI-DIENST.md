@@ -41,6 +41,11 @@ werden nicht automatisch übernommen. Bei SIGINT oder SIGTERM beendet der
 Dienst die Schleife, sperrt weitere Bedienvorgänge und setzt die flüchtige
 Runtime beim Schließen in STOP.
 
+Für einen früheren Stand lassen sich [Projekt, Bild und Rezeptdatei zusammen
+wiederherstellen](PROJEKTVERSIONEN.md#bedienprojekt-mit-hmi-bild-und-rezepten).
+Der Dienst lädt nichts automatisch nach. Berechtigungen und Freigaben
+gehören nicht zum gesicherten Bedienprojekt.
+
 ## Bedienseite im Browser
 
 Nach dem gesonderten Start die Startseite unter `https://127.0.0.1:8444/`

@@ -1,4 +1,4 @@
-# Simulatorprojekte und Mischprofile lokal versionieren
+# Simulatorprojekte, Bedienprojekte und Mischprofile lokal versionieren
 
 `project_versions.py` archiviert eine **manuell gewählte Versionsreihe** von gültigen SENTINEL-Simulatorprojekten (V1–V5). Es ordnet kein Archiv automatisch einem Projektpfad zu. Die CLI braucht weder Installation noch laufenden Server und verwendet kein Netzwerk, keine Steuerungsgeräte und kein RUN. Sie importiert nichts auf Master 2 und gehört nicht zur DP-CLI.
 
@@ -26,6 +26,78 @@ Aus dem Repo-Verzeichnis ausführen. `mktemp` erzeugt einen leeren privaten Ordn
 ```
 
 `list` zeigt hier `0001` (V1) und `0002` (V2), jeweils mit ISO-UTC-Zeit, Label und SHA-256, aber ohne Projektquelltext. `check` prüft Revision 1; `restore` stellt ausdrücklich diese ältere Revision wieder her. `cmp` bleibt bei bytegleichen Dateien still. Der Arbeitsordner bleibt zur Kontrolle erhalten. Weitere Simulatorbeispiele: [`kontaktplan.json` (V3)](examples/kontaktplan.json), [`funktionsplan.json` (V4)](examples/funktionsplan.json) und [`schrittkette.json` (V5)](examples/schrittkette.json). `examples/schalter-schuetz.json` ist ein Hardwareprofil, keine gültige Simulatorquelle.
+
+## Bedienprojekt mit HMI-Bild und Rezepten
+
+Mit `--bedienprojekt` erhält **ein zusammengehöriger Stand** eine
+Revisionsnummer in einem eigenen Archiv. Drei fertige Dateien unter
+folgenden Namen in einen privaten Quellordner kopieren:
+
+| Datei | Inhalt | Grenze |
+|---|---|---|
+| `projekt.json` | symbolisches V2-ST-Projekt mit Eingangssymbol, ohne RETAIN | 64 KiB |
+| `bild.hmi.json` | [HMI-Bild](HMI.md) V1 oder V2 | 1 MiB |
+| `werte.recipes.json` | [Rezeptdatei](REZEPTE.md) V1 | 1 MiB |
+
+Der Ordner und die drei Dateien dürfen keine Symlink-Endpunkte sein.
+Alle anderen Einträge bleiben unberührt. Während des Sicherns die Dateien
+nicht ändern: Die CLI liest sie nacheinander, nicht als Dateisystem-Snapshot.
+Zwei verschiedene Bilder oder Rezeptstände für dasselbe Programm lassen
+sich nicht anhand der Projektbindung unterscheiden. Die Auswahl der
+gewünschten Kombination liegt beim Bediener.
+
+Nur diese Option benötigt zusätzlich **Node.js ab 22** aus einem
+vertrauenswürdigen absoluten Verzeichnis im `PATH`. Der feste lokale
+Prüfer [check_operator_bundle.cjs](check_operator_bundle.cjs) verwendet
+`web/hmi-model.js` und `web/recipe-model.js` wie die Bedienseite. Je
+geprüfter Revision erhält er die Daten per Standardeingabe, keine
+Dateipfade. Ohne erfolgreiche Prüfung gibt es keine Übernahme.
+Beide eingebetteten Projekte müssen exakt zum geladenen ST-Projekt passen:
+Programmtext, Stations- und Symbolreihenfolge, Namen und Adressierung.
+Beim Restore muss das lokale Linux-System zusätzlich `ctypes` und
+`renameat2(RENAME_NOREPLACE)` unterstützen.
+
+```sh
+(
+    set -eu
+    arbeit=$(mktemp -d /tmp/sentinel-bedienprojekt.XXXXXXXX)
+    printf 'Arbeitsordner: %s\n' "$arbeit"
+    mkdir -m 700 "$arbeit/quelle"
+    cp examples/symbolik.json "$arbeit/quelle/projekt.json"
+    cp examples/symbolik.bedienung.hmi.json "$arbeit/quelle/bild.hmi.json"
+    cp examples/symbolik.recipes.json "$arbeit/quelle/werte.recipes.json"
+    version() { python3 -B project_versions.py --bedienprojekt "$@"; }
+    version save "$arbeit/archiv" "$arbeit/quelle" --label "Mit Eingangstaster"
+    cp examples/symbolik.hmi.json "$arbeit/quelle/bild.hmi.json"
+    version save "$arbeit/archiv" "$arbeit/quelle" --label "Nur Anzeige"
+    version list "$arbeit/archiv"
+    version check "$arbeit/archiv" 1
+    version restore "$arbeit/archiv" 1 "$arbeit/alt"
+    cmp examples/symbolik.json "$arbeit/alt/projekt.json"
+    cmp examples/symbolik.bedienung.hmi.json "$arbeit/alt/bild.hmi.json"
+    cmp examples/symbolik.recipes.json "$arbeit/alt/werte.recipes.json"
+)
+```
+
+Die drei Vergleiche müssen still bleiben. Der neue Zielordner erscheint
+erst nach Vorbereitung aller drei Dateien. Auch ein leerer vorhandener
+Ordner wird nicht ersetzt. Nach einem Abbruch das Ziel und mögliche
+private Zwischenordner `.sentinel-tmp-*` im Elternverzeichnis prüfen.
+Kein Rückschreiben in den Quellordner. Der Container
+`sentinel-operator-revision` (bis 5 MiB) enthält unter `source` die drei
+Originaltexte mit den festen Dateinamen als Schlüsseln. Die angezeigte
+SHA-256 gilt für dieses ganze Objekt als kompaktes UTF-8-JSON mit
+sortierten Schlüsseln, nicht nur für die ST-Datei.
+
+Für den [HMI-Simulator](HMI-DIENST.md) das wiederhergestellte Projekt
+bei einem separaten, bewusst gewählten Start verwenden. In STOP
+**HMI-Bilddatei auswählen → Bild übernehmen**, danach **Rezeptdatei
+auswählen → Datei lokal übernehmen**. Im Beispiel muss jetzt wieder
+der Eingangstaster **Startsignal** vorhanden sein. Das Zurückholen setzt
+keine Eingänge, startet kein RUN und stellt weder Zertifikate, Konten,
+Freigaben noch Betriebswerte wieder her.
+
+Offline-Tests: `python3 -B -m unittest test_operator_versions`.
 
 ## Eigenes Archiv für Mischprofile
 
@@ -63,6 +135,10 @@ mit `vergleichen PFAD` prüfen. Eine Übernahme bleibt ein eigener Vorgang.
 Die folgenden Datei-, Platz- und Prüfgrenzen gelten für beide Varianten.
 
 ## Befehle und Grenzen
+
+Die folgenden Einzeldateigrenzen gelten für den Standardmodus und
+`--mischprofil`. Bei `--bedienprojekt` gelten stattdessen der Quellordner,
+die drei Dateien und die Containergrenze aus dem Abschnitt oben.
 
 - `save ARCHIV QUELLE --label "Anlauf"` liest eine vorhandene reguläre UTF-8-JSON-Datei (bis 64 KiB, ohne BOM), keinen symbolischen Link und keine Quelle im Archiv. Es gibt keinen Demo-Fallback. Labels werden getrimmt und müssen danach 1–80 Unicode-Zeichen lang sein; Steuerzeichen und Zeilenumbrüche sind nicht erlaubt. Fehlt das Archiv, wird nur dessen letzter Ordner privat angelegt, nicht der Elternpfad. Die Dateien heißen `0001.sentinel-rev` bis `0256.sentinel-rev`. Nur ein lückenloses, gültiges Archiv wird fortgeschrieben. Konkurrierende Schreibvorgänge können mit Konflikt abbrechen; vorhandene Revisionen werden nie ersetzt. Es gibt keinen Löschbefehl.
 - `list ARCHIV` prüft das ganze dedizierte Archiv. `list` und `save` melden eine ungültige oder fehlende Revision mit Nummer und akzeptieren keine Fremdeinträge. Ein temporärer Eintrag kann auf einen laufenden oder unterbrochenen Schreibvorgang hinweisen. Die CLI liest keine Fremdeinträge und räumt sie nicht auf.
