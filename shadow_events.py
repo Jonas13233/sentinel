@@ -34,9 +34,10 @@ def reason(error):
 class ShadowEvents:
     """Nur kurze Phasenwechsel im RAM; keine Ausgabe im Buskontext."""
 
-    def __init__(self, digest, installation):
+    def __init__(self, digest, installation, *, target_digest=None):
         self._id = urandom(8).hex()
         self._digest = digest
+        self._target_digest = target_digest
         self._installation = installation
         self._rows = []
         self._incomplete = False
@@ -46,6 +47,13 @@ class ShadowEvents:
     def identity(self):
         stand = "RAM-Stand " + self._installation if self._installation else "Dateiaufruf"
         return f"Lauf {self._id} · {stand}"
+
+    @property
+    def service_identity(self):
+        if not self._installation or not self._target_digest:
+            raise ValueError("Für den Dienst sind RAM-Stand und Plan-Hash erforderlich.")
+        return (f"{self.identity} · Datei SHA-256: {self._digest}"
+                f" · Plan und ST SHA-256: {self._target_digest}")
 
     def mark(self, phase, *, address=None, number=None, error=None):
         # Auch eine unbrauchbare Wanduhr darf die Abschaltung nicht verhindern.
@@ -66,7 +74,11 @@ class ShadowEvents:
         self.mark("Versuch fehlgeschlagen · Zustand vor Ort prüfen",
                   error=None if already_reported else error)
 
-    def comparison_line(self, rounds, target_digest):
+    def comparison_line(self, rounds, target_digest=None):
+        if target_digest is None:
+            target_digest = self._target_digest
+        if not target_digest or (self._target_digest is not None and self._target_digest != target_digest):
+            raise ValueError("Plan-Hash fehlt oder passt nicht zum Versuch.")
         return (f"SENTINEL-MISCHLAUF 1 {self._id} {self._installation or '-'} "
                 f"{rounds} {self._digest} {target_digest}")
 

@@ -218,7 +218,7 @@ class _ShadowLink(_DiagnosticLink):
                     self._guard()
                     previous = stamp
                     if self._progress is not None:
-                        self._progress.scan(trace.count, stamp)
+                        self._progress.scan(trace.count, stamp, trace.intervals())
                         self._guard()
                 complete = True
             except Exception as exc:
@@ -283,7 +283,7 @@ def _run(port, scan, rounds, *, events=None, service=False):
             previous[sig] = signal.signal(sig, stop)
         if service:
             from shadow_service import Terminal, supervise
-            trace = supervise(exchange, lambda: stopped, Terminal(), events.identity, rounds)
+            trace = supervise(exchange, lambda: stopped, Terminal(), events.service_identity, rounds)
         else:
             trace = exchange(lambda: stopped)
     finally:
@@ -358,7 +358,7 @@ def main(argv=None):
         key += " " + secrets.token_hex(8)
         if input(f"Zum einmaligen Start exakt eingeben: {key}\n") != key:
             raise ValueError("Keine Bestätigung. Kein Adapter geöffnet.")
-        events = ShadowEvents(digest, job.installation if job else None)
+        events = ShadowEvents(digest, job.installation if job else None, target_digest=target_digest)
         try:
             trace = _run(port, scan, rounds, events=events, service=args.service)
             if trace.count != rounds:
@@ -379,7 +379,7 @@ def main(argv=None):
     if job is not None:
         print(f"Geprüfter RAM-Stand: {job.installation} · Datei SHA-256: {digest}")
     print(trace.report())
-    print(events.comparison_line(rounds, target_digest))
+    print(events.comparison_line(rounds))
     return 0
 
 

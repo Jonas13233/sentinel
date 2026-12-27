@@ -3,6 +3,7 @@
 from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from hashlib import sha256
 from io import StringIO
+import json
 import os
 from pathlib import Path
 import select
@@ -52,7 +53,8 @@ class ServiceTests(unittest.TestCase):
         output, error = StringIO(), StringIO()
         script = StringIO(f"pruefen {self.path}\nuebernehmen {CODE}\nnulllauf {STAND}\n")
         script.isatty = output.isatty = lambda: True
-        key = f"NULLRUN M0 S1 S2 S3 2 {sha256(encode()).hexdigest()[:12]} {STAND} DIENST {NONCE}"
+        rounds = args[-1]
+        key = f"NULLRUN M0 S1 S2 S3 {rounds} {sha256(encode()).hexdigest()[:12]} {STAND} DIENST {NONCE}"
         release = self.release
 
         class Worker(threading.Thread):
@@ -126,9 +128,80 @@ class ServiceTests(unittest.TestCase):
         run = result.split("Prüfprotokoll · Lauf ")[1].split()[0]
         self.assertIn(f"Lauf {run} · RAM-Stand {STAND}", text)
         self.assertIn("Nullprüfbetrieb · 1/2 Scans", text)
+        self.assertIn("noch kein Startabstand", text)
+        digest = sha256(encode()).hexdigest()
+        target = json.dumps(json.loads(encode()), sort_keys=True, separators=(",", ":")).encode()
+        plan = sha256(target).hexdigest()
+        self.assertIn(f"Datei SHA-256: {digest}", text)
+        self.assertIn(f"Plan und ST SHA-256: {plan}", text)
+        self.assertNotIn(sha256(self.path.read_bytes()).hexdigest(), text)
         self.assertNotIn("berechnet=", text)
+        self.assertNotIn(" IW=", text)
         self.assertIn("keine AUS-Bestätigung", text)
-        self.assertIn(f"SENTINEL-MISCHLAUF 1 {run} {STAND} 2 ", result)
+        self.assertEqual(result.splitlines()[-1], f"SENTINEL-MISCHLAUF 1 {run} {STAND} 2 {digest} {plan}")
+
+    def test_running_intervals_up_to_last_completed_scan_and_no_extra_frames(self):
+        self.marker = 12
+        code, result, err, _, _ = self.invoke(args=[*ARGS[:-1], "3"])
+        self.assertEqual((code, self.bus.dx), (0, 21), err)
+        text = self.terminal.show.call_args.args[0]
+        self.assertIn("2/3 Scans", text)
+        self.assertIn("Startabstände bisher Min/Mittel/Max [ms]: 45.000000 / 45.000000 / 45.000000", text)
+        self.assertIn("3 vollständige Scans", result)
+        self.assertNotIn("SENTINEL-MISCHLAUF", text)
+        self.assertLess(len(text.encode("utf-8")), 512)
+
+    def test_expired_scan_and_shutdown_never_show_active_timing(self):
+        progress = service.Progress()
+        progress.scan(4, 100, (40_000_000, 50_000_000, 60_000_000))
+        with patch.object(service, "monotonic_ns", return_value=300_000_099):
+            text = progress.describe("Test", 10)
+            self.assertIn("299.999999 ms", text)
+            self.assertIn("40.000000 / 50.000000 / 60.000000", text)
+        for now in (99, 300_000_100):
+            with patch.object(service, "monotonic_ns", return_value=now):
+                text = progress.describe("Test", 10)
+                self.assertIn("kein frischer Scan", text)
+                self.assertNotIn("Min/Mittel", text)
+        progress.phase("Abschluss")
+        self.assertNotIn("Min/Mittel", progress.describe("Test", 10))
+
+    def test_sigterm_while_formatting_discards_status_but_completes_shutdown(self):
+        describe = service.Progress.describe
+
+        def terminate(progress, *args):
+            message = describe(progress, *args)
+            self.handlers[signal.SIGTERM](signal.SIGTERM, None)
+            return message
+
+        with patch.object(service.Progress, "describe", terminate):
+            code, _, err, _, _ = self.invoke()
+        self.assertEqual((code, self.bus.dx), (1, 15))
+        self.terminal.show.assert_not_called()
+        self.assertIn("Beide Abschlussrunden beantwortet", err)
+
+    def test_phase_change_during_status_hides_old_snapshot(self):
+        describe = service.Progress.describe
+
+        def supersede(progress, *args):
+            message = describe(progress, *args)
+            progress.phase("Abschluss")
+            return message
+
+        with patch.object(service.Progress, "describe", supersede):
+            code, _, err, _, _ = self.invoke()
+        self.assertEqual(code, 0, err)
+        self.terminal.show.assert_called_once_with("Momentaufnahme überholt · stand erneut anfordern.")
+
+    def test_unbound_service_status_and_inconsistent_receipt_rejected(self):
+        events = cli.ShadowEvents("a"*64, STAND)
+        with self.assertRaises(ValueError):
+            _ = events.service_identity
+        with self.assertRaises(ValueError):
+            events.comparison_line(1)
+        events = cli.ShadowEvents("a"*64, STAND, target_digest="b"*64)
+        with self.assertRaises(ValueError):
+            events.comparison_line(1, "c"*64)
 
     def test_idle_console_is_not_needed_for_cycles_or_close(self):
         closed = threading.Event()
@@ -249,8 +322,8 @@ class ServiceTests(unittest.TestCase):
     def test_last_status_publication_does_not_bypass_round_deadline(self):
         scan = service.Progress.scan
 
-        def late(progress, number, stamp):
-            scan(progress, number, stamp)
+        def late(progress, number, stamp, intervals):
+            scan(progress, number, stamp, intervals)
             if number == 2:
                 self.bus.now += .301
 
@@ -353,5 +426,5 @@ class ServiceTests(unittest.TestCase):
               patch.object(service, "Terminal"), patch.object(service, "supervise", return_value="Erfolg"),
               self.assertRaises(live_wire._Stop)):
             cli._run("synthetic", cli.ProfileScan(encode()), 2,
-                     events=cli.ShadowEvents("a"*64, STAND), service=True)
+                     events=cli.ShadowEvents("a"*64, STAND, target_digest="b"*64), service=True)
         self.assertTrue(all(h is None for h in handlers.values()))

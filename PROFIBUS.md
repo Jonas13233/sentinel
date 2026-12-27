@@ -381,10 +381,20 @@ Umleitung, keinen zweiten Leser, keine gemeinsam genutzte Sitzung.
    von Browser und weiteren Befehlen aus. Die Grenzen **1–256 Runden,
    höchstens drei Stationen und 10 s für Vor- und Rechenrunden** bleiben.
 3. Währenddessen `stand` und Enter: Momentaufnahme mit Lauf-ID,
-   RAM-Stand, Phase und Zahl vollständig berechneter Scans. Ab 300 ms
-   seit dem letzten Scanstart oder bei rückläufiger Prüfuhr ist kein
-   frischer Scan bestätigt. Die Zeile altert nach der Ausgabe; sie ist
-   weder eine laufende Anzeige noch eine elektrische Rückmeldung.
+   RAM-Stand, Phase, Zahl vollständig berechneter Scans und beiden
+   SHA-256-Werten. **Datei** sowie **Plan und ST** mit dem zuvor
+   übernommenen Stand abgleichen. Auch wenn die Quelldatei inzwischen
+   geändert oder gelöscht wurde, beziehen sich die Angaben auf die
+   ausgewählten RAM-Daten. Die Abfrage liest weder Datei noch Bus neu.
+   Ab zwei vollständigen Scans erscheinen bei frischem Stand zusätzlich
+   Minimum, Mittel und Maximum der bisherigen Scan-Startabstände in ms.
+   Es sind Zwischenwerte, keine Aussage über Rechendauer oder den Erfolg
+   des Versuchs. Keine Prozesswerte in der Momentaufnahme.
+   Ab 300 ms seit dem letzten Scanstart, bei rückläufiger Prüfuhr oder
+   in der Abschlussphase werden keine aktuellen Abstände angezeigt.
+   Bei „Momentaufnahme überholt“ bei Bedarf erneut `stand` eingeben.
+   Die Zeile altert nach der Ausgabe; sie ist weder eine laufende Anzeige
+   noch eine elektrische Rückmeldung oder die abschließende Vergleichszeile.
 4. `stop` und Enter, `ende`, Ctrl+C, SIGTERM oder SIGHUP fordern den
    Abbruch an. Jede andere oder unvollständige Eingabe, EOF oder ein
    Ausgabefehler beim Status bricht ebenfalls ab. Kein Nachladen, kein

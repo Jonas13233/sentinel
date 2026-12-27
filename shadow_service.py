@@ -15,21 +15,26 @@ class Progress:
     """Ein Schreiber veröffentlicht unveränderliche Momentaufnahmen ohne Bus-Lock."""
 
     def __init__(self):
-        self.current = ("Adaptervorbereitung", 0, None)
+        self.current = ("Adaptervorbereitung", 0, None, None)
 
     def phase(self, name):
-        self.current = (name, self.current[1], None)
+        self.current = (name, self.current[1], None, None)
 
-    def scan(self, number, stamp):
-        self.current = ("Nullprüfbetrieb", number, stamp)
+    def scan(self, number, stamp, intervals=None):
+        self.current = ("Nullprüfbetrieb", number, stamp, intervals)
 
     def describe(self, identity, rounds):
-        phase, count, stamp = self.current
+        phase, count, stamp, intervals = self.current
         age = ""
         if stamp is not None:
             elapsed = monotonic_ns() - stamp
             if 0 <= elapsed < 300_000_000:
-                age = f" · letzter Scanstart vor {(elapsed + 999_999) // 1_000_000} ms"
+                age = f" · letzter Scanstart vor {elapsed / 1e6:.6f} ms"
+                if intervals is None:
+                    age += " · noch kein Startabstand"
+                else:
+                    values = " / ".join(f"{n / 1e6:.6f}" for n in intervals)
+                    age += f" · Startabstände bisher Min/Mittel/Max [ms]: {values}"
             else:
                 age = " · kein frischer Scan bestätigt"
         return (f"Momentaufnahme · {identity} · {phase} · {count}/{rounds} Scans{age}"
@@ -107,7 +112,12 @@ def supervise(exchange, cancelled, terminal, identity, rounds):
                     raise WireError("Eingabe fehlt oder ist ungültig. STOP angefordert.")
                 break
             if thread.is_alive() and not cancelled():
-                terminal.show(progress.describe(identity, rounds))
+                snapshot = progress.current
+                message = progress.describe(identity, rounds)
+                if thread.is_alive() and not cancelled():
+                    if progress.current is not snapshot:
+                        message = "Momentaufnahme überholt · stand erneut anfordern."
+                    terminal.show(message)
     except Exception as exc:
         stopping = True
         control_error = exc
