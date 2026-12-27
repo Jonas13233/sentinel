@@ -18,6 +18,7 @@ from tempfile import NamedTemporaryFile
 from time import monotonic, sleep, time
 
 from project_store import build_runtime
+from runner_shadow import ShadowTrace
 
 
 MASTER = 2
@@ -339,7 +340,7 @@ def atomic_status(path, status):
             tmp.unlink(missing_ok=True)
 
 
-def run(bus, runtime, addresses, duration, *, enable_outputs=False, publish=None,
+def run(bus, runtime, addresses, duration, *, enable_outputs=False, publish=None, shadow=None,
         stop_requested=lambda: False, clock=monotonic, pause=sleep):
     """Ein Lauf ohne Wiederfreigabe. Nach discard_pending liefert poll nur bestätigte Nulltransfers."""
     # Die initiale Runtime steht ohne STOP-Kommando in STOP. Ein ausdrücklicher
@@ -349,6 +350,7 @@ def run(bus, runtime, addresses, duration, *, enable_outputs=False, publish=None
     zeros = dict.fromkeys(addresses, 0)
     latest_inputs = zeros.copy()
     outputs = zeros
+    evaluate = enable_outputs or shadow is not None
     last_seen = {}
     round_inputs = {}
     ready = False
@@ -371,9 +373,9 @@ def run(bus, runtime, addresses, duration, *, enable_outputs=False, publish=None
         # Auch Aufrufer ohne CLI-Lader dürfen kein VAR-Programm betreiben.
         if runtime.uses_locals:
             raise RunnerError(_VAR_UNSUPPORTED)
-        if enable_outputs and (startup_stop or
-                               ((ready or require_round) and runtime.mode != "RUN") or
-                               runtime.stop_generation != stop_generation):
+        if evaluate and (startup_stop or
+                         ((ready or require_round) and runtime.mode != "RUN") or
+                         runtime.stop_generation != stop_generation):
             raise RunnerError("Runtime-STOP erkannt; keine Sollausgänge freigegeben.")
         if not ready and now >= sync_deadline:
             raise RunnerError("Synchronisations-Timeout: nicht alle Stationen antworten frisch.")
@@ -386,19 +388,24 @@ def run(bus, runtime, addresses, duration, *, enable_outputs=False, publish=None
         return now
 
     def before_live_send():
-        if not enable_outputs or not ready:
+        if shadow is not None or not enable_outputs or not ready:
             raise RunnerError("Keine Sollausgänge freigegeben.")
         active_time()
 
     code = 0
     message = "Laufzeit beendet."
     try:
+        if shadow is not None:
+            if enable_outputs or not isinstance(shadow, ShadowTrace):
+                raise RunnerError("Prüfbetrieb nur mit Aufzeichnung und ohne Ausgangsfreigabe.")
+            shadow.claim()
+        running_message = ("Prüfbetrieb mit Nullausgängen." if shadow is not None else
+                           "Ausgänge freigegeben." if enable_outputs else "Nullbetrieb.")
         while True:
             now = active_time()
             if publish is not None and now >= next_status:
                 report(ready and enable_outputs,
-                       ("Ausgänge freigegeben." if enable_outputs else "Nullbetrieb.")
-                       if ready else "Synchronisiere mit Nullausgängen.", now)
+                       running_message if ready else "Synchronisiere mit Nullausgängen.", now)
                 next_status = now + 0.1
                 # Eine Statusdatei darf keine verspätete Freigabe verursachen.
                 active_time()
@@ -415,17 +422,21 @@ def run(bus, runtime, addresses, duration, *, enable_outputs=False, publish=None
                 round_inputs[a] = word
             if len(round_inputs) == len(addresses) and (
                     ready or all(now < last_seen[a] + INPUT_TIMEOUT for a in addresses)):
-                if enable_outputs and not ready:
+                if evaluate and not ready:
                     active_time()
                     runtime.set_mode("RUN")
                     active_time(require_round=True)
-                elif not enable_outputs and runtime.mode != "STOP":
+                elif not evaluate and runtime.mode != "STOP":
                     runtime.set_mode("STOP")
-                scanned = runtime.scan(round_inputs, now_ns=int(now * 1_000_000_000))
+                now_ns = int(now * 1_000_000_000)
+                scanned = runtime.scan(round_inputs, now_ns=now_ns)
                 # Ein Scan darf abgelaufene Eingangsdaten oder Freigaben nicht verlängern.
                 active_time(require_round=True)
                 ready = True
-                if enable_outputs:
+                if shadow is not None:
+                    # Nur der private Puffer erhält die Rechenergebnisse. Bus und Status bleiben null.
+                    shadow.record(now_ns, {a: round_inputs[a] for a in addresses}, scanned)
+                elif enable_outputs:
                     outputs = scanned
                 round_inputs = {}
             pause(0.001)
@@ -478,7 +489,10 @@ def main(argv=None):
     parser.add_argument("--port", required=True, help="Expliziter absoluter serieller Gerätepfad")
     parser.add_argument("--duration", type=float, default=5.0, metavar="SEKUNDEN",
                         help="Laufzeit inkl. Synchronisation: 1–60 s (Standard 5 s)")
-    parser.add_argument("--enable-outputs", action="store_true", help="Echte Sollausgänge freigeben")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--enable-outputs", action="store_true", help="Echte Sollausgänge freigeben")
+    mode.add_argument("--shadow", action="store_true",
+                      help="Aktiver Bus mit Nullausgängen, Programm nur rechnerisch auswerten")
     parser.add_argument("--status-file", type=Path, help="Optionale lokale JSON-Statusdatei")
     args = parser.parse_args(argv)
     try:
@@ -504,6 +518,7 @@ def main(argv=None):
     except (OSError, ValueError, RecursionError) as exc:
         parser.error(str(exc))
 
+    shadow = ShadowTrace() if args.shadow else None
     stopped = False
 
     def request_stop(signum, frame):
@@ -515,13 +530,15 @@ def main(argv=None):
         with open_bus(str(port), addresses) as bus:
             code, message = run(bus, runtime, addresses, args.duration,
                                 enable_outputs=args.enable_outputs, publish=publish,
-                                stop_requested=lambda: stopped)
+                                shadow=shadow, stop_requested=lambda: stopped)
     except Exception as exc:
         code, message = 1, f"PROFIBUS-Fehler: {exc}"
     finally:
         for sig, old_handler in handlers.items():
             signal.signal(sig, old_handler)
     print(message, file=sys.stderr if code else sys.stdout)
+    if shadow is not None and shadow.count:
+        print(shadow.report())
     return code
 
 

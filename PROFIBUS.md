@@ -15,8 +15,9 @@ Laufzeitgrenze: Das Programm läuft unabhängig vom Browser bis STOP oder
 Schutzabschaltung; Zyklusüberwachung, Kontaktprüfung und Gerätewatchdog
 bleiben aktiv. Siehe [LIVE.md](LIVE.md).
 
-Für die Prüfung einer Kanaldatei **ohne Busöffnung** dient ausschließlich die
-[lokale Zielvorschau](KANALZUORDNUNG.md#zieltext-offline-prüfen).
+Für die Prüfung einer Kanaldatei **ohne Busöffnung** dienen z. B. die
+[lokale Zielvorschau](KANALZUORDNUNG.md#zieltext-offline-prüfen) und die
+[Projektkonsole in STOP](KANALZUORDNUNG.md#lokalen-ram-stand-vergleichen).
 Der Aufruf von `dp_runner.py` ist kein Offline-Prüfbefehl: Auch Nullbetrieb
 kann am realen Bus aktive Ausgänge abschalten.
 
@@ -41,11 +42,11 @@ Herstellerunterlagen, einer GSD oder einer Geräteerkennung:
 
 | Feld | Wert | Fundstelle |
 | --- | --- | --- |
-| Masteradresse, Identnummer | `2`, `0x0017` | [`MASTER`, `IDENT`](dp_runner.py#L23-L24) |
-| Übertragungsrate | 19 200 Baud | [`BAUD`](dp_runner.py#L27), [`phy.setConfig`](dp_runner.py#L306) |
-| Konfigurations- und User-Parameterbytes | `21 11` und `00 00 00 00 00` (hex) | [Profilbytes](dp_runner.py#L28-L29), [`setCfgDataElements`, `setUserPrmData`](dp_runner.py#L315-L316) |
-| Prozessdaten je Station | 2 Byte Eingang (`I0`–`I15`), 2 Byte Sollausgang (`Q0`–`Q15`), Little Endian | [`ZERO`](dp_runner.py#L25), [`inputSize`, `outputSize`](dp_runner.py#L314), [Ausgang kodieren](dp_runner.py#L137), [Eingang dekodieren](dp_runner.py#L412) |
-| Gerätewatchdog, minTSDR | `1000 ms`, `30` | [Profil](dp_runner.py#L26-L30), [`setWatchdog`, `minTSDR`](dp_runner.py#L317-L318) |
+| Masteradresse, Identnummer | `2`, `0x0017` | `MASTER`, `IDENT` |
+| Übertragungsrate | 19 200 Baud | `BAUD`, `open_bus → phy.setConfig` |
+| Konfigurations- und User-Parameterbytes | `21 11` und `00 00 00 00 00` (hex) | `CONFIG_BYTES`, `USER_PARAMS`, `setCfgDataElements`, `setUserPrmData` |
+| Prozessdaten je Station | 2 Byte Eingang (`I0`–`I15`), 2 Byte Sollausgang (`Q0`–`Q15`), Little Endian | `ZERO`, `inputSize`, `outputSize`, `DPBus.poll → to_bytes`, `run → from_bytes` |
+| Gerätewatchdog, minTSDR | `1000 ms`, `30` | `WATCHDOG_MS`, `MIN_TSDR`, `setWatchdog`, `minTSDR` |
 
 Die Bitbereiche bezeichnen das Datenabbild, nicht physische Klemmen. Die
 Sollausgänge sind keine Messwerte. Das Profil ist nicht mit dem getrennten
@@ -88,6 +89,32 @@ Live-Konfiguration und legt keine Zuordnung zum ST- oder Simulatorprojekt an.
    1–60 Sekunden begrenzt. Ctrl+C fordert die Nullphase an. Bei Leitungsbruch
    kann der Pi keinen Nulltransfer garantieren; der Gerätewatchdog ersetzt
    keine unabhängige Sicherheitsabschaltung.
+
+## Prüfbetrieb mit Nullausgängen
+
+**Aktiver Master, kein passiver Mitschnitt.** Nur nach gesonderter Freigabe
+am isolierten Prüfstand unter den oben genannten Voraussetzungen. Auch
+Nullwörter können eine laufende Anlage beeinflussen.
+
+Für den Prüfbetrieb beim lokalen CLI-Aufruf aus Schritt 2 zusätzlich
+`--shadow` wählen. Nicht mit `--enable-outputs` kombinierbar. Der Runner
+wertet das V1-Programm in RUN aus, sobald von jeder Station ein frisches
+Eingangswort vorliegt. Das Rechenergebnis landet ausschließlich im
+Prüfpuffer. **Das an den Bus übergebene Sollwort ist für jede Station 0.**
+Ein ausstehender Schreibversuch mit Nichtnull-Daten wird auch an der
+Schreibgrenze abgewiesen. Die Statusdatei meldet keine Freigabe und
+zeigt bei Soll-QW weiterhin 0, nicht den berechneten Wert.
+
+Erst nach Verlassen des Buskontexts zeigt die Konsole die letzten 256
+vollständig ausgewerteten, fristgerecht geprüften Runden in Planreihenfolge.
+Beispiel: `S5 IW=1 berechnet=32768` bedeutet, dass die Logik Q15 setzen
+würde, nicht dass Q15 eingeschaltet wurde. Die Zeit bezieht sich auf den
+ersten aufgezeichneten Scan. Min/Mittel/Max berücksichtigen alle Abstände
+zwischen aufeinanderfolgenden Scan-Startzeitstempeln des Laufs, auch bei
+verdrängten Zeilen. Keine Messung der Programmausführungszeit. Bei nur
+einer Runde fehlt ein Abstand; ohne gültige Runde gibt es keinen Bericht.
+Auch nach einem Abbruch können ältere Runden erscheinen. Für den Lauf
+zählen Abschlussmeldung und Exitcode, nicht das Vorliegen eines Berichts.
 
 ## Lokale Runner-Meldung lesen
 
@@ -145,8 +172,8 @@ Runners noch den Watchdog oder eine unabhängige Abschaltung.
   stammen aus nacheinander empfangenen Antworten, nicht aus einer
   gleichzeitigen Abtastung. Bis zur nächsten vollständigen, gültigen Runde
   bleibt das letzte freigegebene Ausgangsabbild maßgeblich.
-- Im Nullbetrieb erfasst der Kern Eingänge in STOP, ohne ST auszuführen.
-  Bei erlaubter Ausgangsfreigabe wertet er in RUN das vollständige Abbild
+- Im Standard-Nullbetrieb erfasst der Kern Eingänge in STOP, ohne ST auszuführen.
+  Bei `--shadow` oder erlaubter Ausgangsfreigabe wertet er in RUN das vollständige Abbild
   aus. `now_ns` stammt aus der monotonen Runner-Uhr unmittelbar nach dem
   Bus-Poll, der die Runde vervollständigt. Der Scan prüft damit die
   Zeitreihenfolge in RUN, nicht die Busfristen.
