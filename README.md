@@ -924,6 +924,40 @@ Manuelle Quelländerungen sind möglich; Kopf und Namen garantieren weder
 Herkunft noch unveränderten Inhalt. Nur für den Simulator, niemals für reale
 Geräte oder einen Transfer zum Hardware-Prüfstand.
 
+### Alte ST-Projekte nach einem Grafikprojekt prüfen
+
+Für diesen Vergleich im **Simulator** eine eigene Testkopie verwenden.
+Die beiden folgenden Projekte stammen aus dem Stand vor Einführung
+des Kontaktplans (`a53a1ce`). Sie enthalten ihren Baustein bereits.
+
+1. In STOP einen Kontaktplan, Funktionsplan oder eine Schrittkette
+   speichern. Dann mit **JSON als Entwurf importieren** das alte
+   [V1-Projekt](examples/bibliothek-direkt.json) oder
+   [V2-Projekt](examples/bibliothek-symbolisch.json) öffnen. Den
+   Sprachwechsel bestätigen, den ST-Entwurf prüfen und erst dann
+   **Projekt speichern**. Es wird kein Diagramm in ST übersetzt.
+2. Vor RUN alle Eingänge auf 0 stellen. Beim Speichern bleiben Eingänge
+   gleicher Stationsadressen im Simulator erhalten. **RUN (Start)**
+   wählen. Im E/A-Monitor Setzen und Löschen gemäß Tabelle betätigen.
+   Beide aktiv bedeutet Löschen. Bei manueller Bedienung die Wörter
+   als stabile Zustände lesen, nicht als zeitgenau gleichzeitige Klicks.
+
+   | Projekt | Setzen / Löschen | Eingangswörter IW | Erwartete Ausgangswörter QW |
+   |---|---|---|---|
+   | V1, S5 | I0 / I1 | 0, 1, 0, 3, 0, 1, 0, 2, 0, 1 | 0, 1, 1, 0, 0, 1, 1, 0, 0, 1 |
+   | V2, S9 | I2 / I3 | 0, 4, 0, 12, 0, 4, 0, 8, 0, 4 | 0, 2, 2, 0, 0, 2, 2, 0, 0, 2 |
+
+3. **STOP** setzt das Ausgangswort auf 0. Vor einem neuen RUN den
+   Setzeingang zurücknehmen. Nach dem erneuten Laden von der Platte
+   startet das Projekt in STOP mit IW und QW null, ohne gesetzten
+   Bausteinspeicher. Den Ablauf mit der anderen Projektversion wiederholen.
+
+Automatisierter Vergleich ohne Listener oder Bus:
+`python3 -B -m unittest -k pinned_st test_st_library`. Der zweite Test
+verwendet den [lokal gebauten Rust-Kern](RUST.md) und erzwingt ihn
+für die kleinen ST-Beispiele nur zum Vergleich. Ohne Bibliothek
+wird dieser Zusatztest übersprungen.
+
 ### Eine Bibliothek erstellen und in zwei Projekten verwenden
 
 1. In einem Texteditor eine neue UTF-8-Datei `Grund_1_0_0.st` anlegen und

@@ -1,6 +1,7 @@
 """Offline-Vertrag für ST-Bibliotheken, Snapshots und Simulator-Vorschau."""
 
 from copy import deepcopy
+from hashlib import sha256
 from io import BytesIO, open as io_open
 import json
 from pathlib import Path
@@ -14,6 +15,7 @@ from bench_transfer import inspect_project, prepare_transfer
 from dp_runner import load_project as load_dp_project
 from project_store import build_runtime, load_project, project_of, save_project
 from runtime import compile_bench_program
+from rust_scan import LIBRARY, RustScan
 from server import Handler
 from st_library import preview_library
 
@@ -365,6 +367,77 @@ class LibraryHTTPTest(LibraryAssertions):
         self.assertEqual(project_of(self.runtime), self.project)
         self.assertEqual(self.path.read_bytes(), self.original)
         self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+    def test_pinned_st_after_graphics(self):
+        self._legacy_roundtrip(None)
+
+    @unittest.skipUnless(LIBRARY.is_file(), "Optionalen Rust-Kern zuerst lokal bauen.")
+    def test_pinned_st_after_graphics_native(self):
+        self._legacy_roundtrip(RustScan(force=True))
+
+    def _legacy_roundtrip(self, backend):
+        # Dateien und Wortfolgen aus a53a1ce8aa278681bb2d8144e6639a3010dcb5e3
+        # (vor dem ersten KOP-Commit). Kein Git-Zugriff im Test.
+        cases = (
+            ("direkt", "6034acfd2cd5c472f005df76eb196614d3788fbfab1df3ae5fda074200cf042c",
+             5, (0, 1, 0, 3, 0, 1, 0, 2, 0, 1), (0, 1, 1, 0, 0, 1, 1, 0, 0, 1)),
+            ("symbolisch", "fa0fb10907fa2f23d18a1ead1eaed38166bdae7adda851a030a4b874c74337e9",
+             9, (0, 4, 0, 12, 0, 4, 0, 8, 0, 4), (0, 2, 2, 0, 0, 2, 2, 0, 0, 2)),
+        )
+        self.server.rust_backend = backend
+        for graphic in ("kontaktplan", "funktionsplan", "schrittkette"):
+            graph = project_of(load_project(ROOT / "examples" / f"{graphic}.json"))
+            for name, digest, address, inputs, outputs in cases:
+                with self.subTest(graphic=graphic, file=name):
+                    raw = (ROOT / "examples" / f"bibliothek-{name}.json").read_bytes()
+                    self.assertEqual(sha256(raw).hexdigest(), digest)
+                    original = json.loads(raw)
+                    draft = {key: value for key, value in original.items() if key != "version"}
+                    current = project_of(self.server.runtime)
+                    code, state = self.post("/api/project", {**graph, "expected": current})
+                    self.assertEqual(code, 200, state)
+                    old_epoch = state["run_epoch"]
+                    self.assertEqual(self.post("/api/mode", {"mode": "RUN", "expected": graph,
+                                                             "run_epoch": old_epoch})[0], 200)
+                    self.server.runtime.scan({5: 1}, now_ns=0)
+                    change = {"symbols": [], **draft, "expected": graph}
+                    before = self.path.read_bytes()
+                    self.assertEqual(self.post("/api/project", change)[0], 400)
+                    self.assertEqual(self.path.read_bytes(), before)
+                    self.assertEqual(self.post("/api/mode", {"mode": "STOP"})[0], 200)
+                    code, state = self.post("/api/project", change)
+                    self.assertEqual(code, 200, state)
+                    self.assertEqual(state["mode"], "STOP")
+                    self.assertTrue({"graph", "sfc", "observation"}.isdisjoint(state))
+                    self.assertEqual(project_of(self.server.runtime), draft)
+                    self.assertEqual(json.loads(self.path.read_bytes()), original)
+                    start = {"mode": "RUN", "expected": draft, "run_epoch": old_epoch}
+                    self.assertEqual(self.post("/api/mode", start)[0], 409)
+                    self.assertEqual(self.post("/api/mode", {**start, "run_epoch": state["run_epoch"]})[0], 200)
+                    self._assert_legacy_trace(address, inputs, outputs, backend)
+                    restored = load_project(self.path)
+                    self.assertEqual(project_of(restored), draft)
+                    self.assertEqual(restored.station_words(), ((address, 0, 0),))
+                    self.assertEqual(restored.mode, "STOP")
+                    self.assertFalse(restored.state()["locals"]["SPEICHER.AKTIV"])
+                    if backend:
+                        self.assertTrue(restored.enable_rust_scan(backend))
+                    self.server.runtime = restored
+                    restored.set_mode("RUN")
+                    self._assert_legacy_trace(address, inputs, outputs, backend)
+
+    def _assert_legacy_trace(self, address, inputs, outputs, backend):
+        core = self.server.runtime
+        self.assertEqual(core._native_scan is not None, backend is not None)
+        for i, word in enumerate(inputs):
+            self.assertEqual(core.scan({address: word}, now_ns=i*1_000_000), {address: outputs[i]})
+            self.assertIs(core.state()["locals"]["SPEICHER.AKTIV"], bool(outputs[i]))
+        self.assertEqual(self.post("/api/mode", {"mode": "STOP"})[0], 200)
+        self.assertEqual(core.station_words(), ((address, inputs[-1], 0),))
+        self.assertFalse(core.state()["locals"]["SPEICHER.AKTIV"])
+        core.set_mode("RUN")
+        self.assertEqual(core.scan({address: 0}, now_ns=20_000_000), {address: 0})
+        core.set_mode("STOP")
 
     def test_preview_in_stop_and_run_validates_without_file_or_runtime_effects(self):
         request = {"source": SOURCE, "project": SYMBOLIC}
