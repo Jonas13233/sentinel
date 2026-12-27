@@ -320,7 +320,8 @@ def _alarm_snapshot(store):
 
 class Simulator(ThreadingHTTPServer):
     def __init__(self, port=_WEB_PORT, bind=None, project=None, hardware_status=None, *,
-                 local_alarms=False, local_recipes=False):
+                 local_alarms=False, local_recipes=False, rust_backend=None):
+        self.rust_backend = rust_backend
         self.local_recipes = bool(local_recipes)
         if self.local_recipes and bind != "127.0.0.1":
             raise ValueError("--local-recipes erfordert ein explizites --bind 127.0.0.1.")
@@ -355,6 +356,8 @@ class Simulator(ThreadingHTTPServer):
                 self.project_read_only = True
             else:
                 self.runtime = load_project(self._checkpoint_project)
+            if self.rust_backend is not None:
+                self.runtime.enable_rust_scan(self.rust_backend)
             self.trace = TraceStore(project_of(self.runtime)["addresses"])
             self.events = _new_event_store()
             with self.lock:
@@ -853,6 +856,9 @@ class Handler(BaseHTTPRequestHandler):
 
         # Prepare the new runtime and the existing recorders outside the scan lock.
         replacement = build_runtime(draft)
+        backend = getattr(server, "rust_backend", None)
+        if backend is not None:
+            replacement.enable_rust_scan(backend)
         candidate = project_of(replacement)
         trace = TraceStore(candidate["addresses"])
         has_events = hasattr(server, "events")
@@ -961,11 +967,12 @@ class Handler(BaseHTTPRequestHandler):
                         mode = data["mode"]
                         if mode == "RUN":
                             current = project_of(runtime)
+                            rust_enabled = getattr(self.server, "rust_backend", None) is not None
                             matches = (_matches_project(data["expected"], current) if "expected" in data
-                                       else not ({"symbols", "graph"} & current.keys()))
+                                       else not rust_enabled and not ({"symbols", "graph"} & current.keys()))
                             if not matches:
                                 status, state = 409, {"error": "Serverprojekt wurde inzwischen geändert."}
-                            elif ((getattr(self.server, "local_recipes", False) is True
+                            elif ((rust_enabled or getattr(self.server, "local_recipes", False) is True
                                    or "graph" in current or "run_epoch" in data)
                                   and data.get("run_epoch") != self._run_epoch_locked()):
                                 status, state = 409, {"error": "RUN-Epoche fehlt oder ist nicht mehr aktuell."}
@@ -1128,6 +1135,8 @@ def main(argv=None):
     parser.add_argument("--bind", help="Konkrete Heimnetz-IP oder Loopback (Standard: 127.0.0.1)")
     parser.add_argument("--project", type=Path, default=ROOT.parent / "data/project.json")
     parser.add_argument("--hardware-status", type=Path, default=ROOT.parent / "data/hardware.json")
+    parser.add_argument("--rust-scan", action="store_true",
+                        help="Lokal gebauten Rust-Kern für größere zustandslose BOOL-Programme nutzen")
     parser.add_argument("--local-alarms", action="store_true", help="Alarmanzeige nur auf 127.0.0.1 freischalten")
     parser.add_argument("--local-recipes", action="store_true", help="Rezeptübernahme nur auf 127.0.0.1 freischalten")
     parser.add_argument("--local-modbus-port", type=int, metavar="PORT",
@@ -1198,6 +1207,14 @@ def main(argv=None):
             parser.error("--opcua-station darf dieselbe Adresse nicht mehrfach freigeben.")
     stopping = False
 
+    rust_backend = None
+    if args.rust_scan:
+        try:
+            from rust_scan import RustScan
+            rust_backend = RustScan()
+        except (ImportError, ValueError) as exc:
+            parser.exit(1, f"SENTINEL Simulator: Rust-Kern nicht geladen: {exc}\n")
+
     def request_stop(_signum, _frame):
         nonlocal stopping
         # No locks or shutdown calls in a signal handler. The main loop exits
@@ -1209,8 +1226,11 @@ def main(argv=None):
         for sig in (signal.SIGTERM, signal.SIGINT):
             previous[sig] = signal.signal(sig, request_stop)
         with Simulator(bind=bind, project=args.project, hardware_status=args.hardware_status,
-                       local_alarms=args.local_alarms, local_recipes=args.local_recipes) as server:
+                       local_alarms=args.local_alarms, local_recipes=args.local_recipes,
+                       rust_backend=rust_backend) as server:
             print(f"SENTINEL Simulator: http://{server.server_address[0]}:{server.server_port}", flush=True)
+            if rust_backend is not None:
+                print("Rust-Kern geladen · automatische Auswahl für zustandslose BOOL-Programme.", flush=True)
             if server.project_read_only:
                 print("Projekt schreibgeschützt: Projektspeicherung und RETAIN sind deaktiviert.", flush=True)
             server.timeout = 0.25

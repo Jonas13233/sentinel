@@ -1012,6 +1012,7 @@ class Runtime:
         self._program = None
         self._graph = None
         self._instructions = ()
+        self._native_scan = None
         self._sfc_cursor = None  # (Schritt für nächsten Scan, zuletzt ausgeführter Schritt)
         self._local_initial = self._locals = None
         self._definitions = _NO_POUS
@@ -1065,11 +1066,17 @@ class Runtime:
             if running and self._last_scan_ns is not None and now < self._last_scan_ns:
                 raise invalid("TIME", "Scanzeit ist in RUN rückläufig.")
             inputs = self._copy_inputs(input_words, invalid)
-            outputs = dict.fromkeys(self._addresses, 0)
+            native = self._native_scan if running else None
+            outputs = None if native is not None else dict.fromkeys(self._addresses, 0)
             pending = self._locals
             observation = None
             if running:
-                if sfc_plan is not None:
+                if native is not None:
+                    instructions, evaluate = native
+                    if instructions is not self._instructions or self.uses_locals:
+                        raise invalid("MODE", "Scankern passt nicht zum Programm.")
+                    outputs = evaluate(inputs)
+                elif sfc_plan is not None:
                     active, _ = sfc_cursor
                     sfc_cursor = scan_sfc(sfc_plan, active, inputs, outputs), active
                 elif self._graph is not None:
@@ -1257,6 +1264,21 @@ class Runtime:
         """Kennzeichnet Simulatorlogik, die nicht im DP-Profil ausgeführt werden darf."""
         return self._local_initial is not None or self._graph is not None
 
+    def enable_rust_scan(self, backend):
+        """Nur die aktuellen zustandslosen BOOL-Anweisungen in STOP beschleunigen."""
+        if self._mode != "STOP":
+            raise ValueError("Scankern nur in STOP auswählen.")
+        if self.uses_locals:
+            return False
+        generation = self._stop_generation
+        instructions = self.stateless_assignments()
+        evaluate = backend.compile(instructions, self.addresses)
+        if (self._mode != "STOP" or self._stop_generation != generation
+                or self._instructions is not instructions or self.uses_locals):
+            raise ValueError("Programm oder STOP-Zustand während der Kernwahl geändert.")
+        self._native_scan = None if evaluate is None else (instructions, evaluate)
+        return evaluate is not None
+
     def stateless_assignments(self):
         """Unveränderliche BOOL-Zuweisungen für den Offline-Übersetzungsvergleich."""
         if self.uses_locals:
@@ -1389,6 +1411,7 @@ class Runtime:
         self._program = text
         self._symbols = mapping
         self._instructions = instructions
+        self._native_scan = None
         self._local_initial = self._locals = local_initial
         self._definitions = definitions
         self._block_types = block_types
@@ -1412,6 +1435,7 @@ class Runtime:
         self._graph = language, snapshot
         self._symbols = mapping
         self._instructions = instructions
+        self._native_scan = None
         self._sfc_cursor = (instructions.initial, None) if language == "SFC" else None
         self._local_initial = self._locals = None
         self._definitions = _NO_POUS

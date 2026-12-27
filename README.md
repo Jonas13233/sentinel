@@ -21,6 +21,10 @@ Im Projektverzeichnis starten:
 
     python3 server.py
 
+Für größere BOOL-Programme gibt es einen [optionalen Rust-Scankern](RUST.md).
+Er wird lokal gebaut und nur mit `--rust-scan` geladen. Kleine Programme
+bleiben bei Python. Die Auswahl ändert weder den Simulatortakt noch den Bus.
+
 Der vollständige Testlauf (`python3 -m unittest -v`) startet echte lokale
 HTTP-Listener auf Loopback und ist keine reine Offline-Prüfung.
 
@@ -1019,9 +1023,11 @@ Die Legacy-Route `/api/program` ist für Grafikprojekte gesperrt.
   führt zu HTTP 409, ohne den Modus zu ändern. Grafikprojekte benötigen neben
   dem vollständigen `expected` zwingend `run_epoch`; fehlt es, folgt ebenfalls
   HTTP 409. Mit `--local-recipes` ist `run_epoch` für jeden RUN-Auftrag Pflicht;
-  auch bei ST (V1/V2) führt ein fehlender Wert dann zu HTTP 409. Nur ohne
-  `--local-recipes` bleiben ST-RUN-Anfragen ohne `run_epoch` nach den bisherigen
-  Regeln zulässig; ohne `expected` weiterhin nur bei symbolfreien ST-Projekten.
+  auch bei ST (V1/V2) führt ein fehlender Wert dann zu HTTP 409. Mit
+  `--rust-scan` sind für jeden RUN-Auftrag `expected` und `run_epoch` Pflicht,
+  auch wenn der Simulator das aktuelle Projekt in Python auswertet.
+  Ohne beide Optionen bleiben ST-RUN-Anfragen ohne `run_epoch` zulässig;
+  ohne `expected` weiterhin nur bei symbolfreien ST-Projekten ohne `--rust-scan`.
   STOP braucht weder `expected` noch `run_epoch` und wird durch eine veraltete
   Epoche nicht blockiert.
 - Der Browser bindet RUN an den vor dem Klick sichtbaren `run_epoch`-Wert. Ein

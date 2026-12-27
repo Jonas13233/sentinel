@@ -1,0 +1,64 @@
+"""Lokaler A/B-Vergleich des vollständigen Runtime.scan, ohne Dienste oder Geräte."""
+
+from statistics import median
+from time import perf_counter_ns
+
+from runtime import Runtime
+from rust_scan import RustScan
+
+
+def scenario(count, backend, *, stations=None):
+    addresses = ([a for a in range(126) if a != 2][:stations] if stations is not None
+                 else range(5, 5 + max(2, (count + 15) // 16)))
+    lines = []
+    for i in range(count):
+        a = addresses[(i // 16) % len(addresses)]
+        if stations is not None:
+            lines.append(f"S{a}.Q{i % 16} := S{a}.I{i % 16};")
+            continue
+        b = addresses[(i // 16 + 1) % len(addresses)]
+        lines.append(f"S{a}.Q{i % 16} := (S{a}.I{i % 16} AND NOT S{b}.I{(i + 1) % 16}) "
+                     f"OR (S{b}.I{i % 16} XOR S{a}.I{(i + 2) % 16});")
+    program = "\n".join(lines)
+    reference = Runtime(addresses)
+    accelerated = Runtime(addresses)
+    for core in (reference, accelerated):
+        core.set_program(program)
+    native = accelerated.enable_rust_scan(backend)
+    images = [{a: (i * (331 + a * 113) + 77 * a) & 65535 for a in addresses} for i in range(256)]
+    for core in (reference, accelerated):
+        core.set_mode("RUN")
+    for image in images:
+        if reference.scan(image) != accelerated.scan(image):
+            raise ValueError("Abweichende Ausgangsabbilder")
+    rounds = max(512, 32768 // count)
+
+    def measure(core):
+        start = perf_counter_ns()
+        for i in range(rounds):
+            core.scan(images[i & 255])
+        return (perf_counter_ns() - start) / rounds / 1000
+
+    left, right = [], []
+    for i in range(6):
+        order = [(left, reference), (right, accelerated)]
+        for times, core in order if i % 2 else reversed(order):
+            times.append(measure(core))
+    for core in (reference, accelerated):
+        core.set_mode("STOP")
+    a, b = median(left), median(right)
+    print(f"{len(addresses):3} Stationen | {count:4} Zuweisungen | Python {a:8.2f} µs | "
+          f"{'Rust' if native else 'Python':6} {b:8.2f} µs | {a/b:5.2f}×")
+
+
+if __name__ == "__main__":
+    print("Gemischte BOOL-Ausdrücke · Rust erzwungen")
+    backend = RustScan(force=True)  # Auch den Grenzfall unterhalb der Einsatzschwelle messen.
+    for count in (1, 2, 4, 8, 16, 64, 256, 1024):
+        scenario(count, backend)
+    print("Direkte Bitkopien · automatische Auswahl an der Schwelle")
+    backend = RustScan()
+    for n in (1, 2, 8, 32, 125):
+        first = (32 + 3 * n + 1) // 2
+        for count in (first - 1, first):
+            scenario(count, backend, stations=n)
