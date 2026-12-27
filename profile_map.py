@@ -1,0 +1,172 @@
+"""Symbolisches V2-ST als Mischprofil vorprüfen und separat exportieren. Kein Buszugriff."""
+
+import argparse
+from hashlib import sha256
+import os
+from pathlib import Path
+import stat
+import sys
+
+import dp_profile as profile
+from project_store import MAX_FILE_BYTES, decode_project, parse_project_json, project_of
+from project_versions import _directory, read_regular_file
+from runner_preview import _bindings, _check_types, _fields, _list, _name, _translate
+from runner_service import canonical_json
+from runtime import ScanError
+
+
+_FILENAME = "mischprofil.shadow.json"
+
+
+def _digest(raw):
+    return sha256(raw).hexdigest()
+
+
+def _mapping(raw):
+    if type(raw) is not bytes or not 1 <= len(raw) <= profile.MAX_BYTES:
+        raise ValueError("Kanaldatei benötigt 1 Byte bis 64 KiB.")
+    try:
+        doc = parse_project_json(raw.decode("utf-8"))
+    except (UnicodeError, RecursionError) as exc:
+        raise ValueError("Ungültige UTF-8-Kanaldatei.") from exc
+    _check_types(doc)
+    _fields(doc, "format version project_sha256 master stations links", "Mischprofil-Zuordnung")
+    if doc["format"] != "sentinel-profile-map" or doc["version"] != 1:
+        raise ValueError("Zuordnung sentinel-profile-map Version 1 erforderlich.")
+    return doc
+
+
+def _resolve(plan):
+    layouts = dict(plan.stations)
+
+    def channel(entry):
+        _fields(entry, "address port bit symbol", "Kanal")
+        address, port, bit = entry["address"], entry["port"], entry["bit"]
+        if type(address) is not int or address not in layouts or port not in ("I", "Q"):
+            raise ValueError("Kanal benötigt eine geplante Stationsadresse und Richtung I oder Q.")
+        layout = layouts[address]
+        width = 8 * (layout.input_bytes if port == "I" else layout.output_bytes)
+        if not width:
+            raise ValueError(f"S{address} hat keine Ausgänge.")
+        if type(bit) is not int or not 0 <= bit < width:
+            raise ValueError(f"S{address}.{port}: Bit 0 bis {width - 1} erforderlich.")
+        return address, port, bit, entry["symbol"]
+
+    return channel
+
+
+def preview(source, mapping):
+    """Prüft die beiden Bytefolgen und liefert ausschließlich das geprüfte Ziel und den Bericht."""
+    if type(source) is not bytes or not 1 <= len(source) <= MAX_FILE_BYTES:
+        raise ValueError("ST-Projekt benötigt 1 Byte bis 64 KiB.")
+    doc = _mapping(mapping)
+    if doc["project_sha256"] != _digest(source):
+        raise ValueError("Kanaldatei gehört nicht zur vorliegenden Projektdatei. Zuordnung erneut prüfen.")
+    plan = profile._plan(doc["master"], doc["stations"])
+    try:
+        runtime = decode_project(source)
+        project = project_of(runtime)
+        if set(project) != {"addresses", "program", "symbols"}:
+            raise ValueError("Symbolisches ST-Projekt Version 2 erforderlich.")
+        project["program"].encode("utf-8")
+    except (UnicodeError, RecursionError) as exc:
+        raise ValueError("Ungültiges UTF-8-ST-Projekt.") from exc
+    instructions = runtime.stateless_assignments()
+    symbols = _list(project["symbols"], 1, 256, "ST-Symbole")
+    mapped, names = _bindings(doc["links"], symbols, _resolve(plan))
+    program, expected = _translate(instructions, mapped, names)
+    raw = canonical_json(dict(format="sentinel-dp-shadow", version=1, master=plan.master,
+                              stations=doc["stations"], program=program))
+    scan = profile.ProfileScan(raw)
+    if scan.plan != plan or scan.assignments() != expected:
+        raise ValueError("Kompilierter Zielplan oder Zieltext weicht von der Zuordnung ab.")
+
+    # Bindet auch reine Layoutänderungen an eine neue Sichtprüfung.
+    hashes = [_digest(blob) for blob in (source, mapping, raw)]
+    review = _digest(("sentinel-profile-export-v1\n" + "\n".join(hashes)).encode("ascii"))
+    lines = ["Offline-Vorschau · keine Übernahme, kein Start, keine Gerätefreigabe",
+             f"Projekt SHA-256: {hashes[0]}", f"Kanaldatei SHA-256: {hashes[1]}"]
+    lines.extend(f"{names[key]}: {_name(key)} → {_name(mapped[key])}" for key in sorted(mapped))
+    lines.extend(["Geprüfter Zieltext:", program.rstrip(), profile.check(raw, [])])
+    if len(plan.stations) > 3:
+        lines.append("Mehr als drei Stationen: nur Offline-Prüfung, kein aktiver Nullversuch.")
+    lines.append(f"Zieldatei SHA-256: {hashes[2]}")
+    return raw, "\n".join(lines), review
+
+
+def _export(directory, raw):
+    """Unbenannte Datei erst nach der Prüfung und ohne Ersetzen sichtbar machen."""
+    if not hasattr(os, "O_TMPFILE") or os.link not in os.supports_follow_symlinks:
+        raise ValueError("Export erfordert Linux mit O_TMPFILE und Hardlinks über procfs.")
+    uncertain = False
+    try:
+        with _directory(directory) as dest:
+            owner = os.fstat(dest)
+            if owner.st_uid != os.geteuid() or stat.S_IMODE(owner.st_mode) != 0o700:
+                raise ValueError("Eigener privater Zielordner mit Modus 0700 erforderlich.")
+            try:
+                fd = os.open(".", os.O_TMPFILE | os.O_RDWR, 0o600, dir_fd=dest)
+            except OSError as exc:
+                raise ValueError("Unbenannte Datei im Zielordner nicht möglich (O_TMPFILE).") from exc
+            with os.fdopen(fd, "w+b") as output:
+                os.fchmod(fd, 0o600)
+                output.write(raw)
+                output.flush()
+                os.fsync(fd)
+                output.seek(0)
+                info = os.fstat(fd)
+                if stat.S_IMODE(info.st_mode) != 0o600 or output.read(len(raw) + 1) != raw:
+                    raise ValueError("Dateiinhalt oder Zugriffsrechte nicht bestätigt.")
+                uncertain = True
+                try:
+                    os.link(f"/proc/self/fd/{fd}", _FILENAME, dst_dir_fd=dest, follow_symlinks=True)
+                except FileExistsError:
+                    uncertain = False
+                    raise ValueError(f"{_FILENAME} existiert bereits; nichts wurde ersetzt.") from None
+                os.fsync(dest)
+                if (not os.path.samestat(info, os.stat(_FILENAME, dir_fd=dest, follow_symlinks=False))
+                        or not os.path.samestat(owner, os.stat(directory, follow_symlinks=False))):
+                    raise ValueError("Exportziel geändert.")
+    except (OSError, ValueError, KeyboardInterrupt) as exc:
+        if uncertain:
+            raise ValueError("Zieldatei kann bereits vorliegen. Dauerhaftigkeit nicht bestätigt. "
+                             "Vor erneutem Versuch prüfen.") from exc
+        raise
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("projekt", type=Path)
+    parser.add_argument("kanaele", type=Path)
+    parser.add_argument("--export", nargs=2, action="append", metavar=("ORDNER", "PRÜFSUMME"))
+    args = parser.parse_args(argv)
+    if args.export and len(args.export) != 1:
+        parser.error("Genau ein Exportziel zulässig.")
+    try:
+        raw, report, review = preview(read_regular_file(args.projekt, MAX_FILE_BYTES),
+                                      read_regular_file(args.kanaele, profile.MAX_BYTES))
+        if not args.export:
+            print(f"{report}\nPrüfsumme für Export: {review}", flush=True)
+            return 0
+        directory, confirmation = args.export[0]
+        if not directory.strip():
+            raise ValueError("Export erfordert einen ausdrücklich angegebenen Zielordner.")
+        if confirmation != review:
+            raise ValueError("Prüfsumme passt nicht. Projekt, Kanaldatei und Ziel erneut prüfen.")
+        print(report, flush=True)
+        _export(Path(directory), raw)
+        try:
+            print(f"{_FILENAME} neu angelegt. Keine Übernahme in die Konsole.", flush=True)
+        except (OSError, ValueError, KeyboardInterrupt) as exc:
+            raise ValueError("Datei angelegt, Erfolgsausgabe fehlgeschlagen. Ziel prüfen.") from exc
+        return 0
+    except (ValueError, ScanError, OSError, KeyboardInterrupt) as exc:
+        detail = ("Lokaler Datei- oder Ausgabefehler." if isinstance(exc, OSError)
+                  else "Abbruch." if isinstance(exc, KeyboardInterrupt) else str(exc))
+        message = "".join(c if c.isprintable() else "?" for c in detail[:400])
+        print("Mischprofil-Export nicht bestätigt: " + message, file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

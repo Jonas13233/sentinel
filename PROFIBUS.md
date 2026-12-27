@@ -299,6 +299,75 @@ veraltet sein und gibt weder Übernahme noch Start frei.
 Eine Profildatei lässt sich [getrennt versionieren und wiederherstellen](PROJEKTVERSIONEN.md#eigenes-archiv-für-mischprofile).
 Das Archivieren startet weder den Scanner noch einen Dienst.
 
+## Symbolisches ST als Mischprofil exportieren
+
+Nur Offline-Übersetzung. Anders als beim [festen Runner](KANALZUORDNUNG.md)
+werden die Ziele nach Stationsadresse, Richtung und Bit angegeben.
+Keine Übernahme eines gleich nummerierten Simulatoranschlusses und
+keine Aussage über die reale Verdrahtung.
+
+1. Im Projektordner das [V2-Projekt](examples/symbolik.json) und die
+   [Kanaldatei](examples/mischprofil.kanaele.json) prüfen:
+
+   ```sh
+   python3 -B profile_map.py examples/symbolik.json examples/mischprofil.kanaele.json
+   ```
+
+   Erwartet: Start von S5.I0 auf S7.I31, Lampe von S5.Q0 auf S6.Q15.
+   Der Zieltext lautet `S6.Q15 := S7.I31;`. Der Plan enthält weiter
+   S5, S6 und S7 in dieser Reihenfolge, Master 0. Bei Nulleingängen
+   sind beide berechneten Ausgangswörter 0. **Vor dem Export** alle
+   Kanäle, Typen, Reihenfolge, Zieltext und Nullbild prüfen, besonders
+   die Warnung bei einem schon für Nulleingänge berechneten EIN.
+2. Nur wenn das Ergebnis stimmt, die vollständige **Prüfsumme für Export**
+   aus der letzten Zeile einsetzen, nicht den Hash der Zieldatei:
+
+   ```sh
+   ziel=$(mktemp -d)
+   python3 -B profile_map.py examples/symbolik.json examples/mischprofil.kanaele.json \
+       --export "$ziel" PRÜFSUMME
+   printf '%s\n' "$ziel/mischprofil.shadow.json"
+   ```
+
+   Beide Eingaben werden erneut gelesen und kompiliert. Jede Byteänderung
+   an Projekt, Zuordnung oder Ziel erfordert eine neue Vorschau. Die
+   Prüfsumme ist kein Berechtigungsnachweis. Der Export legt ausschließlich
+   eine neue Datei `mischprofil.shadow.json` an. Bestehende Ziele werden
+   nicht ersetzt. Nach unbestätigter Veröffentlichung zuerst das Ziel prüfen.
+3. Ohne Port `python3 -B dp_shadow.py --console` starten. Mit
+   `pruefen PFAD` den ausgegebenen Dateipfad angeben. Dateihash und
+   Vorschau vergleichen, dann ausdrücklich `uebernehmen CODE`. In
+   `probe ID S5:0000 S6:0000 S7:00000080` die übernommene RAM-ID
+   einsetzen. S6 berechnet 32768, mit `S7:00000000` wieder 0. S5 bleibt
+   bei 0, S7 hat keine Ausgänge. Die Konsole bleibt in STOP. Mit
+   `ende` schließen. Der Export enthält nur Zielplan und Ziel-ST;
+   Quellprojekt und Kanaldatei separat aufbewahren. Spätere Änderungen
+   daran ändern weder die exportierte Datei noch die RAM-Kopie.
+
+**Eigene Zuordnung:** `sentinel-profile-map` Version 1 enthält genau
+`format`, `version`, `project_sha256` (kleingeschriebener SHA-256 der
+originalen Projektdatei, einschließlich Zeilenenden), `master`,
+`stations` wie im Mischprofil und `links`. Bei einem geänderten Projekt
+alle Bindungen erneut prüfen, bevor der Hash angepasst wird. Jeder
+Link enthält `symbol` in exakter Schreibweise, `address`, `port` (I oder Q)
+und `bit`. Ident 23: I0–15 und Q0–15; Ident 21: I0–31, keine Ausgänge.
+Bis 32 Stationen offline, keine Erweiterung der aktiven Grenze von drei.
+
+Nur zustandsloses BOOL-ST in V2 mit 1–256 Symbolen. Jeder verwendete
+Kanal, auch eine direkte Adresse, braucht ein Symbol und genau einen
+Link. Doppelte Zielkanäle, mehrfache Schreiber, unbenutzte Links, nicht
+passende Richtungen, VAR, Bausteine und Grafik werden abgewiesen.
+Der Übersetzer vergleicht den geordneten Plan und alle neu kompilierten
+Zuweisungen mit der umgesetzten Quelllogik, nicht nur das Nullbild.
+
+Je Datei maximal 64 KiB, UTF-8. Lokales Linux mit vertrauenswürdigem
+procfs, regulären Eingabedateien, stabilen Pfaden und eigenem privatem
+Zielordner (0700). Keine Symlinks als Endpunkte. Das Zieldateisystem
+muss unbenannte Dateien (`O_TMPFILE`) und Hardlinks unterstützen.
+Erst nach Synchronisation und Bytevergleich wird die Datei (0600)
+über ihren offenen Deskriptor sichtbar gemacht. Kein Buszugriff,
+kein automatischer Start und kein Schreibzugriff auf bestehende Projekte.
+
 ## Mischprofil in den RAM übernehmen
 
 Mit `python3 -B dp_shadow.py --console` startet eine eigene lokale

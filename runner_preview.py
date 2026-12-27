@@ -65,19 +65,28 @@ def _name(signal):
 
 
 def _links(entries, symbols, stations):
-    by_name = {s["name"]: (s["address"], s["port"], 1 << s["bit"]) for s in symbols}
-    mapped, occupied = {}, set()
-    for entry in _list(entries, 0, 256, "Bindungen"):
+    def resolve(entry):
         _fields(entry, "stationId port bit symbol", "Bindung")
         sid, port, bit, symbol = (entry[key] for key in ("stationId", "port", "bit", "symbol"))
         if type(sid) is not int or sid not in stations or type(bit) is not int or not 0 <= bit <= 15:
             raise ValueError("Bindung benötigt eine vorhandene Stations-ID und ein Bit von 0 bis 15.")
+        return stations[sid], port, bit, symbol
+
+    return _bindings(entries, symbols, resolve)
+
+
+def _bindings(entries, symbols, resolve):
+    """Profilbezogene Kanalgrenzen vor dem gemeinsamen Eindeutigkeitsabgleich prüfen."""
+    by_name = {s["name"]: (s["address"], s["port"], 1 << s["bit"]) for s in symbols}
+    mapped, occupied = {}, set()
+    for entry in _list(entries, 0, 256, "Bindungen"):
+        address, port, bit, symbol = resolve(entry)
         if not isinstance(symbol, str) or symbol not in by_name:
             raise ValueError("Symbol fehlt im ST-Entwurf oder ist anders geschrieben.")
         source = by_name[symbol]
         if port != source[1]:
             raise ValueError(f"Falsche Richtung für {symbol}.")
-        target = stations[sid], port, 1 << bit
+        target = address, port, 1 << bit
         if source in mapped or target in occupied:
             raise ValueError(f"Symbol {symbol} oder Ziel {_name(target)} ist mehrfach zugeordnet.")
         mapped[source] = target

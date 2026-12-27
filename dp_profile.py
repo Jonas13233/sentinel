@@ -113,6 +113,10 @@ class ProfileScan:
                              for address, layout in self.plan.stations],
                 "program": self._program}
 
+    def assignments(self):
+        """Unveränderliche Anweisungen für den Offline-Zielvergleich."""
+        return self._core.stateless_assignments()
+
     @property
     def mode(self):
         return self._core.mode
@@ -144,7 +148,7 @@ def channel_usage(raw):
     scan = ProfileScan(raw)
     reads = dict.fromkeys(scan.plan.addresses, 0)
     writes = dict.fromkeys(scan.plan.addresses, 0)
-    for target, mask, steps in scan._core.stateless_assignments():
+    for target, mask, steps in scan.assignments():
         writes[target] |= mask
         for step in steps:
             if isinstance(step, tuple):

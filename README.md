@@ -483,6 +483,9 @@ falsche Bauart, einen Timeout und einen Statusfehler trotz passender Typnummer.
 
 `python3 -B dp_shadow.py examples/mischprofil.shadow.json` zeigt offline
 den Plan, den Datei-Hash und das Rechenergebnis für Eingänge null.
+Mit [Symbolprojekt und Kanaldatei](PROFIBUS.md#symbolisches-st-als-mischprofil-exportieren)
+lässt sich ein neues Mischprofil offline erzeugen. Das Beispiel übersetzt
+`Lampe := Start;` mit ausdrücklicher Zuordnung zu `S6.Q15 := S7.I31;`.
 Mit `python3 -B dp_shadow.py --console` lässt sich ein
 [Mischprofil im RAM](PROFIBUS.md#mischprofil-in-den-ram-übernehmen)
 prüfen, ausdrücklich übernehmen, vergleichen und mit manuellen Eingängen
