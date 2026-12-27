@@ -16,11 +16,13 @@ import dp_runner
 from live_service import LiveHandler
 from project_store import build_runtime
 import runner_preview
+from runtime import Runtime
 from test_engineering import MemoryHandler
 
 
 ROUTE = "/api/runner-preview"
 PROFILE = "/api/profile-check"
+USAGE = "/api/profile-usage"
 HOST = "192.0.2.1:8080"
 MAX_BYTES = 1024 * 1024
 EXAMPLE = Path(__file__).with_name("examples") / "et200l-runner.map.json"
@@ -113,6 +115,45 @@ class RunnerPreviewServiceTest(unittest.TestCase):
             self.assertIsInstance(value["error"], str)
             self.assertTrue(value["error"].strip())
         return value
+
+    def test_static_profile_usage_without_scan_or_service_state(self):
+        doc = json.loads(self.profile)
+        with patch.object(Runtime, "set_mode", side_effect=AssertionError("mode")), \
+                patch.object(Runtime, "scan", side_effect=AssertionError("scan")):
+            result = self.request(path=USAGE, raw=encoded(doc), status=200)
+            self.assertEqual(result, {"master": 0, "stations": [
+                dict(address=5, ident=23, read_mask=0, write_mask=32768),
+                dict(address=6, ident=23, read_mask=1, write_mask=1),
+                dict(address=7, ident=21, read_mask=2147483649, write_mask=None)]})
+            doc["program"] = ("(* S6.Q0 := S7.I0; *) s5.q00 := FALSE; "
+                              "S5.Q1 := S7.I16 XOR S7.I16 OR (TRUE AND NOT S5.I15);")
+            rows = self.request(path=USAGE, raw=encoded(doc), status=200)["stations"]
+            self.assertEqual([(r["read_mask"], r["write_mask"]) for r in rows],
+                             [(32768, 3), (0, 0), (65536, None)])
+
+    def test_static_profile_usage_full_width_and_plan_order(self):
+        doc = json.loads(self.profile)
+        doc["stations"] = [{"address": i, "ident": 21 if i else 23} for i in reversed(range(32))]
+        doc["master"] = 125
+        doc["program"] = "".join(f"S0.Q{i} := S0.I{i};" for i in range(15))
+        doc["program"] += "S0.Q15 := S0.I15 OR " + " OR ".join(f"S31.I{i}" for i in range(32)) + ";"
+        rows = self.request(path=USAGE, raw=encoded(doc), status=200)["stations"]
+        self.assertEqual([r["address"] for r in rows], list(reversed(range(32))))
+        self.assertEqual(rows[0], dict(address=31, ident=21, read_mask=4294967295, write_mask=None))
+        self.assertEqual(rows[-1], dict(address=0, ident=23, read_mask=65535, write_mask=65535))
+
+    def test_usage_rejects_extras_and_partial_or_wrong_programs(self):
+        raw = self.profile.encode()
+        self.request(path=USAGE, raw=raw, status=404, handler_type=MemoryLiveHandler,
+                     headers={"Origin": "https://" + HOST}, consumed=0)
+        self.request(path=USAGE, raw=raw, method="GET", status=404, consumed=0)
+        self.request(path=USAGE + "?x", raw=raw, status=400, consumed=0)
+        self.request(path=USAGE, raw=raw, headers={"Origin": "null"}, status=403, consumed=0)
+        for invalid in [self.raw, encoded(dict(profile=self.profile, inputs=self.inputs)),
+                        raw + b" " * (65537 - len(raw)), raw.replace(b"S7.I31", b"S7.I32"),
+                        raw.replace(b"S6.Q0", b"S5.Q15"), raw.replace(b"S6.Q0", b"S7.Q0")]:
+            error = self.request(path=USAGE, raw=invalid, status=400, diagnostic=True)
+            self.assertNotIn("stations", error)
 
     def test_profile_scan_no_server_state_or_io(self):
         payload = encoded(dict(profile=self.profile, inputs=self.inputs))

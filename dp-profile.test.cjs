@@ -214,6 +214,123 @@ test("Direktverbindung: Nullbildwarnung für andere Bits, stille Änderung vor A
   assert.ok(f.get("append").disabled);
 });
 
+const usageData = () => ({master: 0, stations: [
+  { address: 5, ident: 23, read_mask: 0, write_mask: 32768 },
+  { address: 6, ident: 23, read_mask: 1, write_mask: 1 },
+  { address: 7, ident: 21, read_mask: 2147483649, write_mask: null },
+]});
+
+test("Kanalbelegung: bestehendes Profil ohne Vorschlag oder Prüfbytes, inklusive I31 und Q15", async () => {
+  const f = fixture();
+  assert.ok(f.get("usage").disabled);
+  chooseLink(f);
+  f.edit(f.rows()[0].input, "keine Prüfbytes");
+  f.win.yes = false;
+  f.click("usage");
+  assert.equal(f.calls.length, 0);
+  f.win.yes = true;
+  f.click("usage");
+  f.click("usage");
+  assert.equal(f.calls.length, 1);
+  const [{url, options, answer}] = f.calls;
+  assert.equal(url, "/api/profile-usage");
+  assert.equal(options.body, profile.encode(doc));
+  assert.deepEqual([options.method, options.mode, options.redirect], ["POST", "same-origin", "error"]);
+  assert.equal(f.document.activeElement, f.get("usage-status"));
+  f.get("from").focus();
+  answer(usageData());
+  await flush();
+  assert.equal(f.document.activeElement, f.get("from"));
+  const list = f.get("usage-list");
+  assert.equal(list.hidden, false);
+  assert.deepEqual(list.children.map(c => c.children.map(n => n.textContent)), [
+    ["S5", "Gelesen: keine", "Nicht gelesen: I0–I15", "Beschrieben: Q15", "Nicht beschrieben: Q0–Q14"],
+    ["S6", "Gelesen: I0", "Nicht gelesen: I1–I15", "Beschrieben: Q0", "Nicht beschrieben: Q1–Q15"],
+    ["S7", "Gelesen: I0, I31", "Nicht gelesen: I1–I30", "Keine Ausgänge"],
+  ]);
+  assert.match(f.get("allocation").textContent, /Eingang gelesen .* Ausgang nicht beschrieben/);
+  f.get("do").children[0].click();
+  assert.match(f.get("allocation").textContent, /bereits beschrieben/);
+  assert.equal(f.get("allocation").dataset.error, "true");
+  f.get("di").children[16].click();
+  assert.match(f.get("allocation").textContent, /Eingang nicht gelesen/);
+  assert.equal(f.get("program").value, doc.program);
+  assert.equal(f.calls.length, 1);
+  f.edit(f.rows()[1].addr, "12");
+  assert.ok(list.hidden && f.get("allocation").hidden);
+  assert.equal(list.textContent, "");
+});
+
+test("Kanalbelegung: stiller Wechsel vor Antwort zeigt keine fremde Belegung am Vorschlag", async () => {
+  const f = fixture();
+  chooseLink(f);
+  f.click("usage");
+  f.get("to").value = "5";
+  f.calls[0].answer(usageData());
+  await flush();
+  assert.ok(f.get("allocation").hidden);
+  assert.equal(f.get("allocation").textContent, "");
+  f.click("test-line");
+  assert.equal(f.calls.length, 1);
+});
+
+test("Kanalbelegung: Auswahl nach stiller ST-Änderung verwirft die alte Belegung", async () => {
+  const f = fixture();
+  chooseLink(f);
+  f.click("usage");
+  f.calls[0].answer(usageData());
+  await flush();
+  f.get("program").value = "S6.Q15 := TRUE;";
+  f.get("do").children[15].click();
+  assert.ok(f.get("allocation").hidden && f.get("usage-list").hidden);
+  assert.equal(f.get("allocation").textContent, "");
+});
+
+test("Kanalbelegung: falsche Stationen, Bitbreiten oder fehlende Schreiber zeigen keine Teilstände", async () => {
+  const f = fixture();
+  chooseLink(f);
+  for (const change of [r => r.reverse(), r => r.pop(), r => r[0].read_mask = 65536,
+    r => r[0].write_mask = 65536, r => r[0].extra = "x", r => r[1].read_mask = true,
+    r => r[1].write_mask = -1, r => r[2].write_mask = 0, r => r[2].read_mask = 4294967296,
+    r => r[2].read_mask = -2147483648, r => r[0].write_mask = r[1].write_mask = 0]) {
+    const data = usageData();
+    change(data.stations);
+    f.click("usage");
+    f.calls.at(-1).answer(data);
+    await flush();
+    assert.ok(f.get("usage-list").hidden && f.get("allocation").hidden);
+    assert.match(f.get("usage-status").textContent, /passt nicht/);
+    assert.equal(f.get("usage").disabled, false);
+  }
+});
+
+test("Kanalbelegung: Änderungen, Fehler und Anhängen verwerfen verspätete Ergebnisse", async () => {
+  const f = fixture();
+  chooseLink(f);
+  f.click("usage");
+  f.edit(f.get("program"), doc.program + " ");
+  f.click("usage");
+  f.calls[0].answer(usageData());
+  await flush();
+  assert.ok(f.get("usage-list").hidden && f.get("usage").disabled);
+  f.calls[1].answer({error: "Unbekanntes Symbol"}, false);
+  await flush();
+  assert.match(f.get("usage-status").textContent, /Unbekanntes Symbol/);
+  f.click("usage");
+  f.calls[2].fail(Error("Offline"));
+  await flush();
+  assert.ok(f.get("usage-list").hidden && !f.get("usage").disabled);
+  f.click("test-line");
+  f.calls[3].answer(linkedData());
+  await flush();
+  f.click("usage");
+  f.click("append");
+  f.calls[4].answer(usageData());
+  await flush();
+  assert.match(f.get("program").value, /S6.Q15 := S7.I31;/);
+  assert.ok(f.get("usage-list").hidden && f.get("allocation").hidden);
+});
+
 // Mit ShadowEvents.comparison_line über die Beispieldatei und deren kompakten Download erzeugt.
 const run = "b1370ee6a2826835", stand = "a".repeat(32);
 const original = "0c3a8db0b43e7d1b428a93f29401ae7271db08c00ec1237eced581ea82880e96";

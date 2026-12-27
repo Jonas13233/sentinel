@@ -103,6 +103,36 @@ Kern zwei zustandslose Scans aus. Die Antwort enthält `master` und
 Eingängen beide `null`). Keine Speicherung, keine Bedienroute und kein
 Zugriff auf den Laufzustand des Simulators. Fehler ergeben keinen Teilbericht.
 
+### Kanalbelegung im ST prüfen
+
+Im geladenen Beispiel **Kanalbelegung am Simulatorserver prüfen** wählen
+und das Senden des aktuellen Mischprofils bestätigen. Die Prüfung
+kompiliert den ST-Entwurf ohne Scan. Sie benötigt weder Prüfbytes noch
+eine vorgeschlagene, noch nicht angehängte Zeile.
+
+| Station | Gelesen | Nicht gelesen | Beschrieben | Nicht beschrieben |
+|---|---|---|---|---|
+| S5 | keine | I0–I15 | Q15 | Q0–Q14 |
+| S6 | I0 | I1–I15 | Q0 | Q1–Q15 |
+| S7 | I0, I31 | I1–I30 | keine Ausgänge | – |
+
+Die Anzeige zählt Zugriffe, keine Signalwerte: Auch `S6.Q0 := FALSE;`
+belegt Q0. Wiederholte Leser erscheinen nur einmal, Kommentare zählen
+nicht. Ein ungenutztes Bit sagt nichts über die Verdrahtung aus. Ein
+ungültiges Programm ergibt eine Fehlermeldung statt einer Teilbelegung.
+Änderungen an Entwurf oder Prüfbytes löschen die Anzeige.
+
+Bei der anschließenden Kanalwahl erscheint zu beiden gewählten Bits
+die Belegung im **bisherigen** ST. Im Beispiel ist S6.Q0 schon beschrieben,
+S6.Q15 hingegen nicht. Die Belegungsanzeige ersetzt die separate Prüfung
+der neuen Zeile nicht.
+
+Nur der Simulator unterstützt `POST /api/profile-usage`. Der Body ist das
+UTF-8-Mischprofil selbst (maximal 64 KiB), ohne Hülle. Die Antwort enthält
+`master` und `stations` in Planreihenfolge mit `address`, `ident`,
+`read_mask` (16 bzw. 32 Bit) und `write_mask` (16 Bit bzw. `null` für
+0x0015). In den vorzeichenlosen Ganzzahlen entspricht Bit n dem Kanal n.
+
 ### Direkte E/A-Verbindung entwerfen
 
 1. Im unveränderten Beispiel **Direkte E/A-Verbindung als ST-Zeile

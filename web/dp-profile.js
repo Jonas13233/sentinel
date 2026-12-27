@@ -104,6 +104,36 @@
     return { line, candidate, profile, inputs, to, output };
   }
 
+  function usageRows(data, doc) {
+    const invalid = () => { throw Error("Die Kanalbelegung passt nicht zum Mischprofil."); };
+    if (!keys(data, ["master", "stations"]) || data.master !== doc.master
+        || !Array.isArray(data.stations) || data.stations.length !== doc.stations.length) invalid();
+    const bits = (mask, width) => {
+      if (!Number.isInteger(mask) || mask < 0 || mask >= 2 ** width) invalid();
+      return Array.from({ length: width }, (_, index) => Boolean((mask >>> index) & 1));
+    };
+    const rows = doc.stations.map(({address, ident}, i) => {
+      const row = data.stations[i];
+      if (!keys(row, ["address", "ident", "read_mask", "write_mask"])
+          || row.address !== address || row.ident !== ident || (ident === 21 && row.write_mask !== null)) invalid();
+      return { address, inputs: bits(row.read_mask, ident === 21 ? 32 : 16),
+        outputs: ident === 21 ? [] : bits(row.write_mask, 16) };
+    });
+    if (!rows.some(row => row.outputs.includes(true))) invalid();
+    return rows;
+  }
+
+  function ranges(port, bits, used) {
+    const groups = [];
+    for (let i = 0; i < bits.length; i++) {
+      if (bits[i] !== used) continue;
+      const start = i;
+      while (bits[i + 1] === used) i++;
+      groups.push(port + start + (i === start ? "" : "–" + port + i));
+    }
+    return groups.join(", ") || "keine";
+  }
+
   function mount(root, bus, browser) {
     if (!bus?.readStrictJson) return;
     const document = root.ownerDocument;
@@ -117,6 +147,9 @@
     const status = get("status"), result = get("result"), file = get("file");
     const add = get("add"), save = get("save"), check = get("check");
     const receipt = get("receipt"), compare = get("compare"), comparison = get("comparison");
+    const usage = get("usage"), usageStatus = get("usage-status"), usageList = get("usage-list");
+    const allocation = get("allocation");
+    let usageId = 0, occupancy = null;
     const rows = [];
     let generation = 0, dirty = false, confirming = false;
     let comparisonId = 0;
@@ -135,6 +168,7 @@
     function clear() {
       generation++;
       clearComparison();
+      clearUsage();
       resetLink();
       result.replaceChildren();
       result.hidden = true;
@@ -237,17 +271,32 @@
         throw Error("Stationsauswahl geändert. Stationen und Bits erneut auswählen.");
       return directLink(doc, Number(from.value), di.bit, Number(to.value), dout.bit);
     }
+    function showAllocation() {
+      allocation.hidden = true;
+      allocation.textContent = "";
+      if (!occupancy) return;
+      if (occupancy.program !== program.value || occupancy.plan !== topology(draft())) return clearUsage();
+      if (!line.textContent || di.station !== from.value || dout.station !== to.value) return;
+      const read = occupancy.report.find(row => row.address === Number(from.value)).inputs[di.bit];
+      const written = occupancy.report.find(row => row.address === Number(to.value)).outputs[dout.bit];
+      allocation.textContent = "Im bisherigen ST: Eingang " + (read ? "gelesen" : "nicht gelesen") +
+        " · Ausgang " + (written ? "bereits beschrieben. Kein zweiter Schreiber zulässig." : "nicht beschrieben.");
+      allocation.dataset.error = String(written);
+      allocation.hidden = false;
+    }
     function updateLink() {
       linkId++;
       approved = null;
       appendLine.disabled = testLine.disabled = true;
       line.textContent = "";
+      showAllocation();
       if (di.bit === null || dout.bit === null) {
         return linkMessage(to.disabled ? "Eine Station mit Ausgängen (0x0017) ist erforderlich."
           : "Eingangsbit und Ausgangsbit auswählen.");
       }
       try {
         line.textContent = proposal().line;
+        showAllocation();
         linkMessage("Vorschlag · noch nicht geprüft oder angehängt.");
         testLine.disabled = false;
       } catch (error) { linkMessage(error.message, true); }
@@ -312,11 +361,69 @@
         updateLink();
       });
     }
-    async function request(profile, inputs) {
-      return browser.fetch("/api/profile-check", { method: "POST", mode: "same-origin",
+    function post(path, body) {
+      return browser.fetch(path, { method: "POST", mode: "same-origin",
         redirect: "error", cache: "no-store", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ profile, inputs }), signal: browser.AbortSignal.timeout(6000) });
+        body, signal: browser.AbortSignal.timeout(6000) });
     }
+    const request = (profile, inputs) => post("/api/profile-check", JSON.stringify({ profile, inputs }));
+    function clearUsage() {
+      usageId++;
+      occupancy = null;
+      usageList.hidden = true;
+      usageList.replaceChildren();
+      usageStatus.dataset.error = "false";
+      usageStatus.textContent = "Belegung im ST nicht geprüft. Keine Aussage über Verdrahtung oder Signalzustand.";
+      usage.disabled = !rows.length;
+      allocation.hidden = true;
+      allocation.textContent = "";
+    }
+    usage.addEventListener("click", async () => {
+      if (usage.disabled || confirming) return;
+      clearUsage();
+      const id = usageId;
+      try {
+        const {doc, profile} = snapshot();
+        if (!confirm("Aktuelles Mischprofil mit ST zur Belegungsprüfung an den Simulatorserver dieser Seite senden? " +
+            "Ohne Vorschlagszeile und Prüfbytes. Kein Scan oder Buszugriff.")) {
+          if (id === usageId) usageStatus.textContent = "Belegungsprüfung abgebrochen.";
+          return;
+        }
+        if (id !== usageId || snapshot().profile !== profile) return;
+        usageStatus.textContent = "Kanalbelegung wird geprüft …";
+        usageStatus.focus();
+        usage.disabled = true;
+        const response = await post("/api/profile-usage", profile);
+        if (id !== usageId) return;
+        const data = await response.json();
+        if (id !== usageId) return;
+        if (snapshot().profile !== profile) return edited();
+        if (!response.ok) throw Error(typeof data?.error === "string" ? data.error : "Belegung nicht ermittelbar.");
+        const report = usageRows(data, doc);
+        const cards = report.map(({address, inputs, outputs}) => {
+          const card = el("div");
+          card.append(el("strong", "S" + address),
+            el("p", "Gelesen: " + ranges("I", inputs, true)),
+            el("p", "Nicht gelesen: " + ranges("I", inputs, false)));
+          if (outputs.length) card.append(el("p", "Beschrieben: " + ranges("Q", outputs, true)),
+            el("p", "Nicht beschrieben: " + ranges("Q", outputs, false)));
+          else card.append(el("p", "Keine Ausgänge"));
+          return card;
+        });
+        occupancy = { report, program: doc.program, plan: topology(doc) };
+        showAllocation();
+        usageList.replaceChildren(...cards);
+        usageList.hidden = false;
+        usageStatus.textContent = "Belegung im aktuellen ST · ohne Vorschlagszeile. Keine Verdrahtung oder Signalwerte.";
+      } catch (error) {
+        if (id !== usageId) return;
+        clearUsage();
+        usageStatus.dataset.error = "true";
+        usageStatus.textContent = error.message || "Belegungsprüfung fehlgeschlagen.";
+      } finally {
+        if (id === usageId) usage.disabled = !rows.length;
+      }
+    });
     testLine.addEventListener("click", async () => {
       if (confirming || testLine.disabled) return;
       updateLink();

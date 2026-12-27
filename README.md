@@ -412,6 +412,8 @@ Siehe [Diagnoseaufzeichnung: Bedienung, Dateiformat und Diagnoseauslegung](DIAGN
 **Unterschiedliche Stationstypen?** Unter **ET 200L · Mischprofil** im
 Projektbaum kann man Masteradresse, Stationen mit 16 DI/16 DO oder 32 DI,
 direkten ST-Text und eine vollständige Eingangsfolge für einen Scan angeben.
+Die [Kanalbelegung](PROFIBUS.md#kanalbelegung-im-st-prüfen) zeigt pro Station,
+welche Bits der ST-Entwurf liest, beschreibt oder ungenutzt lässt.
 Über die [grafische Kanalwahl](PROFIBUS.md#direkte-ea-verbindung-entwerfen)
 kann man z. B. S7.I31 mit S6.Q15 verbinden, die vorgeschlagene ST-Zeile
 am Simulatorserver prüfen und sie anschließend im Entwurf ergänzen.
@@ -1233,7 +1235,7 @@ Inbetriebnahme. Für die Beispiele hier den Hardware-Prüfstand nicht öffnen.
 - `python3 -B -m unittest test_dp_profile`: Offline-Mischprofil, Masterkonflikte,
   Signalfolge und alle 32 Eingangsbits ohne Bus oder Adapter.
 - `node --test dp-profile.test.cjs` und `python3 -B -m unittest test_runner_preview_service`:
-  Mischprofil-Editor, grafische Kanalwahl, Einzelbitprobe, doppelte Schreiber,
+  Mischprofil-Editor, statische Kanalbelegung, grafische Kanalwahl, Einzelbitprobe, doppelte Schreiber,
   getrennte Beispielrunde und Nullbild; DOM und Speicher-HTTP.
 - `python3 -B -m unittest test_dp_identify test_wire_stop`: Typabgleich,
   Ablehnungen und STOP an der Schreibgrenze mit Speichertransport.

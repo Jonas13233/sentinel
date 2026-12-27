@@ -131,6 +131,23 @@ class ProfileScan:
         self._core.set_mode("STOP")
 
 
+def channel_usage(raw):
+    """Statische Bitmasken aus dem übersetzten Profil, ohne Scan oder E/A-Abbild."""
+    scan = ProfileScan(raw)
+    reads = dict.fromkeys(scan.plan.addresses, 0)
+    writes = dict.fromkeys(scan.plan.addresses, 0)
+    for target, mask, steps in scan._core.stateless_assignments():
+        writes[target] |= mask
+        for step in steps:
+            if isinstance(step, tuple):
+                source, bit = step
+                reads[source] |= bit
+    return {"master": scan.plan.master, "stations": [
+        {"address": address, "ident": layout.ident, "read_mask": reads[address],
+         "write_mask": writes[address] if layout.output_bytes else None}
+        for address, layout in scan.plan.stations]}
+
+
 def _inputs(args, plan):
     if not args:
         return {a: bytes(layout.input_bytes) for a, layout in plan.stations}

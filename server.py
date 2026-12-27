@@ -17,7 +17,7 @@ from uuid import uuid4
 
 from alarm_store import AlarmStore, CAPACITY as ALARM_CAPACITY
 from bench_transfer import inspect_project, prepare_transfer
-from dp_profile import check_request as check_profile
+from dp_profile import channel_usage, check_request as check_profile
 from event_store import EventStore
 from hardware_report import read_hardware_report
 from modbus_read import ModbusReader, report_to_stderr
@@ -33,6 +33,11 @@ from trace_store import TraceStore
 
 
 ROOT = Path(__file__).parent / "web"
+_PREVIEW_ROUTES = {
+    "/api/profile-check": check_profile,
+    "/api/profile-usage": channel_usage,
+    "/api/runner-preview": preview_runner,
+}
 _WEB_PORT = 8080
 LAN_NETWORKS = tuple(map(IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
 ASSETS = {
@@ -640,7 +645,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.requestline.split()[1] != path:
             return self.send(400, {"error": "Die Runner-Vorschau erwartet keine Pfadvarianten oder Parameter."})
         try:
-            verify = check_profile if path == "/api/profile-check" else preview_runner
+            verify = _PREVIEW_ROUTES[path]
             result = verify(self._read_utf8_json_body("Runner-Prüfanfrage", allow_padding=True))
         except TimeoutError:
             self.close_connection = True
@@ -906,7 +911,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._ack_alarm()
         if path == _RECIPE_PATH:
             return self._post_recipe()
-        if path in ("/api/runner-preview", "/api/profile-check"):
+        if path in _PREVIEW_ROUTES:
             return self._runner_preview(path)
         routes = {"/api/mode": ("set_mode", ("mode",)),
                   "/api/project": ("set_project", ("addresses", "program", "expected")),

@@ -677,6 +677,11 @@ S5.Q0 := M.Aktiv;</code></pre>
           0100 setzt I0, 00000080 setzt I31. Adress- und Typwechsel setzen die Prüfbytes dieser Station auf 0.</p>
         <div id="mp-stations"></div>
         <div class="actions"><button type="button" id="mp-add" disabled>Station hinzufügen</button></div>
+        <div class="actions">
+          <button type="button" id="mp-usage" disabled>Kanalbelegung am Simulatorserver prüfen</button>
+        </div>
+        <p id="mp-usage-status" role="status" aria-atomic="true" tabindex="-1"></p>
+        <div id="mp-usage-list" hidden></div>
         <details id="mp-link">
           <summary>Direkte E/A-Verbindung als ST-Zeile entwerfen</summary>
           <p>Je eine Station und ein Bit wählen. Die Probe vergleicht alle Eingänge auf 0 mit
@@ -692,6 +697,7 @@ S5.Q0 := M.Aktiv;</code></pre>
             </div>
           </div>
           <p id="mp-line"></p>
+          <p id="mp-allocation" hidden></p>
           <div class="actions">
             <button type="button" id="mp-test-line" disabled>Vorschlag am Simulatorserver prüfen</button>
             <button type="button" id="mp-append" disabled>Geprüfte Zeile anhängen</button>
