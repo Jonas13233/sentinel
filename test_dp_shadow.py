@@ -1,0 +1,380 @@
+"""Mischprofil am Speichertransport mit künstlichen Codec-Objekten. Kein echter Bus."""
+
+from contextlib import nullcontext, redirect_stdout, redirect_stderr
+from hashlib import sha256
+from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import dp_shadow as cli
+from dp_profile import ProfileScan
+import live_wire
+from rust_scan import LIBRARY, RustScan
+from test_dp_identify import Medium
+from test_dp_profile import encode
+
+
+class Bus(Medium):
+    """Feste künstliche Rahmen, keine Implementierung der PROFIBUS-Kodierung."""
+
+    def __init__(self):
+        super().__init__()
+        self.configured = set()
+        self.requests = []
+        self.before_write = self.before_reply = lambda request: None
+        self.dx = 0
+        self.watchdog = True
+        self.closed = False
+        self.fail_ack = self.short = self.foreign = self.lost = False
+
+    def request(self, kind, a, master, du=None):
+        data = SimpleNamespace(da=a, master=master, kind=kind, du=du, stationStatus=0, STA_WD=8, cfg=[])
+        data.addCfgDataElement = data.cfg.append
+        data.addUserPrmData = lambda raw: setattr(data, "params", raw)
+
+        def raw():
+            self.before_write(data)
+            self.pending = data
+            return bytes((a, master, data.fc))
+
+        data.toFdlTelegram = lambda: SimpleNamespace(getRawData=raw)
+        return data
+
+    def write(self, raw):
+        req = self.pending
+        self.requests.append(req)
+        a = req.da
+        self.before_reply(req)
+        frame = SimpleNamespace(da=req.master, sa=a, fc=8, sd=1, dae=[], sae=[], du=b"")
+        if req.kind == "diag":
+            ready = a in self.configured
+            bound = req.master if ready else self.bound
+            wd = 8 if ready and self.watchdog else 0
+            frame.dae, frame.sae = [62], [60]
+            frame.du = bytes([0, 4 | wd, 0, bound, 0, self.ident[a]])
+        elif req.kind == "dx":
+            self.dx += 1
+            if self.lost:
+                return len(raw)
+            if self.foreign:
+                frame.sa = 110
+            if a == 3:
+                frame.du = bytes([1, 0, 0, 128]) if self.dx == 9 else bytes(4)
+            else:
+                frame.du = bytes([0, 128])
+            if self.short:
+                frame.du = frame.du[:-1]
+        else:
+            if self.fail_ack:
+                return len(raw)
+            frame.fc, frame.sd = None, 229
+            if req.kind == "cfg":
+                self.configured.add(a)
+        self.frame = frame
+        self.rx = bytes(8)
+        return len(raw)
+
+    def read(self, n):
+        self.now += .005
+        assert self.now < 30
+        result, self.rx = self.rx[:n], self.rx[n:]
+        return result
+
+    def close(self):
+        self.closed = True
+
+    def bind(self, link):
+        super().bind(link)
+        link._fdl.FdlTelegram.SC = 229
+        link._fdl.FdlTelegram.fromRawData = lambda raw: self.frame
+        link._dp.DpTelegram_SlaveDiag_Req = lambda a, m: self.request("diag", a, m)
+
+        def diagnostic(frame):
+            diag = self.diag(frame)
+            diag.B1_ONE, diag.B1_WD = 4, 8
+            return diag
+
+        link._dp.DpTelegram_SlaveDiag_Con.fromFdlTelegram = diagnostic
+        link._dp.DpTelegram_SetPrm_Req = lambda a, m: self.request("prm", a, m)
+        link._dp.DpTelegram_ChkCfg_Req = lambda a, m: self.request("cfg", a, m)
+        link._dp.DpCfgDataElement = lambda value: value
+        link._dp.DpTelegram_DataExchange_Req = lambda a, m, du: self.request("dx", a, m, du)
+        return link
+
+
+class ShadowTests(unittest.TestCase):
+    def setUp(self):
+        self.bus = Bus()
+        for guard in (patch.object(live_wire, "monotonic", lambda: self.bus.now),
+                      patch.object(cli, "monotonic_ns", lambda: round(self.bus.now * 1e9)),
+                      patch.object(cli._ShadowLink, "__enter__", lambda link: self.bus.bind(link))):
+            guard.start()
+            self.addCleanup(guard.stop)
+
+    def drive(self, rounds=2, *, raw=None, backend=None, hook=None):
+        self.scan = ProfileScan(raw or encode(), rust_backend=backend)
+        with cli._ShadowLink("synthetic", self.scan) as link:
+            self.link = link
+            if hook:
+                hook(self.scan)
+            try:
+                return link.run(rounds, lambda: self.bus.cancel)
+            finally:
+                self.assertEqual(self.scan.mode, "STOP")
+                self.assertIsNone(link._cycle_write_cancel)
+                for req in self.bus.requests:
+                    if req.kind == "dx":
+                        self.assertEqual(req.du, b"" if req.da == 3 else bytes(2))
+
+    def test_complete_plan_order_configuration_and_zero_payloads(self):
+        trace = self.drive(raw=encode(master=9))
+        self.assertTrue(self.bus.closed)
+        self.assertEqual([r.kind for r in self.bus.requests],
+                         ["diag"]*6 + ["prm", "cfg", "diag"]*3 + ["dx"]*18)
+        self.assertTrue(all(r.master == 9 for r in self.bus.requests))
+        for req in self.bus.requests:
+            if req.kind == "prm":
+                self.assertEqual((req.identNumber, req.stationStatus, req.wdFact1, req.wdFact2,
+                                  req.minTSDR, req.params), (self.bus.ident[req.da], 8, 100, 1, 30, bytes(5)))
+            if req.kind == "cfg":
+                self.assertEqual(req.cfg, [0, 19] if req.da == 3 else [33, 17])
+        self.assertEqual([r.da for r in self.bus.requests if r.kind == "dx"], [1, 2, 3]*6)
+        self.assertEqual(trace.count, 2)
+        self.assertEqual(trace.samples[0][1], ((1, 32768, 32768), (2, 32768, 1), (3, 2147483649, None)))
+        self.assertEqual(trace.samples[1][1], ((1, 32768, 0), (2, 32768, 0), (3, 0, None)))
+        self.assertIn("keine Ausgänge", trace.report())
+        self.assertGreater(trace.intervals()[0], 0)
+
+    @unittest.skipUnless(LIBRARY.is_file(), "Optionalen Rust-Kern zuerst lokal bauen.")
+    def test_native_scan_all_32_bits_are_not_truncated(self):
+        source = " ".join(f"S{1 + i//16}.Q{i%16} := S3.I{i};" for i in range(32))
+        trace = self.drive(raw=encode(program=source), backend=RustScan())
+        self.assertTrue(self.scan.native)
+        self.assertEqual([row[2] for row in trace.samples[0][1]], [1, 32768, None])
+
+    def test_unstable_identity_binding_or_foreign_data_prevents_configuration(self):
+        for fault in ("identity", "binding", "activity", "lock"):
+            self.bus = Bus()
+            if fault == "identity":
+                def change(req):
+                    if len(self.bus.requests) == 5:
+                        self.bus.ident[2] = 21
+                self.bus.before_reply = change
+            elif fault == "binding":
+                self.bus.bound = 0
+            elif fault == "activity":
+                self.bus.rx = b"x"
+            else:
+                self.bus.locked = True
+            with self.assertRaises(cli.WireError):
+                self.drive()
+            self.assertTrue(all(r.kind == "diag" for r in self.bus.requests))
+
+    def test_missing_ack_or_watchdog_means_no_process_data(self):
+        for field in ("fail_ack", "watchdog"):
+            self.bus = Bus()
+            setattr(self.bus, field, field == "fail_ack")
+            with self.assertRaisesRegex(cli.WireError, "nicht bestätigt"):
+                self.drive()
+            self.assertEqual(self.bus.dx, 0)
+
+    def test_lost_or_short_input_ends_without_scan_and_tries_shutdown(self):
+        for field in ("lost", "short"):
+            self.bus = Bus()
+
+            def fail(req):
+                setattr(self.bus, field, self.bus.dx == 7)
+            self.bus.before_reply = fail
+            with patch.object(ProfileScan, "evaluate") as scan, self.assertRaisesRegex(cli.WireError, "Data_Exchange"):
+                self.drive()
+            scan.assert_not_called()
+            self.assertEqual(self.bus.dx, 8 + 6)
+
+    def test_foreign_master_stops_even_shutdown_traffic(self):
+        self.bus.foreign = True
+        with self.assertRaisesRegex(cli.WireError, "nicht exklusiv"):
+            self.drive()
+        self.assertEqual(self.bus.dx, 1)
+
+    def test_arrival_after_serialization_prevents_configuration_or_shutdown_write(self):
+        for stage in ("prm", "dx"):
+            self.bus = Bus()
+
+            def receive(req):
+                if req.kind == stage and (stage == "prm" or self.bus.dx == 12):
+                    self.bus.rx = b"x"
+
+            self.bus.before_write = receive
+            with self.assertRaisesRegex(cli.WireError, "Sendevorbereitung"):
+                self.drive()
+            self.assertEqual(len(self.bus.requests), 6 if stage == "prm" else 27)
+
+    def test_partial_configuration_only_finishes_verified_stations(self):
+        def stop(req):
+            if req.kind == "prm" and req.da == 2:
+                self.bus.cancel = True
+
+        self.bus.before_write = stop
+        with self.assertRaisesRegex(cli.WireError, "nicht bestätigt"):
+            self.drive()
+        self.assertEqual([r.da for r in self.bus.requests if r.kind == "dx"], [1, 1])
+        self.assertEqual(self.bus.configured, {1})
+
+    def test_stop_after_serialization_prevents_normal_write(self):
+        for stage in ("diag", "cfg", "dx"):
+            self.bus = Bus()
+
+            def stop(req):
+                if req.kind == stage and (stage != "dx" or self.bus.dx == 7):
+                    self.bus.cancel = True
+            self.bus.before_write = stop
+            with self.assertRaises((cli._Stop, cli.WireError)):
+                self.drive()
+            if stage == "dx":
+                self.assertEqual(self.bus.dx, 7 + 6)
+                self.assertEqual(self.bus.requests[-6].da, 1)
+            else:
+                self.assertFalse(any(r.kind == stage for r in self.bus.requests))
+
+    def test_generation_clock_and_delay_after_scan_drop_result(self):
+        for reason in ("clock", "timeout", "generation"):
+            self.bus = Bus()
+
+            def hook(scan):
+                original = scan.evaluate
+
+                def after(*args, **kwargs):
+                    result = original(*args, **kwargs)
+                    if reason == "generation":
+                        scan._core.set_mode("STOP")
+                        scan._core.set_mode("RUN")
+                    else:
+                        self.bus.now += .300 if reason == "timeout" else -.001
+                    return result
+
+                scan.evaluate = after
+
+            with patch.object(cli.ShadowTrace, "record") as record, self.assertRaises(cli.WireError):
+                self.drive(hook=hook)
+            record.assert_not_called()
+            self.assertEqual(self.bus.dx, 9 + (0 if reason == "clock" else 6))
+
+    def test_deadline_after_serialization_and_stop_during_reply(self):
+        for stage in ("write", "receive"):
+            self.bus = Bus()
+
+            def trip(req):
+                if req.kind == "dx" and self.bus.dx == 7:
+                    if stage == "write":
+                        self.bus.now += .300
+                    else:
+                        self.bus.cancel = True
+            if stage == "write":
+                self.bus.before_write = trip
+            else:
+                self.bus.before_reply = trip
+            with patch.object(ProfileScan, "evaluate") as scan, self.assertRaises((cli.WireError, cli._Stop)):
+                self.drive()
+            scan.assert_not_called()
+            self.assertEqual(self.bus.dx, 13 if stage == "write" else 14)
+
+    def test_scan_to_scan_budget_includes_previous_computation(self):
+        # 45 ms E/A + 200 ms Rechnen sind noch zulässig. Die nächste Runde
+        # dauert für sich <300 ms, überschreitet aber die vorherige Scanfrist.
+        def delayed(req):
+            if req.kind == "dx" and self.bus.dx == 9:
+                self.bus.now += .100
+
+        self.bus.before_reply = delayed
+
+        def hook(scan):
+            original = scan.evaluate
+
+            def slow(*args, **kwargs):
+                result = original(*args, **kwargs)
+                self.bus.now += .200
+                return result
+            scan.evaluate = slow
+
+        with patch.object(cli.ShadowTrace, "record") as record, self.assertRaisesRegex(cli.WireError, "Zeitgrenze"):
+            self.drive(hook=hook)
+        self.assertEqual(record.call_count, 1)
+        self.assertEqual(self.bus.dx, 10 + 6)
+
+    def test_shutdown_missing_response_and_time_budget_are_not_success(self):
+        def lose(req):
+            self.bus.lost = self.bus.dx >= 12
+        self.bus.before_reply = lose
+        with self.assertRaisesRegex(cli.WireError, "Abschluss-Nulltransfer"):
+            self.drive()
+        self.bus = Bus()
+        with self.assertRaisesRegex(cli.WireError, "Zeitgrenze"):
+            self.drive(rounds=256)
+        self.assertLess(self.bus.now, 12)
+
+    def test_reuse_and_out_of_bounds_rejected_without_new_traffic(self):
+        scan = ProfileScan(encode())
+        with cli._ShadowLink("synthetic", scan) as link:
+            for n in (False, 0, 257):
+                with self.assertRaises(cli.WireError):
+                    link.run(n, lambda: False)
+            self.assertEqual(self.bus.requests, [])
+            link.run(1, lambda: False)
+            previous = len(self.bus.requests)
+            with self.assertRaises(cli.WireError):
+                link.run(1, lambda: False)
+            self.assertEqual(len(self.bus.requests), previous)
+
+    def test_pinned_port_requires_character_device_and_closes_on_failure(self):
+        for mode, valid in ((cli.stat.S_IFREG, False), (cli.stat.S_IFCHR, True)):
+            with (patch.object(cli.os, "open", return_value=33) as opened,
+                  patch.object(cli.os, "fstat", return_value=SimpleNamespace(st_mode=mode)),
+                  patch.object(cli.os, "close") as closed):
+                with self.assertRaises(OSError if valid else ValueError):
+                    with cli._pinned_port("/synthetic") as path:
+                        self.assertTrue(valid)
+                        self.assertEqual(path, "/proc/self/fd/33")
+                        raise OSError("fake")
+                opened.assert_called_once_with("/synthetic", cli.os.O_PATH | cli.os.O_CLOEXEC)
+                closed.assert_called_once_with(33)
+
+    def invoke(self, args, *, tty=False, answer=""):
+        raw = encode()
+        out, err = StringIO(), StringIO()
+        out.isatty = lambda: tty
+        with TemporaryDirectory() as tmp:
+            profile = Path(tmp) / "p.json"
+            profile.write_bytes(raw)
+            with (redirect_stdout(out), redirect_stderr(err),
+                  patch.object(cli.sys, "stdin", SimpleNamespace(isatty=lambda: tty)),
+                  patch("builtins.input", return_value=answer),
+                  patch.object(cli, "_pinned_port", return_value=nullcontext("synthetic")) as device,
+                  patch.object(cli.secrets, "token_hex", return_value="ab"*8),
+                  patch.object(cli.signal, "signal")):
+                try:
+                    code = cli.main([str(profile), *args])
+                except SystemExit as exc:
+                    code = exc.code
+        return code, out.getvalue(), err.getvalue(), device.call_count
+
+    def test_cli_plan_only_and_confirmation_binds_project_and_rounds(self):
+        code, result, _, calls = self.invoke([])
+        self.assertEqual((code, calls), (0, 0))
+        self.assertIn("Nur Plananzeige", result)
+        args = ["--port", "/synthetic", "--rounds", "2"]
+        key = f"NULLRUN M0 S1 S2 S3 2 {sha256(encode()).hexdigest()[:12]} " + "ab"*8
+        self.assertEqual(self.invoke(args, answer=key)[0], 2)
+        self.assertEqual(self.invoke(args + ["--rounds", "1"], tty=True)[0], 2)
+        self.assertEqual(self.invoke(args + ["--enable-outputs"], tty=True)[0], 2)
+        for old in (key[:-1], key.replace("S3 2", "S3 1"), key.replace("ab"*8, "cd"*8)):
+            code, _, _, calls = self.invoke(args, tty=True, answer=old)
+            self.assertEqual((code, calls), (1, 0))
+        self.assertFalse(self.bus.requests)
+        code, result, err, calls = self.invoke(args, tty=True, answer=key)
+        self.assertEqual((code, calls), (0, 1), err)
+        self.assertIn("STOP", result)
+        self.assertIn("berechnet=32768", result)
+        self.assertTrue(self.bus.closed)

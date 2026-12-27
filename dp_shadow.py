@@ -1,0 +1,289 @@
+"""Begrenzte Mischprofil-Prüfung. Ohne Port nur Plananzeige, keine Sollausgänge ungleich null."""
+
+import argparse
+from contextlib import contextmanager
+from hashlib import sha256
+import os
+from pathlib import Path
+import secrets
+import signal
+import stat
+import sys
+from time import monotonic_ns
+
+from dp_profile import MAX_BYTES, ProfileScan, check
+from live_wire import _DiagnosticLink, _REPLY, _Stop, WireError
+from project_versions import read_regular_file
+from runner_shadow import ShadowTrace
+from runtime import ScanError
+
+
+_SYNC_NS = 4_000_000_000
+_FRESH_NS = 300_000_000
+_RUN_NS = 10_000_000_000
+_END_NS = 600_000_000
+
+
+class _ShadowLink(_DiagnosticLink):
+    """Eigener, einmaliger Buskontext. Die E/A-Methode nimmt keinen Sollwert an."""
+
+    def __init__(self, port, scan):
+        super().__init__(port)
+        self._scan = scan
+        self._master = scan.plan.master
+        self._stations = scan.plan.stations
+        self._used = False
+
+    def _exchange(self, request, *, diagnostic=False):
+        frame = super()._exchange(request, diagnostic=diagnostic)
+        if diagnostic and frame is not None and len(frame.du or b"") != 6:
+            raise WireError(f"S{request.da}: keine reine Standarddiagnose.")
+        return frame
+
+    def _verify(self, a, layout, *, ready):
+        self._guard()
+        d = self._diag(a)
+        if d is None or d.identNumber != layout.ident:
+            raise WireError(f"S{a}: Identnummer fehlt oder weicht ab.")
+        if ready:
+            if d.masterAddr != self._master or d.b0 or d.b2 or d.b1 != (d.B1_ONE | d.B1_WD):
+                raise WireError(f"S{a}: Betriebsbereitschaft/Watchdog nicht bestätigt.")
+        elif (d.masterAddr != 255 or d.b0 not in (0, 2) or d.b2
+              or d.b1 not in (d.B1_ONE, d.B1_ONE | 1)):
+            raise WireError(f"S{a}: bereits gebunden oder unklarer Ausgangszustand.")
+
+    def _ack(self, request):
+        frame = self._exchange(request)
+        if frame is None or frame.sd != self._fdl.FdlTelegram.SC:
+            raise WireError(f"S{request.da}: Kurzquittung fehlt.")
+        self._accepted(request)
+
+    def _configure(self, address, layout):
+        dp = self._dp
+        prm = dp.DpTelegram_SetPrm_Req(address, self._master)
+        prm.identNumber = layout.ident
+        prm.stationStatus |= prm.STA_WD
+        prm.wdFact1, prm.wdFact2, prm.minTSDR = 100, 1, 30
+        prm.addUserPrmData(bytes(5))
+        self._ack(prm)
+        self._guard()
+        cfg = dp.DpTelegram_ChkCfg_Req(address, self._master)
+        for value in layout.config:
+            cfg.addCfgDataElement(dp.DpCfgDataElement(value))
+        self._ack(cfg)
+
+    def _round(self):
+        replies = {}
+        for address, layout in self._verified:
+            self._guard()
+            request = self._dp.DpTelegram_DataExchange_Req(
+                address, self._master, du=bytes(layout.output_bytes))
+            frame = self._exchange(request)
+            self._guard()
+            if (frame is None or frame.fc != 8 or frame.dae or frame.sae
+                    or len(frame.du or b"") != layout.input_bytes):
+                raise WireError(f"S{address}: Data_Exchange fehlt oder ist nicht eindeutig.")
+            self._accepted(request)
+            replies[address] = bytes(frame.du)
+        return replies
+
+    def _now(self):
+        now = monotonic_ns()
+        if now < self._last:
+            raise WireError("Rückläufige Prüfuhr.")
+        self._last = now
+        return now
+
+    def _write_guard(self):
+        # Nach der Serialisierung auch den Empfang erneut prüfen, dann STOP und Zeit.
+        if self._contended or self._serial.in_waiting:
+            self._activity("Unerwarteter Empfang während der Sendevorbereitung.")
+        return self._guard()
+
+    def _guard(self):
+        if not self._ending:
+            self._stop(self._cancel)
+            if self._scan.stop_generation != self._generation:
+                raise WireError("STOP-Generation geändert.")
+        if self._now() >= self._deadline:
+            raise WireError("Zeitgrenze des Prüflaufs erreicht.")
+        return False
+
+    def _finish(self, uncertain):
+        if self._contended:
+            raise WireError("Bus nicht exklusiv. Keine weiteren Telegramme.")
+        self._ending = True
+        self._deadline = self._now() + _END_NS
+        if uncertain:
+            self._quiet(_REPLY)
+        self._fc.clear()
+        for _ in range(2):
+            self._round()
+        self._guard()
+
+    def _shutdown(self, uncertain):
+        try:
+            self._scan.stop()
+        finally:
+            if self._verified:
+                try:
+                    self._finish(uncertain)
+                except Exception as exc:
+                    raise WireError(f"Abschluss-Nulltransfer nicht bestätigt: {exc}") from exc
+
+    def run(self, rounds, cancel):
+        with self._exclusive():
+            self._open()
+            if self._used or self._scan.mode != "STOP" or self._scan.stop_generation:
+                raise WireError("Kein frischer Prüflauf.")
+            if type(rounds) is not int or not 1 <= rounds <= 256 or len(self._stations) > 3:
+                raise WireError("Nur 1–256 Runden und höchstens drei Stationen.")
+            self._used = True
+            self._last = 0
+            self._generation = self._scan.stop_generation
+            self._cancel = cancel
+            self._ending = False
+            self._deadline = self._now() + _SYNC_NS
+            trace = ShadowTrace()
+            trace.claim()
+            touched = complete = False
+            self._verified = []
+            self._cycle_write_cancel = self._write_guard
+            try:
+                self._guard()
+                self._start(self._guard)
+                for _ in range(2):
+                    for address, layout in self._stations:
+                        self._verify(address, layout, ready=False)
+                for address, layout in self._stations:
+                    self._guard()
+                    touched = True
+                    self._configure(address, layout)
+                    self._verify(address, layout, ready=True)
+                    self._verified.append((address, layout))
+                    if len(self._verified) == 1:
+                        self._deadline = min(self._deadline, self._now() + _FRESH_NS)
+                self._guard()
+                end = self._last + _RUN_NS
+                previous = None
+                for index in range(rounds + 2):
+                    self._guard()
+                    self._deadline = min(end, self._last + _FRESH_NS)
+                    if previous is not None:
+                        self._deadline = min(self._deadline, previous + _FRESH_NS)
+                    replies = self._round()
+                    if index < 2:
+                        continue  # zwei vollständige Nullrunden vor RUN, keine Altwerte übernehmen
+                    self._guard()
+                    stamp = self._last
+                    calculated = self._scan.evaluate(replies, now_ns=stamp)
+                    self._guard()
+                    if self._scan.mode != "RUN":
+                        raise WireError("Kein bestätigter RUN-Scan.")
+                    inputs = self._scan.plan.words(replies)
+                    trace.record(stamp, inputs, {a: calculated[a] if layout.output_bytes else None
+                                                for a, layout in self._stations})
+                    self._guard()
+                    previous = stamp
+                complete = True
+            except Exception as exc:
+                if touched and len(self._verified) != len(self._stations):
+                    raise WireError("Parametrierung begonnen, Bereitschaft und Nulltransfer nicht bestätigt: "
+                                    f"{str(exc) or 'Abbruch'}") from exc
+                raise
+            finally:
+                try:
+                    self._shutdown(not complete)
+                finally:
+                    self._cycle_write_cancel = None
+            self._stop(cancel)
+            return trace
+
+
+@contextmanager
+def _pinned_port(port):
+    """Erst nach Bestätigung auflösen. Beim Öffnen nicht nochmals dem Pfad folgen."""
+    fd = os.open(port, os.O_PATH | os.O_CLOEXEC)
+    try:
+        if not stat.S_ISCHR(os.fstat(fd).st_mode):
+            raise ValueError("Kein Zeichengerät.")
+        yield f"/proc/self/fd/{fd}"
+    finally:
+        os.close(fd)
+
+
+def _run(port, scan, rounds):
+    stopped = False
+
+    def stop(signum, frame):
+        nonlocal stopped
+        stopped = True
+
+    previous = {}
+    try:
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            previous[sig] = signal.signal(sig, stop)
+        if stopped:
+            raise _Stop()
+        with _pinned_port(port) as pinned:
+            if stopped:
+                raise _Stop()
+            with _ShadowLink(pinned, scan) as link:
+                trace = link.run(rounds, lambda: stopped)
+        if stopped:
+            raise _Stop()
+        return trace
+    finally:
+        for sig, old in previous.items():
+            signal.signal(sig, old)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("profile", type=Path)
+    parser.add_argument("--port", type=Path, action="append")
+    parser.add_argument("--rounds", type=int, action="append")
+    parser.add_argument("--rust-scan", action="store_true")
+    args = parser.parse_args(argv)
+    try:
+        raw = read_regular_file(args.profile, MAX_BYTES)
+        backend = None
+        if args.rust_scan:
+            from rust_scan import RustScan
+            backend = RustScan()
+        scan = ProfileScan(raw, rust_backend=backend)
+        digest = sha256(raw).hexdigest()
+        print(check(raw, []))
+        print(f"Profil SHA-256: {digest} · Scankern: {'Rust' if scan.native else 'Python'}")
+        if args.port is None and args.rounds is None:
+            print("Nur Plananzeige. Kein Adapter geöffnet.")
+            return 0
+        if (not args.port or len(args.port) != 1 or not args.port[0].is_absolute()
+                or not args.rounds or len(args.rounds) != 1 or not 1 <= args.rounds[0] <= 256
+                or len(scan.plan.stations) > 3):
+            parser.error("Genau ein absoluter Port, 1–256 Runden und maximal drei Stationen erforderlich.")
+        if not sys.stdin.isatty() or not sys.stdout.isatty():
+            parser.error("Interaktive Terminalbestätigung erforderlich.")
+        port, rounds = args.port[0], args.rounds[0]
+        print(f"AKTIVER BUSZUGRIFF · {str(port)!r} · {rounds} Rechenrunden · 19200 Baud 8E1")
+        print("Parametriert Stationen mit Watchdog und sendet Nullanforderungen. Ausgänge können abschalten!")
+        print("Nur mit gesonderter Freigabe, bestätigter Verdrahtung, isoliertem Bus, freiem Master,")
+        print("getrennten Lasten und unabhängiger Abschaltung. Kein weiterer Master oder Live-Dienst.")
+        key = f"NULLRUN M{scan.plan.master} " + " ".join(f"S{a}" for a in scan.plan.addresses)
+        key += f" {rounds} {digest[:12]} {secrets.token_hex(8)}"
+        if input(f"Zum einmaligen Start exakt eingeben: {key}\n") != key:
+            raise ValueError("Keine Bestätigung. Kein Adapter geöffnet.")
+        trace = _run(port, scan, rounds)
+    except (KeyboardInterrupt, EOFError, _Stop):
+        print("Abbruch · kein vollständiger Lauf. Zustand vor Ort prüfen.", file=sys.stderr)
+        return 1
+    except (ImportError, OSError, ValueError, WireError, ScanError) as exc:
+        print(f"Prüflauf fehlgeschlagen: {exc}", file=sys.stderr)
+        return 1
+    print("STOP · zwei Abschlussrunden mit Nullanforderungen beantwortet. Keine physische AUS-Bestätigung.")
+    print(trace.report())
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

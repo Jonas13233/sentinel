@@ -45,6 +45,7 @@ class ShadowTrace:
         else:
             lines.append("Kein auswertbarer Scan-Startabstand.")
         for n, (stamp, rows) in enumerate(self.samples, self.count - len(self.samples) + 1):
-            values = " · ".join(f"S{a} IW={iw} berechnet={qw}" for a, iw, qw in rows)
+            values = " · ".join(f"S{a} IW={iw} " + ("keine Ausgänge" if qw is None else f"berechnet={qw}")
+                                for a, iw, qw in rows)
             lines.append(f"#{n} +{(stamp - self._first) / 1e6:.6f} ms · {values}")
         return "\n".join(lines)

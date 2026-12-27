@@ -8,7 +8,10 @@ Der Parser bleibt derselbe: Er übersetzt das Programm beim Laden in begrenzte
 BOOL-Anweisungen. Der Simulator wählt im STOP für jedes neue Projekt genau
 eine Auswertung. Pro RUN-Scan gibt es höchstens einen Aufruf der Bibliothek,
 nicht einen pro Kontakt oder Zuweisung. Der Browser, der Live-Prüfstand und
-der PROFIBUS-Runner laden sie nicht.
+der feste `dp_runner.py` laden sie nicht. Der getrennte
+[Mischprofil-Prüflauf](PROFIBUS.md#begrenzter-mischprofil-prüflauf) kann mit
+`--rust-scan` den zustandslosen BOOL-Kern einschließlich 32-Bit-Eingängen
+auswählen. Die Transportlogik erhält keine berechneten Sollwerte.
 
 ## Bauen und prüfen
 

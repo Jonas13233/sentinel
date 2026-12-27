@@ -78,7 +78,7 @@ def _plan(master, stations):
 class ProfileScan:
     """Getrennte Auswertung: keine editierbare Simulator-Runtime, kein Ausgangstreiber."""
 
-    def __init__(self, raw):
+    def __init__(self, raw, *, rust_backend=None):
         if type(raw) is not bytes or not 0 < len(raw) <= MAX_BYTES:
             raise ValueError("Prüfprofil benötigt 1 Byte bis 64 KiB.")
         try:
@@ -98,6 +98,7 @@ class ProfileScan:
             bits[address, "I"] = layout.input_bytes * 8
             bits[address, "Q"] = layout.output_bytes * 8
         self._core = _profile_runtime(doc["program"], bits)
+        self.native = rust_backend is not None and self._core.enable_rust_scan(rust_backend)
         self._ended = False
 
     @property
@@ -107,6 +108,10 @@ class ProfileScan:
     @property
     def mode(self):
         return self._core.mode
+
+    @property
+    def stop_generation(self):
+        return self._core.stop_generation
 
     def evaluate(self, replies, *, now_ns):
         if self._ended:

@@ -192,6 +192,75 @@ Die separaten Werkzeuge für [aufgezeichnete Diagnosen](DIAGNOSE.md)
 bleiben rein offline. Der neue Transportpfad ist bislang nur mit
 synthetischen Codec- und seriellen Testdoubles geprüft.
 
+## Begrenzter Mischprofil-Prüflauf
+
+**Offline starten** – ohne Port und ohne Rundenangabe wird kein Adapter geöffnet:
+
+```sh
+python3 -B dp_shadow.py examples/mischprofil.shadow.json
+```
+
+Diese Anzeige prüft die Datei und berechnet das Nullbild in Python.
+Der angezeigte Scankern bezieht sich auf die späteren Rechenrunden.
+Optional lädt `--rust-scan` die [lokal gebaute Bibliothek](RUST.md);
+das kleine Beispiel bleibt unter der Rust-Schwelle. Keine Übernahme aus
+dem Webeditor, der Projektkonsole oder dem Live-Dienst. Die gelesenen Bytes
+bleiben für den ganzen Aufruf gleich, auch wenn sich die Datei danach ändert.
+
+**Getrennter aktiver Versuch, nur nach eigener Freigabe.** Beide Optionen
+`--port` (ein absoluter, vor Ort geprüfter Adapterpfad) und `--rounds`
+(1 bis 256 Rechenrunden) aktivieren den Bestätigungsdialog.
+Anders als `dp_identify.py` parametriert dieser Pfad Stationen und sendet
+Prozessdaten. **Die Nullanforderung kann eine Maschine beeinflussen.**
+Nicht am laufenden Prozess verwenden. Nur für einen isolierten Prüfstand
+mit getrennten Lasten, bestätigter Verdrahtung, unabhängiger Abschaltung,
+einem einzigen Master und ausdrücklich freigegebenen Stationen.
+Kein zweiter Dienst am Adapter. Voraussetzungen wie oben für pySerial und
+pyprofibus, zusätzlich Linux mit procfs. Der Pfad muss durchgängig stabil
+und vertrauenswürdig sein. Der Beispielplan ist kein realer Gerätebefund.
+
+1. Eigenes Profil mit höchstens drei Stationen und freier Masteradresse
+   kontrollieren. Dateihash, Typen, Port, Runden und Startwarnung abgleichen.
+   Im interaktiven Terminal die vollständige einmalige Bestätigungszeile
+   eingeben. Ein TTY beweist weder Identität noch örtliche Anwesenheit.
+   Erst danach löst der Prozess den Pfad auf und öffnet das geprüfte
+   Zeichengerät über einen gehaltenen Dateideskriptor. Das verifiziert
+   **nicht** das physische Gerät.
+2. Der eigenständige Prozess prüft Busruhe und zweimal je Planadresse
+   die reine Sechs-Byte-Diagnose. Nur passende, ungebundene Geräte
+   (Master FF, Status 1 gleich 00/02, Status 2 gleich 04/05, Status 3 gleich 00)
+   werden akzeptiert. Danach je Station Set_Prm (Watchdog 100 × 10 ms,
+   minTSDR 30, fünf Nullbytes), Chk_Cfg laut Profil und erneute Diagnose.
+   Erforderlich: eigene Masteradresse, Soll-Ident und Status 00 0C 00.
+   Bei Teilabbruch gehen Abschlussanforderungen nur an bereits so bestätigte
+   Stationen. Eine teilweise konfigurierte Station bleibt ungeklärt.
+3. Zwei vollständige Nullrunden in STOP, danach je Runde einmal alle
+   Stationen in Planreihenfolge und genau ein Scan über die neuen Antworten.
+   Für 0x0017 immer zwei Nullbytes, für 0x0015 leere Ausgangsdaten.
+   Auch ein berechnetes EIN wird **nie** als Sollwert übertragen.
+   Softwaregrenzen: 4 s Einrichtung, ab erster Bereitschaft höchstens
+   300 ms für die restliche Einrichtung, 10 s für Vor- und Rechenrunden.
+   Eine Runde samt Berechnung und der Abstand seit dem letzten Scanbeginn
+   müssen jeweils unter 300 ms bleiben. Eine hohe Rundenzahl kann also
+   zu einem Abbruch führen. Es wird kein fester Takt zugesichert.
+4. Ende, Ctrl+C, SIGTERM oder Fehler: Kern in STOP, zwei Abschlussrunden
+   mit Nullanforderungen innerhalb eines eigenen 600-ms-Budgets versuchen.
+   Bei unsicherem Verlauf zuvor auf Busruhe prüfen. Fremdverkehr sperrt
+   weitere Übertragungen, auch die Abschlussrunden. Eine fehlende oder
+   uneindeutige Abschlussantwort ist ein Fehler. Fristen verhindern keinen
+   bereits begonnenen Systemaufruf: ein Austausch kann noch laufen
+   (40 ms Schreibtimeout, 55 ms Antwortfenster, bei begonnener langer
+   Diagnose bis 205 ms, zuzüglich Lese- und Betriebssystemverzögerungen).
+   Kein garantierter STOP-Zeitpunkt, keine Bestätigung der elektrischen
+   Abschaltung. Bei Unklarheit unabhängig abschalten und vor Ort prüfen.
+5. Nur nach vollständigem Erfolg und geschlossenem Adapter erscheinen
+   die Eingangs- und Rechenwerte samt Min/Mittel/Max der Scan-Startabstände.
+   Keine automatische Wiederholung. Kurzquittungen tragen keine Adresse,
+   DX-Antworten keine Transaktions-ID. Verzögerte Duplikate, reale Watchdog-
+   Wirkung, Leitungszeiten und tatsächliche Gerätekompatibilität sind nicht
+   belegt. `test_dp_shadow.py` nutzt ausschließlich künstliche Frames und
+   Speichertransport, keinen realen Codec oder Bus.
+
 ## Ablauf
 
 1. Stationsliste und Programm zunächst in der Web-IDE simulieren. STOP, speichern,

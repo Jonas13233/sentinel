@@ -417,6 +417,13 @@ Keine Busöffnung und keine Änderung am folgenden Festplan.
 erwarteten Typen. Der getrennte [aktive Typabgleich](PROFIBUS.md#stationstypen-mit-dem-mischprofil-vergleichen)
 mit Portoption sendet Diagnoseanfragen und erfordert eine eigene Freigabe.
 
+`python3 -B dp_shadow.py examples/mischprofil.shadow.json` zeigt offline
+den Plan, den Datei-Hash und das Rechenergebnis für Eingänge null.
+Der getrennte [Mischprofil-Prüflauf](PROFIBUS.md#begrenzter-mischprofil-prüflauf)
+ist mit Port- und Rundenoption **aktiver Busbetrieb**: Parametrierung,
+Watchdog und Nullanforderungen, kein Schalten nach Rechenergebnis.
+Nur mit Testdoubles geprüft, keine Inbetriebnahmefreigabe.
+
 Für den **Runner-Festplan V2** gibt es eine eigene lokale Zuordnung.
 Im Busentwurf [Stationen 5 und 9](examples/et200l-runner.bus.json) laden und
 übernehmen, [ST mit Symbolen](examples/symbolik.json) als Entwurf importieren.
