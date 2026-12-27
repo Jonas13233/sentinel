@@ -5,6 +5,8 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const { webcrypto, createHash } = require("node:crypto");
 const profile = require("./web/dp-profile.js");
+const history = require("./web/profile-history.js");
+const past = fs.readFileSync(__dirname + "/examples/mischprofil.verlauf.txt", "utf8");
 const bus = require("./web/bus-plan.js");
 const { htmlDocument } = require("./test-support/offline-dom.cjs");
 
@@ -26,7 +28,7 @@ function fixture() {
   const get = id => document.getElementById("mp-" + id);
   const win = Object.assign(new EventTarget(), {
     confirm(message) { dialogs.push(message); return win.yes; },
-    yes: true, Blob, AbortSignal, crypto: webcrypto,
+    yes: true, Blob, AbortSignal, crypto: webcrypto, SentinelProfileHistory: history,
     URL: { createObjectURL(blob) { win.saved = blob; return "blob:test"; }, revokeObjectURL() {} },
     setTimeout() {},
     fetch(url, options) {
@@ -51,6 +53,10 @@ function fixture() {
   const sample = () => {
     click("example");
     rows().forEach((row, i) => edit(row.input, inputs[i]));
+  };
+  document.createElementNS = (ns, tag) => {
+    assert.equal(ns, "http://www.w3.org/2000/svg");
+    return document.createElement(tag);
   };
   profile.mount(document.getElementById("dp-profile"), bus, win);
   return { document, get, win, click, calls, files, dialogs, edit, rows, load, sample };
@@ -339,6 +345,110 @@ const plan = "e2e9c6338f4690b3e4f608103e91a7ea300dffb071bfcc9290e5f1dcd598706f";
 const line = "SENTINEL-MISCHLAUF 1 " + run + " " + stand + " 2 " + original + " " + plan;
 const exact = line.replace(original, exported);
 const sha = text => createHash("sha256").update(text).digest("hex");
+
+const decodePast = (raw, draft = doc) => history.decode(raw, draft, webcrypto.subtle, profile.compareReceipt);
+
+test("Verlauf: nur vollständige, geordnete und zum Plan passende Kopie, Nanosekunden und I31", async () => {
+  const parsed = await decodePast(past.trimEnd().replaceAll("\n", "\r\n") + "\r\n");
+  assert.deepEqual(parsed.deltas, [40000000, 50000000, 60000000, 50000000]);
+  assert.equal(parsed.samples[2].words[2].input, 2147483649);
+  assert.equal(parsed.samples[2].words[0].output, 32768);
+  assert.equal(parsed.samples[2].words[2].output, null);
+  assert.equal(parsed.receipt.sameBytes, false);
+  assert.ok(parsed.receipt.samePlan);
+  await assert.rejects(decodePast(past, {...doc, program: doc.program + " "}), /Plan oder ST/);
+  await assert.rejects(history.decode(past, doc, null, profile.compareReceipt), /Browserkontext/);
+  for (const bad of [past + "\n\n", past.repeat(2), past.slice(past.indexOf("#2")), "Ä".repeat(32769),
+    past.replace(" - 5 ", " - 4 "), past.replace("S7 IW", "S6 IW"), past.replace("IW=0", "IW=-1"),
+    past.replace("IW=0", "IW=65536"), past.replace("2147483649", "4294967296"),
+    past.replace("berechnet=0", "berechnet=65536"), past.replace("berechnet=0", "keine Ausgänge"),
+    past.replace("keine Ausgänge", "berechnet=0"), past.replace("#4", "#3"),
+    past.replace("+0.", "+1."), past.replace("+90.", "+39."), past.replace("+200.", "+450."),
+    past.replace("+150.", "+150,")]) await assert.rejects(decodePast(bad));
+});
+
+test("Verlauf: 1 und 256 Runden, gleiche Zeiten, knapp unter Frist, Gesamtgrenze", async () => {
+  const rows = past.trimEnd().split("\n"), receipt = rows.at(-1);
+  const make = times => times.map((t, i) => rows[0].replace("#1 +0.000000", "#" + (i + 1) + " +" + t))
+    .concat(receipt.replace(" - 5 ", " - " + times.length + " ")).join("\n");
+  assert.deepEqual((await decodePast(make(["0.000000"]))).deltas, []);
+  const raw = make(Array(256).fill("0.000000"));
+  assert.equal((await decodePast(raw)).samples.length, 256);
+  assert.equal((await decodePast(make(["0.000000", "299.999999"]))).span, 299999999);
+  const times = Array.from({length: 41}, (_, i) => (i * 250).toFixed(6));
+  await assert.rejects(decodePast(make(times)));
+  times[40] = "9999.999999";
+  assert.equal((await decodePast(make(times))).span, 9999999999);
+});
+
+test("Verlauf: echte Zeitpositionen, ausgewählte Bits, Einzelrunde und Leeren ohne POST", async () => {
+  const f = fixture();
+  f.win.crypto = { subtle: { digest: async (_, data) => Buffer.from(sha(data), "hex") } };
+  const p = key => f.get("past-" + key);
+  f.sample();
+  f.edit(p("text"), past);
+  f.click("past-load");
+  assert.equal(f.document.activeElement, p("status"));
+  await flush();
+  assert.equal(p("view").hidden, false, p("status").textContent);
+  assert.match(p("stats").textContent, /40 \/ 50 \/ 60/);
+  assert.equal(p("in").children.length, 64);
+  assert.equal(p("out").children.length, 32);
+  f.edit(p("in"), "63");
+  f.edit(p("out"), "15");
+  f.edit(p("round"), "2");
+  assert.match(p("values").textContent, /Runde 3 .*90 ms .*S7.I31 = 1 .*S5.Q15 berechnet = 1/);
+  assert.equal(Number(p("chart").querySelector("line").getAttribute("x1")), 6 + 788 * 90 / 200);
+  f.edit(p("round"), "3");
+  assert.match(p("values").textContent, /S7.I31 = 1 .*S5.Q15 berechnet = 0/);
+  f.edit(f.get("program"), doc.program + " ");
+  assert.ok(p("view").hidden);
+  assert.equal(p("chart").children.length, 0);
+  f.edit(f.get("program"), doc.program);
+  const rows = past.trimEnd().split("\n");
+  f.edit(p("text"), rows[0] + "\n" + rows.at(-1).replace(" - 5 ", " - 1 "));
+  f.click("past-load");
+  await flush();
+  assert.match(p("stats").textContent, /kein Startabstand/);
+  assert.ok(!p("view").hidden);
+  f.click("past-clear");
+  assert.equal(p("text").value, "");
+  assert.ok(p("view").hidden && p("load").disabled && p("clear").disabled);
+  assert.equal(f.document.activeElement, p("text"));
+  assert.equal(f.calls.length, 0);
+});
+
+test("Verlauf: stiller Wechsel des ST oder der Runden vor Kanalauswahl entfernt die Kurven", async () => {
+  for (const field of ["program", "past-text"]) {
+    const f = fixture();
+    f.sample();
+    f.win.crypto = { subtle: { digest: async (_, data) => Buffer.from(sha(data), "hex") } };
+    f.edit(f.get("past-text"), past);
+    f.click("past-load");
+    await flush();
+    assert.equal(f.get("past-view").hidden, false);
+    f.get(field).value += " ";
+    f.edit(f.get("past-round"), "2");
+    assert.ok(f.get("past-view").hidden);
+    assert.equal(f.get("past-values").textContent, "");
+  }
+});
+
+test("Verlauf: verspätete Hashantwort darf ungültige neue Eingabe nicht ersetzen", async () => {
+  const f = fixture(), pending = [];
+  f.sample();
+  f.win.crypto = { subtle: { digest: () => new Promise(ok => pending.push(ok)) } };
+  f.edit(f.get("past-text"), past);
+  f.click("past-load");
+  f.edit(f.get("past-text"), "falsch");
+  f.click("past-load");
+  pending[0](Buffer.from(exported, "hex"));
+  pending[1](Buffer.from(plan, "hex"));
+  await flush();
+  assert.match(f.get("past-status").textContent, /Vergleichszeile/);
+  assert.ok(f.get("past-view").hidden);
+  assert.equal(f.calls.length, 0);
+});
 
 test("Laufvergleich: Datei, Download und Plan mit ST unterscheiden, keine Aktualität ableiten", async () => {
   const compare = (text, draft = doc) => profile.compareReceipt(text, draft, webcrypto.subtle);

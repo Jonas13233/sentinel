@@ -33,6 +33,7 @@
   <script src="hmi-model.js" defer></script>
   <script src="runner-map.js" defer></script>
   <script src="runner-map-panel.js" defer></script>
+  <script src="profile-history.js" defer></script>
   <script src="dp-profile.js" defer></script>
   <script src="hmi-panel.js" defer></script>
   <script src="recipe-model.js" defer></script>
@@ -721,6 +722,29 @@ S5.Q0 := M.Aktiv;</code></pre>
           aria-describedby="mp-history-hint" disabled></textarea>
         <div class="actions"><button type="button" id="mp-compare" disabled>Entwurf lokal vergleichen</button></div>
         <p id="mp-comparison" role="status" aria-atomic="true" tabindex="-1">Kein Lauf verglichen.</p>
+        <h3>Signalverlauf eines abgeschlossenen Prüflaufs</h3>
+        <p id="mp-past-hint">Nur lokal: alle Zeilen ab #1 bis einschließlich SENTINEL-MISCHLAUF
+          einfügen. Benötigt den passenden Entwurf. Die Werte sind nicht authentifiziert.
+          Berechnete Ausgänge sind keine Busbefehle oder Rückmeldungen.</p>
+        <label for="mp-past-text">Runden und Vergleichszeile</label>
+        <textarea id="mp-past-text" rows="5" spellcheck="false" autocomplete="off"
+          aria-describedby="mp-past-hint" disabled></textarea>
+        <div class="actions">
+          <button type="button" id="mp-past-load" disabled>Verlauf lokal auswerten</button>
+          <button type="button" id="mp-past-clear" disabled>Verlauf leeren</button>
+        </div>
+        <p id="mp-past-status" tabindex="-1" role="status" aria-atomic="true">Nachschau nicht verfügbar.</p>
+        <div id="mp-past-view" hidden>
+          <div class="mp-pair">
+            <label>Eingang<select id="mp-past-in"></select></label>
+            <label>Berechneter Ausgang<select id="mp-past-out"></select></label>
+          </div>
+          <p id="mp-past-stats"></p>
+          <p id="mp-past-scale"></p>
+          <div id="mp-past-chart" aria-hidden="true"></div>
+          <label>Rechenrunde<select id="mp-past-round"></select></label>
+          <p id="mp-past-values" role="status" aria-atomic="true"></p>
+        </div>
       </section>
       <section id="hmi-panel" class="panel" aria-labelledby="hmi-title" tabindex="-1">
         <h2 id="hmi-title">HMI-Bild</h2>

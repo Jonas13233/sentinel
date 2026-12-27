@@ -439,6 +439,9 @@ während genau eines bestätigten Nullversuchs für `stand` und `stop` bedienbar
 Nur mit Testdoubles geprüft, keine Inbetriebnahmefreigabe.
 Die letzte Zeile eines erfolgreichen Prüflaufs lässt sich im Mischprofil-Editor
 [lokal mit dem Entwurf vergleichen](PROFIBUS.md#entwurf-mit-abgeschlossenem-lauf-vergleichen).
+Mit den zugehörigen Runden ab #1 zeigt die [lokale Nachschau](PROFIBUS.md#signalverlauf-im-mischprofil)
+zwei Signalspuren und die Startabstände. Zum Ausprobieren ohne Bus gibt
+es einen [synthetischen Verlauf](examples/mischprofil.verlauf.txt).
 Das ist kein Online-Status.
 
 Für den **Runner-Festplan V2** gibt es eine eigene lokale Zuordnung.

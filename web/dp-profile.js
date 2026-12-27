@@ -153,6 +153,7 @@
     const rows = [];
     let generation = 0, dirty = false, confirming = false;
     let comparisonId = 0;
+    const resetHistory = browser.SentinelProfileHistory?.mount(root, browser, snapshot, compareReceipt);
 
     function clearComparison() {
       comparisonId++;
@@ -167,6 +168,7 @@
     }
     function clear() {
       generation++;
+      resetHistory?.();
       clearComparison();
       clearUsage();
       resetLink();

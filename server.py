@@ -61,6 +61,7 @@ ASSETS = {
     "/runner-map.js": ("runner-map.js", "text/javascript"),
     "/runner-map-panel.js": ("runner-map-panel.js", "text/javascript"),
     "/runner-map.css": ("runner-map.css", "text/css"),
+    "/profile-history.js": ("profile-history.js", "text/javascript"),
     "/dp-profile.js": ("dp-profile.js", "text/javascript"),
     "/dp-profile.css": ("dp-profile.css", "text/css"),
     "/hmi-panel.js": ("hmi-panel.js", "text/javascript"),

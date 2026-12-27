@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 import dp_shadow as cli
 from dp_profile import ProfileScan
+from runner_service import canonical_json
 import live_wire
 import shadow_events
 from rust_scan import LIBRARY, RustScan
@@ -130,6 +131,24 @@ class ShadowTests(unittest.TestCase):
                 for req in self.bus.requests:
                     if req.kind == "dx":
                         self.assertEqual(req.du, b"" if req.da == 3 else bytes(2))
+
+    def test_history_example_matches_python_scan_report_and_comparison_line(self):
+        examples = Path(__file__).with_name("examples")
+        raw = (examples / "mischprofil.shadow.json").read_bytes()
+        scan = ProfileScan(raw)
+        trace = cli.ShadowTrace()
+        trace.claim()
+        for ms, gate, word in [(0, 0, 0), (40, 1, 1), (90, 1, 0x80000001),
+                               (150, 0, 0x80000000), (200, 0, 0)]:
+            data = {5: bytes(2), 6: gate.to_bytes(2, "little"), 7: word.to_bytes(4, "little")}
+            result = scan.evaluate(data, now_ns=ms * 1000000)
+            trace.record(ms * 1000000, scan.plan.words(data), {**result, 7: None})
+        scan.stop()
+        with patch.object(shadow_events, "urandom", return_value=(1).to_bytes(8, "big")):
+            events = shadow_events.ShadowEvents(sha256(raw).hexdigest(), None)
+        receipt = events.comparison_line(trace.count, sha256(canonical_json(json.loads(raw))).hexdigest())
+        expected = trace.report().splitlines()[3:] + [receipt]
+        self.assertEqual((examples / "mischprofil.verlauf.txt").read_text(encoding="utf-8").splitlines(), expected)
 
     def test_complete_plan_order_configuration_and_zero_payloads(self):
         trace = self.drive(raw=encode(master=9))

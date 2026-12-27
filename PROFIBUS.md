@@ -463,6 +463,44 @@ authentifiziert**. Ein Gleichstand besagt nichts über den heutigen
 Dienststand, die Anlage, die Aktualität des Laufs oder eine Freigabe.
 Der Vergleich ersetzt weder die ST-Prüfung noch den Startdialog.
 
+## Signalverlauf im Mischprofil
+
+1. Im Mischprofil-Editor **Beispiel laden**. Den vollständigen Text aus
+   [mischprofil.verlauf.txt](examples/mischprofil.verlauf.txt) unter
+   **Signalverlauf eines abgeschlossenen Prüflaufs** einfügen. Diese
+   fünf Runden stammen aus einer künstlichen Eingangsfolge ohne Bus.
+   Für einen eigenen Bericht genau die Zeilen von `#1` bis einschließlich
+   `SENTINEL-MISCHLAUF` aus demselben abgeschlossenen Mischprofil-Prüflauf
+   kopieren, ohne Zwischenüberschriften oder umgebende Terminalausgabe.
+2. **Verlauf lokal auswerten** prüft mit WebCrypto die Vergleichszeile
+   gegen Plan und ST des aktuellen Entwurfs. Wie beim Einzelvergleich
+   ist ein sicherer Browserkontext nötig. Die Runden werden nicht an den
+   Server gesendet. **Verlauf leeren** entfernt Eingabe und Anzeige,
+   nicht die Zwischenablage oder die ursprüngliche Ausgabe.
+3. Eingang **S7.I31**, berechneten Ausgang **S5.Q15** und jeweils die
+   Rechenrunde auswählen. Im Beispiel ist die Eingangsfolge 0, 0, 1, 1, 0;
+   die berechnete Folge ist 0, 0, 1, 0, 0. Bei +90 ms sind beide 1.
+   Bei +150 ms bleibt der Eingang 1, aber S6.I0 ist inzwischen 0 und die
+   UND-Verknüpfung ergibt 0. Startabstände Min/Mittel/Max: 40/50/60 ms.
+
+Obere Spur: Eingang. Untere Spur: berechnetes Bit, **kein** gesendeter
+Ausgang und keine Rückmeldung. Die Punkte liegen auf der relativen
+Scan-Startzeit ab Runde 1. Stufen zwischen den Punkten dienen der
+Darstellung, nicht als Messung der tatsächlichen Schaltzeit. Dicht
+benachbarte oder gleichzeitige Punkte können sich überdecken. In diesem
+Fall per Rundenauswahl die einzelnen Werte ablesen. Ein einzelner Scan
+liefert keinen Abstand. Die Statistik misst weder Rechendauer noch Jitter
+eines Echtzeitsystems.
+
+Die Nachschau akzeptiert bis 64 KiB, 1 bis 256 lückenlos nummerierte
+Runden in Planreihenfolge und die passenden Wortbreiten. Relative Zeiten
+müssen bei 0 starten, monoton sein, unter 10 s bleiben und benachbarte
+Starts weniger als 300 ms auseinanderliegen. Fehler ergeben keine
+Teilkurve. Änderungen am Entwurf oder Text verwerfen die Anzeige.
+Die Vergleichszeile bindet **nicht die Messwerte**: Auch bei passendem
+Plan können die Zeilen verändert oder aus einem anderen Lauf kopiert
+worden sein. Der Browser führt den ST-Text nicht nochmals aus.
+
 ## Ablauf
 
 1. Stationsliste und Programm zunächst in der Web-IDE simulieren. STOP, speichern,

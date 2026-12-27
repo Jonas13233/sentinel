@@ -33,7 +33,17 @@
 }
 .simulator #dp-profile :focus-visible { outline: 2px solid #176191; outline-offset: 2px; }
 .simulator #dp-profile #mp-receipt { min-height: 5rem; height: 6rem; font: .9rem/1.4 var(--mono); }
-.simulator #dp-profile :is(#mp-compare, #mp-usage) { border-color: #647c93; }
+.simulator #dp-profile :is(#mp-compare, #mp-usage, #mp-past-load, #mp-past-clear) { border-color: #647c93; }
+.simulator #dp-profile #mp-past-text { min-height: 7rem; height: 8rem; font: .9rem/1.4 var(--mono); }
+.simulator #mp-past-view { display: grid; min-width: 0; gap: .55rem; }
+.simulator #mp-past-chart svg {
+  display: block;
+  width: 100%;
+  height: 8rem;
+  background: linear-gradient(#eef5fb 50%, #faf2fc 50%);
+}
+.simulator #mp-past-values { font: bold 1rem/1.4 var(--mono); }
+.simulator #mp-past-status[data-error="true"] { padding: .45rem; color: #7d2235; background: #fff3f4; }
 .simulator #mp-usage-list { display: grid; gap: .45rem; }
 .simulator #mp-usage-list > div {
   padding: .55rem;
