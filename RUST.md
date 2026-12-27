@@ -5,6 +5,7 @@ Merkern, flachen STRUCTs, VAR RETAIN, Zeit- und Zählfunktionen, Flankenerkennun
 oder eigenen BOOL-Bausteinen. Auch Ganzzahl-Skalierer und PID-Regler
 können den optionalen Kern verwenden. Für größere Kontakt- und
 Funktionspläne berechnet derselbe Kern die Ausgänge und den Stromfluss.
+Für SFC berechnet er in STOP eine [Schritttabelle](#sfc-schritttabelle).
 Der Parser bleibt derselbe: Er übersetzt das Programm beim Laden in begrenzte
 Anweisungen. Der Simulator wählt im STOP für jedes neue Projekt genau
 eine Auswertung. Pro RUN-Scan gibt es höchstens einen Aufruf der Bibliothek,
@@ -43,7 +44,7 @@ dieses Programm vollständig in Python; reine Standard- und reine eigene
 BOOL-Bausteine verwenden weiterhin die bisherigen Schnittstellen.
 Für eigene Definitionen mit Skalierer oder PID, auch zusammen mit
 Standard-FBs, gilt dasselbe für `sentinel_pou_analog_scan_v1`.
-`scan_kernel.rs` bindet `scan_blocks.rs`, `scan_analog.rs`, `scan_dp.rs`, `modbus_codec.rs`,
+`scan_kernel.rs` bindet `scan_blocks.rs`, `scan_analog.rs`, `scan_dp.rs`, `scan_sfc.rs`, `modbus_codec.rs`,
 `mqtt_codec.rs` und `station_image.rs` aus demselben Verzeichnis ein.
 Nur der [Modbus-Codec](MODBUS.md#optionaler-rust-codec) benötigt zusätzlich
 `sentinel_modbus_reply_v1`, nur der [MQTT-Encoder](MQTT.md#optionaler-rust-encoder)
@@ -54,7 +55,7 @@ aktiviert keinen Kommunikationsadapter. Umgekehrt stellen `--rust-modbus` und
 Getestet unter Linux mit rustc 1.100.1 (Edition 2021) und lokalem Linker, ohne Cargo-Download.
 
     rustc --edition=2021 -D warnings -O --crate-type cdylib scan_kernel.rs -o libsentinel_scan.so
-    python3 -B -m unittest -v test_rust_scan test_rust_flow test_rust_pou test_rust_blocks test_rust_pou_blocks test_rust_analog
+    python3 -B -m unittest -v test_rust_scan test_rust_flow test_rust_sfc test_rust_pou test_rust_blocks test_rust_pou_blocks test_rust_analog
     python3 -B bench_rust_scan.py
 
 Die Tests verwenden simulierte HTTP-Handler ohne Listener. Ohne Bibliothek
@@ -203,7 +204,9 @@ oder Bedienoberfläche; kein Beleg für Pi-, Bus- oder Echtzeitleistung.
   und ein 25-Byte-Datensatz. Automatische Auswahl ab
   `42 + 2 × Stationszahl` Planwörtern, maximal 65.536. Aufrufreihenfolge,
   Reglerfreigabe und STOP-Verhalten bleiben gleich.
-- Kleinere Programme, zu große Pläne und SFC laufen vollständig in Python.
+- Unterhalb der jeweiligen Auswahlgrenze oder bei zu großen nativen
+  Plänen läuft das Programm vollständig in Python. Für SFC gibt es keine
+  Mindestgröße.
   Ein Projektwechsel verwirft den bisherigen Code. Direkte Runtime-Nutzer
   müssen Änderungen und Scans wie bisher extern synchronisieren.
 - Python prüft Eingänge und Zeit. Rust rechnet mit separaten Puffern, höchstens
@@ -212,6 +215,68 @@ oder Bedienoberfläche; kein Beleg für Pi-, Bus- oder Echtzeitleistung.
   Der Simulator prüft Modus und STOP-Generation vor der Übernahme.
   Ein Fehlercode der Bibliothek führt zu Scanfehler und STOP, nicht zur
   erneuten Ausführung in Python. Ein Prozessabsturz wird dadurch nicht abgefangen.
+
+## SFC-Schritttabelle
+
+Im [SFC-Simulatorprofil V5](SFC.md) hat ein Schritt höchstens eine Aktion
+und höchstens zwei Übergänge auf **demselben** Eingang. Zwei Pegel genügen
+also für alle Fälle, auch wenn die Kette 32 Schritte und 64 Übergänge hat.
+Der geprüfte Plan enthält bereits die aufgelösten Kanaladressen.
+
+Mit `--rust-scan` ruft `rust_sfc.py` in STOP für jeden Schritt
+`sentinel_sfc_step_v1` einmal mit niedrigem und einmal mit hohem Pegel
+auf (ohne Übergang zweimal mit 0). Rust prüft die Operanden, wertet die
+Aktion und die Übergänge aus und liefert Q-Adresse, Q-Maske und Folge-ID.
+Vor der Bindung müssen **beide** Folge-IDs und die vollständigen
+Ausgangsabbilder mit `sfc.scan_plan` übereinstimmen. Eine Abweichung
+verhindert die Übernahme. Fehlt das Symbol in einer alten Bibliothek,
+bleibt das Programm auf dem bisherigen Python-Pfad.
+
+In RUN prüft Python das vollständige Eingangsabbild und wählt per
+Eingangsbit die vorberechnete Folge-ID. Der aktuelle Schritt liefert
+eine frische Kopie seines Q-Abbilds. Erst der nächste Scan führt die
+Aktion des Folgeschritts aus. STOP und Scanfehler löschen die Ausgänge
+und setzen die Kette auf den Initialschritt zurück. Weder die Tabelle
+noch der Schrittstand werden als Projekt gespeichert.
+
+### Vergleich der Ausführungswege
+
+Nach dem lokalen Bau mit `-O -C codegen-units=1`:
+`taskset -c 3 python3 -B bench_rust_sfc.py` (hier Linux x86-64, Python
+3.14.10, rustc 1.100.1). Eine Aktion je Schritt, bei 1 Schritt keine Kante,
+bei 2 je eine, sonst ein Ring mit komplementären Vor- und Rückwegen.
+Pro Variante dieselben 256 Bilder mit vollständigem Vergleich von
+Ausgängen und Schrittstand, anschließend acht rotierende Messblöcke
+à 4096 Scans mit Endstandvergleich; in der zweiten Hälfte umgekehrte
+Reihenfolge. Alle Zahlen in µs, Median, einschließlich E/A-Übergabe.
+Die Spalte **Aufbau** misst separat 101 Bindungen der Rust-Tabelle in
+STOP einschließlich Referenzabgleich, ohne Dateiladen oder Parser.
+
+| Schritte / Stationen | Aufbau | Scan bisher | Rust je Scan | Python-Tabelle | Rust-Tabelle |
+|---|---:|---:|---:|---:|---:|
+| 1 / 1 | 4,08 | 1,20 | 1,94 | 1,12 | 1,12 |
+| 2 / 1 | 6,88 | 1,28 | 1,92 | 1,12 | 1,11 |
+| 4 / 1 | 12,32 | 1,25 | 1,93 | 1,10 | 1,12 |
+| 32 / 1 | 96,97 | 1,31 | 1,99 | 1,13 | 1,11 |
+| 32 / 16 | 98,12 | 3,43 | 3,92 | 3,00 | 3,01 |
+| 32 / 125 | 212,47 | 21,93 | 21,88 | 19,69 | 19,84 |
+
+| Schritte / Stationen | Scan + state() bisher | Rust je Scan | Python-Tabelle | Rust-Tabelle |
+|---|---:|---:|---:|---:|
+| 1 / 1 | 2,99 | 4,10 | 2,82 | 2,79 |
+| 2 / 1 | 3,43 | 4,50 | 3,21 | 3,24 |
+| 4 / 1 | 4,33 | 5,18 | 3,93 | 4,01 |
+| 32 / 1 | 13,51 | 14,42 | 13,14 | 13,22 |
+| 32 / 16 | 17,90 | 18,59 | 17,46 | 17,48 |
+| 32 / 125 | 46,37 | 46,35 | 44,13 | 43,95 |
+
+**Der Vorteil entsteht durch die Tabelle**, nicht durch einen schnelleren
+Sprachwechsel. Die rein in Python erzeugte Kontrolltabelle war ähnlich
+schnell, teils etwas schneller. Der direkte Rust-Aufruf je Scan war
+meist langsamer als die Referenz. Deshalb nutzt der Simulator Rust nur
+zur Vorberechnung mit Gegenprüfung. Direkter Aufruf und Python-Tabelle
+sind Vergleichsvarianten im Messwerkzeug, keine zusätzlichen Betriebsarten.
+Kein Nachweis für Raspberry Pi, PROFIBUS oder Echtzeit.
 
 ## Vergleich auf dem Entwicklungsrechner
 

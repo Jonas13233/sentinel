@@ -113,4 +113,13 @@ Nur `GET /api/state` liefert nach einem erfolgreichen SFC-Scan in RUN zusätzlic
 - `run_epoch` steht auf oberster Ebene erfolgreicher HTTP-Zustandsantworten, nicht in `Runtime.state()`, Projektdatei, `graph` oder `expected`. Unter `server.lock` ist sie an die Identität der aktuellen Runtime und deren STOP-Generation gebunden. Bei einem Wechsel erzeugt der Server vor der nächsten Zustandsantwort bzw. vor einem Epochenvergleich eine neue UUID. Damit entwerten ein Scanfehler, jedes erneute STOP und auch ein inhaltlich identischer erfolgreicher Projektersatz ältere Starts, selbst ohne dazwischenliegenden GET. Das ist keine Authentifizierung und macht kein RUN ungeschehen, das der Server bereits vor STOP ausgeführt hat. Alte ST-Clients ohne Epochenfeld bleiben nach den bisherigen Regeln ausgenommen.
 - Der Browser bindet RUN an die vor dem Klick sichtbare Epoche; ein späterer GET ersetzt sie für diesen Klick nicht. Ohne Epoche (etwa in einer Alt- oder Mock-Antwort) bietet er für SFC kein RUN an. Bei einer geänderten Startfreigabe nach Sichtung des Zustands bewusst neu starten, nicht automatisch wiederholen.
 
+Mit dem [optionalen Rust-Kern](RUST.md#sfc-schritttabelle) wird in STOP
+für jeden Schritt die Aktion mit beiden möglichen Eingangspegeln geprüft.
+Zum Vergleich nach dem lokalen Bau ohne Dienst oder Gerät ausführen:
+`python3 -B -m unittest -v test_rust_sfc`. Ohne Bibliothek werden diese
+Tests übersprungen. Das Beispiel `examples/schrittkette.json` und die
+Bedienung bleiben gleich. Die beiden ersten Scans mit S5.IW = 3, 2
+ergeben S5.QW = 0, 1 (Linksweg); nach STOP und RUN mit 2, 2 ergeben
+sie 0, 2 (Rechtsweg). In beiden Fällen ist Ende danach der Folgeschritt.
+
 Offline-Prüfroutine im Projektverzeichnis: `python3 -B -m unittest -v test_sfc` (Signalfolge, Formatgrenzen, Profilwechsel und Epochenkonflikte mit HTTP-Handlern ohne Listener oder Geräte). `node --test engineering-ui.test.cjs sfc.test.cjs` prüft zusätzlich die Anzeige mit vorgegebenen Zustandsantworten und kontrollierten Fristen. Die manuelle Simulatorprobe steht unter [Signalfolge](#signalfolge-beide-zweige-warten-reset-und-stop).

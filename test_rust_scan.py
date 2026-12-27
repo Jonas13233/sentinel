@@ -291,13 +291,13 @@ class NativeScanTests(unittest.TestCase):
             self.assertEqual(a.scan(image), b.scan(image))
             self.assertEqual(a.retained_values(), b.retained_values())
 
-    def test_small_analog_programs_and_sfc_stay_in_python(self):
-        for name in ("analogwert", "regler", "schrittkette"):
+    def test_small_analog_programs_stay_in_python(self):
+        for name in ("analogwert", "regler"):
             path = Path(__file__).parent / "examples" / (name + ".json")
             core = decode_project(path.read_bytes())
             self.assertFalse(core.enable_rust_scan(self.auto))
             self.assertIsNone(core._native_scan)
-            self.assertEqual(core.enable_rust_scan(self.native), name != "schrittkette")
+            self.assertTrue(core.enable_rust_scan(self.native))
 
     def test_simulator_installs_at_start_and_rebinds_after_replacement(self):
         with (tempfile.TemporaryDirectory() as tmp,

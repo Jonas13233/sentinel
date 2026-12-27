@@ -10,6 +10,7 @@ from runtime import _LocalRef
 from rust_analog import AnalogImage, compile_analog, pack_stopped as pack_analog
 from rust_blocks import BlockImage, compile_blocks, pack_stopped
 from rust_pou import BooleanFrames, CapacityError, TimedFrames, compile_pou_analog
+from rust_sfc import compile_sfc
 
 
 LIBRARY = Path(__file__).resolve().with_name("libsentinel_scan.so")
@@ -144,6 +145,7 @@ class RustScan:
             self._execute_pou_analog = getattr(self._lib, "sentinel_pou_analog_scan_v1", None)
             self._execute_mixed = getattr(self._lib, "sentinel_mixed_scan_v1", None)
             self._execute_dp = getattr(self._lib, "sentinel_dp_scan_v1", None)
+            self._execute_sfc = getattr(self._lib, "sentinel_sfc_step_v1", None)
         except (OSError, AttributeError) as exc:
             raise ValueError("Rust-Scankern nicht verfügbar. libsentinel_scan.so neu bauen.") from exc
         self._execute.argtypes = [_BUFFER, ctypes.c_size_t, _BUFFER, _BUFFER, ctypes.c_size_t]
@@ -174,6 +176,15 @@ class RustScan:
             self._execute_dp.argtypes = [_BUFFER, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
                                          ctypes.c_char_p, ctypes.c_size_t, _BUFFER, ctypes.c_size_t]
             self._execute_dp.restype = ctypes.c_int
+
+        if self._execute_sfc is not None:
+            self._execute_sfc.argtypes = [_WORD] * 5
+            self._execute_sfc.restype = ctypes.c_uint64
+
+    def compile_sfc(self, plan, addresses):
+        if self._execute_sfc is None:
+            return None
+        return compile_sfc(plan, addresses, self._execute_sfc)
 
     def compile_graph(self, language, plan, addresses):
         if language not in ("KOP", "FUP"):

@@ -1092,6 +1092,10 @@ class Runtime:
                     if packed:
                         decoded, outputs = evaluate.decode_scan(input_words)
                         inputs = self._copy_inputs(decoded, invalid)
+                    elif sfc_plan is not None:
+                        active, _ = sfc_cursor
+                        outputs, following = evaluate(active, inputs)
+                        sfc_cursor = following, active
                     elif self._graph is not None:
                         outputs, sample = evaluate(inputs)
                         observation = self._graph[0], sample
@@ -1304,11 +1308,9 @@ class Runtime:
         return self._local_initial is not None or self._graph is not None
 
     def enable_rust_scan(self, backend):
-        """Geprüfte BOOL-Anweisungen oder Stromflusspläne in STOP beschleunigen."""
+        """Geprüfte ST- oder Grafikpläne in STOP an den optionalen Kern binden."""
         if self._mode != "STOP":
             raise ValueError("Scankern nur in STOP auswählen.")
-        if self._sfc_cursor is not None:
-            return False
         standard = any(kind in PINS for kind in self._block_types.values())
         analog = any(kind in _QUALIFIED_PINS for kind in self._block_types.values())
         allowed = PINS.keys() | _QUALIFIED_PINS.keys() | self._definitions.keys()
@@ -1316,7 +1318,10 @@ class Runtime:
             return False
         generation = self._stop_generation
         instructions, initial = self._instructions, self._local_initial
-        if self._graph is not None:
+        if self._sfc_cursor is not None:
+            bind = getattr(backend, "compile_sfc", None)
+            evaluate = None if bind is None else bind(instructions, self.addresses)
+        elif self._graph is not None:
             evaluate = backend.compile_graph(self._graph[0], instructions, self.addresses)
         elif (analog or standard) and self._definitions:
             bind = getattr(backend, "compile_pou_analog" if analog else "compile_pou_blocks", None)
