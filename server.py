@@ -436,11 +436,13 @@ class Simulator(ThreadingHTTPServer):
                     except Exception:
                         _mark_trace_broken(self, trace)
                         recording = False
+                # Der getrennte HMI-Dienst überwacht auch die Lücke vor dem Tick.
+                tick = getattr(self, "_simulator_tick", runtime.tick)
                 if recording:
                     # Runtime isolates recorder exceptions from execution and STOP.
-                    runtime.tick(record=record)
+                    tick(record=record)
                 else:
-                    runtime.tick()
+                    tick()
                 if events is not None or alarms is not None:
                     try:
                         # A failed scan calls STOP even in STOP; recorder errors do not.
@@ -514,6 +516,9 @@ class Handler(BaseHTTPRequestHandler):
     def send(self, code, body, mime="application/json", *, event_project=None):
         if mime == "application/json":
             body = json.dumps(body, allow_nan=False).encode()
+        self._send_bytes(code, body, mime, event_project=event_project)
+
+    def _send_bytes(self, code, body, mime, *, event_project=None):
         self.send_response(code)
         self.send_header("Content-Type", mime + "; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))

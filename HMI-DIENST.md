@@ -81,11 +81,42 @@ die Rasterpositionen der Datei bleiben erhalten.
 
 Die Seite fragt im sichtbaren Tab alle 750 ms ab, höchstens eine laufende
 Abfrage im normalen Betrieb. Während eines Folgeabrufs sind Eingangstaster
-und RUN gesperrt, weil der GET das alte Angebot ersetzt. Werte gelten nur
-unter 1.500 ms ab Abrufbeginn. Bei Fehler, Offline-Meldung oder Ausblenden
+und RUN gesperrt, weil der GET das alte Angebot ersetzt. Das Alter des
+Simulatortakts beim GET plus die Zeit seit Abrufbeginn muss unter
+1.500 ms bleiben. Bei Fehler, Offline-Meldung oder Ausblenden
 verfallen Anzeige und Freigabe. Der Browser kann Timer verzögern. Nach
 einem POST zeigt erst der nächste gültige GET die Werte. Keine automatische
 Wiederholung von Bedienaufträgen, auch nicht nach dem 3-s-Abruflimit.
+
+## Zyklusüberwachung und Wiederanlauf
+
+Der eigene HMI-Simulator wartet zwischen den Ticks jeweils 50 ms. Er
+überwacht die Zeit seit Ende des letzten Ticks (beim Start seit der
+Initialisierung der Überwachung). Ein Zustandsabruf verlängert diese
+Frist nicht. Geprüft wird vor und nach dem Tick, in der Annahmeschleife
+auch ohne Browser und beim Lesen und Bedienen. Ab 1.500 ms oder bei
+unbrauchbarer Überwachungsuhr gilt:
+
+1. Bei Erkennung wechselt die Runtime auf STOP, nullt die simulierten
+   Sollausgänge und verwirft alle Angebote. **Eingänge bleiben gesetzt.**
+   Bei aktivierten Alarmen zählt der Ausfall als Scanfehler.
+2. Bis zu einem erfolgreichen, rechtzeitigen STOP-Tick gibt es keine
+   aktuellen Werte oder neuen Angebote (HTTP 503, `code: "CYCLE_TIMEOUT"`).
+   STOP ist weiterhin ohne Rolle und Ticket anforderbar. Zeigt die Seite
+   **Unbekannt**, ist das keine STOP-Bestätigung.
+3. Bei Rückkehr zeigt die Seite **STOP nach Taktausfall**. Das Feld
+   `watchdog: true` ergänzt `scan_error: true` bis zum neuen RUN.
+   Quittieren startet nichts. Ursache und Eingangswörter prüfen, bei
+   Bedarf einzelne Eingänge ausschalten. Rezepte bleiben im Fehlerzustand
+   gesperrt. Nur **Leitung** kann nach erneuter Prüfung RUN starten.
+   Erst ein erfolgreicher RUN-Tick beendet den aktiven Scanfehler im Alarmring.
+
+Die Überwachung ist **prozessintern**, kein unabhängiger Hardware-Watchdog.
+Sie kann weder einen hängenden Prozess noch einen Tick innerhalb der
+Simulatorsperre unterbrechen. Auch STOP wartet auf diese Sperre. Ein
+verspäteter Tick wird bei Rückkehr vor Freigabe des Abbilds geprüft.
+Bei dauerhaftem Stillstand gibt es keine garantierte Abschaltung oder
+Antwortzeit. Die Frist ist eine Prüfgrenze, keine Echtzeitgarantie.
 
 ## Rechte und API
 
@@ -106,6 +137,10 @@ noch Rolle kommen aus dem Request-JSON.
 1. `GET /api/hmi/state` liefert `project`, `stations`, `mode`, `run_epoch`,
    `scan_error` (Boolean), `access` mit Name, Rolle, `can_run` und
    freigegebenen `inputs` sowie `ticket` (bei Leserechten allein: null).
+   `cycle_age_ns` ist das Alter des Simulatortakts in Nanosekunden beim
+   Erstellen der Antwort, nicht die Ausführungszeit des ST-Programms.
+   Vor Versand werden Frist, Identität, Laufkennung, Modus und IW nochmals
+   geprüft. Nach dieser Prüfung können weitere Änderungen eintreten.
 2. Für das Beispiel mit Bedienrecht `POST /api/hmi/input` mit
    `{"ticket":"<aus dem GET>","symbol":"Start","value":true}`.
    Das IW ist jetzt 1, QW in STOP weiter 0. Der Wert bleibt bis zur
@@ -128,7 +163,7 @@ serverseitigen Prüfung jünger als 1.500 ms sein. Identität, Gültigkeit,
 Laufkennung, Modus und alle Eingangswörter werden geprüft. Jede angenommene
 Eingabe, Rezeptübernahme, Quittierung, RUN und STOP verwerfen alle offenen Angebote. Ein Scanfehler
 wechselt die STOP-Generation. Bei Ablehnung (400 ungültige Daten,
-403 fehlendes Recht, 409 überholter Stand, 503 Dienstende) oder unklarer
+403 fehlendes Recht, 409 überholter Stand, 503 Dienstende oder Störung) oder unklarer
 Antwort erneut lesen und prüfen, nicht automatisch wiederholen.
 Eingangsvorgabe und Sollausgang sind kein gemeinsamer Scanbeleg.
 

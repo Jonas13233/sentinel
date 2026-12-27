@@ -12,7 +12,7 @@ const html = readFileSync(join(__dirname, "web/hmi-operator.html"), "utf8");
 const { project } = JSON.parse(readFileSync(join(__dirname, "examples/symbolik.bedienung.hmi.json")));
 const flush = () => new Promise(resolve => setImmediate(resolve));
 const state = (changes = {}) => ({
-  project, stations: [{ address: 5, inputs: 0, outputs: 0 }], mode: "STOP", scan_error: false,
+  project, stations: [{ address: 5, inputs: 0, outputs: 0 }], mode: "STOP", scan_error: false, cycle_age_ns: 0,
   run_epoch: "a".repeat(32), ticket: "b".repeat(32),
   access: { name: "Test", role: "Leitung", can_run: true, inputs: ["Start"] }, ...changes,
 });
@@ -60,6 +60,50 @@ function fixture() {
     hide(value) { document.hidden = value; events.dispatchEvent(new Event("visibilitychange")); },
   };
 }
+
+test("Zyklustakt: Abrufzeit und Dienstalter addieren, Überalterung sperrt auch ohne Timer", async () => {
+  for (const age of [null, undefined, "1", false, 1.5, -1, 1500000000]) {
+    assert.throws(() => operator.check(state({ cycle_age_ns: age }), model));
+  }
+  assert.throws(() => operator.check(state({ watchdog: true }), model));
+  const f = fixture();
+  f.advance(99);
+  await f.calls[0].answer(state({ cycle_age_ns: 1400000000 }));
+  f.review();
+  assert.equal(f.get("run").disabled, false);
+  f.advance(1, false);
+  f.get("run").click();
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.source.get(), null);
+  f.poll();
+  f.advance(100);
+  await f.calls[1].answer(state({ cycle_age_ns: 1400000000 }));
+  assert.equal(f.source.get(), null);
+  assert.equal(f.get("stop").disabled, false);
+});
+
+test("Zyklustakt: Ausfall verwirft RUN-Prüfung, Rückkehr bleibt STOP, späte 503 ersetzt keinen STOP", async () => {
+  const f = fixture();
+  await f.calls[0].answer(state());
+  f.review();
+  f.poll();
+  await f.calls[1].answer({ code: "CYCLE_TIMEOUT" }, 503);
+  assert.match(f.get("status").textContent, /Zyklustakt ausgefallen/);
+  assert.equal(f.get("confirm").checked, false);
+  assert.equal(f.get("stop").disabled, false);
+  assert.equal(f.source.get(), null);
+  f.poll();
+  await f.calls[2].answer(state({ run_epoch: "3".repeat(32), watchdog: true, scan_error: true }));
+  assert.match(f.get("status").textContent, /STOP nach Taktausfall/);
+  assert.equal(f.get("run").disabled, true);
+  assert.equal(f.calls.length, 3);
+  f.poll();
+  f.get("stop").click();
+  await f.calls[4].answer({ mode: "STOP" });
+  await f.calls[3].answer({ code: "CYCLE_TIMEOUT" }, 503);
+  assert.equal(f.get("result").textContent, "STOP bestätigt.");
+  assert.doesNotMatch(f.get("status").textContent, /Zyklustakt ausgefallen/);
+});
 
 test("Operator: Anzeige und RUN sind an Rolle, Benutzer, aktuelles IW und bestätigten Stand gebunden", async () => {
   for (const patch of [

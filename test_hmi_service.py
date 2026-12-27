@@ -38,11 +38,11 @@ def station():
     return SimpleNamespace(runtime=runtime, server_address=("127.0.0.1", 8444), policy=policy(),
                            done=threading.Event(), lock=threading.Lock(), hmi_project=project,
                            allowed=allowed, offers={}, local_alarms=False, local_recipes=False,
-                           stop_requested=lambda: False)
+                           stop_requested=lambda: False, watch=hmi._CycleWatch(), alarms=None, events=None)
 
 
 def request(server, path="state", data=None, *, who="Anna", raw=None, headers=None, extra=(),
-            client="127.0.0.1", connection=None):
+            client="127.0.0.1", connection=None, wire=False):
     handler = object.__new__(hmi.HMIHandler)
     handler.server = server
     handler.client_address = client, 10000
@@ -59,12 +59,20 @@ def request(server, path="state", data=None, *, who="Anna", raw=None, headers=No
         if value is not None:
             handler.headers[name] = value
     response = []
-    handler.send = lambda code, body, *mime: response.append((code, body))
+    if wire:
+        handler.send_response = response.append
+        handler.send_header = Mock()
+        handler.end_headers = Mock()
+        handler.wfile = io.BytesIO()
+    else:
+        handler.send = lambda code, body, *mime: response.append((code, body))
     if post:
         handler.do_POST()
     else:
         handler.do_GET()
     assert len(response) == 1
+    if wire:
+        return response[0], json.loads(handler.wfile.getvalue())
     return response[0]
 
 
@@ -552,6 +560,7 @@ class Startup(unittest.TestCase):
             server.handle_request.side_effect = terminate
             hmi.main(options)
             server.handle_request.assert_called_once()
+            server.check_cycle.assert_called_once()
             self.assertEqual(tls.return_value.minimum_version, ssl.TLSVersion.TLSv1_2)
             configure.assert_called_with(tls.return_value, ca_path="ca", users_path="mapping")
             service.return_value.__exit__.assert_called_once()
@@ -606,6 +615,201 @@ class AlarmOperations(unittest.TestCase):
             self.cycle()
         self.assertEqual(self.runtime.mode, "STOP")
         self.assertTrue(self.runtime.scan_error)
+
+    def start_watched(self):
+        self.beat = Mock(return_value=self.server.watch.last)
+        self.server.watch.clock = self.beat
+        self.call("input", change(self.call()))
+        self.call("run", run(self.call()))
+        self.cycle()
+        self.assertEqual(self.runtime.station_words(), ((5, 1, 1),))
+        return self.call()
+
+    def test_watchdog_without_browser_and_explicit_restart(self):
+        old = self.start_watched()
+        self.beat.return_value += 1_499_999_999
+        self.server.check_cycle()
+        self.assertEqual(self.call(who="Ben")["cycle_age_ns"], 1_499_999_999)
+        self.beat.return_value += 1
+        self.server.check_cycle()
+        self.assertEqual(self.runtime.mode, "STOP")
+        self.assertEqual(self.runtime.station_words(), ((5, 1, 0),))
+        self.assertEqual(self.runtime.scan_error_code, "TIME")
+        self.assertFalse(self.server.offers)
+        generation = self.runtime.stop_generation
+        self.server.check_cycle()
+        self.assertEqual(self.call(code=503)["code"], "CYCLE_TIMEOUT")
+        self.call("input", change(old, False), code=503)
+        self.assertEqual(self.runtime.stop_generation, generation)
+        self.call("stop", {}, who="Unbekannt")
+        self.call(code=503)
+        self.cycle()
+        self.call("input", change(old, False), code=409)
+        recovered = self.call()
+        self.assertTrue(recovered["watchdog"] and recovered["scan_error"])
+        self.assertIsNone(recovered["recipe_token"])
+        self.assertNotEqual(recovered["run_epoch"], old["run_epoch"])
+        self.assertEqual(recovered["alarm_status"]["revision"], 1)
+        self.call("ack", ack(recovered))
+        self.cycle()
+        self.assertEqual(self.runtime.station_words(), ((5, 1, 0),))
+        self.assertTrue(self.call()["watchdog"])
+        self.call("run", run(self.call()))
+        self.assertNotIn("watchdog", self.call())
+        self.cycle()
+        self.assertFalse(self.call()["alarm_status"]["alarms"][0]["active"])
+        self.assertEqual(self.runtime.station_words(), ((5, 1, 1),))
+
+    def test_watchdog_before_late_tick_and_after_long_scan(self):
+        self.start_watched()
+        self.beat.return_value += 1_500_000_000
+        original = self.runtime.scan
+        modes = []
+
+        def capture(*args, **kwargs):
+            modes.append(self.runtime.mode)
+            return original(*args, **kwargs)
+
+        with patch.object(self.runtime, "scan", side_effect=capture):
+            self.cycle()
+        self.assertEqual(modes, ["STOP"])
+        self.assertTrue(self.call()["watchdog"])
+        self.assertEqual(self.runtime.station_words(), ((5, 1, 0),))
+        self.call("run", run(self.call()))
+        self.cycle()
+        original = self.runtime.tick
+
+        def delayed(**opts):
+            original(**opts)
+            self.beat.return_value += 1_500_000_000
+
+        with patch.object(self.runtime, "tick", side_effect=delayed):
+            self.cycle()
+        self.assertEqual(self.runtime.mode, "STOP")
+        self.assertEqual(self.runtime.station_words(), ((5, 1, 0),))
+        self.call(code=503)
+        self.fail_tick()
+        self.call(code=503)
+        self.cycle()
+        self.assertTrue(self.call()["watchdog"])
+        self.assertEqual(self.call()["alarm_status"]["revision"], 3)
+
+    def test_watchdog_get_and_post_recheck_after_preparation(self):
+        self.start_watched()
+        original = self.server.alarms.snapshot
+
+        def delayed():
+            self.beat.return_value += 1_500_000_000
+            return original()
+
+        with patch.object(self.server.alarms, "snapshot", side_effect=delayed):
+            self.assertEqual(set(self.call(code=503)), {"code", "error"})
+        self.assertFalse(self.server.offers)
+        self.cycle()
+        start = run(self.call())
+        now = self.beat.return_value
+        self.beat.side_effect = [now, now + 1_500_000_000]
+        self.call("run", start, code=503)
+        self.assertEqual(self.runtime.mode, "STOP")
+        self.assertFalse(self.server.offers)
+
+    def test_watchdog_expiry_during_response_encoding(self):
+        self.start_watched()
+        self.assertEqual(request(self.server, wire=True)[1]["mode"], "RUN")
+        encode = json.dumps
+
+        def delayed(body, **kwargs):
+            encoded = encode(body, **kwargs)
+            if isinstance(body, dict) and body.get("mode") == "RUN":
+                self.beat.return_value += 1_500_000_000
+                self.server.check_cycle()
+            return encoded
+
+        with patch("json.dumps", side_effect=delayed):
+            status, body = request(self.server, wire=True)
+        self.assertEqual(status, 503)
+        self.assertEqual(set(body), {"code", "error"})
+        self.assertFalse(self.server.offers)
+
+    def test_watchdog_late_stop_snapshot_cannot_confirm_stop_after_restart(self):
+        state = self.call()
+        command = run(state)
+        encode = json.dumps
+
+        def delayed(body, **kwargs):
+            encoded = encode(body, **kwargs)
+            if isinstance(body, dict) and body.get("mode") == "STOP":
+                self.call("run", command)
+            return encoded
+
+        with patch("json.dumps", side_effect=delayed):
+            status, body = request(self.server, who="Dora", wire=True)
+        self.assertEqual(self.runtime.mode, "RUN")
+        self.assertEqual(status, 409)
+        self.assertNotIn("stations", body)
+
+    def test_watchdog_busy_tick_does_not_block_request_loop(self):
+        self.start_watched()
+        pending = threading.Event()
+        release = threading.Event()
+        finished = threading.Event()
+        original = self.runtime.tick
+
+        def delayed(**opts):
+            original(**opts)
+            pending.set()
+            if not release.wait(3):
+                raise TimeoutError
+
+        def main_check():
+            self.server.check_cycle()
+            finished.set()
+
+        with patch.object(self.runtime, "tick", side_effect=delayed):
+            worker = threading.Thread(target=self.cycle)
+            main = threading.Thread(target=main_check)
+            worker.start()
+            try:
+                self.assertTrue(pending.wait(1))
+                self.beat.return_value += 1_500_000_000
+                main.start()
+                self.assertTrue(finished.wait(1))
+            finally:
+                release.set()
+                worker.join(3)
+                if main.ident is not None:
+                    main.join(3)
+        self.assertFalse(worker.is_alive() or main.is_alive())
+        self.assertEqual(self.runtime.mode, "STOP")
+        self.assertEqual(self.runtime.station_words(), ((5, 1, 0),))
+
+    def test_watchdog_stale_offer_in_stop_and_alarm_failure(self):
+        self.beat = Mock(return_value=self.server.watch.last)
+        self.server.watch.clock = self.beat
+        payload = recipe(self.call())
+        self.beat.return_value += 1_500_000_000
+        with patch.object(self.server.alarms, "tick", side_effect=ValueError):
+            self.call("recipe", payload, code=503)
+        self.assertIsNone(self.server.alarms)
+        self.assertEqual(self.runtime.station_words(), ((5, 0, 0),))
+        self.assertFalse(self.server.offers)
+        self.call("stop", {}, who="Unbekannt")
+        self.cycle()
+        self.assertIsNone(self.call()["alarm_status"])
+        self.assertTrue(self.call()["watchdog"])
+
+    def test_watchdog_bad_clock_cannot_revive_run(self):
+        old = self.start_watched()
+        self.beat.return_value -= 1
+        self.call("input", change(old, False), code=503)
+        self.assertEqual(self.runtime.station_words(), ((5, 1, 0),))
+        self.beat.side_effect = OSError
+        self.cycle()
+        self.call(code=503)
+        self.beat.side_effect = None
+        self.beat.return_value += 1
+        self.cycle()
+        self.assertTrue(self.call()["watchdog"])
 
     def test_example_recipe_in_service_with_alarms_no_implicit_ack_or_run(self):
         book = json.loads((EXAMPLES / "symbolik.recipes.json").read_bytes())

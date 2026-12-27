@@ -16,6 +16,7 @@ from server import ASSETS, ROOT, Handler, Simulator, _hex_id, _recipe_fields, _s
 
 _PORT = 8444
 _LIFETIME_NS = 1_500_000_000
+_CYCLE_LIMIT_NS = 1_500_000_000
 _ROUTES = {"/api/hmi/input", "/api/hmi/run", "/api/hmi/stop", "/api/hmi/ack", "/api/hmi/recipe"}
 _ACK_ROLES = ("Instandhaltung", "Leitung")
 _PAGES = {path: ASSETS[path] for path in
@@ -27,6 +28,69 @@ _PAGES.update({"/": ("hmi-operator.html", "text/html"),
 _DENIED = (403, {"error": "Keine Berechtigung für diese HMI-Aktion."})
 _CONFLICT = (409, {"error": "Bestätigung fehlt, ist abgelaufen oder der Simulatorstand hat sich geändert."})
 _STOPPING = (503, {"error": "HMI-Simulator wird beendet."})
+_STALLED = (503, {"code": "CYCLE_TIMEOUT", "error": "Simulatortakt ausgefallen. STOP angefordert."})
+
+
+class _CycleWatch:
+    """Nur unter Simulator-Lock. Abrufe prüfen die Frist, verlängern sie aber nie."""
+
+    def __init__(self):
+        self.clock = time.monotonic_ns
+        self.last = self.seen = self.clock()
+        self.blocked = self.fault = False
+
+    def read(self):
+        try:
+            now = self.clock()
+        except Exception:
+            return None
+        if type(now) is not int or now < self.seen:
+            return None
+        self.seen = now
+        return now
+
+    def check(self, server):
+        now = self.read()
+        if not self.blocked and now is not None and now - self.last < _CYCLE_LIMIT_NS:
+            return True
+        if not self.blocked:
+            # Außerhalb des Takts gibt es keinen nachfolgenden Alarm-/Ereignisabgleich.
+            before = server.runtime.mode
+            self.trip(server)
+            if server.alarms is not None:
+                try:
+                    server.alarms.tick(failed=True, running=False)
+                except Exception:
+                    server.alarms = None
+            if server.events is not None:
+                try:
+                    server.events.tick(before, "STOP", True, "TIME")
+                except Exception:
+                    server.events = None
+        return False
+
+    def trip(self, server):
+        self.blocked = self.fault = True
+        server.offers.clear()
+        server.runtime.watchdog_stop()
+
+    def tick(self, server, record):
+        start = self.read()
+        if not self.blocked and (start is None or start - self.last >= _CYCLE_LIMIT_NS):
+            self.trip(server)
+        # Bei einer Lücke ausschließlich STOP rechnen. Auch ein zu langer Tick
+        # darf beim Loslassen des Locks kein RUN-Abbild hinterlassen.
+        runtime = server.runtime
+        generation = runtime.stop_generation
+        runtime.tick(record=record)
+        end = self.read()
+        if (start is None or end is None or end - start >= _CYCLE_LIMIT_NS
+                or (not self.blocked and end - self.last >= _CYCLE_LIMIT_NS)):
+            if not self.blocked:
+                self.trip(server)
+        elif not self.blocked or (runtime.mode == "STOP" and runtime.stop_generation == generation):
+            self.last = end
+            self.blocked = False
 
 
 @dataclass(frozen=True, repr=False)
@@ -111,12 +175,39 @@ class HMIHandler(Handler):
             return self.send(*_DENIED)
         with self.server.lock:
             reply = self._status_locked(principal)
+            if reply[0] == 200:
+                self._state_stamp = (principal, self.server.watch.last, reply[1]["run_epoch"],
+                                     reply[1]["mode"], _inputs(self.server.runtime))
         self.send(*reply)
+
+    def _send_bytes(self, code, body, mime, *, event_project=None):
+        # Erst nach der JSON-Kodierung prüfen. Nie die Sperre bei Socket-I/O halten.
+        stamp = getattr(self, "_state_stamp", None)
+        if stamp is not None:
+            del self._state_stamp
+            principal, captured, epoch, mode, inputs = stamp
+            server = self.server
+            with server.lock:
+                problem = None
+                if server.done.is_set() or server.stop_requested():
+                    problem = _STOPPING
+                elif not principal.valid_at(time.time()):
+                    problem = _DENIED
+                elif not server.watch.check(server):
+                    problem = _STALLED
+                elif (server.watch.seen - captured >= _CYCLE_LIMIT_NS or self._run_epoch_locked() != epoch
+                      or server.runtime.mode != mode or _inputs(server.runtime) != inputs):
+                    problem = _CONFLICT
+            if problem:
+                return self.send(*problem)
+        super()._send_bytes(code, body, mime, event_project=event_project)
 
     def _status_locked(self, principal):
         server = self.server
         if server.done.is_set() or server.stop_requested():
             return _STOPPING
+        if not server.watch.check(server):
+            return _STALLED
         runtime = server.runtime
         epoch = self._run_epoch_locked()
         words = runtime.station_words()
@@ -128,6 +219,8 @@ class HMIHandler(Handler):
         state = {"project": server.hmi_project, "stations": stations, "mode": runtime.mode,
                  "run_epoch": epoch, "scan_error": bool(runtime.scan_error),
                  "access": access, "ticket": ticket}
+        if server.watch.fault:
+            state["watchdog"] = True
         recipe = None
         if server.local_recipes:
             access["can_recipe"] = principal.can_program and runtime.input_recipe_available
@@ -143,6 +236,9 @@ class HMIHandler(Handler):
             state.update(alarm_status=snapshot, ack_ticket=alarm.ticket if alarm else None)
         if not principal.valid_at(time.time()):
             return _DENIED
+        if not server.watch.check(server):
+            return _STALLED
+        state["cycle_age_ns"] = server.watch.seen - server.watch.last
         server.offers.pop(principal.name, None)
         if ticket or alarm:
             # Maximal ein Angebot je konfigurierter Identität, auch über mehrere Tabs.
@@ -212,6 +308,8 @@ class HMIHandler(Handler):
             return 200, {"mode": "STOP"}
         if server.done.is_set() or server.stop_requested():
             return _STOPPING
+        if not server.watch.check(server):
+            return _STALLED
         offer = server.offers.get(principal.name)
         if not offer or offer.owner != principal:
             return _CONFLICT
@@ -252,6 +350,7 @@ class HMIHandler(Handler):
             return self._commit_alarm_locked(snapshot, index)
         if action == "run":
             runtime.set_mode("RUN")
+            server.watch.fault = False
         else:
             runtime.set_input(*target, data["value"])
         server.offers.clear()
@@ -264,6 +363,8 @@ class HMIHandler(Handler):
             return _CONFLICT
         if self.server.done.is_set() or self.server.stop_requested():
             return _STOPPING
+        if not self.server.watch.check(self.server):
+            return _STALLED
         return None
 
     def _apply_hmi_recipe_locked(self, offer, data):
@@ -320,7 +421,22 @@ class HMISimulator(Simulator):
             raise
 
     def _initial_runtime(self):
+        self.watch = _CycleWatch()
         return self._initial
+
+    def _simulator_tick(self, *, record=None):
+        self.watch.tick(self, record)
+
+    def check_cycle(self):
+        # Die Annahmeschleife nicht hinter einem laufenden Tick festhalten.
+        # Der Tick prüft die Frist selbst vor der Freigabe seines Abbilds.
+        if not self.lock.acquire(blocking=False):
+            return
+        try:
+            if not self.done.is_set():
+                self.watch.check(self)
+        finally:
+            self.lock.release()
 
     def server_close(self):
         # Also wait out an already admitted action before leaving the volatile runtime.
@@ -371,6 +487,7 @@ def main(argv=None):
             server.timeout = 0.25
             while not stopping and not server.done.is_set():
                 server.handle_request()
+                server.check_cycle()
     except (ValueError, OSError, ImportError, RecursionError):
         parser.exit(1, "HMI-Simulator nicht verfügbar. Projekt, Eingangsfreigabe, TLS und Startoptionen prüfen.\n")
     finally:

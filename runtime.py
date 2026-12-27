@@ -1376,6 +1376,12 @@ class Runtime:
         """Zählt STOP-Aufrufe auch ohne Moduswechsel."""
         return self._stop_generation
 
+    def watchdog_stop(self):
+        """Zeitfehler des Zyklustreibers unter dessen Sperre wie einen Scanfehler halten."""
+        self.set_mode("STOP")
+        self._scan_error = "Zyklusüberwachung: Simulatortakt ausgefallen."
+        self._scan_error_code = "TIME"
+
     def set_mode(self, mode):
         if not isinstance(mode, str) or mode not in ("RUN", "STOP"):
             raise ValueError("Modus muss RUN oder STOP sein")

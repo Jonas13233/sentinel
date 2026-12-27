@@ -6,13 +6,15 @@
   const roles = ["Beobachtung", "Bedienung", "Instandhaltung", "Leitung"];
 
   function check(data, model) {
-    const { project, stations, mode, run_epoch, access, ticket, scan_error } = data;
+    const { project, stations, mode, run_epoch, access, ticket, scan_error, cycle_age_ns, watchdog } = data;
     const saved = model.snapshotProject(project);
     const operate = ["Bedienung", "Leitung"].includes(access?.role);
     const inputs = new Set(saved.symbols.filter(s => s.port === "I").map(s => s.name));
     if (!roles.includes(access?.role) || typeof access.name !== "string"
         || !/^[A-Za-z][A-Za-z0-9_.-]{0,47}$/.test(access.name)
         || !["RUN", "STOP"].includes(mode) || !token(run_epoch) || typeof scan_error !== "boolean"
+        || !Number.isInteger(cycle_age_ns) || cycle_age_ns < 0 || cycle_age_ns >= 1500000000
+        || (watchdog !== undefined && (watchdog !== true || !scan_error))
         || (scan_error && mode !== "STOP") || access.can_run !== (mode === "STOP" && access.role === "Leitung")
         || !Array.isArray(access.inputs) || new Set(access.inputs).size !== access.inputs.length
         || !access.inputs.every(name => inputs.has(name))
@@ -33,7 +35,8 @@
         || !token(data.recipe_token) || data.recipe_token === ticket || data.recipe_token === data.ack_ticket
         ? "Keine vollständige Rezeptfreigabe für dieses Projekt." : "";
     return { project: saved, stations, mode, runEpoch: run_epoch, access, ticket, fault: scan_error,
-      alarmStatus, ackTicket, recipeBlocked, recipeTicket: recipeBlocked ? null : data.recipe_token };
+      cycleAge: cycle_age_ns / 1e6, watchdog, alarmStatus, ackTicket, recipeBlocked,
+      recipeTicket: recipeBlocked ? null : data.recipe_token };
   }
 
   function mount(browser, model) {
@@ -59,14 +62,14 @@
     const remaining = item => {
       if (!item || !available()) return 0;
       const duration = clock() - item.start, elapsed = browser.Date.now() - item.wall;
-      return duration >= 0 && elapsed >= 0 ? 1500 - Math.max(duration, elapsed) : 0;
+      return duration >= 0 && elapsed >= 0 ? 1500 - item.cycleAge - Math.max(duration, elapsed) : 0;
     };
     const current = () => remaining(sample) > 0 ? sample : null;
     const sameRecipe = (a, b) => a?.recipeTicket && b.recipeTicket
       && a.access.name === b.access.name && a.access.role === b.access.role && a.runEpoch === b.runEpoch
       && model.sameProject(a.project, b.project) && a.stations.every((s, i) => s.inputs === b.stations[i].inputs);
     const sameStart = (a, b) => a && b && a.access.can_run && b.access.can_run
-      && a.access.name === b.access.name && a.runEpoch === b.runEpoch && a.fault === b.fault
+      && a.access.name === b.access.name && a.runEpoch === b.runEpoch && a.fault === b.fault && a.watchdog === b.watchdog
       && model.sameProject(a.project, b.project) && a.stations.every((s, i) => s.inputs === b.stations[i].inputs);
     const update = (node, text) => { if (node.textContent !== text) node.textContent = text; };
 
@@ -92,6 +95,7 @@
       else delete mode.dataset.mode;
       update(get("user"), now ? now.access.name + " · " + now.access.role : "Kein bestätigter Benutzer.");
       update(status, message ?? (!now ? "Kein aktueller Zustand bestätigt."
+        : now.watchdog ? "Zyklustakt wieder da · STOP nach Taktausfall. Eingänge und Ursache vor RUN prüfen."
         : now.fault ? "Scanfehler · STOP. Ursache vor dem Neustart prüfen."
           : now.access.inputs.length ? "Eingänge freigegeben: " + now.access.inputs.join(", ")
           : now.access.can_ack ? "Keine Eingabefreigabe. Quittierrecht für Scanalarme." : "Nur Beobachtung."));
@@ -141,7 +145,9 @@
         if (sample) paint();
         const response = await browser.fetch("/api/hmi/state", options());
         if (!response.ok) {
-          if (reading === item) clear(response.status === 403 ? "Keine Leseberechtigung." : "Abruf fehlgeschlagen.");
+          const stalled = response.status === 503 && (await response.json())?.code === "CYCLE_TIMEOUT";
+          if (reading === item) clear(stalled ? "Zyklustakt ausgefallen. Keine aktuellen Werte. STOP bleibt bedienbar."
+            : response.status === 403 ? "Keine Leseberechtigung." : "Abruf fehlgeschlagen.");
           return;
         }
         const data = check(await response.json(), model);
@@ -150,6 +156,7 @@
           clear("Überholter Stand vor einer Rezeptübernahme. Neuer Abruf erforderlich.");
           return;
         }
+        item.cycleAge = data.cycleAge;
         if (!(remaining(item) > 0)) { clear(); return; }
         if (sample && !current()) clear();
         // Nur eine lokale Vorschaukennung weiterreichen. Jeder GET ersetzt das echte Angebot.
