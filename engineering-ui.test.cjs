@@ -228,7 +228,7 @@ async function fixture(state = stateOf(), {
     a: "open-live", textarea: "editor", input: "addresses project-file bench-confirm library-file",
     tbody: "symbol-rows local-rows bench-truth", section: "local-observation bench-result library library-result kop-panel io-map",
     details: "bench-transfer", ul: "bench-channels library-exports library-diagnostics", pre: "bench-program library-source",
-    p: "bench-status bench-warning library-filename library-status library-identity station-observation-status",
+    p: "bench-status bench-warning library-filename library-status library-identity station-observation-status local-status",
     button: "add-symbol validate run stop save discard export import bench-inspect bench-preview bench-download " +
       "library-choose library-check library-insert kop-new kop-st",
     div: "diagnostics draft mode cycle connection feedback scan-error station-cards station-links station-summary " +
@@ -363,7 +363,8 @@ async function fixture(state = stateOf(), {
       intervals[1]();
       return flush();
     },
-    localRows: () => $("local-rows").children.map((row) => row.children.map((cell) => cell.textContent)),
+    localRows: () => $("local-rows").children.map(({ children }) => [children[0].textContent, children[2].textContent]),
+    localTypes: () => $("local-rows").children.map(({ children }) => children[1].textContent),
     row(index) {
       const [name, address, port, bit, value, remove] = $("symbol-rows").children[index].children
         .map((cell) => cell.children[0]);
@@ -2434,17 +2435,179 @@ test("BOOL blendet bei Namensmehrdeutigkeit unabhängig von der Schreibweise und
   assert.deepEqual([start.value.textContent, lamp.value.textContent], ["FALSE", "FALSE"]);
 });
 
+function localSample(seq, locals = { M: true }, age = 0, project = LOCAL_PROJECT, runEpoch = RUN_EPOCH) {
+  return { ...stateOf(project, { mode: "RUN", locals, runEpoch }), local_scan: { scan_seq: seq, age_ms: age } };
+}
+
+test("ST-Scan: Alter plus GET-Laufzeit, keine Verlängerung durch gleiche Sequenz", async () => {
+  const f = await fixture(localSample(7, {M: true}, 1400));
+  assert.match(f.$("local-status").textContent, /Scan #7/);
+  f.advance(80);
+  await f.poll(localSample(7));
+  f.advance(19);
+  assert.deepEqual(f.localRows(), [["M", "TRUE"]]);
+  f.advance(1);
+  assert.deepEqual(f.localRows(), []);
+  await f.poll(localSample(7));
+  assert.deepEqual(f.localRows(), []);
+  const late = deferred();
+  f.startStatePoll(late.promise);
+  f.advance(1);
+  late.resolve(localSample(8, {M: false}, 1499));
+  await flush();
+  assert.deepEqual(f.localRows(), []);
+  await f.poll(localSample(9));
+  f.advance(1500, false);
+  const waiting = deferred();
+  f.startStatePoll(waiting.promise);
+  assert.deepEqual(f.localRows(), []);
+  waiting.resolve(localSample(10, {M: false}));
+  await flush();
+  assert.deepEqual(f.localRows(), [["M", "FALSE"]]);
+  assert.match(f.$("local-status").textContent, /Scan #10/);
+});
+
+test("ST-Scan: Ablauf während Tabellenaufbau neutralisiert noch vor dem nächsten Timer", async () => {
+  const f = await fixture(stateOf(LOCAL_PROJECT, {runEpoch: RUN_EPOCH}));
+  const rows = f.$("local-rows"), replace = rows.replaceChildren.bind(rows);
+  rows.replaceChildren = (...next) => {
+    if (next.length) f.advance(1, false);
+    replace(...next);
+  };
+  await f.poll(localSample(3, {M: true}, 1499));
+  assert.deepEqual(f.localRows(), []);
+  assert.match(f.$("local-status").textContent, /Keine aktuellen/);
+  await f.poll(localSample(4, {M: false}, 1498));
+  assert.deepEqual(f.localRows(), [["M", "FALSE"]]);
+  f.advance(1);
+  assert.deepEqual(f.localRows(), []);
+});
+
+test("ST-Scan: widersprüchliche lokale Werte oder Q sperren die Sequenz, aber nicht ein geändertes I", async () => {
+  const f = await fixture(localSample(8));
+  const input = localSample(8);
+  input.stations[0].inputs = 1;
+  await f.poll(input);
+  assert.deepEqual(f.localRows(), [["M", "TRUE"]]);
+  await f.poll(localSample(7));
+  assert.deepEqual(f.localRows(), []);
+  await f.poll(localSample(8, {M: false}));
+  assert.deepEqual(f.localRows(), []);
+  await f.poll(localSample(8));
+  assert.deepEqual(f.localRows(), []);
+  const output = localSample(9);
+  await f.poll(output);
+  assert.deepEqual(f.localRows(), [["M", "TRUE"]]);
+  output.stations[0].outputs = 2;
+  await f.poll(output);
+  assert.deepEqual(f.localRows(), []);
+  await f.poll(localSample(9));
+  assert.deepEqual(f.localRows(), []);
+  await f.poll(localSample(10));
+  assert.match(f.$("local-status").textContent, /Scan #10/);
+});
+
+test("ST-Scan: STOP-Werte bleiben getrennt von RUN vor erstem Scan und veralteten Epochen", async () => {
+  const f = await fixture(localSample(8));
+  const stopped = stateOf(LOCAL_PROJECT, {locals: {M: true}, scanError: "Prüffehler", runEpoch: NEXT_RUN_EPOCH});
+  await f.poll(stopped);
+  assert.match(f.$("local-status").textContent, /^STOP .*kein aktiver Scan/);
+  assert.deepEqual(f.localRows(), [["M", "TRUE"]]);
+  f.advance(1500);
+  assert.deepEqual(f.localRows(), []);
+  const restart = localSample(9, {M: false}, 0, LOCAL_PROJECT, NEXT_RUN_EPOCH);
+  const before = {...restart};
+  delete before.local_scan;
+  await f.poll(before);
+  assert.deepEqual(f.localRows(), []);
+  await f.poll(restart);
+  assert.deepEqual(f.localRows(), [["M", "FALSE"]]);
+  await f.poll(localSample(10));
+  await f.poll(localSample(11));
+  assert.deepEqual(f.localRows(), []);
+  assert.equal(f.$("stop").disabled, false);
+});
+
+test("ST-Scan: STOP ohne neue Epoche lässt den vorherigen Lauf nicht wieder aufleben", async () => {
+  for (const runEpoch of [undefined, RUN_EPOCH]) {
+    const f = await fixture(localSample(8));
+    await f.poll(stateOf(LOCAL_PROJECT, {locals: {M: false}, runEpoch}));
+    assert.doesNotMatch(f.$("local-status").textContent, /Scan #/);
+    for (const seq of [8, 8, 9]) {
+      await f.poll(localSample(seq));
+      assert.deepEqual(f.localRows(), []);
+    }
+    const next = localSample(1, {M: false}, 0, LOCAL_PROJECT, NEXT_RUN_EPOCH);
+    await f.poll(next);
+    await f.poll(next);
+    assert.deepEqual(f.localRows(), [["M", "FALSE"]]);
+  }
+});
+
+test("ST-Scan: fehlende oder beschädigte Scanbindung zeigt keine RUN-Werte", async () => {
+  const f = await fixture(localSample(1));
+  for (const local_scan of [null, {}, {scan_seq: 0, age_ms: 0}, {scan_seq: 1.5, age_ms: 0},
+    {scan_seq: 3, age_ms: -1}, {scan_seq: 4, age_ms: 1.5}, {scan_seq: 5, age_ms: 0, extra: 1}]) {
+    await f.poll({...localSample(2), local_scan});
+    assert.deepEqual(f.localRows(), []);
+  }
+  await f.poll(stateOf(LOCAL_PROJECT, {mode: "RUN", locals: {M: true}}));
+  assert.deepEqual(f.localRows(), []);
+  assert.equal(f.$("stop").disabled, false);
+  assert.deepEqual(f.posts(), []);
+});
+
+test("ST-Scan: Offline-Signal, veraltete Antwort, versteckter Tab, Uhrsprung und Schreibantwort", async () => {
+  const f = await fixture(localSample(1));
+  const late = deferred();
+  f.startStatePoll(late.promise);
+  f.window.dispatchEvent(new Event("offline"));
+  assert.deepEqual(f.localRows(), []);
+  late.resolve(localSample(2));
+  await flush();
+  assert.deepEqual(f.localRows(), []);
+  await f.poll(localSample(3));
+  assert.deepEqual(f.localRows(), [["M", "TRUE"]]);
+  f.document.hidden = true;
+  f.document.dispatchEvent(new Event("visibilitychange"));
+  assert.deepEqual(f.localRows(), []);
+  f.document.hidden = false;
+  f.document.dispatchEvent(new Event("visibilitychange"));
+  assert.deepEqual(f.localRows(), []);
+  f.setClock(200);
+  const reversed = deferred();
+  f.startStatePoll(reversed.promise);
+  f.setClock(199);
+  reversed.resolve(localSample(4));
+  await flush();
+  assert.deepEqual(f.localRows(), []);
+  f.setClock(300);
+  await f.poll(localSample(5));
+  assert.deepEqual(f.localRows(), [["M", "TRUE"]]);
+  f.reply("input", () => localSample(6));
+  stationCard(f, 5).querySelector("button").click();
+  assert.deepEqual(f.localRows(), []);
+  await flush();
+  assert.deepEqual(f.localRows(), []);
+  assert.equal(f.posts()[0].path, "/api/input");
+  await f.poll(localSample(7));
+  assert.match(f.$("local-status").textContent, /Scan #7/);
+});
+
 test("Lokale Beobachtung zeigt BOOL, .ET in ms und .CV nur aus aktuellem Simulatorzustand", async () => {
   const html = readFileSync(join(__dirname, "web", "index.html"), "utf8");
   assert.match(html, /<section\b[^>]*id="local-observation"[^>]*\bhidden\b/);
   assert.match(html, /<tbody id="local-rows">/);
-  const f = await fixture();
+  const f = await fixture(stateOf(LOCAL_PROJECT, { runEpoch: RUN_EPOCH }));
   const panel = f.$("local-observation");
   assert.equal(panel.hidden, true);
 
-  const live = (locals) => stateOf(LOCAL_PROJECT, { mode: "RUN", locals });
+  let seq = 0;
+  const live = (locals) => ({...localSample(++seq), locals});
   await f.poll(live({ M: true, "DB1.LAMPE": false, "T1.Q": false, "T1.ET": 0, "C1.CV": 1 }));
   assert.equal(panel.hidden, false);
+  assert.deepEqual(f.localTypes(), ["UINT", "BOOL", "BOOL", "TIME", "BOOL"]);
+  assert.match(f.$("local-status").textContent, /RUN · Scan #1/);
   assert.deepEqual(f.localRows(), [
     ["C1.CV", "1"], ["DB1.LAMPE", "FALSE"], ["M", "TRUE"], ["T1.ET", "0 ms"], ["T1.Q", "FALSE"],
   ]);
@@ -2473,13 +2636,15 @@ test("Lokale Beobachtung zeigt BOOL, .ET in ms und .CV nur aus aktuellem Simulat
 });
 
 test("Lokaler ST-Monitor unterscheidet Simulator-Rohwert, Skalenwert und BOOL", async () => {
-  const running = (locals) => stateOf(SCALE_PROJECT, { mode: "RUN", locals });
+  let seq = 0;
+  const running = (locals) => localSample(++seq, locals, 0, SCALE_PROJECT);
   const f = await fixture(running(scaleLocals(0, 0, false)));
   const expectScale = (raw, value, valid) => assert.deepEqual(f.localRows(), [
     ["MESSUNG.RAW", `${raw} · Simulator-Rohwert`], ["MESSUNG.VALID", valid ? "TRUE" : "FALSE"],
     ["MESSUNG.VALUE", `${value} · Simulator-Skalenwert`],
   ]);
   expectScale(0, 0, false);
+  assert.deepEqual(f.localTypes(), ["UINT", "BOOL", "UINT"]);
   await f.poll(running(scaleLocals(1001, 3, true)));
   expectScale(1001, 3, true);
   await f.poll(running(scaleLocals(65535, 0, false)));
@@ -2490,6 +2655,7 @@ test("Lokaler ST-Monitor unterscheidet Simulator-Rohwert, Skalenwert und BOOL", 
   expectScale(0, 0, false);
   const boolProject = { ...BASE, program: "VAR\nDB1 : STRUCT RAW : BOOL; VALUE : BOOL; END_STRUCT;\nEND_VAR\nDB1.VALUE := TRUE;" };
   await f.poll(stateOf(boolProject, { locals: { "DB1.RAW": false, "DB1.VALUE": true } }));
+  assert.deepEqual(f.localTypes(), ["BOOL", "BOOL"]);
   assert.deepEqual(f.localRows(), [["DB1.RAW", "FALSE"], ["DB1.VALUE", "TRUE"]]);
   await f.poll(new Error("Offline-Fixture"));
   assert.deepEqual(f.localRows(), []);
@@ -2498,10 +2664,12 @@ test("Lokaler ST-Monitor unterscheidet Simulator-Rohwert, Skalenwert und BOOL", 
 
 test("Lokaler ST-Monitor zeigt PID-Werte exakt, typgetreu und nur aus verfügbarem Simulatorzustand", async () => {
   const pidProject = { ...PID_PROJECT, program: PID_PROJECT.program.replace(", MAX := 10000);", ", MAX := 65535);") };
-  const running = (locals) => stateOf(pidProject, { mode: "RUN", locals });
+  let seq = 0;
+  const running = (locals) => localSample(++seq, locals, 0, pidProject);
   const f = await fixture(running(pidLocals(65535, -65535, 65_534_999_999, { armed: true, limit: true, valid: true })));
   const panel = f.$("local-observation");
   assert.equal(panel.hidden, false);
+  assert.deepEqual(f.localTypes(), ["BOOL", "DINT", "BOOL", "Festkomma", "BOOL", "UINT", "BOOL"]);
   assert.deepEqual(f.localRows(), [
     ["REGLER.ARMED", "TRUE"], ["REGLER.ERROR", "-65535 · Simulator-Regelfehler"], ["REGLER.FAULT", "FALSE"],
     ["REGLER.INTEGRAL", "65534,999999 · Simulator-I-Anteil"], ["REGLER.LIMIT", "TRUE"],
@@ -2547,12 +2715,14 @@ DB1.OUT := TRUE;` };
 });
 
 test("Änderungen lokaler Laufwerte ändern weder Entwurf noch Projektkonflikt oder Export", async () => {
-  const live = (project, locals) => stateOf(project, { mode: "RUN", locals });
+  let seq = 0;
+  const live = (project, locals) => localSample(++seq, locals, 0, project);
   const f = await fixture(live(LOCAL_PROJECT, { M: false }));
   const { $ } = f;
   const clean = $("draft").textContent;
   assert.match(clean, /Entspricht dem zuletzt gelesenen Simulatorprojekt/);
   await f.poll(live(LOCAL_PROJECT, { M: true }));
+  assert.deepEqual(f.localRows(), [["M", "TRUE"]]);
   assert.equal($("draft").textContent, clean);
   assert.equal($("discard").disabled, true);
 
@@ -2561,7 +2731,8 @@ test("Änderungen lokaler Laufwerte ändern weder Entwurf noch Projektkonflikt o
   await f.poll(live(LOCAL_PROJECT, { M: false, "T1.ET": 0 }));
   assert.equal($("editor").value, program);
   assert.match($("draft").textContent, /Ungespeicherte Änderungen/);
-  assert.deepEqual(f.localRows(), [["M", "FALSE"], ["T1.ET", "0 ms"]]);
+  assert.deepEqual(f.localRows(), []);
+  assert.match($("local-status").textContent, /Keine aktuellen/);
   $("export").click();
   const exported = { version: 2, ...LOCAL_PROJECT, program };
   assert.deepEqual(JSON.parse(await f.exports[0].text()), exported);
@@ -2573,6 +2744,10 @@ test("Änderungen lokaler Laufwerte ändern weder Entwurf noch Projektkonflikt o
   await f.poll(live(newer, { N: true }));
   assert.equal($("draft").textContent, conflict);
   assert.equal($("editor").value, program);
+  assert.deepEqual(f.localRows(), []);
+  $("discard").click();
+  assert.deepEqual(f.localRows(), []);
+  await f.poll(live(newer, { N: true }));
   assert.deepEqual(f.localRows(), [["N", "TRUE"]]);
   assert.deepEqual(f.posts(), []);
 });
@@ -6211,6 +6386,11 @@ test("Grafik-Stromfluss: neuer Serverstand erfordert neuen GET, Scanfehler/Netzf
   await f.poll(running);
   assertNeutralFlow(f, "FUP", true); // GET begann noch ohne bekannte Epoche.
   await f.poll(running);
+  assertNeutralFlow(f, "FUP", true); // STOP muss die vorherige RUN-Epoche beenden.
+  const restarted = { ...running, run_epoch: THIRD_RUN_EPOCH };
+  await f.poll(restarted);
+  assertNeutralFlow(f, "FUP", true);
+  await f.poll(restarted);
   assertFlowScan(f, "FUP", 1);
   await f.poll(new Error("Simulator nicht erreichbar"));
   assertNeutralFlow(f, "FUP");
@@ -6232,18 +6412,19 @@ test("Grafik-Stromfluss: offener Operand, Entwurfs-Rückkehr und Import lassen k
   await f.poll(fupFlowState());
   assertFlowScan(f, "FUP", 1);
 
-  await f.poll(fupState());
+  await f.poll(fupState(FUP, { runEpoch: NEXT_RUN_EPOCH }));
   edit($("addresses"), "5, 6");
   const whileDirty = deferred();
   f.startStatePoll(whileDirty.promise);
   edit($("addresses"), "5");
-  whileDirty.resolve(fupFlowState(2));
+  const second = fupFlowState(2, 0, { runEpoch: NEXT_RUN_EPOCH });
+  whileDirty.resolve(second);
   await flush();
   assertNeutralFlow(f, "FUP", true);
-  await f.poll(fupFlowState(2));
+  await f.poll(second);
   assertFlowScan(f, "FUP", 2);
 
-  await f.poll(fupState());
+  await f.poll(fupState(FUP, { runEpoch: THIRD_RUN_EPOCH }));
   await f.importProject({ ...v4(FUP), observation: fupFlowState().observation });
   assert.match($("feedback").textContent, /Import fehlgeschlagen/);
   assertNeutralFlow(f, "FUP");
@@ -6253,11 +6434,12 @@ test("Grafik-Stromfluss: offener Operand, Entwurfs-Rückkehr und Import lassen k
   f.startStatePoll(duringImport.promise);
   file.resolve(JSON.stringify(v4(FUP)));
   await flush();
-  duringImport.resolve(fupFlowState(3));
+  const third = fupFlowState(3, 0, { runEpoch: THIRD_RUN_EPOCH });
+  duringImport.resolve(third);
   await flush();
   assertNeutralFlow(f, "FUP", true);
   assert.deepEqual(await exportedProject(f), v4(FUP));
-  await f.poll(fupFlowState(3));
+  await f.poll(third);
   assertFlowScan(f, "FUP", 3);
   assert.deepEqual(f.posts(), []);
 });
@@ -6310,6 +6492,7 @@ test("Grafik-Stromfluss: STOP-Klick entwertet schon vor POST und vor einem noch 
 test("Grafik-Stromfluss bleibt von ST-E/A, SFC-Laufstatus und Hardwareabfrage getrennt", async () => {
   const st = {
     ...stateOf(LOCAL_PROJECT, { mode: "RUN", locals: { M: true }, io: { 5: { inputs: 1 } }, runEpoch: RUN_EPOCH }),
+    local_scan: { scan_seq: 1, age_ms: 0 },
     observation: FUP_SCAN,
   };
   const f = await sfcFixture(st);

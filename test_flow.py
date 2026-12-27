@@ -1,4 +1,4 @@
-"""Offline-Vertrag für KOP-/FUP-Stromfluss aus übernommenen Simulatorzyklen."""
+"""Offline-Vertrag für KOP-/FUP-Stromfluss und lokale ST-Werte aus Simulatorzyklen."""
 
 from copy import deepcopy
 from email.message import Message
@@ -395,6 +395,72 @@ class FlowTest(unittest.TestCase):
         runtime = self.start(project("FUP", nodes=nodes[::-1], wires=wires[::-1]), lambda: START)
         self.assertEqual(runtime.scan({5: 1}), {5: 1})
         self.assert_sample(runtime.state(), "FUP", nodes=node_values(range(64, 0, -1), [True] * 64))
+
+    def test_local_scan_is_get_only_and_not_current_input_or_post_state(self):
+        clock = Mock(return_value=START)
+        runtime = Runtime([5], clock_ns=clock)
+        runtime.set_program("VAR M : BOOL; END_VAR M := S5.I0; S5.Q0 := M;")
+        server = self.server_for(runtime)
+        before = self.request(server)
+        self.assertNotIn("local_scan", before)
+        runtime.set_mode("RUN")
+        self.assertNotIn("local_scan", self.request(server))
+        runtime.scan({5: 1})
+        clock.return_value += 1
+        current = self.request(server)
+        self.assertEqual(current["local_scan"], {"scan_seq": 1, "age_ms": 1})
+        self.assertEqual(current["locals"], {"M": True})
+        self.assertNotIn("local_scan", runtime.state())
+        self.assertNotIn("local_scan", project_of(runtime))
+        edited = self.request(server, "/api/input", {"address": 5, "bit": 0, "value": False})
+        self.assertNotIn("local_scan", edited)
+        clock.return_value = START + 1_499_000_001
+        same = self.request(server)
+        self.assertEqual(same["local_scan"], {"scan_seq": 1, "age_ms": 1500})
+        self.assertEqual(same["locals"], {"M": True})
+        self.assertEqual(same["stations"], [{"address": 5, "inputs": 0, "outputs": 1}])
+        runtime.tick()
+        second = self.request(server)
+        self.assertEqual(second["local_scan"], {"scan_seq": 2, "age_ms": 0})
+        self.assertEqual(second["locals"], {"M": False})
+        self.assertEqual(second["run_epoch"], current["run_epoch"])
+        with self.assertRaises(ScanError):
+            runtime.scan({})
+        failed = self.request(server)
+        self.assertNotIn("local_scan", failed)
+        self.assertNotEqual(failed["run_epoch"], second["run_epoch"])
+        self.assertIn("scan_error", failed)
+
+    def test_local_scan_no_guess_on_clock_error_stop_or_restart(self):
+        clock = Mock(return_value=START)
+        runtime = Runtime([5], clock_ns=clock)
+        runtime.set_program("VAR RETAIN M : BOOL; END_VAR M := TRUE;")
+        server = self.server_for(runtime)
+        runtime.set_mode("RUN")
+        runtime.scan({5: 0})
+        clock.return_value = START + 2
+        self.assertIn("local_scan", self.request(server))
+        for invalid in (START + 1, START - 1, False, None, OSError("clock")):
+            clock.side_effect = [invalid]
+            state = self.request(server)
+            self.assertEqual(state["mode"], "RUN")
+            self.assertNotIn("local_scan", state)
+            self.assertEqual(state["locals"], {"M": True})
+
+        def stop():
+            runtime.set_mode("STOP")
+            return START + 10
+
+        clock.side_effect = stop
+        state = self.request(server)
+        self.assertNotIn("local_scan", state)
+        self.assertEqual(state["mode"], "STOP")
+        self.assertEqual(state["locals"], {"M": True})
+        runtime.set_mode("RUN")
+        self.assertNotIn("local_scan", self.request(server))
+        runtime.scan({5: 0}, now_ns=0)
+        clock.side_effect = [0]
+        self.assertEqual(self.request(server)["local_scan"], {"scan_seq": 2, "age_ms": 0})
 
     def test_st_and_sfc_do_not_publish_a_kop_fup_observation(self):
         runtime = Runtime([5], clock_ns=lambda: START)

@@ -43,6 +43,7 @@ const diagnosticFields = { program: "Programm", graph: "Kontaktplan", symbols: "
 const stationViews = new Map();
 const symbolViews = [];
 const localViews = new Map();
+let localValues = [];
 let state = null;
 let baseline = null;
 let online = false;
@@ -78,13 +79,13 @@ let simulatorAddressText;
 let sfcConfirmation = null;
 let sfcStatusShown = false;
 let simulatorOfflineEpoch = 0;
-let graphConfirmation = null;
-let graphExpiryTimer = null;
-let activeGraphEpoch;
-let activeGraphScan = null;
-const retiredGraphEpochs = new Set();
-const retiredGraphEpochLimit = 32;
-let graphClockFloor = 0;
+let scanConfirmation = null;
+let scanExpiryTimer = null;
+let activeScanEpoch;
+let lastObservedScan = null;
+const retiredScanEpochs = new Set();
+const retiredScanEpochLimit = 32;
+let scanClockFloor = 0;
 let syncingGraphEditors = false;
 let eventsProject = null;
 const stateEventProjects = new WeakMap();
@@ -421,36 +422,44 @@ function validGraphFlow({ graph, symbols, stations }, probe, key) {
   return valid && stations.every(({ address, outputs: word }) => word === outputs.get(address));
 }
 
-function clearGraphConfirmation() {
-  graphConfirmation = null;
-  if (graphExpiryTimer !== null) clearTimeout(graphExpiryTimer);
-  graphExpiryTimer = null;
+function clearScanConfirmation() {
+  scanConfirmation = null;
+  if (scanExpiryTimer !== null) clearTimeout(scanExpiryTimer);
+  scanExpiryTimer = null;
 }
 
-function graphMatchesSimulator(draft) {
+function scanMatchesSimulator(draft, stopped = false) {
   if (!online || writing || stopQueued || importing || operandDirty || !simulatorPageVisible()
-      || state.mode !== "RUN" || Object.hasOwn(state, "scan_error") || state.run_epoch === undefined) return false;
+      || (stopped ? state.mode !== "STOP"
+        : state.mode !== "RUN" || Object.hasOwn(state, "scan_error") || state.run_epoch === undefined)) return false;
   const project = projectOf(state);
   return sameProject(baseline, project) && sameProject(draft, project);
 }
 
-const validGraphClock = (now) => Number.isFinite(now) && now >= graphClockFloor;
+const validScanClock = (now) => Number.isFinite(now) && now >= scanClockFloor;
 
-function noteGraphTime(now) {
-  if (!validGraphClock(now)) return false;
-  graphClockFloor = now;
+function noteScanTime(now) {
+  if (!validScanClock(now)) return false;
+  scanClockFloor = now;
   return true;
 }
 
-function showGraphObservation(draft = readDraft()) {
+function showScanObservation(draft = readDraft()) {
   if (syncingGraphEditors) return;
   const kind = projectKind(draft);
-  if (graphConfirmation) {
+  if (scanConfirmation) {
     const now = performance.now();
-    if (!noteGraphTime(now) || now >= graphConfirmation.deadline) clearGraphConfirmation();
+    if (!noteScanTime(now) || now >= scanConfirmation.deadline) clearScanConfirmation();
   }
-  const confirmed = graphConfirmation;
-  const sample = confirmed && graphMatchesSimulator(draft) ? confirmed.observation : null;
+  const confirmed = scanConfirmation;
+  const matches = confirmed && scanMatchesSimulator(draft, confirmed.stopped);
+  renderLocals(matches && confirmed.local ? confirmed : null);
+  if (matches && confirmed.local && !confirmed.fresh()) {
+    // Building a large table can consume the rest of the scan's display time.
+    if (confirmed === scanConfirmation) clearScanConfirmation();
+    renderLocals(null);
+  }
+  const sample = matches ? confirmed.observation : null;
   for (const language of ["KOP", "FUP"]) {
     const { view } = graphEditors[language];
     if (typeof view?.observe !== "function") continue;
@@ -460,91 +469,110 @@ function showGraphObservation(draft = readDraft()) {
   }
 }
 
-function adoptGraphEpoch(runEpoch) {
+function adoptScanEpoch(runEpoch, mode) {
   // Validated status responses can advance the epoch even without an observation.
-  if (runEpoch === undefined || runEpoch === activeGraphEpoch || retiredGraphEpochs.has(runEpoch)) return;
-  if (activeGraphEpoch !== undefined) {
-    retiredGraphEpochs.add(activeGraphEpoch);
-    if (retiredGraphEpochs.size > retiredGraphEpochLimit) {
-      retiredGraphEpochs.delete(retiredGraphEpochs.values().next().value);
+  if (retiredScanEpochs.has(runEpoch)) return;
+  // STOP after a RUN scan must end that epoch, even on an incomplete or contradictory response.
+  if (runEpoch === undefined || runEpoch === activeScanEpoch) {
+    if (mode !== "STOP" || !lastObservedScan) return;
+    runEpoch = undefined;
+  }
+  if (activeScanEpoch !== undefined) {
+    retiredScanEpochs.add(activeScanEpoch);
+    if (retiredScanEpochs.size > retiredScanEpochLimit) {
+      retiredScanEpochs.delete(retiredScanEpochs.values().next().value);
     }
   }
-  activeGraphEpoch = runEpoch;
-  activeGraphScan = null;
+  activeScanEpoch = runEpoch;
+  lastObservedScan = null;
 }
 
-function recordGraphScan({ started, graphClockAtStart }, project, language) {
-  const { observation: probe, run_epoch: runEpoch } = state;
+function recordScan({ started, scanClockAtStart }, project, language) {
+  const local = language === "ST";
+  const probe = local ? state.local_scan : state.observation;
+  const runEpoch = state.run_epoch;
   const seq = probe?.scan_seq;
-  if (runEpoch === undefined || runEpoch !== activeGraphEpoch || !Number.isSafeInteger(seq) || seq < 1) return null;
-  const previous = activeGraphScan;
+  if (runEpoch === undefined || runEpoch !== activeScanEpoch || !Number.isSafeInteger(seq) || seq < 1) return null;
+  const previous = lastObservedScan;
   if (previous && seq < previous.seq) return null;
   const key = language === "KOP" ? "rungs" : "nodes";
   const ageValid = Number.isSafeInteger(probe.age_ms) && probe.age_ms >= 0;
-  const valid = ageValid && hasPowerFlow(language) && typeof graphEditors[language].api?.normalize === "function"
-    && validGraphFlow(state, probe, key);
-  const deadline = graphClockAtStart && ageValid ? started + (simulatorFreshnessMs - probe.age_ms) : -Infinity;
+  const valid = ageValid && (local
+    ? exactFields(probe, "scan_seq", "age_ms") && state.mode === "RUN" && !Object.hasOwn(state, "scan_error")
+      && localValues.length > 0 && state.stations.every(s => isWord(s.outputs))
+    : hasPowerFlow(language) && typeof graphEditors[language].api?.normalize === "function"
+      && validGraphFlow(state, probe, key));
+  // Inputs may change between scans. Outputs and local values must not.
+  const data = valid ? (local ? { locals: state.locals, outputs: state.stations.map(s => s.outputs) }
+    : probe[key]) : null;
+  const deadline = scanClockAtStart && ageValid ? started + (simulatorFreshnessMs - probe.age_ms) : -Infinity;
   if (previous?.seq === seq) {
     // Never extend a scan's lease or rehabilitate conflicting data.
     previous.deadline = Math.min(previous.deadline, deadline);
-    if (!valid || !sameProject(previous.project, project) || !sameGraph(previous.data, probe[key])) previous.data = null;
+    if (!valid || !sameProject(previous.project, project) || !sameGraph(previous.data, data)) previous.data = null;
     return previous;
   }
-  const scan = { project, seq, deadline, data: valid ? JSON.parse(JSON.stringify(probe[key])) : null };
-  activeGraphScan = scan;
+  const scan = { project, seq, deadline, data: valid ? JSON.parse(JSON.stringify(data)) : null };
+  lastObservedScan = scan;
   return scan;
 }
 
-function confirmGraphRead(read, project) {
+function confirmScanRead(read, project) {
   const { epoch, offlineEpoch, baselineAtStart, projectAtStart, runEpochAtStart } = read;
   const language = projectKind(project);
+  const local = language === "ST";
+  const stopped = local && state.mode === "STOP";
   // Ineligible GETs still constrain later observations of this epoch.
-  const scan = recordGraphScan(read, project, language);
-  if (recipeMonitorPending || !hasPowerFlow(language) || state.run_epoch === undefined) return;
+  const scan = recordScan(read, project, language);
+  if (recipeMonitorPending || !read.scanClockAtStart || retiredScanEpochs.has(state.run_epoch)) return;
+  if (local) {
+    if (!localValues.length || read.readId === null || read.readId <= hmiReadCutoff
+        || (stopped && Object.hasOwn(state, "local_scan"))) return;
+  } else if (!hasPowerFlow(language) || typeof graphEditors[language].view?.observe !== "function") return;
+  if (!stopped && !scan?.data) return;
+  const deadline = stopped ? read.started + simulatorFreshnessMs : scan.deadline;
   const now = performance.now();
-  if (!noteGraphTime(now) || !scan?.data || now >= scan.deadline
-      || typeof graphEditors[language].view?.observe !== "function"
+  if (!noteScanTime(now) || now >= deadline
       || epoch !== simulatorEpoch || offlineEpoch !== simulatorOfflineEpoch
-      || (baselineAtStart !== null && baselineAtStart !== baseline)
-      || (projectAtStart !== null && (runEpochAtStart !== state.run_epoch || !sameProject(projectAtStart, project)))) return;
+      || (!stopped && baselineAtStart !== null && baselineAtStart !== baseline)
+      || (!stopped && projectAtStart !== null && (runEpochAtStart !== state.run_epoch || !sameProject(projectAtStart, project)))) return;
   const draft = readDraft();
-  if (!graphMatchesSimulator(draft) || graphDraftProblem(draft)) return;
-  const { deadline } = scan;
+  if (!scanMatchesSimulator(draft, stopped) || (!local && graphDraftProblem(draft))) return;
   const confirmed = {
-    deadline,
-    observation: JSON.parse(JSON.stringify(state.observation)),
+    deadline, local, stopped, seq: scan?.seq,
+    observation: local ? null : JSON.parse(JSON.stringify(state.observation)),
     // A local redraw can run before the expiry timer, or retain an obsolete callback.
     fresh: () => {
-      if (graphConfirmation !== confirmed || !simulatorPageVisible()) return false;
+      if (scanConfirmation !== confirmed || !simulatorPageVisible()) return false;
       const current = performance.now();
-      return validGraphClock(current) && current < deadline;
+      return validScanClock(current) && current < deadline;
     },
   };
-  graphConfirmation = confirmed;
+  scanConfirmation = confirmed;
   function expire() {
-    if (graphConfirmation !== confirmed) return;
+    if (scanConfirmation !== confirmed) return;
     const current = performance.now();
-    if (noteGraphTime(current) && current < deadline) {
-      graphExpiryTimer = setTimeout(expire, Math.ceil(deadline - current));
+    if (noteScanTime(current) && current < deadline) {
+      scanExpiryTimer = setTimeout(expire, Math.ceil(deadline - current));
       return;
     }
-    clearGraphConfirmation();
-    showGraphObservation();
+    clearScanConfirmation();
+    showScanObservation();
   }
-  graphExpiryTimer = setTimeout(expire, Math.ceil(deadline - now));
+  scanExpiryTimer = setTimeout(expire, Math.ceil(deadline - now));
 }
 
 function invalidateSimulatorConfirmation() {
   simulatorEpoch++;
   clearSimulatorConfirmation();
-  clearGraphConfirmation();
+  clearScanConfirmation();
   invalidateAlarmConfirmation();
 }
 
 function invalidateSimulatorPage() {
   invalidateSimulatorConfirmation();
   clearSFCStatusView();
-  showGraphObservation();
+  showScanObservation();
   notifySimulatorSnapshot();
 }
 
@@ -697,7 +725,7 @@ function updateControls({ syncGraphs = true } = {}) {
   } else if (!sfcConfirmation) {
     clearSFCStatusView();
   }
-  showGraphObservation(draft);
+  showScanObservation(draft);
   bench?.sync(draft);
   library?.sync(draft);
   if (syncGraphs) notifySimulatorSnapshot();
@@ -930,12 +958,19 @@ function renderStations(stations) {
     : "Keine Stationen im Simulationszustand.");
 }
 
-function renderLocals() {
-  const values = monitorValuesAvailable() && projectKind(state) === "ST" ? state?.locals : null;
-  const entries = values && typeof values === "object" && !Array.isArray(values)
+function localEntries(values) {
+  return values && typeof values === "object" && !Array.isArray(values)
     ? Object.entries(values).filter(([, value]) => typeof value === "boolean" || Number.isSafeInteger(value))
     : [];
-  byId("local-observation").hidden = entries.length === 0;
+}
+
+function renderLocals(confirmed) {
+  const visible = monitorValuesAvailable() && localValues.length > 0;
+  const entries = visible && confirmed ? localValues : [];
+  byId("local-observation").hidden = !visible;
+  setText(byId("local-status"), !visible ? "" : !confirmed ? "Keine aktuellen lokalen Werte bestätigt."
+    : confirmed.stopped ? "STOP · Simulatorzustand, kein aktiver Scan."
+    : "RUN · Scan #" + confirmed.seq + " · Simulator");
   const rows = byId("local-rows");
   if (entries.length !== localViews.size || entries.some(([name]) => !localViews.has(name))) {
     localViews.clear();
@@ -944,8 +979,9 @@ function renderLocals() {
       const heading = element("th", name);
       heading.scope = "row";
       const value = element("td");
-      localViews.set(name, value);
-      row.append(heading, value);
+      const type = element("td");
+      localViews.set(name, { value, type });
+      row.append(heading, type, value);
       return row;
     }));
   }
@@ -965,7 +1001,10 @@ function renderLocals() {
         text = `${(value - fraction) / million},${String(fraction).padStart(6, "0")} · Simulator-I-Anteil`;
       }
     } else text = name.endsWith(".ET") ? `${value} ms` : String(value);
-    setText(localViews.get(name), text);
+    const view = localViews.get(name);
+    setText(view.type, typeof value === "boolean" ? "BOOL" : name.endsWith(".ET") ? "TIME"
+      : name.endsWith(".INTEGRAL") ? "Festkomma" : name.endsWith(".ERROR") ? "DINT" : "UINT");
+    setText(view.value, text);
   }
 }
 
@@ -1128,15 +1167,15 @@ function applyState(next, { discard = false, savedDraft = null, simulatorRead = 
   // A superseded response cannot replace the state or leave its previous observation confirmed.
   if (simulatorRead && recipeSupersededEpochs.has(next.run_epoch)) {
     recipeMonitorPending ??= { afterReadId: simulatorReadCount, responseReceived: true,
-      writeEpoch: state?.run_epoch, retiredEpochs: new Set(retiredGraphEpochs) };
+      writeEpoch: state?.run_epoch, retiredEpochs: new Set(retiredScanEpochs) };
     invalidateSimulatorConfirmation();
     renderRuntime();
     updateControls();
     return;
   }
   const previous = state;
-  clearGraphConfirmation();
-  adoptGraphEpoch(next.run_epoch);
+  clearScanConfirmation();
+  adoptScanEpoch(next.run_epoch, next.mode);
   const project = projectOf(next);
   if (savedDraft) {
     // Bewahre nach dem Absenden ersetzte Entwürfe und einzeln geänderte Felder.
@@ -1158,6 +1197,7 @@ function applyState(next, { discard = false, savedDraft = null, simulatorRead = 
     }
   }
   state = next;
+  localValues = projectKind(next) === "ST" ? localEntries(next.locals) : [];
   online = true;
   if (simulatorRead?.alarmVisibleAtStart && alarmPageVisible() && offlineEpoch === simulatorOfflineEpoch) alarmOnline = true;
   if (!discard) {
@@ -1171,7 +1211,7 @@ function applyState(next, { discard = false, savedDraft = null, simulatorRead = 
   renderRuntime();
   if (simulatorRead) {
     confirmSimulatorRead(simulatorRead);
-    confirmGraphRead(simulatorRead, project);
+    confirmScanRead(simulatorRead, project);
   }
   updateControls();
   if (simulatorRead && alarmsView) {
@@ -1192,7 +1232,6 @@ function renderRuntime() {
     ? `Scanfehler – Simulator in STOP: ${scanError} Erneut starten nur mit RUN.`
     : `Zuletzt gemeldeter Scanfehler (STOP): ${scanError}`);
   if (state) renderStations(state.stations);
-  renderLocals();
 }
 
 function markOffline(message) {
@@ -1202,7 +1241,7 @@ function markOffline(message) {
   syncEvents(false);
   syncTrace(false);
   clearSimulatorConfirmation();
-  clearGraphConfirmation();
+  clearScanConfirmation();
   setText(byId("connection"), message);
   renderRuntime();
 }
@@ -1276,16 +1315,16 @@ function poll() {
   if (reading || writing) return;
   // Count the whole GET, including parsing, and bind it to the current page and draft.
   const started = performance.now();
-  const graphClockAtStart = noteGraphTime(started);
-  if (!graphClockAtStart && graphConfirmation) {
-    clearGraphConfirmation();
-    showGraphObservation();
+  const scanClockAtStart = noteScanTime(started);
+  if (scanConfirmation && (!scanClockAtStart || started >= scanConfirmation.deadline)) {
+    clearScanConfirmation();
+    showScanObservation();
   }
   const simulatorRead = {
     started,
     // Count all started polls so an unpublished GET leaves a sequence gap.
     readId: simulatorReadCount < Number.MAX_SAFE_INTEGER ? ++simulatorReadCount : null,
-    graphClockAtStart,
+    scanClockAtStart,
     epoch: simulatorPageVisible() && !importing ? simulatorEpoch : null,
     offlineEpoch: simulatorOfflineEpoch,
     baselineAtStart: baseline,
@@ -1412,7 +1451,7 @@ async function write(path, payload, savedDraft = null, runNotice = "") {
     if (recipe) {
       // An ineligible GET must not retire an epoch for the next eligible GET.
       recipeMonitorPending = { afterReadId: simulatorReadCount, responseReceived: false,
-        writeEpoch: payload.run_epoch, retiredEpochs: new Set(retiredGraphEpochs) };
+        writeEpoch: payload.run_epoch, retiredEpochs: new Set(retiredScanEpochs) };
       renderRuntime();
       updateControls({ syncGraphs: false });
     }
@@ -2491,7 +2530,7 @@ window.addEventListener("pageshow", () => {
   const wasActive = simulatorPageActive;
   simulatorPageActive = true;
   if (!wasActive) invalidateAlarmConfirmation();
-  showGraphObservation();
+  showScanObservation();
 });
 window.addEventListener("offline", () => {
   invalidateHardware();
@@ -2502,9 +2541,9 @@ window.addEventListener("offline", () => {
   clearSimulatorConfirmation();
   syncEvents(false);
   syncTrace(false);
-  clearGraphConfirmation();
+  clearScanConfirmation();
   clearSFCStatusView();
-  showGraphObservation();
+  showScanObservation();
   notifySimulatorSnapshot();
 });
 document.addEventListener("visibilitychange", () => {
@@ -2513,7 +2552,7 @@ document.addEventListener("visibilitychange", () => {
     invalidateSimulatorPage();
   } else {
     invalidateAlarmConfirmation();
-    showGraphObservation();
+    showScanObservation();
   }
 });
 updateControls();

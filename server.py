@@ -803,7 +803,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path == "/api/state":
             with self.server.lock:
+                local_scan = self.server.runtime.local_scan()
                 state, event_project = self._state_response_locked()
+                if local_scan is not None:
+                    state["local_scan"] = local_scan
                 if self._alarms_allowed():
                     state["alarm_status"] = self._alarm_snapshot_locked()
                 token = self._recipe_token_locked(state["run_epoch"])

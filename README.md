@@ -644,17 +644,49 @@ Die Zahlen `.ET` (Timer) und `.CV` (Zähler) dienen
 nur der Anzeige im Zustand; sie sind keine ST-Ausdrücke und keine
 Zuweisungsziele.
 
-Im Browser-Simulator zeigt der **Projekteditor** unter **Beobachtung · Lokale
-Werte** die Laufwerte des gespeicherten Simulatorprogramms, nicht die des
-ungespeicherten Entwurfs. Der Browser fragt den Zustand alle 750 ms ab;
-kurze Impulse, etwa ein nur einen Scan lang gesetztes `.Q`, können zwischen
-zwei Abfragen liegen und in der Anzeige fehlen.
+### Lokale ST-Werte einem Scan zuordnen
+
+Im **Projekteditor → Beobachtung · Lokale Werte** zeigt **RUN · Scan #…**
+die Werte eines vollständig übernommenen Simulatorzyklus. Die Anzeigetypen
+unterscheiden BOOL, TIME (Millisekunden), UINT (Zählerstand oder Wort),
+DINT (vorzeichenbehafteter Regelfehler) und den I-Anteil als Festkommazahl.
+Das sind Anzeigeformate, keine zusätzlichen ST-Deklarationen. Ein BOOL-Feld
+namens `DB1.VALUE` bleibt BOOL.
+
+Mit [zeitzaehler.json](examples/zeitzaehler.json) wie unten beschrieben
+starten. Bei gehaltenem `Start` ab einer Sekunde im selben Scan
+`T1.ET = 1000 ms` und `DB1.LAMPE = TRUE` prüfen. Bei einer Änderung im
+ST-Entwurf verschwinden die lokalen Werte. Nach Rückkehr zum gespeicherten
+Stand auf eine neue Abfrage warten. In **STOP** zeigt die Tabelle den
+abgefragten Simulatorzustand einschließlich erhaltener RETAIN-Werte, keine
+aktive Auswertung. Das gilt auch bei STOP nach einem Scanfehler.
+
+- Nur eine neue Antwort auf `GET /api/state` kann die Anzeige bestätigen,
+  nicht die Antwort auf einen Schreibauftrag. Bei einem RUN mit lokalen
+  Werten liefert der Simulator nach dem ersten erfolgreichen Scan zusätzlich
+  z. B. `"local_scan":{"scan_seq":6,"age_ms":13}`. Die Sequenz zählt
+  erfolgreiche RUN-Scans der Runtime. Das Alter seit Scanbeginn ist auf
+  ganze Millisekunden aufgerundet. Ist die monotone Uhr fehlerhaft oder
+  rückläufig, fehlt der Nachweis. Das Feld ist kein Projektbestandteil.
+- Nach **1500 ms** abzüglich Scan-Alter und gesamter Abfragezeit werden
+  die Werte ausgeblendet. In STOP zählt die Zeit seit Abfragestart. Ein
+  erneut gelesener RUN-Scan verlängert die Frist nicht. Die Seite prüft
+  die Frist per Timer und bei Aktualisierungen; Browser können Timer verzögern.
+  Eingänge im E/A-Monitor können bereits neuer sein als der gezeigte Scan.
+- Ohne Scanbeleg oder Laufkennung (`run_epoch`) erscheinen keine RUN-Werte.
+  Widersprüchliche lokale Werte oder Sollausgänge derselben Sequenz sperren
+  diese Probe. Bei einem abweichenden Entwurf, Projektkonflikt, verdeckten
+  Tab oder Verbindungsverlust bleiben die Werte bis zum nächsten passenden
+  Abruf leer. Der Browser fragt alle 750 ms ab; kurze Impulse und ganze
+  Scans können fehlen. Kein Hardware- oder Rückmeldenachweis.
 
 Lokale Prüfbefehle im Projektverzeichnis:
 
 ```sh
 python3 -m unittest test_st_program
 python3 -m unittest test_st_blocks
+python3 -m unittest test_flow
+node --test engineering-ui.test.cjs
 ```
 
 ### Beispiel: Einschaltverzögerung und Aufwärtszähler

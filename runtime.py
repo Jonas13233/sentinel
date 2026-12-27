@@ -1164,24 +1164,39 @@ class Runtime:
                 # Nur eine Diagnose im RAM; der Aufrufer kann sie außerhalb seines Locks melden.
                 self._trace_error = "Signalaufzeichnung: Interner Fehler im Recorder."
 
-    def _observation_state(self):
-        sample = self._observation
-        if sample is None or self._mode != "RUN" or self._scan_error is not None:
-            return None
-        scan_seq, stamp, language, data = sample
+    def _scan_age_ms(self, scan_seq, stamp):
         try:
             now = self._clock_ns()
         except Exception:
             # Ein Fehler der Anzeigeuhr darf den RUN-Zustand nicht verändern.
             return None
         # Auch eine injizierte Uhr darf keine inzwischen verworfene Probe ausgeben.
-        if self._observation is not sample or type(now) is not int or now < stamp:
+        if (scan_seq != self._scan_seq or stamp != self._last_scan_ns
+                or type(now) is not int or now < stamp):
             return None
         if self._observation_clock_ns is not None and now < self._observation_clock_ns:
             return None
         self._observation_clock_ns = now
-        observation = {"language": language, "scan_seq": scan_seq,
-                       "age_ms": (now - stamp + 999_999) // 1_000_000}
+        return (now - stamp + 999_999) // 1_000_000
+
+    def local_scan(self):
+        """Nur zusammen mit state() unter derselben Simulatorsperre verwenden."""
+        if (self._mode != "RUN" or self._locals is None or self._last_scan_ns is None
+                or self._scan_error is not None):
+            return None
+        seq = self._scan_seq
+        age = self._scan_age_ms(seq, self._last_scan_ns)
+        return None if age is None else {"scan_seq": seq, "age_ms": age}
+
+    def _observation_state(self):
+        sample = self._observation
+        if sample is None or self._mode != "RUN" or self._scan_error is not None:
+            return None
+        scan_seq, stamp, language, data = sample
+        age = self._scan_age_ms(scan_seq, stamp)
+        if age is None or self._observation is not sample:
+            return None
+        observation = {"language": language, "scan_seq": scan_seq, "age_ms": age}
         if language == "FUP":
             observation["nodes"] = fup_observation(self._graph[1], data)
         else:

@@ -1095,7 +1095,8 @@ button:disabled { opacity: .6; }
 .simulator #local-observation :is(th, td) { padding: .18rem .55rem; text-align: start; }
 .simulator #local-observation thead th { position: sticky; inset-block-start: 0; background: #eaf1f8; color: #2e4a66; }
 .simulator #local-observation tbody :is(th, td) { border-top: 1px solid #d6e1ec; font-family: var(--mono); }
-.simulator #local-observation tbody th { width: 65%; font-weight: 400; overflow-wrap: anywhere; }
+.simulator #local-observation tbody th { width: 38%; font-weight: 400; overflow-wrap: anywhere; }
+.simulator #local-observation tbody td:first-of-type { white-space: nowrap; }
 .simulator #local-observation td { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 
 .simulator #gsd-catalog { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
