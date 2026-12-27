@@ -151,7 +151,7 @@ def preview(raw: bytes) -> dict:
     return dict(target=target, channels=channels, starts_on=starts_on, multi_station=len(addresses) > 1)
 
 
-def _report(report):
+def format_report(report):
     lines = ["Offline-Vorschau · keine Übertragung, kein Start, keine Gerätefreigabe",
              "DP-Stationen in Planreihenfolge: " + ", ".join(map(str, report["target"]["addresses"]))]
     for channel in report["channels"]:
@@ -171,7 +171,7 @@ def main():
         if len(sys.argv) != 1:
             raise ValueError("Aufruf: python3 -B runner_preview.py < Zuordnungsdatei")
         report = preview(sys.stdin.buffer.read(MAX_MAP_BYTES + 1))
-        sys.stdout.buffer.write(_report(report).encode("utf-8"))
+        sys.stdout.buffer.write(format_report(report).encode("utf-8"))
         sys.stdout.buffer.flush()
     except (ValueError, OSError) as exc:
         sys.stderr.buffer.write(f"Vorschau abgelehnt: {exc}\n".encode("utf-8", errors="backslashreplace"))

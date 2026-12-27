@@ -422,6 +422,12 @@ zeigt für den eingebetteten Stand `S9.Q5 := S9.I3;` und die Mehrstationssperre.
 Das ist ein [Prüfbericht](KANALZUORDNUNG.md#zieltext-offline-prüfen), kein
 installiertes Projekt und kein Startbefehl.
 
+**Lokaler RAM-Stand:** `python3 -B runner_service.py` öffnet eine separate
+[Projektkonsole in STOP](KANALZUORDNUNG.md#lokalen-ram-stand-vergleichen).
+Sie übernimmt die gespeicherte Zuordnung erst nach erneuter Prüfung und
+Einmalbestätigung. Originaldatei und übersetztes Runner-Ziel lassen sich
+getrennt vergleichen. Kein Netzwerkdienst, kein Bus, keine Gerätefreigabe.
+
 ## Virtuelle E/A-Zuordnung (Lernstation)
 
 [`examples/lernstation.bus.json`](examples/lernstation.bus.json) im
@@ -1216,6 +1222,8 @@ Inbetriebnahme. Für die Beispiele hier den Hardware-Prüfstand nicht öffnen.
 - `python3 -B -m unittest test_runner_preview test_runner_preview_service`:
   Offline-Übersetzung, Gegenprüfung im Runner-Decoder, Eingangsfolgen,
   CLI- und Fehlerfälle sowie Simulator-Prüfanfragen über Speicherstreams.
+- `python3 -B -m unittest test_runner_service`: bestätigter RAM-Stand,
+  Ablehnungen, Datei- und Zielvergleich sowie Neustart mit lokalen Prozessen.
 - `node --test io-map.test.cjs`: Modell, Kanalprofil und Dateiformat der
   virtuellen E/A-Zuordnung, ohne Server oder Geräte. Bedien- und Fehlerprüfungen:
   [EA-ZUORDNUNG.md](EA-ZUORDNUNG.md).

@@ -101,6 +101,55 @@ aktive Sollausgänge) und `multi_station`. Bei ungültigem Entwurf: 400 mit
 `error`, bei ST-Prüffehlern ggf. zusätzlich `diagnostic`. Kein Änderungs-,
 Start- oder Upload-Endpunkt zum Prüfstand.
 
+## Lokalen RAM-Stand vergleichen
+
+Die **Projektkonsole** läuft unabhängig vom Browser im lokalen Terminal.
+Sie lädt keinen früheren Stand, öffnet keinen Bus und hat keinen RUN-Befehl.
+Sie ist weder der HTTPS-Prüfstand noch ein Zugriff auf die DP-CLI oder
+deren Statusdatei. Eine Übernahme ändert **nur diesen Prozess**.
+
+1. Im Projektordner `python3 -B runner_service.py` ausführen. Voraussetzung:
+   Linux mit vertrauenswürdigem procfs, eigene lokale Konsole und geschützter
+   Projektordner. Die Eingabe ist nur für den berechtigten lokalen Nutzer
+   gedacht, nicht als Netzwerk- oder Mehrbenutzerzugang.
+2. In der Konsole `pruefen examples/et200l-runner.map.json` eingeben.
+   Alternativ den Pfad zur gespeicherten Zuordnung nach dem Leerzeichen
+   einsetzen, auch bei Leerzeichen im Pfad **ohne** Anführungszeichen.
+   Die Datei muss regulär sein, höchstens 2 MiB, kein Symlink am Endpunkt.
+   Die Konsole liest nicht den offenen Browserentwurf.
+3. Adressen, Kanalpaare, Zieltext, Meldung zum Null-Eingangsabbild und
+   Mehrstationssperre prüfen. Bei einer erneuten Prüfung steht auch dort,
+   welchen RAM-Stand die Übernahme ersetzen würde.
+4. Nur bei Übereinstimmung direkt als nächsten Befehl die angezeigte Zeile
+   `uebernehmen CODE` mit dem aktuellen Code eingeben. Die Konsole liest und
+   prüft die Datei nochmals. **Alle Bytes und der gesamte Prüfbericht**
+   müssen übereinstimmen. Erst dann ersetzt die Konsole den alten Stand
+   in einem Schritt durch Originaldatei und übersetztes V1-Ziel.
+   Jede Übernahme erhält eine neue Kennung, auch bei identischem Inhalt.
+   Der Einmalcode ist eine Bedienbestätigung, kein Berechtigungsnachweis.
+5. `stand` zeigt die Kennung, SHA-256-Prüfsummen, Stationsfolge und den
+   tatsächlich im RAM gehaltenen Zieltext, im Beispiel `S9.Q5 := S9.I3;`.
+   `vergleichen examples/et200l-runner.map.json` muss zweimal **gleich**
+   melden. Die erste Zeile vergleicht die vollständige Datei bytegenau,
+   die zweite das neu übersetzte V1-Ziel einschließlich Stationsreihenfolge.
+   Verglichen werden die Inhalte, nicht nur Prüfsummen. Kein Vergleich mit
+   einem laufenden Gerät.
+
+**Gegenprobe:** Nur in einer Kopie JSON-Leerraum ergänzen und diese Datei
+vergleichen: Zuordnungsdatei abweichend, Runner-Ziel gleich. Bei Änderung
+von `Lampe := Start;` zu `Lampe := NOT Start;` weichen beide ab. Die Prüfung
+zeigt jetzt die EIN-Warnung. Zum Abbrechen `stop` eingeben. Der bisherige
+RAM-Stand bleibt erhalten. Auch `stand`, ein Vergleich, eine neue Prüfung,
+ein falscher Code oder ein Lesefehler machen die alte Bestätigung ungültig.
+Kein Befehl schreibt in die Quelldatei.
+
+**Sitzungsende:** `ende`, EOF oder Prozessabbruch verwerfen den RAM-Stand.
+Maximal 4096 Zeichen pro Befehlszeile einschließlich Zeilenende. Bei
+abgebrochener oder zu langer Eingabe oder einem Ein-/Ausgabefehler der
+Konsole die Sitzung neu starten und erneut prüfen. Eine ausgebliebene
+Bestätigung ist kein Beleg für eine erfolgreiche Übernahme. `stop`
+bezieht sich nur auf diese Konsole und stoppt **keinen** anderen Prozess.
+
 ## Zieltext offline prüfen
 
 Für den **gespeicherten** Entwurfsstand im Projektordner:
