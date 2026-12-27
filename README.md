@@ -25,6 +25,12 @@ Für größere BOOL-, KOP-, FUP-, Analog- und PID-Programme gibt es einen [optio
 Er wird lokal gebaut und nur mit `--rust-scan` geladen. Kleine Programme
 bleiben bei Python. Die Auswahl ändert weder den Simulatortakt noch den Bus.
 
+Für eine getrennte, rollenbeschränkte Bedienung eines festen V2-Projekts
+gibt es den [lokalen HMI-Simulator](HMI-DIENST.md). Er hat eine eigene
+HTTPS-Schnittstelle, startet nicht mit `server.py` und schaltet keine
+Hardware. Die Rechte dieses Dienstes schützen nicht den normalen
+Engineering-Server.
+
 Der vollständige Testlauf (`python3 -m unittest -v`) startet echte lokale
 HTTP-Listener auf Loopback und ist keine reine Offline-Prüfung.
 

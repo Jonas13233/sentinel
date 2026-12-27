@@ -10,3 +10,4 @@ data/
 .sentinel-tmp-*
 # Lokale Benutzerzuordnungen in jedem Verzeichnis ignorieren.
 live.users.json
+hmi.users.json

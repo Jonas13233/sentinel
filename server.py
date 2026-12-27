@@ -338,6 +338,11 @@ def _alarm_snapshot(store):
 
 
 class Simulator(ThreadingHTTPServer):
+    handler_type = None
+
+    def _initial_runtime(self):
+        return load_project(self._checkpoint_project)
+
     def __init__(self, port=_WEB_PORT, bind=None, project=None, hardware_status=None, *,
                  local_alarms=False, local_recipes=False, rust_backend=None):
         self.rust_backend = rust_backend
@@ -360,7 +365,7 @@ class Simulator(ThreadingHTTPServer):
         self._closed = self._started = False
         self.project_read_only = False
         self._project_lease = self.clock = None
-        super().__init__((str(address), port), Handler)
+        super().__init__((str(address), port), self.handler_type or Handler)
         try:
             try:
                 if self._checkpoint_project is not None:
@@ -374,7 +379,7 @@ class Simulator(ThreadingHTTPServer):
                     raise
                 self.project_read_only = True
             else:
-                self.runtime = load_project(self._checkpoint_project)
+                self.runtime = self._initial_runtime()
             if self.rust_backend is not None:
                 self.runtime.enable_rust_scan(self.rust_backend)
             self.trace = TraceStore(project_of(self.runtime)["addresses"])
@@ -632,7 +637,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(503, {"error": "Simulator wird beendet."})
         return self.send(status, body)
 
-    def _read_utf8_json_body(self, label, *, allow_padding=False):
+    def _read_utf8_json_body(self, label, *, allow_padding=False, limit=_MAX_JSON_BYTES):
         content_type = self._single_header("Content-Type")
         length = self._single_header("Content-Length")
         if length is not None and allow_padding:
@@ -643,8 +648,9 @@ class Handler(BaseHTTPRequestHandler):
                 or self.headers.get("Transfer-Encoding") is not None
                 or self.headers.get("Content-Encoding") is not None
                 or length is None or re.fullmatch(r"[0-9]{1,7}", length.strip(" \t")) is None
-                or not 1 <= (size := int(length)) <= _MAX_JSON_BYTES):
-            raise ValueError(f"{label} benötigt UTF-8-JSON mit höchstens 1 MiB.")
+                or not 1 <= (size := int(length)) <= limit):
+            size_label = "1 MiB" if limit == _MAX_JSON_BYTES else f"{limit} Bytes"
+            raise ValueError(f"{label} benötigt UTF-8-JSON mit höchstens {size_label}.")
         self.connection.settimeout(3)
         body = self.rfile.read(size)
         if len(body) != size:

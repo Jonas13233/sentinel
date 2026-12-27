@@ -1,5 +1,9 @@
 # HMI-Bild im Simulator
 
+Hier ist die lokale Bildbearbeitung im Engineering-Simulator beschrieben.
+Die getrennte [HMI-Bedienschnittstelle](HMI-DIENST.md) hat ein eigenes
+Projekt im RAM und eine eigene Rollenprüfung.
+
 Das HMI-Bild ist eine lokale Seite für BOOL-Signale eines symbolischen ST-Projekts. Es zeigt simulierte Werte, keine physische Rückmeldung. In der **Bedienansicht** lässt sich das Layout nicht ändern. Der einzige Tastertyp führt **Verläufe leeren** aus – nur im aktuellen Browserbild, ohne Simulatorbefehl und ohne Einfluss auf die serverseitige **Signalaufzeichnung**. Auch bei einer eigenen Tasterbeschriftung steht die lokale Funktion am Taster. Das HMI sendet keine POSTs, startet keinen eigenen Abruf und bietet weder Anlagenbedienung noch Rollen oder Steuerfreigaben. Es gehört nicht zum Live-/Hardwarepfad.
 
 Die optionale [Simulator-Alarmanzeige](ALARME.md) ist eine eigene Seite, kein HMI-Bildelement. Ihre Quittierung markiert ausschließlich die Bearbeitung eines Scanfehler-Vorkommnisses und ändert weder HMI-Verläufe noch Signalwerte.

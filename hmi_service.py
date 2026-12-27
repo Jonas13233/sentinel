@@ -1,0 +1,263 @@
+"""Eigenständige lokale HMI für ein flüchtiges V2-Simulatorprojekt, ohne Gerätepfad."""
+
+import argparse
+from dataclasses import dataclass
+import secrets
+import signal
+import ssl
+import time
+
+from live_access import Principal, configure_access
+from project_store import MAX_FILE_BYTES, decode_project, parse_project_json, project_of
+from project_versions import read_regular_file
+from server import Handler, Simulator, _hex_id
+
+
+_PORT = 8444
+_LIFETIME_NS = 1_500_000_000
+_ROUTES = {"/api/hmi/input", "/api/hmi/run", "/api/hmi/stop"}
+_DENIED = (403, {"error": "Keine Berechtigung für diese HMI-Aktion."})
+_CONFLICT = (409, {"error": "Bestätigung fehlt, ist abgelaufen oder der Simulatorstand hat sich geändert."})
+_STOPPING = (503, {"error": "HMI-Simulator wird beendet."})
+
+
+@dataclass(frozen=True, repr=False)
+class _Offer:
+    ticket: str
+    owner: Principal
+    epoch: str
+    mode: str
+    inputs: tuple
+    issued: int
+
+
+def _inputs(runtime):
+    return tuple((address, word) for address, word, _ in runtime.station_words())
+
+
+def _project(raw, names):
+    runtime = decode_project(raw)
+    project = project_of(runtime)
+    if "graph" in project or not project.get("symbols") or runtime.retained_values():
+        raise ValueError("HMI benötigt ein symbolisches V2-ST-Projekt ohne RETAIN.")
+    inputs = {s["name"]: (s["address"], s["bit"]) for s in project["symbols"] if s["port"] == "I"}
+    if not names or len(set(names)) != len(names) or not set(names) <= inputs.keys():
+        raise ValueError("Mindestens ein eindeutiges Eingangssymbol exakt wie im Projekt angeben.")
+    return runtime, project, {name: inputs[name] for name in names}
+
+
+class HMIHandler(Handler):
+    """Eigene Routenliste. Kein Durchreichen an die offene Engineering-API."""
+
+    def setup(self):
+        self.request.settimeout(3)
+        super().setup()
+
+    def log_request(self, code="-", size="-"):
+        # Keine Pfade, Anfragen, Identitäten oder Bedienwerte ins Zugriffslog schreiben.
+        pass
+
+    def _local(self, *, post=False):
+        host = self._single_header("Host")
+        origin = self._single_header("Origin")
+        if (self.server.server_address != ("127.0.0.1", _PORT) or self.client_address[0] != "127.0.0.1"
+                or host not in (f"127.0.0.1:{_PORT}", f"localhost:{_PORT}")):
+            return False
+        return (not post and "Origin" not in self.headers) or origin == "https://" + host
+
+    def _principal(self):
+        try:
+            principal = self.server.policy.identify(self.connection)
+            if isinstance(principal, Principal) and principal.valid_at(time.time()):
+                return principal
+        except Exception:
+            pass
+        return None
+
+    def do_GET(self):
+        if not self._local():
+            return self.send(*_DENIED)
+        if self.path != "/api/hmi/state":
+            return self.send(404, {"error": "Unbekannter HMI-Pfad."})
+        principal = self._principal()
+        if principal is None:
+            return self.send(*_DENIED)
+        with self.server.lock:
+            reply = self._status_locked(principal)
+        self.send(*reply)
+
+    def _status_locked(self, principal):
+        server = self.server
+        if server.done.is_set() or server.stop_requested():
+            return _STOPPING
+        runtime = server.runtime
+        epoch = self._run_epoch_locked()
+        words = runtime.station_words()
+        stations = [{"address": a, "inputs": i, "outputs": q} for a, i, q in words]
+        can_run = runtime.mode == "STOP" and principal.role == "Leitung"
+        ticket = secrets.token_hex(16) if principal.can_program else None
+        if not principal.valid_at(time.time()):
+            return _DENIED
+        if ticket:
+            # Maximal ein Angebot je konfigurierter Identität, auch über mehrere Tabs.
+            server.offers[principal.name] = _Offer(ticket, principal, epoch, runtime.mode,
+                                                   tuple((a, i) for a, i, _ in words), time.monotonic_ns())
+        return 200, {"project": server.hmi_project, "stations": stations, "mode": runtime.mode,
+                     "run_epoch": epoch, "scan_error": bool(runtime.scan_error),
+                     "access": {"name": principal.name, "role": principal.role, "can_run": can_run,
+                                "inputs": list(server.allowed) if principal.can_program else []},
+                     "ticket": ticket}
+
+    def do_POST(self):
+        if not self._local(post=True):
+            return self.send(*_DENIED)
+        if self.path not in _ROUTES:
+            return self.send(404, {"error": "Unbekannter HMI-Pfad."})
+        action = self.path.rsplit("/", 1)[1]
+        principal = None
+        if action != "stop":
+            principal = self._principal()
+            if (principal is None or not principal.can_program
+                    or (action == "run" and principal.role != "Leitung")):
+                return self.send(*_DENIED)
+        try:
+            raw = self._read_utf8_json_body("HMI-Anfrage", limit=512)
+            data = parse_project_json(raw.decode("utf-8"))
+            if not self._valid(action, data):
+                raise ValueError
+        except (ValueError, RecursionError, OSError):
+            self.close_connection = True
+            return self.send(400, {"error": "Ungültige HMI-Anfrage."})
+        if action != "stop" and self._principal() != principal:
+            return self.send(*_DENIED)
+        with self.server.lock:
+            reply = self._apply_locked(action, data, principal)
+        self.send(*reply)
+
+    @staticmethod
+    def _valid(action, data):
+        if type(data) is not dict:
+            return False
+        if action == "stop":
+            return not data
+        if not _hex_id(data.get("ticket")):
+            return False
+        if action == "run":
+            return data.keys() == {"ticket", "confirmed"} and type(data["confirmed"]) is bool
+        return (data.keys() == {"ticket", "symbol", "value"} and type(data["symbol"]) is str
+                and type(data["value"]) is bool)
+
+    def _apply_locked(self, action, data, principal):
+        server = self.server
+        runtime = server.runtime
+        if action == "stop":
+            runtime.set_mode("STOP")
+            server.offers.clear()
+            return 200, {"mode": "STOP"}
+        if server.done.is_set() or server.stop_requested():
+            return _STOPPING
+        offer = server.offers.get(principal.name)
+        if (not offer or offer.owner != principal
+                or not secrets.compare_digest(data["ticket"], offer.ticket)):
+            return _CONFLICT
+        del server.offers[principal.name]
+        if action == "run" and not data["confirmed"]:
+            return 200, {"cancelled": True}
+        if (offer.epoch != self._run_epoch_locked() or offer.mode != runtime.mode
+                or offer.inputs != _inputs(runtime)):
+            return _CONFLICT
+        if action == "run":
+            if runtime.mode != "STOP" or principal.role != "Leitung":
+                return _DENIED
+        else:
+            target = server.allowed.get(data["symbol"])
+            if target is None or not principal.can_program:
+                return _DENIED
+        if not principal.valid_at(time.time()):
+            return _DENIED
+        if not 0 <= time.monotonic_ns() - offer.issued < _LIFETIME_NS:
+            return _CONFLICT
+        if server.done.is_set() or server.stop_requested():
+            return _STOPPING
+        if action == "run":
+            runtime.set_mode("RUN")
+        else:
+            runtime.set_input(*target, data["value"])
+        server.offers.clear()
+        return 200, {"accepted": True}
+
+
+class HMISimulator(Simulator):
+    handler_type = HMIHandler
+
+    def __init__(self, raw, names, context, policy, *, rust_backend=None, stop_requested=lambda: False):
+        self._initial, self.hmi_project, self.allowed = _project(raw, names)
+        self.policy = policy
+        self.stop_requested = stop_requested
+        self.offers = {}
+        # Keine Projektdatei am Laufzeitkern: weder automatischer Demo-Ersatz noch Checkpoint.
+        super().__init__(port=_PORT, bind="127.0.0.1", rust_backend=rust_backend)
+        try:
+            self.socket = context.wrap_socket(self.socket, server_side=True, do_handshake_on_connect=False)
+        except BaseException:
+            self.server_close()
+            raise
+
+    def _initial_runtime(self):
+        return self._initial
+
+    def server_close(self):
+        # Also wait out an already admitted action before leaving the volatile runtime.
+        self.done.set()
+        try:
+            with self.lock:
+                self.offers.clear()
+                if self._initial.mode != "STOP":
+                    self._initial.set_mode("STOP")
+        finally:
+            super().server_close()
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    for option in ("project", "cert", "key", "client-ca", "users"):
+        parser.add_argument("--" + option, required=True)
+    parser.add_argument("--allow-input", required=True, action="append", metavar="SYMBOL")
+    parser.add_argument("--rust-scan", action="store_true")
+    args = parser.parse_args(argv)
+    stopping = False
+
+    def stop(_signum, _frame):
+        nonlocal stopping
+        stopping = True
+
+    previous = {}
+    try:
+        raw = read_regular_file(args.project, MAX_FILE_BYTES)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.load_cert_chain(args.cert, args.key, password=lambda: b"")
+        policy = configure_access(context, ca_path=args.client_ca, users_path=args.users)
+        if policy is None:
+            raise ValueError
+        backend = None
+        if args.rust_scan:
+            from rust_scan import RustScan
+            backend = RustScan()
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            previous[sig] = signal.signal(sig, stop)
+        with HMISimulator(raw, args.allow_input, context, policy, rust_backend=backend,
+                          stop_requested=lambda: stopping) as server:
+            print(f"SENTINEL HMI · nur Simulator · https://127.0.0.1:{_PORT}", flush=True)
+            server.timeout = 0.25
+            while not stopping and not server.done.is_set():
+                server.handle_request()
+    except (ValueError, OSError, ImportError, RecursionError):
+        parser.exit(1, "HMI-Simulator nicht verfügbar. Projekt, Eingangsfreigabe, TLS und Startoptionen prüfen.\n")
+    finally:
+        for sig, old in previous.items():
+            signal.signal(sig, old)
+
+
+if __name__ == "__main__":
+    main()

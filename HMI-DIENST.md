@@ -1,0 +1,97 @@
+# HMI-Bedienschnittstelle · nur Simulator
+
+`hmi_service.py` führt eine **eigene** Kopie eines symbolischen V2-ST-Projekts
+auf dem gemeinsamen Simulatorkern aus. Ein Schließen des Clients beendet
+den Zyklus nicht. Dies ist weder Fernbedienung des Engineering-Servers
+noch Zugriff auf ein laufendes Gerät. Der Dienst liest die Projektdatei
+einmal, speichert keine Änderungen und startet immer in STOP mit genullten
+E/A. Grafik, RETAIN, automatische Demo-Projekte und ein leerer oder
+unbekannter Freigabesatz werden abgewiesen.
+
+## Voraussetzungen und gesonderter Start
+
+Nur für eine gesondert eingerichtete lokale Umgebung. Der Dienst ist
+standardmäßig aus. Er benötigt Linux mit procfs, einen regulären Projektpfad
+ohne Symlink-Endpunkt und getrennte, vertrauenswürdig verwaltete TLS-Dateien
+außerhalb des Projekts. Das Serverzertifikat muss zur lokalen Adresse passen.
+Einen für den Prozess lesbaren privaten Schlüssel ohne interaktive Abfrage
+verwenden. Schlüssel, Zertifikate und Benutzerzuordnungen nicht veröffentlichen.
+Keine Zugangsdaten in HMI- oder Projektdateien.
+
+Die Zuordnung verwendet das Format von [live_access.py](live_access.py):
+UTF-8-JSON mit `version: 1` und `users` (1–64 Einträge mit `name`, `role`
+und `sha256` des DER-Clientzertifikats, 64 kleine Hexzeichen). Nur eine
+reguläre, nicht gruppen- oder allgemein beschreibbare Datei bis 64 KiB.
+Für die Simulation eine **eigene** Zuordnung und Vertrauenskette verwenden.
+Änderungen werden erst bei einem Neustart geladen.
+
+Beispiel mit Platzhaltern für eine bereits eingerichtete Umgebung:
+
+```sh
+python3 -B hmi_service.py --project examples/symbolik.json --allow-input Start \
+  --cert /PFAD/server.crt --key /PFAD/server.key \
+  --client-ca /PFAD/clients.crt --users /PFAD/hmi.users.json
+```
+
+`--allow-input` ist wiederholbar; nur exakt geschriebene I-Symbole dieses
+Projekts sind zulässig. Optional nutzt `--rust-scan` den lokal gebauten
+[Scankern](RUST.md). Die Freigabe gilt für den **simulierten** Eingang,
+auch in RUN. Sie steuert keinen Ausgang direkt. Änderungen auf der Platte
+werden nicht automatisch übernommen. Bei SIGINT oder SIGTERM beendet der
+Dienst die Schleife, sperrt weitere Bedienvorgänge und setzt die flüchtige
+Runtime beim Schließen in STOP.
+
+## Rechte und Bedienablauf
+
+Nur `https://127.0.0.1:8444` bzw. `https://localhost:8444` über IPv4.
+TLS ab 1.2. Schreibanfragen benötigen den zum Host passenden HTTPS-Origin,
+eindeutige Längenangabe und UTF-8-JSON bis 512 Bytes. Kein Weiterreichen an
+die allgemeine Simulator-API, keine Projektübernahme, Rezept-, Alarm- oder
+Hardware-API. Weder Benutzername noch Rolle kommen aus dem Request-JSON.
+
+| Serverseitige Zuordnung | Zustand mit ST-Projekt lesen | Freigegebene Eingänge setzen | RUN | STOP |
+|---|---|---|---|---|
+| Beobachtung, Instandhaltung | ja | nein | nein | ja |
+| Bedienung | ja | ja | nein | ja |
+| Leitung | ja | ja | ja, aus STOP | ja |
+| Keine Zuordnung bei bestehender HTTPS-Verbindung | nein | nein | nein | ja |
+
+1. `GET /api/hmi/state` liefert `project`, `stations`, `mode`, `run_epoch`,
+   `scan_error` (Boolean), `access` mit Name, Rolle, `can_run` und
+   freigegebenen `inputs` sowie `ticket` (bei Leserechten allein: null).
+2. Für das Beispiel mit Bedienrecht `POST /api/hmi/input` mit
+   `{"ticket":"<aus dem GET>","symbol":"Start","value":true}`.
+   Das IW ist jetzt 1, QW in STOP weiter 0. Der Wert bleibt bis zur
+   Änderung oder zum Dienstende gesetzt, auch über STOP hinweg.
+3. Als Leitung nach einem neuen GET bewusst `POST /api/hmi/run` mit
+   `{"ticket":"<aus dem GET>","confirmed":true}` senden. Mit
+   `confirmed:false` wird nur dieses Angebot verworfen. Nach dem nächsten
+   erfolgreichen Scan ist im Beispiel auch QW 1. Bei `scan_error:true`
+   erst die Ursache prüfen; nur ein ausdrückliches RUN startet neu.
+4. Zum Ausschalten des simulierten Eingangs mit frischem Angebot
+   `value:false` setzen. Das Soll-QW folgt erst im nächsten Scan.
+   `POST /api/hmi/stop` mit `{}` setzt sofort unter der Simulatorsperre
+   STOP und QW 0. Der Aufruf benötigt kein Ticket und keine Rollenprüfung.
+   Ohne zustande gekommene HTTPS-Verbindung ist auch dieser Weg nicht
+   verfügbar. Er ist kein Not-Halt.
+
+Jeder GET ersetzt das vorherige Angebot derselben Identität, auch in
+anderen Tabs. Ein Angebot ist einmal verwendbar und muss bei der
+serverseitigen Prüfung jünger als 1.500 ms sein. Identität, Gültigkeit,
+Laufkennung, Modus und alle Eingangswörter werden geprüft. Jede angenommene
+Eingabe, RUN und STOP verwerfen alle offenen Angebote. Ein Scanfehler
+wechselt die STOP-Generation. Bei Ablehnung (400 ungültige Daten,
+403 fehlendes Recht, 409 überholter Stand, 503 Dienstende) oder unklarer
+Antwort erneut lesen und prüfen, nicht automatisch wiederholen.
+Eingangsvorgabe und Sollausgang sind kein gemeinsamer Scanbeleg.
+
+## Offline prüfen
+
+```sh
+python3 -B -m unittest test_hmi_service test_live_access test_engineering test_retain_service
+```
+
+Die Tests verwenden Speicheranfragen, künstliche TLS-Identitäten und
+einen ersetzten Listener. Sie prüfen keine Zertifikatsinstallation,
+Browser-Zertifikatsauswahl, echte HTTPS-Erreichbarkeit, Echtzeit oder
+physische Funktionen.
