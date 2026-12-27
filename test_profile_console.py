@@ -29,6 +29,9 @@ class ProfileConsoleTests(unittest.TestCase):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.path = Path(tmp.name) / "Plan mit Leerzeichen.json"
+        root = patch.object(dp_shadow.shadow_lock, "_ROOT", self.path.parent)
+        root.start()
+        self.addCleanup(root.stop)
         self.raw = encode()
         self.path.write_bytes(self.raw)
         self.station = ProfileStation()

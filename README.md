@@ -492,6 +492,9 @@ Die Zeile `SENTINEL-MISCHSTAND` aus `stand` lässt sich im Editor
 Der getrennte [Mischprofil-Prüflauf](PROFIBUS.md#begrenzter-mischprofil-prüflauf)
 ist mit Port- und Rundenoption **aktiver Busbetrieb**: Parametrierung,
 Watchdog und Nullanforderungen, kein Schalten nach Rechenergebnis.
+Aktive Aufrufe benötigen die gemeinsame
+[Wiederanlaufsperre](PROFIBUS.md#wiederanlaufsperre-für-mischprofile).
+Nach einem unklaren Abschluss bleibt ein weiterer Versuch gesperrt.
 Optional bleibt die lokale Konsole als [begrenzter Vordergrunddienst](PROFIBUS.md#begrenzter-vordergrunddienst-für-mischprofile)
 während genau eines bestätigten Nullversuchs für `stand` und `stop` bedienbar.
 `stand` zeigt die Hashes des übernommenen Profils und bei frischer

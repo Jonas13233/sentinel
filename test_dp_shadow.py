@@ -110,6 +110,12 @@ class Bus(Medium):
 
 class ShadowTests(unittest.TestCase):
     def setUp(self):
+        state = TemporaryDirectory()
+        self.addCleanup(state.cleanup)
+        self.root = Path(state.name)
+        guard = patch.object(cli.shadow_lock, "_ROOT", self.root)
+        guard.start()
+        self.addCleanup(guard.stop)
         self.bus = Bus()
         for guard in (patch.object(live_wire, "monotonic", lambda: self.bus.now),
                       patch.object(cli, "monotonic_ns", lambda: round(self.bus.now * 1e9)),
@@ -429,7 +435,10 @@ class ShadowTests(unittest.TestCase):
                     raise OSError("interner Pfad")
 
             self.bus.before_reply = fail
-            code, _, err = self.confirmed()
+            # Zwei unabhängige Fehlerfälle, jeweils in einer eigenen Installation.
+            (self.root / stage).mkdir(mode=0o700)
+            with patch.object(cli.shadow_lock, "_ROOT", self.root / stage):
+                code, _, err = self.confirmed()
             self.assertEqual(code, 1)
             self.assertNotIn("interner Pfad", err)
             self.assertIn("Lokaler E/A-Fehler", err)
@@ -501,9 +510,10 @@ class ShadowTests(unittest.TestCase):
         self.assertTrue(self.bus.closed)
 
     def test_incomplete_trace_never_yields_receipt(self):
-        with patch.object(cli, "_run", return_value=SimpleNamespace(count=1)):
+        with patch.object(cli._ShadowLink, "run", return_value=SimpleNamespace(count=1)):
             key = f"NULLRUN M0 S1 S2 S3 2 {sha256(encode()).hexdigest()[:12]} " + "ab"*8
             code, out, err, calls = self.invoke(["--port", "/synthetic", "--rounds", "2"], tty=True, answer=key)
-        self.assertEqual((code, calls), (1, 0))
+        self.assertEqual((code, calls), (1, 1))
+        self.assertTrue((self.root / cli.shadow_lock._NAME).is_file())
         self.assertIn("Anzahl der bestätigten Rechenrunden", err)
         self.assertNotIn("SENTINEL-MISCHLAUF", out + err)

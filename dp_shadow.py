@@ -14,6 +14,7 @@ from project_versions import read_regular_file
 from runner_shadow import ShadowTrace
 from runtime import ScanError
 from shadow_events import ShadowEvents, reason
+import shadow_lock
 
 
 _SYNC_NS = 4_000_000_000
@@ -253,6 +254,9 @@ def _run(port, scan, rounds, *, events=None, service=False):
     def exchange(cancel, progress=None):
         if cancel():
             raise _Stop()
+        arm()
+        if cancel():
+            raise _Stop()
         with _pinned_port(port) as pinned:
             if cancel():
                 raise _Stop()
@@ -261,21 +265,24 @@ def _run(port, scan, rounds, *, events=None, service=False):
             with link:
                 return link.run(rounds, cancel)
 
-    previous = {}
-    try:
-        signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP) if service else (signal.SIGINT, signal.SIGTERM)
-        for sig in signals:
-            previous[sig] = signal.signal(sig, stop)
-        if service:
-            from shadow_service import Terminal, supervise
-            trace = supervise(exchange, lambda: stopped, Terminal(), events.service_identity, rounds)
-        else:
-            trace = exchange(lambda: stopped)
-    finally:
-        for sig, old in previous.items():
-            signal.signal(sig, old)
-    if stopped:
-        raise _Stop()
+    with shadow_lock.restart_lock() as arm:
+        previous = {}
+        try:
+            signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP) if service else (signal.SIGINT, signal.SIGTERM)
+            for sig in signals:
+                previous[sig] = signal.signal(sig, stop)
+            if service:
+                from shadow_service import Terminal, supervise
+                trace = supervise(exchange, lambda: stopped, Terminal(), events.service_identity, rounds)
+            else:
+                trace = exchange(lambda: stopped)
+        finally:
+            for sig, old in previous.items():
+                signal.signal(sig, old)
+        if stopped:
+            raise _Stop()
+        if trace.count != rounds:
+            raise WireError("Anzahl der bestätigten Rechenrunden stimmt nicht.")
     return trace
 
 
@@ -329,6 +336,7 @@ def main(argv=None):
         if job is not None and job.target != target:
             raise ValueError("RAM-Ziel passt nicht zum Prüfprofil des Scans. Kein Adapter geöffnet.")
         target_digest = sha256(target).hexdigest()
+        shadow_lock.check_available()
         print(f"AKTIVER BUSZUGRIFF · {str(port)!r} · {rounds} Rechenrunden · 19200 Baud 8E1")
         print("Parametriert Stationen mit Watchdog und sendet Nullanforderungen. Ausgänge können abschalten!")
         print("Nur mit gesonderter Freigabe, bestätigter Verdrahtung, isoliertem Bus, freiem Master,")
@@ -347,11 +355,10 @@ def main(argv=None):
         events = ShadowEvents(digest, job.installation if job else None, target_digest=target_digest)
         try:
             trace = _run(port, scan, rounds, events=events, service=args.service)
-            if trace.count != rounds:
-                raise WireError("Anzahl der bestätigten Rechenrunden stimmt nicht.")
         except (Exception, KeyboardInterrupt, SystemExit) as exc:
             events.failed(exc)
             print(events.report(), file=sys.stderr)
+            print("Vor Ort prüfen. Eine angelegte Mischprofil-Sperre kann bestehen bleiben.", file=sys.stderr)
             return 1
         events.mark("Versuch beendet · Rechenrunden:", number=trace.count)
         print(events.report())

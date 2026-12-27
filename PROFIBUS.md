@@ -392,7 +392,9 @@ Nicht am laufenden Prozess verwenden. Nur für einen isolierten Prüfstand
 mit getrennten Lasten, bestätigter Verdrahtung, unabhängiger Abschaltung,
 einem einzigen Master und ausdrücklich freigegebenen Stationen.
 Kein zweiter Dienst am Adapter. Voraussetzungen wie oben für pySerial und
-pyprofibus, zusätzlich Linux mit procfs. Der Pfad muss durchgängig stabil
+pyprofibus, zusätzlich Linux mit procfs und
+[lokaler Wiederanlaufsperre](#wiederanlaufsperre-für-mischprofile).
+Der Pfad muss durchgängig stabil
 und vertrauenswürdig sein. Der Beispielplan ist kein realer Gerätebefund.
 
 1. Eigenes Profil mit höchstens drei Stationen und freier Masteradresse
@@ -436,6 +438,43 @@ und vertrauenswürdig sein. Der Beispielplan ist kein realer Gerätebefund.
    Wirkung, Leitungszeiten und tatsächliche Gerätekompatibilität sind nicht
    belegt. `test_dp_shadow.py` nutzt ausschließlich künstliche Frames und
    Speichertransport, keinen realen Codec oder Bus.
+
+### Wiederanlaufsperre für Mischprofile
+
+**Neue Voraussetzung nur für aktive Aufrufe von `dp_shadow.py`:** ein
+vorab eingerichteter, dauerhafter lokaler Ordner `/var/lib/sentinel-mischlauf`
+(Modus 0700, Eigentümer ist das ausführende Betriebskonto, kein Symlink).
+Der Dienst legt diesen Ordner nicht an. Nicht als root starten, um
+fehlende Zugriffsrechte zu übergehen. Die Offline-Prüfung benötigt den
+Ordner nicht. Profil, Port und Arbeitsverzeichnis wählen keinen Sperrpfad.
+
+Dateiaufruf, RAM-Konsole und Vordergrunddienst teilen dieselbe Sperre:
+
+- Ein vorhandener Eintrag `.sentinel-mischlauf.lockout` verhindert schon
+  den Startdialog. Erst bei bestätigtem Start erzeugt der Prozess die
+  leere Datei exklusiv und synchronisiert sie und den Ordner, bevor er
+  den Adapterpfad auflöst. Scheitert das, wird kein Adapter geöffnet.
+- Erst nach vollständiger Rundenzahl, bestätigtem Abschluss, Schließen
+  des Adapters und Ende der Abbruchprüfung entfernt der Prozess seinen
+  eigenen Eintrag. Das passiert vor der Berichtsausgabe. Ein Ausfall
+  der Ausgabe danach macht die Sperre nicht erneut wirksam. Schlägt die
+  abschließende Ordnersynchronisation fehl, ist die Datei möglicherweise
+  bereits entfernt; der Aufruf gibt keinen Erfolgsbeleg aus.
+- Nach Fehler, STOP oder Prozessverlust bei bereits gesetzter Sperre
+  bleibt sie bestehen. Das gilt auch bei beantworteten Abschlussrunden
+  nach STOP und bei Fehlern vor dem ersten Telegramm. **Nicht einfach
+  erneut starten.** Unabhängig abschalten, laufende Versuche ausschließen,
+  Anlage und Ursache vor Ort prüfen. Es gibt keinen automatischen Reset.
+  Eine Aufhebung durch die zuständige Administration setzt eine gesonderte
+  Freigabe und festgestellte sichere Bedingungen voraus. Sie ist selbst
+  keine Startfreigabe.
+
+Die Sperre gilt nur für diese Aufrufe mit demselben, unveränderten
+Sperrordner. Sie schützt nicht vor anderen Programmen, Rechnern,
+getrennten Dateisystemen oder manuellen Änderungen. Kein Ersatz für
+Masterexklusivität, Gerätewatchdog oder unabhängige Abschaltung.
+`test_shadow_lock.py` prüft temporäre Ordner, Kindprozessabbruch und
+Speicherbus. Kein Nachweis für Stromausfall oder das Dateisystem des Pi.
 
 ### Begrenzter Vordergrunddienst für Mischprofile
 

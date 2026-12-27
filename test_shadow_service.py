@@ -30,6 +30,9 @@ class ServiceTests(unittest.TestCase):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.path = Path(tmp.name) / "profil.json"
+        root = patch.object(cli.shadow_lock, "_ROOT", self.path.parent)
+        root.start()
+        self.addCleanup(root.stop)
         self.path.write_bytes(encode())
         self.bus = Bus()
         self.arrived = threading.Event()
@@ -297,6 +300,7 @@ class ServiceTests(unittest.TestCase):
     def test_stop_after_serialization_no_second_scan_and_shutdown_only(self):
         code, _, err, _, opens = self.invoke(command=b"stop\n")
         self.assertEqual((code, opens, self.bus.dx), (1, 1, 15), err)
+        self.assertTrue((self.path.parent / cli.shadow_lock._NAME).is_file())
         self.assertIn("Rechenrunde 2 · Abbruch angefordert", err)
         self.assertIn("Beide Abschlussrunden beantwortet", err)
         self.terminal.show.assert_not_called()
@@ -373,6 +377,7 @@ class ServiceTests(unittest.TestCase):
                 self.terminal.read.side_effect = [None, pending]
                 code, _, err, asks, opens = self.invoke()
                 self.assertEqual((code, asks, opens, self.bus.dx), (1, 1, 0, 0), err)
+                self.assertFalse((self.path.parent / cli.shadow_lock._NAME).exists())
                 self.assertIn("Versuch fehlgeschlagen", err)
                 self.terminal.show.assert_not_called()
 
@@ -438,6 +443,10 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual((code, self.bus.dx), (1, 18), err)
         self.assertIn("Schließen des Adapters fehlgeschlagen · Vorzeitiges Programmende", err)
         self.assertIn("Busarbeiter vorzeitig beendet", err)
+        self.path.write_bytes(encode())
+        code, _, err, asks, opens = self.invoke()
+        self.assertEqual((code, asks, opens), (1, 0, 0), err)
+        self.assertIn("Mischprofil gesperrt", err)
 
     def test_worker_exit_and_shutdown_failure_are_reported_separately(self):
         def fail(progress, *args):
