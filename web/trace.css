@@ -51,6 +51,36 @@
   background: #fff3ef;
   color: #8d2923;
 }
+#trace-stats {
+  display: grid;
+  gap: .35rem;
+  min-width: 0;
+  padding: .55rem;
+  border: 1px solid var(--edge);
+  border-radius: .35rem;
+  background: #f0f5fa;
+  overflow-wrap: anywhere;
+}
+#trace-stats dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 5rem), 1fr));
+  gap: .35rem;
+  margin: 0;
+}
+#trace-stats dl > div {
+  min-width: 0;
+  padding: .25rem .4rem;
+  border-radius: .25rem;
+  background: #fff;
+}
+#trace-stats dt { font-weight: 650; }
+#trace-stats dd { margin: 0; font-variant-numeric: tabular-nums; }
+#trace-stats .trace-stats-exceeded {
+  padding: .3rem .45rem;
+  border-inline-start: .25rem solid #8d2923;
+  background: #fff3ef;
+  color: #8d2923;
+}
 #trace-chart {
   overflow: auto;
   max-width: 100%;

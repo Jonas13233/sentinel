@@ -4,6 +4,7 @@
 
   const CAPACITY = 512;
   const TIMEOUT_MS = 5000;
+  const INTERVAL_LIMIT_US = 100000;
   const RESPONSE_KEYS = ["version", "project_id", "address", "capacity", "discarded", "samples"];
   const RECORDER_ERROR_KEYS = [...RESPONSE_KEYS, "recorder_error"];
   const RECORDER_WARNING = "Warnung: Interner Recorderfehler. Die Aufzeichnung kann unvollständig sein.";
@@ -11,6 +12,13 @@
   const SVG = "http://www.w3.org/2000/svg";
   const number = new Intl.NumberFormat("de-DE", { maximumFractionDigits: 6 });
   const fmt = (value) => number.format(value);
+  const fmtMs = (microseconds) => {
+    // Erst den Rest abtrennen, damit große ganzzahlige Zeitwerte bei der Division keine µs verlieren.
+    const remainder = microseconds % 1000;
+    const whole = (microseconds - remainder) / 1000;
+    const fraction = remainder ? `,${String(remainder).padStart(3, "0").replace(/0+$/, "")}` : "";
+    return `${fmt(whole)}${fraction}\u00a0ms`;
+  };
   const hexWord = (value) => `0x${value.toString(16).toUpperCase().padStart(4, "0")}`;
   const channelName = (index) => `${index < 16 ? "I" : "Q"}${index % 16}`;
   const bit = (sample, index) => ((index < 16 ? sample.inputs : sample.outputs) >>> (index % 16)) & 1;
@@ -55,13 +63,34 @@
       ...(recorderError ? { recorder_error: true } : {}) };
   }
 
+  // [start, end) sind Indizes im validierten Originalarray, nicht in den SVG-Messpunkten.
+  function collectIntervals(samples, start, end) {
+    let count = 0, min_us = null, max_us = null, total = 0, over_limit = 0;
+    for (let index = start + 1; index < end; index++) {
+      const before = samples[index - 1], after = samples[index];
+      if (before.mode !== "RUN" || !sameSegment(before, after) || after.seq !== before.seq + 1) continue;
+      const delta = after.t_us - before.t_us;
+      count++;
+      min_us = min_us === null ? delta : Math.min(min_us, delta);
+      max_us = max_us === null ? delta : Math.max(max_us, delta);
+      total += delta;
+      if (delta > INTERVAL_LIMIT_US) over_limit++;
+    }
+    return { count, min_us, total, max_us, over_limit };
+  }
+
+  function intervalStats(samples, start, end) {
+    const { count, min_us, total, max_us, over_limit } = collectIntervals(samples, start, end);
+    return { count, min_us, mean_us: count ? total / count : null, max_us, over_limit };
+  }
+
   function mount(root) {
     const document = root.ownerDocument;
     const browser = document.defaultView;
     const find = (key) => root.querySelector(`#trace-${key}`);
     const addressField = find("address"), fetchButton = find("fetch"), status = find("status");
     const channelBox = find("channels"), channelSummary = find("channel-summary"), channelStatus = find("channel-status");
-    const result = find("result"), info = find("info"), view = find("view"), zoom = find("zoom");
+    const result = find("result"), info = find("info"), stats = find("stats"), view = find("view"), zoom = find("zoom");
     const tickField = find("tick"), axis = find("axis"), chart = find("chart"), legend = find("legend");
     const tickInfo = find("tick-info"), bitValues = find("bits");
 
@@ -151,6 +180,7 @@
       capture = plot = null;
       cursor = 0;
       result.hidden = true;
+      stats?.replaceChildren();
       tickField.replaceChildren();
       chart.replaceChildren();
     }
@@ -298,6 +328,7 @@
       const summary = `${warning}Historische Aufnahme · Station ${address}. `;
       if (!samples.length) {
         info.textContent = `${summary}Noch keine Ticks im Ring.`;
+        renderStats(0, 0);
         tickField.replaceChildren();
         chart.replaceChildren();
         return;
@@ -372,7 +403,46 @@
 
     const level = (lane, value) => 21 + lane * 40 + (value ? 0 : 20);
 
+    function renderStats(start, end) {
+      if (!stats) return; // Auch ältere DOM-Mocks ohne Statistikbereich bleiben verwendbar.
+      const { samples } = capture;
+      const range = start < end
+        ? `Tickbereich: #${fmt(samples[start].seq)}–#${fmt(samples[end - 1].seq)}.`
+        : "Tickbereich: keine Ticks im Ring.";
+      const { count, min_us, total, max_us, over_limit } = collectIntervals(samples, start, end);
+      const content = [element("h3", "Simulator-Zyklusstatistik"), element("p", range)];
+      if (count) {
+        // Den Mittelwert ohne gerundeten Gleitkommaquotienten auf ganze µs runden.
+        const rest = total % count;
+        const roundedMeanUs = (total - rest) / count + (2 * rest >= count ? 1 : 0);
+        content.push(element("p", `Ausgewertete Intervalle: ${fmt(count)}`));
+        const values = element("dl");
+        for (const [label, value] of [["Minimum", min_us], ["Mittelwert", roundedMeanUs], ["Maximum", max_us]]) {
+          const item = element("div");
+          item.append(element("dt", label), element("dd", fmtMs(value)));
+          values.append(item);
+        }
+        const limit = element("p");
+        const text = `Überschreitungen (> 100 ms): ${fmt(over_limit)}`;
+        if (over_limit) {
+          limit.className = "trace-stats-exceeded";
+          limit.append(element("strong", text));
+        } else {
+          limit.textContent = text;
+        }
+        content.push(values, limit);
+      } else {
+        content.push(element("p", "Keine auswertbaren RUN-Startabstände"));
+      }
+      const note = element("p", "Gemessene Abstände zwischen aufeinanderfolgenden RUN-Starts derselben STOP-Generation, "
+        + "keine Ausführungsdauer (cycle_ms) und kein nomineller 50-ms-Takt. 100 ms sind eine informative Diagnosegrenze, "
+        + "kein Watchdog und keine harte Frist; die Anzeige hat keine Auswirkung auf den Betrieb.");
+      note.className = "hint";
+      stats.replaceChildren(...content, note);
+    }
+
     function drawPlot(start, end, chosen) {
+      if (!plot || start !== plot.start || end !== plot.end) renderStats(start, end);
       let firstTime = null;
       const points = [];
       for (let index = start; index < end; index++) {
@@ -523,5 +593,5 @@
     return { sync };
   }
 
-  window.SentinelTrace = Object.freeze({ mount, parse });
+  window.SentinelTrace = Object.freeze({ mount, parse, intervalStats });
 })();

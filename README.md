@@ -57,8 +57,11 @@ und **Aufzeichnung abrufen** klicken. Standardmäßig erscheinen `I0` und `Q0`;
 nur eine historische Momentaufnahme: Der Simulator hält die letzten bis zu
 512 Ticks (auch STOP und Fehlerlücken) im RAM fest, unabhängig vom Browser.
 Ein Abruf startet keinen Tick. `Q` bezeichnet einen simulierten Sollausgang,
-keine physische Rückmeldung. Siehe [Bedienung, API und reproduzierbare
-Referenzfolge](AUFZEICHNUNG.md).
+keine physische Rückmeldung. Die Zyklusstatistik vor dem Diagramm folgt dem
+gewählten Zeitfenster und zeigt Minimum, Mittel und Maximum der gemessenen
+RUN-Startabstände (Zeitstempel mit µs-Auflösung), getrennt von der Live-Statistik.
+Die Zahl der Abstände über 100 ms ist rein informativ, kein Watchdog und keine
+harte Frist. Siehe [Bedienung, API und reproduzierbare Referenzfolgen](AUFZEICHNUNG.md).
 
 ## Kontaktplan (KOP) ausprobieren
 

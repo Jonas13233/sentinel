@@ -11,6 +11,16 @@ Die **Signalaufzeichnung** zeigt eine historische Momentaufnahme der vom Simulat
 
 Stufen verbinden nur benachbarte Messwerte im selben Modus und in derselben STOP-Generation; zwischen den Ticks wurde nichts gemessen. Gestrichelte Markierungen zeigen Segmentwechsel. Ein `STOP`→`RUN` zwischen zwei Ticks trennt über die STOP-Generation auch zwei `RUN`-Proben. Orange Schraffur zwischen gültigen Nachbarproben begrenzt eine Fehlerlücke, verrät aber weder die Zeit noch den Pegel des Fehl-Ticks. Fehler ohne gültige Randprobe werden als Fehl-Ticks am Fensterrand oder in der Tickauswahl sichtbar. Blaue Balken und eckige Pegelmarker kennzeichnen Ticks mit identischer Messzeit in µs statt übereinander gezeichneter Stufen. Ticks mit unterschiedlichen Messzeiten bleiben auch dann an ihrer jeweiligen Position auf der Zeitachse, wenn sie eng benachbart sind. Für die genaue Zuordnung enger zoomen oder die Ticks einzeln anwählen. Fallen mehrere Ticks auf denselben Zeitpunkt, sind ihre einzelnen Werte über **Tick** ablesbar.
 
+## Zyklusstatistik im angezeigten Zeitfenster
+
+Vor dem Diagramm zeigt die Zyklusstatistik den dargestellten Tickbereich und, sofern gültige Intervalle vorliegen, die Zahl der ausgewerteten RUN-Startabstände. Bei leerem Ring steht dort **Tickbereich: keine Ticks im Ring.** Beim Zoomen oder Verschieben des Fensters über die Tickauswahl wird sie lokal neu berechnet, ohne weiteren Abruf. Ausgewertet werden die Originalproben, nicht die gezeichneten Punkte: Beide Ticks müssen im Fenster liegen, direkt aufeinanderfolgende Sequenznummern haben, im Modus `RUN` sein und dieselbe STOP-Generation haben. `ERROR`, `STOP`, Generationswechsel, verworfene Einträge und Fensterränder werden nicht überbrückt.
+
+Ein Startabstand ist die Differenz der gespeicherten `t_us`-Werte (Auflösung 1 µs). Zwei gleiche Zeitwerte ergeben einen gültigen Abstand von 0 µs. Minimum, arithmetisches Mittel und Maximum werden ohne Vorabrundung berechnet und erst für die Anzeige in Millisekunden mit deutschem Dezimalkomma und bis zu drei Nachkommastellen formatiert. Gibt es kein gültiges Intervall, auch bei leerem Ring, steht dort **Keine auswertbaren RUN-Startabstände**.
+
+Die hervorgehobene Zahl der **Überschreitungen über 100 ms** zählt nur Abstände strikt größer als 100 000 µs. Das ist eine rein informative Diagnosegrenze, weder Watchdog noch harte Frist; sie wirkt sich nicht auf den Betrieb aus. Gemessen wird die Zeit zwischen zwei Scanstarts, nicht die Ausführungsdauer `cycle_ms` und nicht die nominelle Wartezeit von etwa 50 ms. Die Statistik gehört ausschließlich zur dargestellten Simulatoraufnahme und ist von der Live-Statistik getrennt.
+
+Bei einem ungültigen Abruf bleibt die Statistik bei der weiterhin gezeigten Historie; neue und alte Proben werden nicht vermischt. Wird die Aufnahme bei einem Stations- oder erkannten Projektwechsel ausgeblendet, wird auch ihre Statistik zurückgesetzt. Recorderwarnungen bleiben sichtbar.
+
 ## Speicher, Zeit und Projektgrenzen
 
 - Der gemeinsame Ring hält pro geladener Runtime die letzten **512 Ticks**, bis zur Füllung entsprechend weniger. Er läuft serverseitig im RAM auch ohne offenen Browser und zeichnet an jedem tatsächlichen Simulator-Tick alle konfigurierten Stationen auf (maximal 125), nicht nur die gerade ausgewählten Kanäle. Der Abruf liefert davon genau eine Station. Weder `GET` noch `POST /api/input` lösen einen Tick aus; ein direktes `Runtime.scan()` zeichnet ebenfalls nicht auf. Es gibt keinen separaten Aufzeichnungstakt.
@@ -114,6 +124,10 @@ Erwartete Ablesung für `I0` und `Q0`:
 | 6 | – | ERROR | 2 | – | – |
 | 7 | 300 002 | STOP | 2 | 1 | 0 |
 | 8 | 300 002 | STOP | 2 | 1 | 0 |
+
+Im vollständigen Fenster (Ticks 1–8) zählen nur 2→3 und 3→4. Die Differenzen sind `60 001 − 50 123 = 9 878 µs` und `121 544 − 60 001 = 61 543 µs`; ihr Mittel ist `35 710,5 µs`. Angezeigt werden zwei Intervalle mit Minimum **9,878 ms**, Mittel **35,711 ms**, Maximum **61,543 ms** und keiner Überschreitung. 4→5 zählt trotz zweier RUN-Ticks wegen der geänderten STOP-Generation nicht.
+
+Eine zweite Referenz sind fünf aufeinanderfolgende RUN-Ticks derselben STOP-Generation mit `t_us` von `0`, `0`, `50 000`, `150 000` und `270 000`. Die vier Abstände sind **0 / 50 / 100 / 120 ms**; Minimum, Mittel und Maximum sind **0 / 67,5 / 120 ms**, mit **einer** Überschreitung. Separater Grenzcheck: Ein einzelnes Intervall von `100 001 µs` zählt als Überschreitung, eines von exakt `100 000 µs` nicht.
 
 Das letzte Zahlentupel ist `1 512 2 513`: Nur Tick 1 wurde überschrieben. Tick 6 bleibt als Fehlerlücke erhalten, und die Zeitachse wird nicht auf Tick 2 umgestellt.
 

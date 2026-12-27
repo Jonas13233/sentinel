@@ -228,7 +228,70 @@ function fixture(t) {
   };
 }
 
-const parse = load({}).parse;
+const { parse, intervalStats } = load({});
+const emptyStats = { count: 0, min_us: null, mean_us: null, max_us: null, over_limit: 0 };
+const statsOf = (samples, start = 0, end = samples.length) => intervalStats(samples, start, end);
+const measure = (count, min_us, mean_us, max_us, over_limit = 0) => ({ count, min_us, mean_us, max_us, over_limit });
+const statSeries = [0, 0, 50000, 150000, 270000].map((time, i) => scan(i + 1, time, i % 2));
+const noRunIntervals = /Keine auswertbaren RUN-Startabstände/;
+
+function statsText(f) {
+  const node = f.T("stats");
+  assert.ok(node, "Die Statistik steht unter #trace-stats");
+  const text = f.visibleText(node) && (node.children.length
+    ? node.children.map((child) => f.visibleText(child)).join(" ") : f.visibleText(node));
+  return text.replace(/\s+/gu, " ").trim();
+}
+
+// Bereich und Anzahl unabhängig von Abschnittstrennzeichen und optionalen #-Präfixen prüfen.
+function assertStatsWindow(text, first, last, count) {
+  assert.match(text, new RegExp(`\\b${first}\\s*(?:[–—-]|bis)\\s*#?${last}\\b`));
+  assert.match(text, new RegExp(`(?:\\b${count}\\s+(?:ausgewertete\\w*\\s+)?Intervalle?\\b|\\bIntervalle?[^0-9.;]*${count}\\b)`, "i"));
+}
+
+test("intervalStats: exakt in µs, strikt > 100 ms und halboffene Fenster", () => {
+  const { samples } = parse(recording(statSeries), 5);
+  samples.forEach(Object.freeze);
+  Object.freeze(samples);
+  assert.deepEqual({ ...statsOf(samples) }, measure(4, 0, 67500, 120000, 1));
+  assert.deepEqual({ ...statsOf(samples, 0, 2) }, measure(1, 0, 0, 0));
+  assert.deepEqual({ ...statsOf(samples, 1, 4) }, measure(2, 50000, 75000, 100000));
+  assert.deepEqual({ ...statsOf(samples, 3, 5) }, measure(1, 120000, 120000, 120000, 1));
+  for (const [start, end] of [[0, 0], [0, 1], [1, 1], [2, 3], [4, 5]]) {
+    assert.deepEqual({ ...statsOf(samples, start, end) }, emptyStats);
+  }
+  assert.deepEqual({ ...statsOf([]) }, emptyStats);
+});
+
+test("intervalStats: hohe Zeitstempel und 100001 µs getrennt von exakt 100000 µs", () => {
+  const high = Number.MAX_SAFE_INTEGER;
+  const samples = parse(recording([scan(1, 0), scan(2, high - 200001), scan(3, high - 100001), scan(4, high)]), 5).samples;
+  assert.deepEqual({ ...statsOf(samples, 1, 3) }, measure(1, 100000, 100000, 100000));
+  assert.deepEqual({ ...statsOf(samples, 2, 4) }, measure(1, 100001, 100001, 100001, 1));
+  assert.deepEqual({ ...statsOf(samples, 1, 4) }, measure(2, 100000, 100000.5, 100001, 1));
+});
+
+test("intervalStats: ERROR, STOP, Generation und nicht benachbarte Sequenzen trennen RUN-Abschnitte", () => {
+  const samples = parse(recording([scan(1, 0), scan(2, 7), gap(3), scan(4, 300000),
+    scan(5, 500000, 0, 0, "STOP"), scan(6, 700000, 0, 0, "STOP"), scan(7, 900000),
+    scan(8, 1100000, 0, 0, "RUN", 1), scan(9, 1100010, 0, 0, "RUN", 1)]), 5).samples;
+  assert.deepEqual({ ...statsOf(samples) }, measure(2, 7, 8.5, 10));
+  assert.deepEqual({ ...statsOf(samples, 1, 8) }, emptyStats);
+  // Beide Einzelproben stammen aus validierten Daten; die Sequenzlücke bleibt auch ohne ERROR-Eintrag eine Grenze.
+  assert.deepEqual({ ...statsOf([samples[1], samples[3]]) }, emptyStats);
+});
+
+test("intervalStats: Referenzfolge aus AUFZEICHNUNG.md ohne Vorabrundung", () => {
+  const rows = [scan(1, 0, 0, 0, "STOP"), scan(2, 50123), scan(3, 60001, 1, 1), scan(4, 121544),
+    scan(5, 121545, 1, 1, "RUN", 1), gap(6, 2), scan(7, 300002, 1, 0, "STOP", 2), scan(8, 300002, 1, 0, "STOP", 2)];
+  assert.deepEqual({ ...statsOf(parse(recording(rows), 5).samples) }, measure(2, 9878, 35710.5, 61543));
+});
+
+test("intervalStats: ein überlaufener Ring hat genau 511 beobachtbare Intervalle", () => {
+  const discarded = Number.MAX_SAFE_INTEGER - CAPACITY;
+  const rows = Array.from({ length: CAPACITY }, (_, i) => scan(discarded + i + 1, 200000 + i));
+  assert.deepEqual({ ...statsOf(parse(recording(rows, { discarded }), 5).samples) }, measure(511, 1, 1, 1));
+});
 
 test("parse akzeptiert leere, vollständige und überlaufene Ringe und erzeugt eine unabhängige Kopie", () => {
   for (const address of [0, 1, 3, 5, 125]) {
@@ -359,6 +422,134 @@ test("nur expliziter Abruf für bestätigte Stationen; echte Seiteneinbindung un
   assert.equal(f.requests.length, 1, "Kanalwahl darf den Server nicht fragen");
 });
 
+function assertStatsValues(f, expected) {
+  const terms = f.T("stats").querySelectorAll("dt").map((node) => f.visibleText(node));
+  const values = f.T("stats").querySelectorAll("dd").map((node) => f.visibleText(node).replace(/\s+/gu, " "));
+  assert.deepEqual(terms, ["Minimum", "Mittelwert", "Maximum"]);
+  assert.deepEqual(values, expected.map((value) => `${value} ms`));
+}
+
+const limitLine = (count) => new RegExp(`Überschreitungen\\s*\\(>\\s*100 ms\\)\\s*:\\s*${count}\\b`);
+
+test("DOM-Zyklusstatistik zeigt echte Startabstände und folgt ausschließlich dem gezeichneten Fenster", async (t) => {
+  const f = fixture(t);
+  f.sync();
+  await f.start().answer(recording(statSeries));
+  const { T } = f;
+  let text = statsText(f);
+  assertStatsWindow(text, 1, 5, 4);
+  assertStatsValues(f, ["0", "67,5", "120"]);
+  assert.match(text, limitLine(1));
+  const emphasized = T("stats").querySelectorAll("strong").find((node) => limitLine(1).test(f.visibleText(node).replace(/\s+/gu, " ")));
+  assert.ok(emphasized, "Überschreitungen sind durch Text und semantische Hervorhebung erkennbar, nicht nur durch Farbe");
+  for (let node = emphasized; node; node = node.parentNode) assert.notEqual(node.getAttribute("aria-hidden"), "true");
+  assert.match(text, /gemessene Abstände.*RUN-Starts/i);
+  assert.match(text, /keine Ausführungsdauer.*cycle_ms.*kein nomineller.*50.ms/i);
+  assert.match(text, /informative Diagnosegrenze.*kein Watchdog.*keine harte Frist.*keine Auswirkung auf den Betrieb/i);
+
+  f.choose(T("zoom"), 2);
+  text = statsText(f);
+  assertStatsWindow(text, 4, 5, 1);
+  assertStatsValues(f, ["120", "120", "120"]);
+  assert.match(text, limitLine(1));
+  f.choose(f.ticks, 3); // Cursor bleibt im gezeigten Fenster #4–#5.
+  assert.equal(statsText(f), text);
+  f.choose(f.ticks, 1); // Cursor verlässt das Fenster: #1–#2, beide Starts bei t=0.
+  text = statsText(f);
+  assertStatsWindow(text, 1, 2, 1);
+  assertStatsValues(f, ["0", "0", "0"]);
+  assert.match(text, limitLine(0));
+  assert.doesNotMatch(text, noRunIntervals);
+  f.choose(f.ticks, 2); // #2–#3: weder linker Nullabstand noch rechter 100-ms-Abstand.
+  assertStatsWindow(statsText(f), 2, 3, 1);
+  assertStatsValues(f, ["50", "50", "50"]);
+  f.choose(f.ticks, 3);
+  assertStatsWindow(statsText(f), 3, 4, 1);
+  assertStatsValues(f, ["100", "100", "100"]);
+  assert.match(statsText(f), limitLine(0), "Exakt 100 ms sind keine Überschreitung");
+  f.choose(T("zoom"), 1);
+  assert.match(statsText(f), noRunIntervals);
+  assert.match(statsText(f), /#4\s*[–-]\s*#4/);
+  assert.equal(T("stats").querySelectorAll("dd").length, 0);
+  f.choose(T("zoom"), 0);
+  assertStatsWindow(statsText(f), 1, 5, 4);
+  assertStatsValues(f, ["0", "67,5", "120"]);
+  assert.equal(f.requests.length, 1, "Zoom und Tickauswahl verwenden ausschließlich die lokale Aufnahme");
+});
+
+test("DOM-Zyklusstatistik trennt ERROR, STOP und Generation; Recorderwarnung bleibt sichtbar", async (t) => {
+  const f = fixture(t);
+  f.sync();
+  // AUFZEICHNUNG.md: Nur #2→#3 und #3→#4 gehen in die Statistik ein.
+  const samples = [scan(1, 0, 0, 0, "STOP"), scan(2, 50123), scan(3, 60001, 1, 1), scan(4, 121544),
+    scan(5, 121545, 1, 1, "RUN", 1), gap(6, 2), scan(7, 300002, 1, 0, "STOP", 2), scan(8, 300002, 1, 0, "STOP", 2)];
+  await f.start().answer({ ...recording(samples), recorder_error: true });
+  assertStatsWindow(statsText(f), 1, 8, 2);
+  assertStatsValues(f, ["9,878", "35,711", "61,543"]);
+  assert.match(statsText(f), limitLine(0));
+  assert.match(f.visibleText(), recorderWarning);
+  f.choose(f.T("zoom"), 2);
+  f.choose(f.ticks, 5); // #5–#6 enthält RUN und ERROR, aber kein auswertbares Intervall.
+  assert.match(statsText(f), /#5\s*[–-]\s*#6/);
+  assert.match(statsText(f), noRunIntervals);
+  assert.match(f.visibleText(), recorderWarning);
+  f.sync([], false);
+  assert.match(statsText(f), noRunIntervals);
+  assert.match(f.visibleText(), recorderWarning);
+  assert.equal(f.requests.length, 1);
+});
+
+test("DOM-Zyklusstatistik zeigt einen schemaerlaubten Extremabstand mikrosekundengenau in ms", async (t) => {
+  const f = fixture(t);
+  f.sync();
+  await f.start().answer(recording([scan(1, 0), scan(2, 9_007_199_254_740_989)]));
+  const text = statsText(f);
+  assertStatsWindow(text, 1, 2, 1);
+  // Eine Umrechnung per Fließkommadivision würde hier auf ,988 enden.
+  const exact = "9.007.199.254.740,989";
+  assertStatsValues(f, [exact, exact, exact]);
+  assert.match(text, limitLine(1));
+});
+
+test("DOM-Zyklusstatistik rundet den Mittelwert großer RUN-Abstände auf ganze Mikrosekunden", async (t) => {
+  const f = fixture(t);
+  f.sync();
+  const high = 9_007_199_254_740_988;
+  const samples = [0, 0, 0, high].map((time, i) => scan(i + 1, time));
+  await f.start().answer(recording(samples));
+  const text = statsText(f);
+  assertStatsWindow(text, 1, 4, 3);
+  assertStatsValues(f, ["0", "3.002.399.751.580,329", "9.007.199.254.740,988"]);
+  assert.match(text, limitLine(1));
+});
+
+test("DOM-Zyklusstatistik behält gültige Historie und übernimmt keine Werte bei Stations- und Runtime-Wechseln", async (t) => {
+  const f = fixture(t);
+  f.sync();
+  await f.start().answer(recording(statSeries));
+  f.choose(f.T("zoom"), 2);
+  const original = statsText(f);
+  assertStatsWindow(original, 4, 5, 1);
+  const sameStation = (time) => recording([scan(1, 0), scan(2, time)]);
+  for (const bad of [sameStation(900000), recording([scan(1, 1), scan(2, 900000)])]) {
+    await f.start().answer(bad);
+    assert.equal(f.T("status").dataset.error, "true");
+    assert.equal(statsText(f), original);
+  }
+  f.choose(f.T("address"), 6);
+  assert.equal(statsText(f), "");
+  await f.start().answer(recording(statSeries, { address: 6 }));
+  assert.equal(statsText(f), original);
+  const replacement = [0, 0, 50000, 150000, 250001].map((time, i) => scan(i + 1, time));
+  await f.start().answer(recording(replacement, { address: 6, project_id: ID_B }));
+  assertStatsWindow(statsText(f), 4, 5, 1);
+  assertStatsValues(f, ["100,001", "100,001", "100,001"]);
+  assert.match(statsText(f), limitLine(1));
+  f.sync([5, 6], true, true);
+  assert.equal(statsText(f), "");
+  assert.equal(f.requests.length, 5, "Zustandswechsel lösen keinen Abruf aus");
+});
+
 test("SVG: echte Zeitabstände, Einzeltickimpuls, unabhängige Segmentgrenzen und Fehlerlücke", async (t) => {
   const f = fixture(t);
   f.sync();
@@ -431,6 +622,9 @@ test("überlaufener Ring bleibt exakt ablesbar, zeitgleiche Ticks werden nicht m
   const graphic = f.graphic();
   assert.equal(f.ticks.children.length, CAPACITY);
   assert.match(f.T("info").textContent, /Ticks 513–1\.024 \(512 von 512\).*Fehl-Ticks ohne Messwerte: 0.*Ringüberlauf verworfen: 512/);
+  assertStatsWindow(statsText(f), 513, "1\\.024", 511);
+  assertStatsValues(f, ["0", "1,957", "1.000"]);
+  assert.match(statsText(f), limitLine(1));
   assert.match(f.T("axis").textContent, /0 bis 1\.000\.000 µs.*in s\./);
   assert.ok(Number(graphic.getAttribute("width")) > f.chart.clientWidth, "Breiter Inhalt liegt im lokalen Scrollbereich");
   assert.ok(f.chart.scrollLeft > 0, "Cursor am letzten Tick scrollt das Diagramm lokal");
@@ -518,8 +712,13 @@ test("leerer Ring und Ticks ohne Zeit bleiben unterscheidbar und erfinden keine 
   assert.equal(f.T("result").hidden, false);
   assert.equal(f.T("view").hidden, true);
   assert.match(f.T("info").textContent, /Noch keine Ticks/);
+  assert.match(statsText(f), noRunIntervals);
+  assert.match(statsText(f), /keine Ticks/i);
+  assert.equal(f.T("stats").querySelectorAll("dd").length, 0);
   assert.equal(f.graphic(), null);
   await f.start().answer(recording([gap(1), gap(2, 1)]));
+  assert.match(statsText(f), noRunIntervals);
+  assert.match(statsText(f), /#1\s*[–-]\s*#2/);
   assert.equal(f.T("view").hidden, false);
   assert.equal(f.chart.hidden, true);
   assert.match(f.T("info").textContent, /Fehl-Ticks ohne Messwerte: 2/);
