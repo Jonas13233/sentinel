@@ -203,6 +203,16 @@ class Wire(_DiagnosticLink):
     außerhalb der EIN-Phase. Alle Zeiten sind Softwarefristen, keine Echtzeitgarantie.
     """
 
+    def __exit__(self, exc_type, exc_value, traceback):
+        try:
+            super().__exit__(exc_type, exc_value, traceback)
+        except Exception as closing:
+            if not isinstance(exc_value, WireError):
+                raise
+            # Der erste Fehler kann die Aufforderung zur physischen Abschaltung
+            # enthalten. Beide Hinweise müssen in die 300 Zeichen der Sperrdatei passen.
+            raise WireError(f"{str(exc_value)[:240]} Zusätzlich: Adapter nicht sauber geschlossen.") from closing
+
     def confirm_isolated_bench(self):
         """Einmalfreigabe durch den Bediener im offenen Kontext.
 

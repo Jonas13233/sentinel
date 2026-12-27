@@ -702,6 +702,262 @@ class LiveScanTest(unittest.TestCase):
         self.assert_idle_runtime(bus)
         self.assert_off(bus)
 
+    def test_stop_before_dispatch_invalidates_ticket_and_skips_marker_and_program_adapter(self):
+        bus = Bus()
+        with TemporaryDirectory() as tmp:
+            marker = Path(tmp) / "live.lockout"
+            with self.bench(bus, marker) as bench, patch.object(bench, "factory", wraps=bench.factory) as factory:
+                # Der Worker kann den angenommenen Auftrag erst nach STOP abholen.
+                with patch.object(Path, "open", side_effect=AssertionError("unexpected marker")) as opened:
+                    with bench.lock:
+                        ticket = bench.state()["ticket"]
+                        bench.stop()
+                        with self.assertRaises(RuntimeError):
+                            bench.program(ON, ticket, True)
+                        self.submit(bench, ON)
+                        self.assertEqual(bench.state()["busy"], "program")
+                        bench.stop()
+                    state = self.wait_for_diagnosis(bench, bus, 2)
+                    opened.assert_not_called()
+                self.assertIn("STOP vor Parametrierung", state["message"])
+                self.assertEqual(factory.call_count, 1)
+                self.assertEqual(bus.events("confirmed"), [])
+                self.assertEqual(bus.events("write"), [])
+                self.assertFalse(marker.exists())
+
+    def test_marker_precedes_open_and_survives_open_failure_without_error_note(self):
+        bus = Bus()
+        with TemporaryDirectory() as tmp:
+            marker = Path(tmp) / "live.lockout"
+            with self.bench(bus, marker) as bench:
+                enter = TransportWire.__enter__
+                at_open = []
+
+                def opened(wire):
+                    if not at_open:
+                        at_open.append(marker.exists())
+                        raise OSError("Öffnungsfehler")
+                    return enter(wire)
+
+                with patch.object(TransportWire, "__enter__", opened), \
+                        patch.object(Path, "write_text", side_effect=OSError("kein Platz")):
+                    self.submit(bench, ON)
+                    state = self.wait_for_diagnosis(bench, bus, 2)
+                self.assertIn("Öffnungsfehler", state["message"])
+                self.assertTrue(state["locked"])
+            self.assertEqual(at_open, [True])
+            self.assertEqual(bus.events("write"), [])
+            with self.bench(Bus(), marker) as restarted:
+                self.assertTrue(restarted.state()["locked"])
+
+    def test_stop_during_marker_creation_or_failed_create_never_opens_program_adapter(self):
+        for fail in (True, False):
+            with self.subTest(fail=fail), TemporaryDirectory() as tmp:
+                bus = Bus()
+                marker = Path(tmp) / "live.lockout"
+                with self.bench(bus, marker) as bench:
+                    original = Path.open
+
+                    def opening(path, mode="r", *args, **kwargs):
+                        if path == marker and mode == "x":
+                            if fail:
+                                raise OSError("Anlegen fehlgeschlagen")
+                            bench.stop()
+                        return original(path, mode, *args, **kwargs)
+
+                    with patch.object(Path, "open", opening), patch.object(
+                            bench, "factory", wraps=bench.factory) as factory:
+                        self.submit(bench, ON)
+                        state = self.wait_for_diagnosis(bench, bus, 2)
+                        self.assertEqual(factory.call_count, 1)  # nur die nachfolgende Diagnose
+                    self.assertEqual(state["locked"], fail)
+                    self.assertIn("Anlegen fehlgeschlagen" if fail else "STOP vor Parametrierung", state["message"])
+                    self.assertEqual(marker.exists(), fail)
+                self.assertEqual(bus.events("confirmed"), [])
+                self.assertEqual(bus.events("write"), [])
+
+    def test_marker_survives_until_adapter_close_even_if_error_note_cannot_be_written(self):
+        for fail_close in (True, False):
+            with self.subTest(fail_close=fail_close), TemporaryDirectory() as tmp:
+                marker = Path(tmp) / "live.lockout"
+                bus = Bus()
+                bus.active_inputs.append(0)
+                at_close = []
+                enter = TransportWire.__enter__
+
+                def opened(wire):
+                    enter(wire)
+
+                    def close():
+                        if wire.phase == "off":
+                            at_close.append(marker.exists())
+                            if fail_close:
+                                raise OSError("Schließfehler")
+
+                    wire._serial.close = close
+                    return wire
+
+                with patch.object(TransportWire, "__enter__", opened), \
+                        patch.object(Path, "write_text", side_effect=OSError("kein Platz")) as write_note:
+                    with self.bench(bus, marker, after_ack=lambda b: b.stop()) as bench:
+                        self.submit(bench, ON)
+                        state = self.wait_for_diagnosis(bench, bus, 2)
+                        self.assertEqual(state["locked"], fail_close, state)
+                        self.assertIn("Schließfehler" if fail_close else "STOP: AUS", state["message"])
+                    self.assertEqual(write_note.call_count, int(fail_close))
+                self.assertEqual(at_close, [True])
+                self.assertEqual(bus.writes("active"), [1])
+                self.assert_off(bus)
+                self.assert_idle_runtime(bus)
+                self.assertEqual(marker.exists(), fail_close)
+                restarted = Bus()
+                with self.bench(restarted, marker) as bench:
+                    state = bench.state()
+                    self.assertEqual(state["locked"], fail_close, state)
+                    self.assertEqual(state["enabled"], not fail_close)
+                    if fail_close:
+                        with self.assertRaises(RuntimeError):
+                            bench.program(ON, state["ticket"], True)
+                self.assertEqual(restarted.events("write"), [])
+
+    def test_unverified_off_warning_survives_simultaneous_close_error_and_restart(self):
+        bus = Bus()
+        bus.active_inputs.append(0)
+        bus.drop.add(("off", 2))
+        enter = TransportWire.__enter__
+
+        def opened(wire):
+            enter(wire)
+
+            def close():
+                if wire.phase == "off":
+                    raise OSError("Schließfehler")
+
+            wire._serial.close = close
+            return wire
+
+        with TemporaryDirectory() as tmp:
+            marker = Path(tmp) / "live.lockout"
+            with patch.object(TransportWire, "__enter__", opened), \
+                    self.bench(bus, marker, after_ack=lambda b: b.stop()) as bench:
+                self.submit(bench, ON)
+                state = self.wait_for_diagnosis(bench, bus, 2)
+                self.assertTrue(state["locked"])
+            self.assertEqual(bus.writes("active"), [1])
+            self.assertEqual(bus.writes("off"), [0, 0])
+            self.assert_idle_runtime(bus)
+            with self.bench(Bus(), marker) as restarted:
+                self.assertTrue(restarted.state()["locked"])
+                for message in (state["message"], marker.read_text(), restarted.state()["message"]):
+                    self.assertIn("AUS nicht eindeutig verifiziert! Unabhängig physisch abschalten", message)
+                    self.assertIn("Adapter nicht sauber geschlossen", message)
+
+    def test_missing_watchdog_confirmation_prevents_scan_and_s3_reset(self):
+        diag = TransportWire._diag
+        for station in (2, 3):
+            with self.subTest(station=station), TemporaryDirectory() as tmp:
+                marker = Path(tmp) / "live.lockout"
+                bus = Bus()
+
+                def missing_watchdog(wire, address):
+                    result = diag(wire, address)
+                    if address == station and address in wire.configured:
+                        result.b1 &= ~result.B1_WD
+                    return result
+
+                with patch.object(TransportWire, "_diag", missing_watchdog), self.bench(bus, marker) as bench:
+                    self.submit(bench, ON)
+                    state = self.wait_for_diagnosis(bench, bus, 2)
+                    self.assertTrue(state["locked"] and marker.exists())
+                    self.assertIn(f"S{station}: Betriebsbereitschaft/Watchdog", state["message"])
+                    if station == 3:
+                        bench.reset(state["ticket"], True)
+                        state = self.wait_for_diagnosis(bench, bus, 3)
+                        self.assertTrue(state["locked"] and marker.exists())
+                        self.assertIn("S3 nicht betriebsbereit", state["message"])
+                self.assertEqual(bus.events("scan"), [])
+                self.assertEqual(bus.events("write"), [("off", 0), ("off", 0)])
+                self.assert_off(bus)
+
+    def test_installed_run_faults_require_new_installation_after_restart_and_stable_reset(self):
+        source = "S2.Q0 := S3.I0;"
+        project = {"version": 1, "addresses": [2, 3], "program": source}
+        cases = (
+            ("contact_lost", [1, 3, 1], 2, "S3.I1 folgt"),
+            # 2 x 1/64 s pro Runde: nach 23 Intervallen erstmals >= 700 ms.
+            ("contact_missing", [1] * 24, 23, "S3.I1 folgt"),
+            ("late", [1, 3], 1, "Programmzyklus verspätet"),
+        )
+        for fault, samples, acknowledgements, reason in cases:
+            with self.subTest(fault=fault), TemporaryDirectory() as tmp:
+                marker = Path(tmp) / "live.lockout"
+                bus = Bus()
+                bus.active_inputs.extend(samples)
+
+                def after_ack(_):
+                    if fault == "late":
+                        bus.clock.advance(.350)
+
+                with self.bench(bus, marker, after_ack=after_ack) as bench:
+                    old = bench.install(project, None, bench.state()["ticket"], True)
+                    ticket = bench.state()["ticket"]
+                    bench.start_installed(old["id"], source, ticket, True)
+                    state = self.wait_for_diagnosis(bench, bus, 2)
+                    self.assertTrue(state["locked"] and state["can_reset"], state)
+                    self.assertIn(reason, state["message"])
+                    self.assertEqual(state["program_status"]["cycles"], acknowledgements)
+                    self.assertIsNone(state["feedback_status"])
+                    with self.assertRaises(RuntimeError):
+                        bench.start_installed(old["id"], source, state["ticket"], True)
+                self.assertEqual(bus.writes("active"), [1] * acknowledgements)
+                self.assertEqual(list(bus.active_inputs), [])
+                self.assert_off(bus)
+                self.assert_idle_runtime(bus)
+                self.assertIn(reason, marker.read_text())
+
+                fresh = Bus()
+                with self.bench(fresh, marker, after_ack=lambda b: b.stop()) as bench:
+                    state = bench.state()
+                    self.assertTrue(state["locked"])
+                    self.assertIsNone(state["installed"])
+                    self.assertIn(reason, state["message"])
+                    with self.assertRaises(RuntimeError):
+                        bench.install(project, None, state["ticket"], True)
+                    for n, (sample, message) in enumerate(((2, "Hilfskontakt"), (1, "Schalter")), 2):
+                        fresh.rest_sample = sample
+                        bench.reset(state["ticket"], True)
+                        state = self.wait_for_diagnosis(bench, fresh, n)
+                        self.assertTrue(state["locked"] and marker.exists())
+                        self.assertIn(message, state["message"])
+                    fresh.rest_sample = 0
+                    bench.reset(state["ticket"], True)
+                    ready = self.wait_for_diagnosis(bench, fresh, 4)
+                    self.assertTrue(ready["enabled"], ready)
+                    self.assertFalse(marker.exists())
+                    self.assertEqual(fresh.events("prm"), [(3,)] * 3)
+                    rest = [(word, stamp) for _, word, stamp in fresh.events("input")]
+                    self.assertEqual([word for word, _ in rest[:2]], [2, 1])
+                    self.assertGreaterEqual(len(rest[2:]), 3)
+                    self.assertTrue(all(word == 0 for word, _ in rest[2:]))
+                    self.assertGreaterEqual(rest[-1][1] - rest[2][1], .300)
+                    with self.assertRaises(RuntimeError):
+                        bench.start_installed(old["id"], source, ready["ticket"], True)
+                    new = bench.install(project, None, ready["ticket"], True)
+                    self.assertNotEqual(new["id"], old["id"])
+                    with self.assertRaises(RuntimeError):
+                        bench.start_installed(new["id"], source, ticket, True)
+                    self.assertEqual(fresh.events("write"), [])
+                    self.assertEqual(fresh.events("scan"), [])
+                    fresh.active_inputs.append(0)
+                    bench.start_installed(new["id"], source, bench.state()["ticket"], True)
+                    stopped = self.wait_for_diagnosis(bench, fresh, 5)
+                    self.assertFalse(stopped["locked"], stopped)
+                    self.assertEqual(stopped["program_status"]["cycles"], 1)
+                self.assertEqual(fresh.writes("active"), [0])
+                self.assert_off(fresh)
+                self.assert_idle_runtime(fresh)
+                self.assertFalse(marker.exists())
+
     def test_bus_loss_or_missing_off_ack_latches_failure_across_diagnosis_and_restart(self):
         for missing_off in (False, True):
             with self.subTest(missing_off=missing_off), TemporaryDirectory() as tmp:

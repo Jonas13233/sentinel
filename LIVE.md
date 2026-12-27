@@ -88,6 +88,24 @@ und wiederholt Auftrags-POSTs nicht automatisch.
 
 ### Schaltsperre zurücksetzen
 
+Für einen angenommenen **Programmlauf** legt der Dienst `live.lockout`
+vor dem Öffnen des Adapters an. Misslingt das Anlegen, startet der
+Programmlauf nicht. Eine anschließende reine Diagnose kann den Adapter
+weiterhin öffnen. Erfolgt STOP schon vor dem Öffnen, darf der Dienst
+den für diesen Auftrag angelegten Marker ohne Busaktion entfernen.
+Andernfalls entfernt er ihn erst nach regulärer Rückkehr aus dem Lauf
+und erfolgreichem Schließen des Adapters. Damit bleibt die Sperre auch
+bei einem Öffnungs- oder Schließfehler erhalten, wenn die nachträgliche
+Fehlermeldung nicht geschrieben werden kann. Voraussetzung ist ein
+funktionierendes, geschütztes lokales Dateisystem. Kann der Dienst weder
+den Marker noch einen Fehlervermerk anlegen, ist die Sperre nur in der
+laufenden Instanz belegt.
+
+**AUS nicht eindeutig verifiziert** hat auch bei einem zusätzlichen
+Schließfehler Vorrang: unabhängig physisch abschalten und die Ursache
+vor Ort klären. Ein Adapterfehler oder eine gesperrte Oberfläche beweist
+keinen elektrisch sicheren Zustand.
+
 Neben `live.lockout` legt der Dienst im selben Verzeichnis den Schutzmarker
 `.live.lockout.reset-pending` an. Das Dateisystem muss Hardlinks über `os.link`
 unterstützen. Schon der Schutzmarker allein hält die Schaltsperre beim nächsten
@@ -526,7 +544,12 @@ verwenden.
 
 `test_bench_scan` führt Diagnose, Start mit Ticket und Bestätigung, Ruhelage,
 zyklische `Runtime.scan()`-Aufrufe und STOP bzw. Fehler bis zur Nullphase mit
-kontrollierter Uhr und Transportdouble aus. `test_wire_stop` prüft separat die
+kontrollierter Uhr und Transportdouble aus. Abgedeckt sind auch fehlende
+Watchdog-Bestätigung, verlorener und ausbleibender Kontakt, verspätete
+Zyklen, kombinierte Abschlussfehler und eine neue Dienstinstanz mit
+derselben Sperrdatei. Nach dem Neustart müssen ein gesetzter Hilfskontakt
+oder Schalter den Reset verhindern. Erst nach geprüfter Ruhelage, neuer
+Übernahme und gesondertem Start wird wieder gerechnet. `test_wire_stop` prüft separat die
 Grenze am simulierten Schreibaufruf: STOP in der Berechnung oder Serialisierung,
 Fristablauf vor dem Senden und STOP in einem bereits begonnenen Schreibaufruf.
 `test_bench_interlocks.py` prüft mit Testdoubles unter anderem STOP und das

@@ -661,6 +661,16 @@ class Bench:
                     if run is not None:
                         final_note = "STOP vor Parametrierung, kein EIN gesendet."
                     continue
+                run_marker = self.lockfile if run is not None else None
+                if run_marker is not None:
+                    # Bereits ein Fehler beim Öffnen muss die Sperre erhalten,
+                    # auch wenn danach keine Fehlernotiz mehr geschrieben wird.
+                    with run_marker.open("x") as marker:
+                        marker.write("Vorheriger Programmlauf nicht sauber beendet. Prüfstand kontrollieren.")
+                    if self._abort_requested(run):
+                        run_marker.unlink()
+                        final_note = "STOP vor Parametrierung, kein EIN gesendet."
+                        continue
                 with self.factory() as wire:
                     if job is None:
                         found = wire.discover(self.cancel.is_set)
@@ -681,9 +691,6 @@ class Bench:
                     else:
                         # Only reached for an explicitly confirmed request with a fresh ticket.
                         wire.confirm_isolated_bench()
-                        if self.lockfile is not None:
-                            with self.lockfile.open("x") as marker:
-                                marker.write("Vorheriger Programmlauf nicht sauber beendet. Prüfstand kontrollieren.")
                         try:
                             wire.run_program(job, partial(self._abort_requested, run), partial(self.note, run=run),
                                              partial(self.record, run=run), record_ack_time=True,
@@ -691,8 +698,9 @@ class Bench:
                         finally:
                             if not run.ended:
                                 self._finish_program(run)
-                        if self.lockfile is not None:
-                            self.lockfile.unlink()
+                # Erst nach erfolgreichem Schließen des Adapters entfernen.
+                if run_marker is not None:
+                    run_marker.unlink()
                 if is_reset:
                     reset_committed = self._commit_reset(principal=job.principal)
                     final_note = "Ruhelage bestätigt. Sperre zurückgesetzt; Programm bleibt gestoppt."
