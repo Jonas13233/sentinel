@@ -1283,13 +1283,16 @@ class Runtime:
         if self._sfc_cursor is not None:
             return False
         standard = bool(self._block_types) and not self._definitions
-        allowed = PINS if standard else self._definitions
+        analog = standard and all(kind in _QUALIFIED_PINS for kind in self._block_types.values())
+        allowed = _QUALIFIED_PINS if analog else PINS if standard else self._definitions
         if any(kind not in allowed for kind in self._block_types.values()):
             return False
         generation = self._stop_generation
         instructions, initial = self._instructions, self._local_initial
         if self._graph is not None:
             evaluate = backend.compile_graph(self._graph[0], instructions, self.addresses)
+        elif analog:
+            evaluate = backend.compile_analog(instructions, self.addresses, initial)
         elif standard:
             evaluate = backend.compile_blocks(instructions, self.addresses, initial)
         elif self._definitions:

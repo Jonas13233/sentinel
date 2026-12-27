@@ -1,0 +1,329 @@
+//! Ganzzahl-Skalierer und PID-Regler des Simulators. Keine Gerätezugriffe.
+use super::{evaluate, scan_blocks::timed, MAX_LOCALS, MAX_STATIONS};
+
+const BLOCKS: usize = 64;
+const RECORD: usize = 25;
+const MAX_IMAGE: usize = MAX_LOCALS + BLOCKS * (3 + RECORD) + 1;
+const UNIT: i64 = 1_000_000;
+
+fn scale(raw: u32, params: &[u32]) -> Result<(u16, bool), ()> {
+    let &[lo, hi, a, b] = params else {
+        return Err(());
+    };
+    if lo >= hi || raw > 65535 || params.iter().any(|&v| v > 65535) {
+        return Err(());
+    }
+    if !(lo..=hi).contains(&raw) {
+        return Ok((0, false));
+    }
+    let width = u64::from(hi - lo);
+    let sum = u64::from((hi - raw) * a + (raw - lo) * b);
+    Ok((((2 * sum + width) / (2 * width)) as u16, true))
+}
+
+fn pid(
+    state: &mut [u8],
+    flags: &mut [u8],
+    params: &[u32],
+    enable: bool,
+    measurement: Option<u16>,
+    now: u64,
+) -> Result<(), ()> {
+    let &[sp, kp, ki, kd, ts, maximum] = params else {
+        return Err(());
+    };
+    if params.iter().any(|&v| v > 65535) || !(10..=60_000).contains(&ts) || maximum == 0 {
+        return Err(());
+    }
+    let valid = flags[0] != 0;
+    let last = u64::from_le_bytes(state[15..23].try_into().map_err(|_| ())?);
+    let previous = u16::from_le_bytes([state[23], state[24]]);
+    let saved = i64::from_le_bytes(state[7..15].try_into().map_err(|_| ())?);
+    let ceiling = i64::from(maximum) * UNIT;
+    let armed = state[6] != 0;
+    let out = u16::from_le_bytes([state[0], state[1]]);
+    let error = i32::from_le_bytes(state[2..6].try_into().map_err(|_| ())?);
+    if state[6] > 1
+        || last > now
+        || !(0..=ceiling).contains(&saved)
+        || (valid && !armed)
+        || u32::from(out) > maximum
+        || (valid && error != sp as i32 - i32::from(previous))
+        || (armed && flags[2] != 0)
+        || (!valid
+            && (flags[1] != 0
+                || out != 0
+                || error != 0
+                || saved != 0
+                || last != 0
+                || previous != 0))
+    {
+        return Err(());
+    }
+    if !enable {
+        state.fill(0);
+        state[6] = 1;
+        flags.fill(0);
+        return Ok(());
+    }
+    if !armed {
+        return Ok(());
+    }
+    let period = u64::from(ts) * 1_000_000;
+    let Some(pv) = measurement.filter(|_| !valid || now - last <= 3 * period) else {
+        state.fill(0);
+        flags.copy_from_slice(&[0, 0, 1]);
+        return Ok(());
+    };
+    if valid && now - last < period {
+        return Ok(());
+    }
+
+    // Größter Betrag vor Division: 65535² * 10⁶, auch die Summe passt in i64.
+    let error = i64::from(sp) - i64::from(pv);
+    let p = i64::from(kp) * error * 1000;
+    let (d, integral) = if valid {
+        let d = -i64::from(kd) * (i64::from(pv) - i64::from(previous)) * UNIT / i64::from(ts);
+        let candidate = (saved + i64::from(ki) * error * i64::from(ts)).clamp(0, ceiling);
+        let sum = p + d + candidate;
+        let hold = (sum > ceiling && error > 0) || (sum < 0 && error < 0);
+        (d, if hold { saved } else { candidate })
+    } else {
+        (0, 0)
+    };
+    let raw = p + d + integral;
+    let bounded = raw.clamp(0, ceiling);
+    let out = ((bounded + UNIT / 2) / UNIT) as u16;
+    flags.copy_from_slice(&[1, u8::from(raw != bounded), 0]);
+    state[..2].copy_from_slice(&out.to_le_bytes());
+    state[2..6].copy_from_slice(&(error as i32).to_le_bytes());
+    state[7..15].copy_from_slice(&integral.to_le_bytes());
+    state[15..23].copy_from_slice(&now.to_le_bytes());
+    state[23..].copy_from_slice(&pv.to_le_bytes());
+    Ok(())
+}
+
+fn run(
+    plan: &[u32],
+    inputs: &[u32],
+    outputs: &mut [u32],
+    image: &mut [u8],
+    now: u64,
+) -> Result<(), ()> {
+    let &[n, locals, words, ref body @ ..] = plan else {
+        return Err(());
+    };
+    let (count, locals, words) = (n as usize, locals as usize, words as usize);
+    if !(1..=BLOCKS).contains(&count)
+        || locals > MAX_LOCALS
+        || words > outputs.len()
+        || body.len() < 2 * words
+        || image.len() != locals + count * (3 + RECORD) + 1
+    {
+        return Err(());
+    }
+    let (targets, mut rest) = body.split_at(2 * words);
+    let en = locals + count * 3;
+    let mut reserved = [false; MAX_STATIONS];
+    for i in 0..words {
+        let target = targets[2 * i + 1] as usize;
+        if targets[2 * i] as usize >= count || target >= outputs.len() || reserved[target] {
+            return Err(());
+        }
+        reserved[target] = true;
+    }
+    // Kein BOOL-Schreiber auf QW-Ziele oder FB-Status. Der einzige
+    // temporäre Schreibzugriff ist die abschließende EN-Zuweisung eines PID.
+    let check_segment = |code: &[u32], prior: usize, pid: bool| {
+        if pid && code.last() != Some(&(0x90000 | en as u32)) {
+            return Err(());
+        }
+        for (index, &op) in code.iter().enumerate() {
+            let slot = (op & 65535) as usize;
+            match op >> 16 {
+                7 if reserved.get(slot >> 8).copied().unwrap_or(true) => return Err(()),
+                8 if slot >= locals + prior * 3 => return Err(()),
+                9 if slot >= locals && !(pid && index + 1 == code.len()) => return Err(()),
+                _ => {}
+            }
+        }
+        Ok(())
+    };
+    let (bits, records) = image.split_at_mut(en + 1);
+    if bits.iter().any(|&v| v > 1) {
+        return Err(());
+    }
+    let mut measurements = [None; BLOCKS];
+    let mut values = [0u16; BLOCKS];
+    for i in 0..count {
+        let &[len, kind, source, ref tail @ ..] = rest else {
+            return Err(());
+        };
+        let (source, len) = (source as usize, len as usize);
+        let size = match kind {
+            1 => 4,
+            2 => 6,
+            _ => return Err(()),
+        };
+        if size > tail.len() || len > tail.len() - size {
+            return Err(());
+        }
+        let (params, body) = tail.split_at(size);
+        check_segment(&body[..len], i, kind == 2)?;
+        bits[en] = 0;
+        evaluate(&body[..len], inputs, outputs, bits)?;
+        rest = &body[len..];
+        let enable = bits[en] != 0;
+        let flags = &mut bits[locals + 3 * i..locals + 3 * i + 3];
+        let state = &mut records[i * RECORD..(i + 1) * RECORD];
+        if kind == 1 {
+            let raw = *inputs.get(source).ok_or(())?;
+            let (value, valid) = scale(raw, params)?;
+            measurements[i] = Some(valid.then_some(value));
+            state.fill(0);
+            state[..2].copy_from_slice(&value.to_le_bytes());
+            state[2..4].copy_from_slice(&(raw as u16).to_le_bytes());
+            flags.copy_from_slice(&[u8::from(valid), 0, 0]);
+        } else {
+            let pv = measurements.get(source).copied().flatten().ok_or(())?;
+            pid(state, flags, params, enable, pv, now)?;
+        }
+        values[i] = u16::from_le_bytes([state[0], state[1]]);
+    }
+    check_segment(rest, count, false)?;
+    evaluate(rest, inputs, outputs, bits)?;
+    for i in 0..words {
+        outputs[targets[2 * i + 1] as usize] = u32::from(values[targets[2 * i] as usize]);
+    }
+    Ok(())
+}
+
+/// Fehlercodes und Puffervertrag wie sentinel_blocks_scan_v1.
+///
+/// # Safety
+/// code und inputs müssen für len bzw. count ausgerichtete u32 lesbar sein.
+/// outputs muss count ausgerichtete u32 exklusiv schreibbar umfassen.
+/// memory muss für size Bytes exklusiv les- und schreibbar sein.
+/// Alle Puffer müssen bis zur Rückkehr gültig und paarweise disjunkt bleiben.
+#[no_mangle]
+pub unsafe extern "C" fn sentinel_analog_scan_v1(
+    code: *const u32,
+    len: usize,
+    inputs: *const u32,
+    outputs: *mut u32,
+    count: usize,
+    memory: *mut u8,
+    size: usize,
+    now: u64,
+) -> i32 {
+    // SAFETY: gleicher Puffervertrag; eigener Höchstwert und Plan.
+    unsafe {
+        timed::<MAX_IMAGE>(
+            (code, len),
+            inputs,
+            outputs,
+            count,
+            (memory, size),
+            now,
+            run,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scale_extremes_and_descending_tie() {
+        assert_eq!(scale(65535, &[0, 65535, 65535, 65535]), Ok((65535, true)));
+        assert_eq!(scale(1, &[0, 2, 65535, 0]), Ok((32768, true)));
+        assert_eq!(scale(0, &[1, 2, 0, 1]), Ok((0, false)));
+        assert!(scale(0, &[0, 0, 0, 1]).is_err());
+        assert!(scale(65536, &[0, 65535, 0, 1]).is_err());
+    }
+
+    #[test]
+    fn maximum_gains_and_time() {
+        let mut state = [0; RECORD];
+        let mut flags = [0; 3];
+        let params = [65535, 65535, 65535, 65535, 60000, 65535];
+        let start = u64::MAX - 60_000_000_000;
+        pid(&mut state, &mut flags, &params, false, None, start).unwrap();
+        pid(&mut state, &mut flags, &params, true, Some(65535), start).unwrap();
+        pid(&mut state, &mut flags, &params, true, Some(0), u64::MAX).unwrap();
+        assert_eq!(flags, [1, 1, 0]);
+        assert_eq!(&state[..2], &[255, 255]);
+        assert_eq!(&state[7..15], &[0; 8]); // Anti-Windup
+        assert!(pid(&mut state, &mut flags, &params, true, Some(0), start).is_err());
+    }
+
+    #[test]
+    fn no_repeated_word_or_conflicting_bit_or_flag_writers() {
+        let mut image = [0; 29];
+        let mut outputs = [0; 2];
+        for code in [
+            [1, 0, 2, 0, 0, 0, 0, 0, 1, 0, 0, 65535, 0, 10000],
+            [1, 0, 1, 0, 0, 0, 1, 0, 0, 65535, 0, 10000, 0x10000, 0x70000],
+            [1, 0, 1, 0, 0, 0, 1, 0, 0, 65535, 0, 10000, 0, 0x90000],
+        ] {
+            assert!(run(&code, &[0, 0], &mut outputs, &mut image, 0).is_err());
+        }
+    }
+
+    #[test]
+    fn malformed_plan_or_record_is_not_committed() {
+        let code = [
+            2, 0, 1, 1, 0, 0, 1, 0, 0, 65535, 0, 10000, 2, 2, 0, 5000, 1000, 500, 10, 100, 10000,
+            0x10000, 0x90006,
+        ];
+        let mut memory = [0; 7 + 2 * RECORD];
+        memory[7 + RECORD + 6] = 1;
+        let invoke = |plan: &[u32], image: &mut [u8]| {
+            let mut out = 111;
+            // SAFETY: disjunkte lokale Puffer mit korrekten Längen.
+            let result = unsafe {
+                sentinel_analog_scan_v1(
+                    plan.as_ptr(),
+                    plan.len(),
+                    &0,
+                    &mut out,
+                    1,
+                    image.as_mut_ptr(),
+                    image.len(),
+                    0,
+                )
+            };
+            (result, out)
+        };
+        assert_eq!(invoke(&code, &mut memory.clone()), (0, 5000));
+        for (i, bad) in [
+            (0, 65),
+            (4, 1),
+            (5, u32::MAX),
+            (7, 1),
+            (14, 1),
+            (19, 0),
+            (20, 0),
+            (22, 0x9ffff),
+        ] {
+            let mut plan = code;
+            plan[i] = bad;
+            let mut before = memory;
+            assert_eq!(invoke(&plan, &mut before), (2, 111));
+            assert_eq!(before, memory);
+        }
+        for (i, bad) in [
+            (0, 3),
+            (7 + RECORD, 1),
+            (7 + RECORD + 6, 2),
+            (7 + RECORD + 14, 255),
+        ] {
+            let mut before = memory;
+            before[i] = bad;
+            let mut image = before;
+            assert_eq!(invoke(&code, &mut image), (2, 111));
+            assert_eq!(before, image);
+        }
+    }
+}

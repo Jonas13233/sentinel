@@ -21,7 +21,7 @@ Im Projektverzeichnis starten:
 
     python3 server.py
 
-Für größere BOOL-, KOP- und FUP-Programme gibt es einen [optionalen Rust-Scankern](RUST.md).
+Für größere BOOL-, KOP-, FUP-, Analog- und PID-Programme gibt es einen [optionalen Rust-Scankern](RUST.md).
 Er wird lokal gebaut und nur mit `--rust-scan` geladen. Kleine Programme
 bleiben bei Python. Die Auswahl ändert weder den Simulatortakt noch den Bus.
 

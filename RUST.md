@@ -2,10 +2,11 @@
 
 Der Simulator kann größere BOOL-Programme in Rust auswerten, auch mit
 Merkern, flachen STRUCTs, VAR RETAIN, Zeit- und Zählfunktionen, Flankenerkennung
-oder eigenen BOOL-Bausteinen. Für größere Kontakt- und
+oder eigenen BOOL-Bausteinen. Auch Ganzzahl-Skalierer und PID-Regler
+können den optionalen Kern verwenden. Für größere Kontakt- und
 Funktionspläne berechnet derselbe Kern die Ausgänge und den Stromfluss.
 Der Parser bleibt derselbe: Er übersetzt das Programm beim Laden in begrenzte
-BOOL-Anweisungen. Der Simulator wählt im STOP für jedes neue Projekt genau
+Anweisungen. Der Simulator wählt im STOP für jedes neue Projekt genau
 eine Auswertung. Pro RUN-Scan gibt es höchstens einen Aufruf der Bibliothek,
 nicht einen pro Kontakt oder Zuweisung. Der Browser, der Live-Prüfstand und
 der feste `dp_runner.py` laden sie nicht. Der getrennte
@@ -27,13 +28,14 @@ aus. Weder aus Projektdateien übernehmen noch eine fremde Binärdatei einsetzen
 Für das Zielsystem selbst bauen; die x86-64-Bibliothek läuft nicht auf ARM.
 Bei geändertem Quellstand neu bauen, **nicht im laufenden Betrieb ersetzen**.
 Benötigt werden `sentinel_bool_scan_v1`, `sentinel_bool_scan_v2`,
-`sentinel_pou_scan_v1`, `sentinel_flow_scan_v1` und `sentinel_blocks_scan_v1`.
-Auch für reine BOOL-Projekte muss die Bibliothek alle fünf Symbole enthalten.
-Die Datei `scan_kernel.rs` bindet `scan_blocks.rs` aus demselben Verzeichnis ein.
+`sentinel_pou_scan_v1`, `sentinel_flow_scan_v1`, `sentinel_blocks_scan_v1`
+und `sentinel_analog_scan_v1`. Auch für reine BOOL-Projekte muss die
+Bibliothek alle sechs Symbole enthalten. Ältere Bibliotheken neu bauen.
+`scan_kernel.rs` bindet `scan_blocks.rs` und `scan_analog.rs` aus demselben Verzeichnis ein.
 Getestet unter Linux mit rustc 1.100.1 (Edition 2021) und lokalem Linker, ohne Cargo-Download.
 
     rustc --edition=2021 -D warnings -O --crate-type cdylib scan_kernel.rs -o libsentinel_scan.so
-    python3 -B -m unittest -v test_rust_scan test_rust_flow test_rust_pou test_rust_blocks
+    python3 -B -m unittest -v test_rust_scan test_rust_flow test_rust_pou test_rust_blocks test_rust_analog
     python3 -B bench_rust_scan.py
 
 Die Tests verwenden simulierte HTTP-Handler ohne Listener. Ohne Bibliothek
@@ -87,8 +89,20 @@ den passenden Projektstand und die aktuelle RUN-Epoche. STOP bleibt unabhängig.
   Startzeitpunkt. Für künstliche Zeiten jenseits von 2⁶⁴−1 ns wählt die
   Runtime vor der Auswertung Python, statt den Zeitstempel abzuschneiden.
   STOP setzt Startzeiten, Flankenspeicher und Zähler zurück, nicht RETAIN.
+- [STD.SCALE_U16](ANALOGWERTE.md) und [STD.PID_U16](PID.md) nutzen einen
+  gemeinsamen Plan mit BOOL-Ausdrücken, Merkern, STRUCT und RETAIN ab
+  `64 + 2 × Stationszahl` Planwörtern (maximal 65.536). Bis zu 64 Aufrufe,
+  je drei BOOL-Statusplätze und 25 Zustandsbytes. Die Skalierung rundet
+  Halbschritte auch bei fallenden Kennlinien aufwärts. Die PID-Rechnung
+  verwendet vorzeichenbehaftete 64-Bit-Ganzzahlen. Wie in Python muss
+  EN nach STOP oder Fehler zuerst FALSE sein; bei ungültiger Messung
+  oder mehr als drei Abtastperioden seit der letzten Berechnung bleibt
+  der aktive Regler bis zum Rücksetzen gesperrt. Kein Nachholen von Schritten.
+  Reglerzustände sind nicht remanent. Zeiten jenseits von 2⁶⁴−1 ns
+  wechseln vor der Auswertung mit dem letzten Zustand zu Python.
 - Kleinere Programme, Mischungen aus eigenen Definitionen und Standard-FBs,
-  Programme mit Analog- oder PID-Bausteinen und SFC laufen in Python.
+  Kombinationen von Analog- mit Zeit-, Zähl- oder Flankenbausteinen
+  sowie SFC laufen vollständig in Python.
   Ein Projektwechsel verwirft den bisherigen Code. Direkte Runtime-Nutzer
   müssen Änderungen und Scans wie bisher extern synchronisieren.
 - Python prüft Eingänge und Zeit. Rust rechnet mit separaten Puffern, höchstens
@@ -138,7 +152,7 @@ feste Beobachtungsuhr, acht Kontakte pro KOP-Zweig bzw. FUP als NOT-Kette:
 | 1024 KOP-Kontakte | 74,75 → 18,14 | 298,84 → 253,78 |
 | 64 FUP-Blöcke | 4,17 → 3,35 | 18,97 → 17,95 |
 
-Der letzte Vergleich verwendet eigene Speicher-FBs. Jeder ruft eine
+Ein weiterer Vergleich verwendet eigene Speicher-FBs. Jeder ruft eine
 BOOL-Funktion auf, behält seinen privaten Zustand und steuert ein eigenes
 Ausgangsbit. Der Vergleich erfasst vor der Zeitmessung auch die privaten
 Speicherzellen. Eine Instanz blieb in Python, 16 Instanzen benötigten im
@@ -156,6 +170,25 @@ Messblöcke werden einschließlich der privaten FB-Zustände verglichen.
 | 16 | 23,84 → 3,74 | 27,09 → 15,51 |
 | 32 | 47,79 → 4,41 | 52,46 → 27,10 |
 | 64 | 94,70 → 5,44 | 104,13 → 50,04 |
+
+Der Analogvergleich verwendet pro Kanal ein eigenes Ausgangswort.
+Bei den Reglern folgt auf einen Scan mit EN = FALSE eine Folge von
+63 aktiven Schritten mit TS und Zeitfortschritt von je 10 ms. Der
+Vergleich erzwingt Rust auch unterhalb der Einsatzschwelle. Die
+automatische Auswahl greift in **diesem Aufbau** ab zehn Skalierern
+oder vier Paaren aus Skalierer und PID. Andere Programme können die
+Schwelle bei einer anderen Anzahl erreichen.
+
+| Konfiguration | Scan Python → Rust (µs) | Scan + state() Python → Rust (µs) |
+|---|---:|---:|
+| 1 Skalierer | 2,36 → 3,81 | 3,41 → 5,88 |
+| 9 Skalierer | 9,42 → 5,39 | 12,92 → 12,78 |
+| 10 Skalierer | 10,12 → 5,56 | 14,12 → 13,56 |
+| 64 Skalierer | 53,89 → 14,27 | 73,29 → 58,16 |
+| 1 Paar | 4,59 → 3,88 | 6,47 → 7,40 |
+| 3 Paare | 10,50 → 4,51 | 15,98 → 13,47 |
+| 4 Paare | 14,00 → 4,65 | 19,77 → 15,48 |
+| 32 Paare | 98,61 → 10,17 | 135,30 → 85,63 |
 
 Die Zustandsabfrage baut nach wie vor das vollständige Projekt und die
 Anzeigeobjekte in Python auf. Ihr Aufwand begrenzt den Gesamtgewinn.

@@ -84,7 +84,29 @@ def block_scenario(count, backend, *, display=False):
             display=display, timed=True)
 
 
-def compare(addresses, program, count, backend, *, display=False, label="Zuweisungen", timed=False):
+def analog_program(count, *, pid):
+    declarations, calls = [], []
+    for i in range(count):
+        declarations.append(f"M{i}: STD.SCALE_U16;")
+        calls.append(f"M{i}(IN := S5.IW, RAW_MIN := 0, RAW_MAX := 65535, OUT_MIN := 0, OUT_MAX := 10000);")
+        if pid:
+            declarations.append(f"R{i}: STD.PID_U16;")
+            calls.append(f"R{i}(EN := S6.I0, PV := M{i}.VALUE, SP := 5000, KP := 1000, "
+                         f"KI := 500, KD := 10, TS := T#10ms, MAX := 10000);")
+            calls.append(f"S{i+7}.QW := R{i}.OUT;")
+        else:
+            calls.append(f"S{i+7}.QW := M{i}.VALUE;")
+    return range(5, 7 + count), "\n".join(["VAR", *declarations, "END_VAR", *calls])
+
+
+def analog_scenario(count, backend, *, pid, display):
+    addresses, source = analog_program(count, pid=pid)
+    compare(addresses, source, count, backend, display=display,
+            label="Regelkreise" if pid else "Skalierer", timed=True, controllers=pid)
+
+
+def compare(addresses, program, count, backend, *, display=False, label="Zuweisungen", timed=False,
+            controllers=False):
     graph = isinstance(program, dict)
     options = {"clock_ns": lambda: 5} if graph else {}
     reference = Runtime(addresses, **options)
@@ -96,10 +118,14 @@ def compare(addresses, program, count, backend, *, display=False, label="Zuweisu
             core.set_program(program)
     native = accelerated.enable_rust_scan(backend)
     images = [{a: (i * (331 + a * 113) + 77 * a) & 65535 for a in addresses} for i in range(256)]
+    step = 10_000_000 if controllers else 1_000_000
+    if controllers:
+        for i, image in enumerate(images):
+            image[6] = int(i % 64 != 0)  # EN=false zum Scharfschalten, dann 63 aktive Schritte.
     for core in (reference, accelerated):
         core.set_mode("RUN")
     for i, image in enumerate(images):
-        now = i * 1_000_000 if timed else None
+        now = i * step if timed else None
         if reference.scan(image, now_ns=now) != accelerated.scan(image, now_ns=now):
             raise ValueError("Abweichende Ausgangsabbilder")
         if reference.retained_values() != accelerated.retained_values():
@@ -114,7 +140,7 @@ def compare(addresses, program, count, backend, *, display=False, label="Zuweisu
         start = perf_counter_ns()
         for i in range(base, base + rounds):
             if timed:
-                core.scan(images[i & 255], now_ns=i * 1_000_000)
+                core.scan(images[i & 255], now_ns=i * step)
             else:
                 core.scan(images[i & 255])
             if display:
@@ -163,3 +189,9 @@ if __name__ == "__main__":
         print("Standard-FBs · 1 ms Prüfuhr ·", "Scan + state()" if display else "Scan")
         for count in (1, 4, 7, 16, 32, 64):
             block_scenario(count, backend, display=display)
+    for display in (False, True):
+        print("Skalierer / Skalierer mit PID (10 ms Prüfuhr) · Rust erzwungen ·",
+              "Scan + state()" if display else "Scan")
+        for pid in (False, True):
+            for count in ((1, 3, 4, 8, 16, 32) if pid else (1, 4, 9, 10, 16, 32, 64)):
+                analog_scenario(count, RustScan(force=True), pid=pid, display=display)

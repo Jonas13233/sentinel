@@ -149,17 +149,44 @@ pub unsafe extern "C" fn sentinel_blocks_scan_v1(
     size: usize,
     now: u64,
 ) -> i32 {
+    // SAFETY: identischer Puffervertrag; Auswertung bleibt auf Arbeitskopien.
+    unsafe {
+        timed::<MAX_IMAGE>(
+            (code, len),
+            inputs,
+            outputs,
+            count,
+            (memory, size),
+            now,
+            run,
+        )
+    }
+}
+
+type TimedPlan = fn(&[u32], &[u32], &mut [u32], &mut [u8], u64) -> Result<(), ()>;
+
+// Puffervertrag wie sentinel_blocks_scan_v1. Der jeweilige Plan prüft sein
+// eigenes Zustandsformat vor der gemeinsamen Übernahme beider Bilder.
+pub(super) unsafe fn timed<const LIMIT: usize>(
+    (code, len): (*const u32, usize),
+    inputs: *const u32,
+    outputs: *mut u32,
+    count: usize,
+    (memory, size): (*mut u8, usize),
+    now: u64,
+    run: TimedPlan,
+) -> i32 {
     if code.is_null()
         || inputs.is_null()
         || outputs.is_null()
         || memory.is_null()
         || len > MAX_PROGRAM
         || !(1..=MAX_STATIONS).contains(&count)
-        || size > MAX_IMAGE
+        || size > LIMIT
     {
         return 1;
     }
-    let mut pending = [0; MAX_IMAGE];
+    let mut pending = [0; LIMIT];
     let mut next = [0; MAX_STATIONS];
     // SAFETY: Aufrufvertrag und oben geprüfte Längen; lokale Arbeitskopien.
     let plan = unsafe { std::slice::from_raw_parts(code, len) };
