@@ -2,8 +2,10 @@
 //! Keine E/A, keine Heap-Allokation, keine Zeiger über die Aufrufgrenze hinweg.
 
 mod modbus_codec;
+mod mqtt_codec;
 mod scan_analog;
 mod scan_blocks;
+mod station_image;
 
 const MAX_STATIONS: usize = 125;
 const MAX_PROGRAM: usize = 65_536;

@@ -21,7 +21,7 @@ from dp_profile import channel_usage, check_request as check_profile
 from event_store import EventStore
 from hardware_report import read_hardware_report
 from modbus_read import ModbusReader, reply as modbus_reply, report_to_stderr
-from mqtt_publish import MqttPublisher
+from mqtt_publish import MqttPublisher, telemetry_packet
 from opcua_read import OpcUaReader
 from project_store import (build_runtime, load_project, parse_project_json, project_of,
                            save_project, validate_project)
@@ -1059,12 +1059,12 @@ def _close_modbus_reader(reader):
 
 
 def _station_callbacks(server, stopping, copy_words):
-    """Give each adapter its own one-shot binding to the sampled Runtime."""
-    sampled_runtime = None
+    """Bind each one-shot sample to its Runtime, mode and STOP generation."""
+    sample = None
 
     def snapshot():
-        nonlocal sampled_runtime
-        sampled_runtime = None
+        nonlocal sample
+        sample = None
         lock = server.lock
         if stopping() or not lock.acquire(blocking=False):
             return None
@@ -1074,23 +1074,26 @@ def _station_callbacks(server, stopping, copy_words):
             runtime = getattr(server, "runtime", None)
             if runtime is None:
                 return None
+            stamp = (runtime, runtime.mode, runtime.stop_generation)
             words = copy_words(runtime)
             if words is None or stopping():
                 return None
-            sampled_runtime = runtime
+            sample = stamp
             return words
         finally:
             lock.release()
 
     def current():
-        nonlocal sampled_runtime
+        nonlocal sample
         # Consume the identity even on contention; this sample is never retried.
-        runtime, sampled_runtime = sampled_runtime, None
+        stamp, sample = sample, None
         lock = server.lock
-        if runtime is None or not lock.acquire(blocking=False):
+        if stamp is None or not lock.acquire(blocking=False):
             return False
         try:
-            return server._ready.is_set() and not stopping() and server.runtime is runtime
+            runtime, mode, generation = stamp
+            return (server._ready.is_set() and not stopping() and server.runtime is runtime
+                    and runtime.mode == mode and runtime.stop_generation == generation)
         finally:
             lock.release()
 
@@ -1192,6 +1195,8 @@ def main(argv=None):
                         help="Stationsadresse statisch freigeben (0–125 außer 2; wiederholbar)")
     parser.add_argument("--local-mqtt-port", type=int, metavar="PORT",
                         help="MQTT-Testbroker auf 127.0.0.1 (1024–65535; nicht der Web- oder Modbus-Port)")
+    parser.add_argument("--rust-mqtt", action="store_true",
+                        help="Für den explizit freigegebenen MQTT-Publisher das PUBLISH-Paket in Rust bilden")
     parser.add_argument("--mqtt-station", type=int, action="append", metavar="ADRESSE",
                         help="Stationsadresse separat für MQTT freigeben (0–125 außer 2; wiederholbar)")
     parser.add_argument("--local-opcua-port", type=int, metavar="PORT",
@@ -1225,6 +1230,8 @@ def main(argv=None):
     mqtt_port = args.local_mqtt_port
     selected_mqtt_stations = args.mqtt_station or ()
     mqtt_stations = frozenset(selected_mqtt_stations)
+    if args.rust_mqtt and mqtt_port is None:
+        parser.error("--rust-mqtt erfordert --local-mqtt-port und --mqtt-station.")
     if (mqtt_port is not None) != bool(selected_mqtt_stations):
         parser.error("--local-mqtt-port und mindestens ein --mqtt-station sind gemeinsam erforderlich.")
     if mqtt_port is not None:
@@ -1263,6 +1270,14 @@ def main(argv=None):
             codec = RustModbus()
         except (ImportError, ValueError) as exc:
             parser.exit(1, f"SENTINEL Simulator: Modbus-Codec nicht geladen: {exc}\n")
+
+    mqtt_encode = telemetry_packet
+    if args.rust_mqtt:
+        try:
+            from rust_mqtt import RustMqtt
+            mqtt_encode = RustMqtt()
+        except (ImportError, ValueError) as exc:
+            parser.exit(1, f"SENTINEL Simulator: MQTT-Codec nicht geladen: {exc}\n")
 
     rust_backend = None
     if args.rust_scan:
@@ -1313,7 +1328,7 @@ def main(argv=None):
                         mqtt_snapshot, mqtt_current = _mqtt_callbacks(server, mqtt_stations, adapters_stopping)
                         publisher = MqttPublisher(mqtt_port, mqtt_stations, mqtt_snapshot,
                                                   current=mqtt_current, stopping=adapters_stopping,
-                                                  report=_report_mqtt)
+                                                  report=_report_mqtt, encode=mqtt_encode)
                         if not adapters_stopping():
                             publisher.start()
                     except Exception:

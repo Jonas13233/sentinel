@@ -100,6 +100,11 @@ def telemetry_payload(rows) -> bytes:
     return _telemetry_payload(rows, None)
 
 
+def telemetry_packet(rows, stations) -> bytes:
+    """Validate all rows against the worker's fixed allowlist before encoding."""
+    return publish_packet(TOPIC, _telemetry_payload(rows, stations))
+
+
 class _Stopped(Exception):
     pass
 
@@ -121,7 +126,7 @@ def _prepare_io(client, is_stopping, deadline, clock):
         client.settimeout(timeout)
         remaining = _check_active(is_stopping, deadline, clock)
         if timeout <= remaining:
-            return
+            return timeout
     raise TimeoutError("MQTT-I/O konnte nicht rechtzeitig beginnen")
 
 
@@ -141,7 +146,7 @@ class MqttPublisher:
     """
 
     def __init__(self, port, stations, snapshot, *, stopping=None, current=None,
-                 socket_factory=None, report=_write_notice):
+                 socket_factory=None, report=_write_notice, encode=telemetry_packet):
         if type(port) is not int or not 1024 <= port <= 65535:
             raise ValueError("Der MQTT-Port muss zwischen 1024 und 65535 liegen.")
         if (type(stations) not in (tuple, frozenset, list, set)
@@ -156,11 +161,12 @@ class MqttPublisher:
         if (not callable(snapshot) or (stopping is not None and not callable(stopping))
                 or (current is not None and not callable(current))
                 or (socket_factory is not None and not callable(socket_factory))
-                or not callable(report)):
+                or not callable(report) or not callable(encode)):
             raise ValueError("Ungültiger MQTT-Callback")
         self._port = port
         self._stations = allowed
         self._snapshot = snapshot
+        self._encode = encode
         self._stopping = stopping
         self._current = current
         self._socket_factory = socket_factory
@@ -237,7 +243,7 @@ class MqttPublisher:
         factory = socket.socket if self._socket_factory is None else self._socket_factory
 
         def prepare(client):
-            _prepare_io(client, stopping, deadline, clock)
+            return _prepare_io(client, stopping, deadline, clock)
 
         try:
             _check_active(stopping, deadline, clock)
@@ -262,11 +268,13 @@ class MqttPublisher:
                 rows = self._snapshot()
                 _check_active(stopping, deadline, clock)
                 if rows is not None:
-                    packet = publish_packet(TOPIC, _telemetry_payload(rows, self._stations))
-                    prepare(client)
+                    packet = self._encode(rows, self._stations)
+                    timeout = prepare(client)
                     is_current = self._current is None or self._current()
-                    _check_active(stopping, deadline, clock)
-                    if is_current:
+                    remaining = _check_active(stopping, deadline, clock)
+                    # Nach dem einmaligen Identitätscheck weder den Timeout neu
+                    # einrichten noch eine überholte Probe erneut prüfen.
+                    if is_current and timeout <= remaining:
                         client.sendall(packet)
                 prepare(client)
                 client.sendall(DISCONNECT)

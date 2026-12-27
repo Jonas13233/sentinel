@@ -1,11 +1,10 @@
 """Optionaler Modbus-Codec; nur vollständige, lokale Simulatorabbilder."""
 
 import ctypes
-from itertools import chain
-import struct
 
 from modbus_read import ModbusProtocolError, reply
 from rust_scan import LIBRARY
+from rust_words import pack_words
 
 
 _ERRORS = {
@@ -14,20 +13,6 @@ _ERRORS = {
     -3: "Unpassende Modbus-TCP-Länge",
     -4: "Ungültiger Modbus-Funktionscode",
 }
-
-
-def _image(words):
-    # Keine implizite Umwandlung von BOOL, __index__ oder fremden Zeilentypen.
-    if type(words) is not tuple or len(words) > 125:
-        raise ValueError
-    for row in words:
-        if type(row) is not tuple or len(row) != 3:
-            raise ValueError
-        address, inputs, outputs = row
-        if type(address) is not int or type(inputs) is not int or type(outputs) is not int:
-            raise ValueError
-    # Ohne Abschneiden: pack weist negative und zu große Werte zurück.
-    return struct.pack(f"={3 * len(words)}H", *chain.from_iterable(words))
 
 
 class RustModbus:
@@ -50,7 +35,7 @@ class RustModbus:
         n = self._reply(adu, len(adu), None, 0, out, len(out))
         if n == 0:
             try:
-                image = _image(snapshot())
+                image = pack_words(snapshot())
             except Exception:
                 image = b"\0"  # Ungültige Zeilenlänge, nicht mit leerer Freigabe verwechseln.
             n = self._reply(adu, len(adu), image, len(image), out, len(out))

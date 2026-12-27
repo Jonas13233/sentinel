@@ -1,24 +1,13 @@
 //! Ein Modbus-TCP-Telegramm, nur FC04. Kein Transport und kein Zugriff auf die Runtime.
 
+use crate::station_image::{decode, MAX_IMAGE};
+
 const MAX_ADU: usize = 260;
-const ROW: usize = 6; // Adresse, IW und Soll-QW als drei native u16.
-const MAX_IMAGE: usize = 125 * ROW;
 const NEED_IMAGE: i32 = 0;
 const BAD_ABI: i32 = -5;
 
 fn read(image: &[u8], start: usize, count: usize, out: &mut [u8]) -> Result<(), u8> {
-    let (rows, tail) = image.as_chunks::<ROW>();
-    if image.len() > MAX_IMAGE || !tail.is_empty() {
-        return Err(4);
-    }
-    let mut stations = [None; 126];
-    for row in rows {
-        let address = u16::from_ne_bytes([row[0], row[1]]) as usize;
-        if address >= stations.len() || address == 2 || stations[address].is_some() {
-            return Err(4);
-        }
-        stations[address] = Some(row);
-    }
+    let stations = decode(image).ok_or(4)?;
     // Erst das gesamte Abbild prüfen, auch Stationen außerhalb des Lesebereichs.
     if start + count > 252
         || stations[start / 2..=(start + count - 1) / 2]
@@ -134,7 +123,11 @@ mod tests {
         assert_eq!(reply(&QUERY, None, &mut out), NEED_IMAGE);
         assert_eq!(reply(&QUERY, Some(&row), &mut out), 11);
         assert_eq!(&out[..11], &[18, 52, 0, 0, 0, 5, 255, 4, 2, 0, 10]);
-        for invalid in [row.repeat(2), row[..5].to_vec(), vec![0; MAX_IMAGE + ROW]] {
+        for invalid in [
+            row.repeat(2),
+            row[..5].to_vec(),
+            vec![0; MAX_IMAGE + row.len()],
+        ] {
             assert_eq!(reply(&QUERY, Some(&invalid), &mut out), 9);
             assert_eq!(&out[7..9], &[0x84, 4]);
         }

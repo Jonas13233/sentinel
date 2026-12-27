@@ -14,6 +14,62 @@ python3 server.py --bind 127.0.0.1 --local-mqtt-port 1883 --mqtt-station 5 --mqt
 - Ungültige Kombinationen werden vor dem HTTP-Bind abgelehnt. MQTT ist nur beim exakten Simulator-Bind `127.0.0.1` möglich. Das Brokerziel ist fest `127.0.0.1` (IPv4, keine DNS-Auflösung); nur der Port ist wählbar. MQTT- und Modbus-Stationsfreigaben sind unabhängig.
 - Die MQTT-Freigabe gilt unverändert über einen Projektersatz hinweg. Die Momentaufnahme enthält nur die Schnittmenge der beim Start freigegebenen Adressen mit den konfigurierten Adressen der zum Abtastzeitpunkt aktiven Runtime. Zum Ausschalten den Simulator beenden und ohne beide MQTT-Optionen starten.
 
+## Optionaler Rust-Encoder
+
+Standard bleibt Python. Bei einem ausdrücklich freigegebenen Adapterstart
+kann dem obigen Befehl `--rust-mqtt` hinzugefügt werden. Die Option ersetzt
+weder Port noch Stationsfreigabe. Fehlt in der [lokal gebauten Bibliothek](RUST.md#bauen-und-prüfen)
+`sentinel_mqtt_publish_v1`, endet dieser Start vor dem HTTP-Bind.
+`--rust-scan` und `--rust-modbus` sind davon unabhängig.
+
+`rust_mqtt.py` prüft die Stationsfreigabe und übergibt höchstens 125
+Tripel aus Adresse, IW und Soll-QW. `station_image.rs` prüft das gesamte
+Abbild einschließlich ungültiger und doppelter Adressen. `mqtt_codec.rs`
+erzeugt das vollständige PUBLISH-Paket einschließlich sortiertem JSON,
+festem Topic und Längenfeld. Der größte gültige Fall mit allen 125
+Stationen und allen Wörtern auf 65535 benötigt 5.825 Byte. Vor der
+Rückgabe prüft Python Pakettyp, Flags, Länge und Topic. Bei einem
+Encoderfehler gibt es keinen erneuten Versuch mit dem anderen Encoder.
+Die Verbindungssteuerung einschließlich CONNECT, CONNACK, DISCONNECT,
+Fristen und letzter Zustandsprüfung bleibt beim Python-Worker.
+
+### Lokaler Vergleich ohne Broker
+
+In einer separaten vertrauenswürdigen Arbeitskopie ohne laufende Dienste:
+
+```sh
+rustc -C codegen-units=1 --edition=2021 -D warnings -O --crate-type cdylib scan_kernel.rs -o libsentinel_scan.so
+python3 -B -m unittest test_mqtt_publish test_mqtt_service test_rust_mqtt
+MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B bench_rust_mqtt.py
+```
+
+Der letzte Befehl setzt einen verfügbaren logischen CPU-Kern 3 voraus.
+Die Tests vergleichen alle 65.536 Wortwerte und alle Abbildgrößen von
+0 bis 125 Stationen mit Python. Sie prüfen außerdem ungültige Zeilen,
+fremde Adressen, unterbrochene Übertragungen, STOP, sofortigen Wiederanlauf
+und Projektwechsel mit kontrollierter Uhr. Ohne Bibliothek werden native
+Prüfungen übersprungen; das genügt nicht zum Nachweis des Rust-Pfads.
+
+Lokale Messung auf x86-64, Python 3.14.10 und rustc 1.100.1, **µs je
+Paket**. Pro Größe zuerst 256 wechselnde Abbilder byteweise verglichen,
+dann bei festem letztem Bild den Median von sechs Blöcken zu je 2.048
+Aufrufen ermittelt, mit wechselnder Reihenfolge. Gemessen wurden die
+Stationskopie samt Freigabefilter, Datenübergabe, vollständige Paketbildung
+und abschließende Prüfung bei freier Sperre. Null Treffer bedeuten eine
+konfigurierte, aber nicht freigegebene Station und eine leere Liste.
+
+| Enthaltene Stationen | Paketbytes | Python | Rust inkl. Übergabe |
+|---:|---:|---:|---:|
+| 0 | 58 | 9,72 | 4,75 |
+| 1 | 100 | 8,98 | 4,20 |
+| 2 | 144 | 10,03 | 4,44 |
+| 16 | 746 | 21,29 | 9,28 |
+| 63 | 2.730 | 56,09 | 23,69 |
+| 125 | 5.325 | 95,86 | 40,45 |
+
+Die Zeiten betreffen weder TCP noch einen SPS-Scan. Sie ändern das
+Sendeintervall nicht und belegen keine Broker-, Pi- oder Echtzeitleistung.
+
 ## Datenformat und Sendeverhalten
 
 Einziges Topic: `sentinel/simulator/v1/words`. Der Payload ist kompaktes UTF-8-JSON, beispielsweise:
@@ -24,11 +80,13 @@ Einziges Topic: `sentinel/simulator/v1/words`. Der Payload ist kompaktes UTF-8-J
 
 Stationen sind nach Adresse aufsteigend sortiert. `inputs` ist das gehaltene simulierte Eingangswort (`IW`), `outputs` das simulierte Sollausgangswort (`QW`); beide sind Ganzzahlen von `0` bis `65535`. Sollausgänge sind keine physische Rückmeldung. Es werden keine Namen oder sonstigen Projektdaten veröffentlicht. Gibt es in einer verfügbaren Momentaufnahme keine freigegebene Station, lautet der Payload `{"version":1,"stations":[]}`. Ist die Momentaufnahme wegen eines belegten Simulator-Locks oder Abschaltens nicht verfügbar, wird dagegen keine Telemetrie gesendet. Ein Callback-Ergebnis mit einer nicht freigegebenen Station wird nicht gesendet.
 
-Der begrenzte Daemon-Worker öffnet pro Durchlauf höchstens eine Verbindung. Frühestens eine Sekunde nach dem Ende des letzten Durchlaufs beginnt der nächste reguläre Durchlauf. CONNECT verwendet MQTT 3.1.1 (Level 4), Clean Session, Keep Alive `0` und eine zufällige portable Client-ID pro Adapter ohne Gerätebezug. Erst nach exakt `20 02 00 00` (erfolgreiches CONNACK ohne vorhandene Sitzung) wird einmal abgetastet: Der Simulator kopiert die Werte unter seinem Lock und merkt sich für die Nachprüfung nur die Identität dieser Runtime, keine Historie früherer Projekte. Die Werte werden beim Senden nicht erneut abgetastet.
+Der begrenzte Daemon-Worker öffnet pro Durchlauf höchstens eine Verbindung. Frühestens eine Sekunde nach dem Ende des letzten Durchlaufs beginnt der nächste reguläre Durchlauf. CONNECT verwendet MQTT 3.1.1 (Level 4), Clean Session, Keep Alive `0` und eine zufällige portable Client-ID pro Adapter ohne Gerätebezug. Erst nach exakt `20 02 00 00` (erfolgreiches CONNACK ohne vorhandene Sitzung) wird einmal abgetastet: Der Simulator kopiert die Werte unter seinem Lock und merkt sich für die Nachprüfung Runtime-Identität, Betriebsart und STOP-Zähler. Die Werte werden beim Senden nicht erneut abgetastet.
 
-Nach Serialisierung und Setzen des Socket-Timeouts prüft die Serverintegration unmittelbar vor einem möglichen PUBLISH erneut unter dem Simulator-Lock, ohne auf ihn zu warten, ob dieselbe Runtime noch aktiv ist. Auch ein inhaltsgleicher Projektersatz zählt als Wechsel. Bei Wechsel, belegtem Lock, erkanntem Stop oder einer Ausnahme bei der Nachprüfung wird die Momentaufnahme verworfen. Nach einem letzten Frist- und Stopcheck folgt höchstens ein PUBLISH (QoS 0, DUP und RETAIN aus, ohne Packet Identifier und ohne PUBACK). Socket-Aufrufe erfolgen nicht unter dem Simulator-Lock. Es gibt keine Offline-Warteschlange und keinen Wiederversand verworfener oder alter Werte. Bei regulärem Verbindungsende wird nach Möglichkeit DISCONNECT gesendet; der Socket wird beim Verlassen des Durchlaufs geschlossen. Ein Verbindungs- oder Protokollfehler beendet den Worker ohne automatischen Neustart.
+Nach Serialisierung und Setzen des Socket-Timeouts prüft der Worker unter dem Simulator-Lock, ohne darauf zu warten, ob Runtime, Betriebsart und STOP-Zähler noch übereinstimmen. Ein inhaltsgleicher Projektersatz oder STOP mit sofortigem RUN verwirft die alte Probe ebenfalls. Bei belegtem Lock oder einer Ausnahme wird nicht veröffentlicht. Der letzte Frist- und Stoppcheck verwirft die Probe auch dann, wenn der bereits gesetzte Timeout nicht mehr ins Restbudget passt. Socket-Aufrufe erfolgen nicht unter dem Simulator-Lock. Es gibt keine Offline-Warteschlange und keinen Wiederversand verworfener oder alter Werte. Bei regulärem Verbindungsende wird nach Möglichkeit DISCONNECT gesendet; der Socket wird beim Verlassen des Durchlaufs geschlossen. Ein Verbindungs- oder Protokollfehler beendet den Worker ohne automatischen Neustart.
 
-Das Software-Zeitbudget pro Durchlauf beträgt zwei Sekunden, einschließlich Verbindungsaufbau, Senden und gegebenenfalls fragmentiertem CONNACK. Stop und Fristüberschreitungen werden nach Best Effort berücksichtigt; der Join wartet höchstens 0,5 Sekunden. Nach der jeweils letzten Prüfung und vor dem Eintritt in `connect` oder `sendall` bleibt ein Scheduling-Fenster. In diesem Fenster kann ein Stop noch von einem Socket-Aufruf gefolgt werden; bei PUBLISH können nach einem Projektersatz noch Werte der abgelösten Runtime gesendet werden. Projektwechsel und Stop sind nicht atomar mit dem Socket-Aufruf. Ein bereits laufender Aufruf lässt sich dadurch nicht widerrufen. Zeitbudget und Join begrenzen die Software-Wartezeiten, garantieren aber keine exakte OS-Laufzeit oder rechtzeitige Schließung bei einem noch laufenden Aufruf.
+Pro Verbindung gibt es höchstens ein PUBLISH (QoS 0, DUP und RETAIN aus, ohne Packet Identifier und ohne PUBACK). Eine neue Probe in STOP enthält das gehaltene IW und Soll-QW null. Weder diese Probe noch ihr Ausbleiben bestätigt einen physischen Ausgangszustand.
+
+Das Software-Zeitbudget pro Durchlauf beträgt zwei Sekunden, einschließlich Verbindungsaufbau, Senden und gegebenenfalls fragmentiertem CONNACK. Stop und Fristüberschreitungen werden nach Best Effort berücksichtigt; der Join wartet höchstens 0,5 Sekunden. Nach der jeweils letzten Prüfung und vor dem Eintritt in `connect` oder `sendall` bleibt ein Scheduling-Fenster. In diesem Fenster kann ein Stop noch von einem Socket-Aufruf gefolgt werden; bei PUBLISH können nach einem Projektersatz oder SPS-STOP noch Werte des alten Stands gesendet werden. Projektwechsel und Stop sind nicht atomar mit dem Socket-Aufruf. Ein bereits laufender Aufruf lässt sich dadurch nicht widerrufen. Zeitbudget und Join begrenzen die Software-Wartezeiten, garantieren aber keine exakte OS-Laufzeit oder rechtzeitige Schließung bei einem noch laufenden Aufruf.
 
 ## Grenzen
 

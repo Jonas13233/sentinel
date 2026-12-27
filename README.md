@@ -66,8 +66,10 @@ Er sendet nur simulierte Eingangs- und Sollausgangswörter an einen separat
 vertrauenswürdig konfigurierten rein lokalen Testbroker ohne Bridges.
 Klartext, keine Steuerung, keine Zustellgarantie und keine Live-, DP- oder
 Hardwarefreigabe. Siehe [Startoptionen, Datenformat und Protokollbelege](MQTT.md).
-Die gezielte Offline-Prüfung lautet
-`python3 -B -m unittest test_mqtt_publish test_mqtt_service` (keine echten Sockets).
+Mit `--rust-mqtt` kann der freigegebene Adapter das
+[PUBLISH-Paket in Rust bilden](MQTT.md#optionaler-rust-encoder).
+Offline-Prüfung ohne echte Sockets:
+`python3 -B -m unittest test_mqtt_publish test_mqtt_service test_rust_mqtt`.
 
 ## Simulator-Stationswörter lokal über OPC UA lesen
 

@@ -342,6 +342,28 @@ class OpcUaServiceTest(unittest.TestCase):
         self.modbus.start.assert_called_once_with()
         self.assert_closed(opcua=True, mqtt=True, modbus=True)
 
+    def test_stop_and_restart_retire_both_adapter_samples(self):
+        def exercise(sim):
+            core = sim.runtime
+            for restart in (False, True):
+                core.set_mode("RUN")
+                core._outputs[5] = 1
+                self.assertEqual(self.snapshot(), ((5, 0, 1),))
+                self.assertEqual(self.mqtt_snapshot(), ((5, 0, 1),))
+                core.set_mode("STOP")
+                if restart:
+                    core.set_mode("RUN")
+                self.assertFalse(self.current())
+                self.assertFalse(self.mqtt_current())
+                self.assertEqual(self.snapshot(), ((5, 0, 0),))
+                self.assertTrue(self.current())
+                self.assertEqual(self.mqtt_snapshot(), ((5, 0, 0),))
+                self.assertTrue(self.mqtt_current())
+
+        self.on_request = exercise
+        self.main(BIND + OPCUA + MQTT)
+        self.assert_closed(opcua=True, mqtt=True)
+
     def test_busy_rejects_without_waiting_and_drops_the_pending_probe(self):
         def exercise(sim):
             lock = sim.lock

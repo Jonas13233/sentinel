@@ -21,6 +21,8 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
+from rust_mqtt import LIBRARY, RustMqtt
+
 
 PORT = 18830
 OPT_IN = ["--bind", "127.0.0.1", "--local-mqtt-port", str(PORT), "--mqtt-station", "5"]
@@ -437,8 +439,7 @@ class WorkerTest(OfflineTest):
                 self.snapshot.assert_not_called()
 
     def test_defective_snapshot_cannot_publish_unreleased_or_invalid_rows(self):
-        for rows, allowed in ((ROWS + ((9, 54321, 43210),), [expected_publish(BODY)]),
-                              (((5, 987654321, 0),), []), (ROWS + ROWS, [])):
+        for rows in (ROWS + ((9, 54321, 43210),), ((5, 987654321, 0),), ROWS + ROWS):
             with self.subTest(rows=rows), self.scenario() as case:
                 self.snapshot.reset_mock()
                 self.report.reset_mock()
@@ -447,7 +448,7 @@ class WorkerTest(OfflineTest):
                 stream, = self.drive(self.publisher(case), case)
                 self.snapshot.assert_called_once_with()
                 published = [wire for wire in stream.sent if wire[0] >> 4 == 3]
-                self.assertIn(published, ([], allowed))
+                self.assertEqual(published, [])
                 for notice in self.report.call_args_list:
                     for word in ("54321", "43210", "987654321"):
                         self.assertNotIn(word, str(notice))
@@ -540,7 +541,6 @@ class WorkerTest(OfflineTest):
             with self.subTest(fault=fault), self.scenario() as case:
                 self.snapshot.reset_mock()
                 stages = []
-                encode = self.mqtt.publish_packet
 
                 def encode_publish(*args, **kwargs):
                     wire = encode(*args, **kwargs)
@@ -559,13 +559,28 @@ class WorkerTest(OfflineTest):
 
                 check = Mock(side_effect=current)
                 case.add_exchange(on_stage=stages.append, on_close=case.stop)
-                with patch.object(self.mqtt, "publish_packet", side_effect=encode_publish):
-                    stream, = self.drive(self.publisher(case, current=check), case)
+                publisher = self.publisher(case, current=check)
+                encode = publisher._encode
+                with patch.object(publisher, "_encode", side_effect=encode_publish):
+                    stream, = self.drive(publisher, case)
                 check.assert_called_once_with()
                 self.snapshot.assert_called_once_with()
                 self.assertIn("serialized", stages[:stages.index("current")])
                 self.assert_connect(stream.sent[0])
                 self.assertFalse(any(wire[0] >> 4 == 3 for wire in stream.sent))
+
+    def test_partial_deadline_consumption_during_final_check(self):
+        for delay, expected in ((0.0005, True), (0.002, False), (1.99, False)):
+            with self.subTest(delay=delay), self.scenario() as case:
+                def current():
+                    case.now += delay
+                    return True
+
+                case.add_exchange(on_close=case.stop)
+                check = Mock(side_effect=current)
+                stream, = self.drive(self.publisher(case, current=check), case)
+                check.assert_called_once_with()
+                self.assertEqual(stream.sent[1:], ([expected_publish(BODY)] if expected else []) + [DISCONNECT])
 
     def test_close_sets_stop_and_bounds_join_while_recv_is_in_progress(self):
         with self.scenario() as case:
@@ -648,6 +663,7 @@ class SimulatorTest(OfflineTest):
         self.deliver_stop()
 
     def mqtt_init(self, port, stations, snapshot, *, stopping, current, **kwargs):
+        self.encoder = kwargs["encode"]
         self.mqtt_port, self.stations, self.snapshot, self.stopping = port, stations, snapshot, stopping
         self.current = current
         self.started_state = self.sim._ready.is_set(), self.sim.done.is_set()
@@ -687,7 +703,8 @@ class SimulatorTest(OfflineTest):
 
     def test_cli_rejects_bad_opt_in_before_web_or_adapter_construction(self):
         bind, port, station = OPT_IN[:2], OPT_IN[2:4], OPT_IN[4:]
-        cases = [bind + port, bind + station, OPT_IN + station,
+        cases = [bind + port, bind + station, OPT_IN + station, ["--rust-mqtt"],
+                 bind + port + ["--rust-mqtt"], bind + station + ["--rust-mqtt"],
                  OPT_IN + ["--local-modbus-port", str(PORT), "--modbus-station", "6"]]
         cases += [["--bind", host] + port + station for host in ("127.0.0.2", "0.0.0.0", "localhost", "::1")]
         cases += [bind + ["--local-mqtt-port", v] + station for v in ("1023", "65536", "8080", "x")]
@@ -697,6 +714,16 @@ class SimulatorTest(OfflineTest):
                 with self.assertRaises(SystemExit) as caught:
                     self.server.main(argv)
                 self.assertEqual(caught.exception.code, 2)
+        self.web_bind.assert_not_called()
+        self.load.assert_not_called()
+        self.mqtt_cls.assert_not_called()
+        self.modbus_cls.assert_not_called()
+
+    def test_missing_native_encoder_stops_before_web_or_adapter(self):
+        for options in ({"side_effect": OSError}, {"return_value": object()}):
+            with patch("rust_mqtt.ctypes.CDLL", **options), self.assertRaises(SystemExit) as exc:
+                self.server.main(OPT_IN + ["--rust-mqtt"])
+            self.assertEqual(exc.exception.code, 1)
         self.web_bind.assert_not_called()
         self.load.assert_not_called()
         self.mqtt_cls.assert_not_called()
@@ -775,10 +802,20 @@ class SimulatorTest(OfflineTest):
         self.assert_closed_before_web()
 
     def test_last_publish_check_discards_snapshot_and_following_round_copies_fresh(self):
+        self._check_last_publish(OPT_IN)
+        self.assertIs(self.encoder, self.server.telemetry_packet)
+
+    @unittest.skipUnless(LIBRARY.is_file(), "Optionalen Rust-Codec zuerst lokal bauen.")
+    def test_native_last_publish_check(self):
+        self._check_last_publish(OPT_IN + ["--rust-mqtt"])
+        self.assertIsInstance(self.encoder, RustMqtt)
+        self.assertIsNone(self.sim.rust_backend)
+
+    def _check_last_publish(self, argv):
         mqtt = importlib.import_module("mqtt_publish")
         fresh_rows = ((5, 1, 0),)
         fresh_publish = expected_publish(b'{"version":1,"stations":[{"address":5,"inputs":1,"outputs":0}]}')
-        for interruption in ("changed", "identical", "busy", "stop"):
+        for interruption in ("changed", "identical", "busy", "stop", "plc-stop", "restart", "start"):
             with self.subTest(interruption=interruption):
                 self.web_handle.reset_mock()
 
@@ -788,6 +825,11 @@ class SimulatorTest(OfflineTest):
                     original = self.sim.runtime
                     original.set_input(5, 10, True)
                     original.set_input(5, 11, True)
+                    initial = ROWS
+                    if interruption in ("plc-stop", "restart"):
+                        original.set_mode("RUN")
+                        original._outputs[5] = 1  # Held setpoint; scan/tick are forbidden in this fixture.
+                        initial = ((5, 3072, 1),)
                     copied = []
                     copies_at_injection = None
                     project_matches = []
@@ -821,6 +863,12 @@ class SimulatorTest(OfflineTest):
                         copies_at_injection = tuple(copied)
                         if interruption == "stop":
                             self.deliver_stop()
+                        elif interruption in ("plc-stop", "restart", "start"):
+                            with lock:
+                                if interruption != "start":
+                                    original.set_mode("STOP")
+                                if interruption != "plc-stop":
+                                    original.set_mode("RUN")
                         elif interruption == "busy":
                             # Deny exactly the next acquire without holding the lock during I/O.
                             busy = True
@@ -854,13 +902,13 @@ class SimulatorTest(OfflineTest):
                         publisher = mqtt.MqttPublisher(
                             self.mqtt_port, self.stations, snapshot, current=self.current,
                             stopping=lambda: self.stopping() or case.stopping(),
-                            socket_factory=case.socket, report=forbidden,
+                            socket_factory=case.socket, report=forbidden, encode=self.encoder,
                         )
                         publisher.start()
                         case.threads[0].run_captured_target()
                         publisher.close()
 
-                    self.assertEqual(copies_at_injection, (ROWS,))
+                    self.assertEqual(copies_at_injection, (initial,))
                     if interruption in ("changed", "identical"):
                         self.assertIsNot(self.sim.runtime, original)
                         self.assertEqual(project_matches, [interruption == "identical"])
@@ -870,10 +918,10 @@ class SimulatorTest(OfflineTest):
                     self.assertTrue(all(stream.sent[0][0] == 0x10 for stream in case.streams))
                     published = [[wire for wire in stream.sent if wire[0] >> 4 == 3] for stream in case.streams]
                     self.assertEqual(published, [[]] if interruption == "stop" else [[], [fresh_publish]])
-                    self.assertEqual(copied, [ROWS] if interruption == "stop" else [ROWS, fresh_rows])
+                    self.assertEqual(copied, [initial] if interruption == "stop" else [initial, fresh_rows])
 
                 self.on_request = exchange
-                self.server.main(OPT_IN)
+                self.server.main(argv)
 
     def test_signal_before_simulator_ready_never_constructs_mqtt(self):
         self.restore.side_effect = lambda *_: self.deliver_stop()
