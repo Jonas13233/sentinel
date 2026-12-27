@@ -1412,7 +1412,7 @@ class Runtime:
         return (self._mode == "STOP" and self._scan_error is None and self._graph is None
                 and any(port == "I" for _, _, port, _ in self._symbols))
 
-    def apply_input_recipe(self, expected: dict[int, int], values: dict[str, bool]) -> bool:
+    def apply_input_recipe(self, expected: dict[int, int], values: dict[str, bool], *, allow_commit=None) -> bool:
         """Übernimmt unter der Sperre des Aufrufers nur die benannten Simulator-Eingänge."""
         if not self.input_recipe_available:
             return False
@@ -1434,6 +1434,9 @@ class Runtime:
                 pending[address] |= mask
             else:
                 pending[address] &= ~mask
+        # Optionaler Dienstvorbehalt nach dem Aufbau der privaten Kopie.
+        if allow_commit is not None and allow_commit() is not True:
+            return False
         self._inputs = pending
         return True
 

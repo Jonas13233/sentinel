@@ -91,9 +91,10 @@ Wiederholung von Bedienaufträgen, auch nicht nach dem 3-s-Abruflimit.
 
 Nur `https://127.0.0.1:8444` bzw. `https://localhost:8444` über IPv4.
 TLS ab 1.2. Schreibanfragen benötigen den zum Host passenden HTTPS-Origin,
-eindeutige Längenangabe und UTF-8-JSON bis 512 Bytes. Kein Weiterreichen an
-die allgemeine Simulator-API, keine Projektübernahme, Rezept- oder
-Hardware-API. Weder Benutzername noch Rolle kommen aus dem Request-JSON.
+eindeutige Längenangabe und UTF-8-JSON bis 512 Bytes (nur bei der optionalen
+Rezeptübernahme bis 1 MiB). Kein Weiterreichen an die allgemeine
+Simulator-API, keine Projektübernahme oder Hardware-API. Weder Benutzername
+noch Rolle kommen aus dem Request-JSON.
 
 | Serverseitige Zuordnung | Zustand mit ST-Projekt lesen | Freigegebene Eingänge setzen | RUN | STOP |
 |---|---|---|---|---|
@@ -125,11 +126,44 @@ Jeder GET ersetzt das vorherige Angebot derselben Identität, auch in
 anderen Tabs. Ein Angebot ist einmal verwendbar und muss bei der
 serverseitigen Prüfung jünger als 1.500 ms sein. Identität, Gültigkeit,
 Laufkennung, Modus und alle Eingangswörter werden geprüft. Jede angenommene
-Eingabe, RUN und STOP verwerfen alle offenen Angebote. Ein Scanfehler
+Eingabe, Rezeptübernahme, Quittierung, RUN und STOP verwerfen alle offenen Angebote. Ein Scanfehler
 wechselt die STOP-Generation. Bei Ablehnung (400 ungültige Daten,
 403 fehlendes Recht, 409 überholter Stand, 503 Dienstende) oder unklarer
 Antwort erneut lesen und prüfen, nicht automatisch wiederholen.
 Eingangsvorgabe und Sollausgang sind kein gemeinsamer Scanbeleg.
+
+## Optionale BOOL-Rezepte über die HMI-API
+
+`--local-recipes` beim Start von **hmi_service.py** erlaubt **Bedienung**
+und **Leitung** die gemeinsame Übernahme aller benannten simulierten
+Eingänge. Jedes I-Symbol muss ausdrücklich per `--allow-input` freigegeben
+sein, sonst scheitert der Start vor dem Öffnen des Dienstes. Ohne Option
+fehlen die Rezeptfelder und `/api/hmi/recipe` ist nicht verfügbar (404).
+Diese Option ist unabhängig vom [Engineering-Simulator](REZEPTE.md).
+
+1. `GET /api/hmi/state` liefert zusätzlich `access.can_recipe` und
+   `recipe_token`. Nur bei passender Rolle in STOP ohne Scanfehler ist das
+   Recht aktiv und das Angebot nicht null. Das normale Eingabeticket und
+   das Quittierangebot sind hierfür nicht gültig.
+2. Projekt und alle Werte vorab prüfen. Der HMI-Dienst empfängt keine
+   Rezeptdatei und vergibt keine Rechte anhand eines Rezeptnamens. Für
+   **Startsignal** aus [symbolik.recipes.json](examples/symbolik.recipes.json)
+   entspricht der Wertesatz `[{"name":"Start","value":true}]`.
+3. Nur nach bewusster Bestätigung `POST /api/hmi/recipe` mit exakt sechs
+   Feldern senden: `confirmed: true`, `expected` (vollständiges `project`
+   aus dem GET), `run_epoch`, `recipe_token`, `inputs` (alle
+   `{"address":5,"inputs":0}`-Zeilen des GET ohne Ausgänge in Stationsreihenfolge)
+   und `values` (alle I-Symbole mit BOOL-Werten in Projektreihenfolge).
+   Die übrigen Daten müssen zu demselben frischen GET gehören. Kein
+   automatisches Wiederholen, auch nicht bei verweigerter oder unklarer Antwort.
+4. Die Bestätigung gilt unter 1.500 ms. Der Server prüft Identität,
+   Frist und Dienstende nochmals unmittelbar vor dem Austausch des
+   Eingangsabbilds. Er übernimmt alle Werte zusammen oder keinen. Nicht
+   benannte Bits, Sollausgänge und Alarmbearbeitung bleiben unverändert.
+   Erfolg (200) meldet `accepted: true`, `mode: "STOP"` und eine neue
+   `run_epoch`, auch bei unveränderten Werten. Danach neu lesen: im
+   Beispiel IW 1, QW 0. Erst ein separat bestätigter RUN mit erfolgreichem
+   Scan ergibt QW 1. In STOP setzt **Ruhe** das IW wieder auf 0.
 
 ## Optionale Scanalarme über die HMI-API
 
@@ -179,8 +213,8 @@ bestehen. Die Ursache vor einem gesonderten RUN prüfen.
    `/api/alarms/ack`: Diese Engineering-Route gibt es hier nicht.
 3. Erfolg (200) bestätigt `project_id`, `seq`, `acknowledged: true` und
    die um eins erhöhte `revision`. Danach neu lesen. Ein neuer GET
-   derselben Person ersetzt beide Angebote, die Nutzung eines passenden
-   Tickets verbraucht beide. Die Frist von unter 1.500 ms gilt auch hier.
+   derselben Person ersetzt ihre Angebote, die Nutzung eines passenden
+   Tickets verbraucht sie zusammen. Die Frist von unter 1.500 ms gilt auch hier.
    Eine andere Revision, bereits quittierte oder verdrängte Nummer oder
    ein überholter Stand ergeben 409, fehlendes Recht 403, ein gestörter
    Alarmgeber beim Quittieren 503. Keine automatische Wiederholung.
@@ -194,7 +228,7 @@ Protokoll darüber, welche Person quittiert hat.
 ## Offline prüfen
 
 ```sh
-python3 -B -m unittest test_hmi_service test_live_access test_engineering test_retain_service test_alarm_store test_alarms
+python3 -B -m unittest test_hmi_service test_live_access test_engineering test_retain_service test_alarm_store test_alarms test_recipes
 node --test --test-concurrency=1 hmi-model.test.cjs hmi-panel.test.cjs hmi-operator.test.cjs alarms.test.cjs
 ```
 

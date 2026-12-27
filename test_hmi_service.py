@@ -37,7 +37,8 @@ def station():
     runtime, project, allowed = hmi._project(RAW, ["Start"])
     return SimpleNamespace(runtime=runtime, server_address=("127.0.0.1", 8444), policy=policy(),
                            done=threading.Event(), lock=threading.Lock(), hmi_project=project,
-                           allowed=allowed, offers={}, local_alarms=False, stop_requested=lambda: False)
+                           allowed=allowed, offers={}, local_alarms=False, local_recipes=False,
+                           stop_requested=lambda: False)
 
 
 def request(server, path="state", data=None, *, who="Anna", raw=None, headers=None, extra=(),
@@ -108,6 +109,9 @@ class Operations(unittest.TestCase):
         self.assertNotIn("alarm_status", state)
         self.assertNotIn("ack_ticket", state)
         self.call("ack", {}, code=404)
+        self.assertNotIn("recipe_token", state)
+        self.assertNotIn("can_recipe", state["access"])
+        self.call("recipe", {}, code=404)
         for name, role in ROLES.items():
             state = self.call(who=name)
             operate = role in ("Bedienung", "Leitung")
@@ -273,6 +277,153 @@ class Operations(unittest.TestCase):
         self.assertEqual(self.runtime.station_words(), ((5, 0, 0),))
 
 
+def recipe(state, values=None):
+    return {"expected": state["project"], "run_epoch": state["run_epoch"],
+            "recipe_token": state["recipe_token"], "confirmed": True,
+            "inputs": [{"address": s["address"], "inputs": s["inputs"]} for s in state["stations"]],
+            "values": [{"name": "Start", "value": True}] if values is None else values}
+
+
+class RecipeOperations(unittest.TestCase):
+    def setUp(self):
+        self.server = station()
+        self.server.local_recipes = True
+        self.runtime = self.server.runtime
+        clock = patch("hmi_service.time.monotonic_ns", return_value=200)
+        self.clock = clock.start()
+        self.addCleanup(clock.stop)
+
+    def call(self, *args, code=200, **kwargs):
+        status, data = request(self.server, *args, **kwargs)
+        self.assertEqual(status, code, data.get("error"))
+        return data
+
+    def test_explicit_role_and_separate_confirmation(self):
+        for who, role in ROLES.items():
+            state = self.call(who=who)
+            allowed = role in ("Bedienung", "Leitung")
+            self.assertIs(state["access"]["can_recipe"], allowed)
+            self.assertEqual(state["recipe_token"] is not None, allowed)
+            if not allowed:
+                self.call("recipe", recipe(self.call()), who=who, code=403)
+                continue
+            self.assertNotEqual(state["ticket"], state["recipe_token"])
+            self.call("recipe", {**recipe(state), "recipe_token": state["ticket"]}, who=who, code=409)
+            self.call("input", {**change(state), "ticket": state["recipe_token"]}, who=who, code=409)
+            answer = self.call("recipe", recipe(state), who=who)
+            self.assertEqual(answer, {"accepted": True, "mode": "STOP", "run_epoch": self.server.run_epoch})
+            self.assertNotEqual(answer["run_epoch"], state["run_epoch"])
+            self.assertEqual(self.runtime.station_words(), ((5, 1, 0),))
+            self.call("recipe", recipe(state), who=who, code=409)
+            self.runtime.set_input(5, 0, False)
+        payload = recipe(self.call(who="Ben"))
+        self.call("recipe", payload, who="Eva", code=409)
+        self.call("recipe", payload, who="Unbekannt", code=403)
+        self.call("/api/recipe", payload, code=404)
+        self.assertEqual(self.runtime.station_words(), ((5, 0, 0),))
+
+    def test_multiple_stations_preserve_unmapped_bits_and_invalidate_run_even_if_unchanged(self):
+        doc = json.loads(RAW)
+        doc["addresses"].append(9)
+        doc["symbols"].append({"name": "Freigabe", "address": 9, "port": "I", "bit": 15})
+        doc["program"] = "Lampe := Start AND Freigabe;"
+        raw = json.dumps(doc).encode()
+        with patch.object(ThreadingHTTPServer, "__init__") as bind:
+            with self.assertRaisesRegex(ValueError, "alle Eingangssymbole"):
+                hmi.HMISimulator(raw, ["Start"], Mock(), policy(), local_recipes=True)
+            bind.assert_not_called()
+        s = self.server
+        s.runtime, s.hmi_project, s.allowed = hmi._project(raw, ["Freigabe", "Start"])
+        s.runtime.set_input(5, 3, True)
+        s.runtime.set_input(9, 0, True)
+        generation = s.runtime.stop_generation
+        values = [{"name": name, "value": True} for name in ("Start", "Freigabe")]
+        first = self.call()
+        self.call("recipe", recipe(first, values[::-1]), code=400)
+        self.call("recipe", recipe(first, values[:1]), code=400)
+        self.assertEqual(s.runtime.station_words(), ((5, 8, 0), (9, 1, 0)))
+        for _ in range(2):
+            previous = self.call()
+            payload = recipe(self.call(who="Ben"), values)
+            self.assertGreater(len(json.dumps(payload)), 512)
+            result = self.call("recipe", payload, who="Ben")
+            self.call("run", run(previous), code=409)
+            self.assertNotEqual(previous["run_epoch"], result["run_epoch"])
+            self.assertEqual(s.runtime.mode, "STOP")
+            self.assertEqual(s.runtime.stop_generation, generation)
+            self.assertEqual(s.runtime.station_words(), ((5, 9, 0), (9, 32769, 0)))
+        self.call("run", run(self.call()))
+        s.runtime.tick()
+        self.assertEqual(s.runtime.station_words(), ((5, 9, 1), (9, 32769, 0)))
+
+    def test_reject_incomplete_or_unconfirmed_recipe_and_stale_inputs(self):
+        payload = recipe(self.call())
+        for patch_data in ({"confirmed": False}, {"confirmed": 1}, {"role": "Leitung"},
+                           {"values": [{"name": "Start", "value": 1}]},
+                           {"values": [{"name": "Lampe", "value": True}]},
+                           {"inputs": [{"address": 5, "inputs": False}]}):
+            self.call("recipe", {**payload, **patch_data}, code=400)
+        self.call("recipe", {k: v for k, v in payload.items() if k != "confirmed"}, code=400)
+        self.call("recipe", raw=b'{"confirmed":true,' + json.dumps(payload).encode()[1:], code=400)
+        self.call("recipe", payload, headers={"Content-Length": "1048577"}, code=400)
+        self.call("recipe", payload, headers={"Origin": None}, code=403)
+        for field, altered in (("expected", {**payload["expected"], "program": "Lampe := FALSE;"}),
+                               ("inputs", [{"address": 5, "inputs": 1}]), ("run_epoch", "0" * 32)):
+            original = recipe(self.call())
+            self.call("recipe", {**original, field: altered}, code=409)
+            self.call("recipe", original, code=409)
+        self.assertEqual(self.runtime.station_words(), ((5, 0, 0),))
+        old = recipe(self.call())
+        self.runtime.set_input(5, 2, True)
+        self.call("recipe", old, code=409)
+        self.assertEqual(self.runtime.station_words(), ((5, 4, 0),))
+
+    def test_no_recipe_after_stop_run_scan_fault_or_lost_permission(self):
+        state = self.call()
+        del self.server.allowed["Start"]
+        self.call("recipe", recipe(state), code=403)
+        self.assertEqual(self.runtime.station_words(), ((5, 0, 0),))
+        self.server.allowed["Start"] = (5, 0)
+        old = recipe(self.call())
+        self.call("stop", {}, who="Unbekannt")
+        self.call("recipe", old, code=409)
+        old = recipe(self.call(who="Ben"))
+        self.call("run", run(self.call()))
+        self.assertIsNone(self.call()["recipe_token"])
+        self.call("recipe", old, who="Ben", code=409)
+        with self.assertRaises(ScanError):
+            self.runtime.scan({})
+        self.assertTrue(self.call()["scan_error"])
+        self.assertIsNone(self.call()["recipe_token"])
+        self.assertEqual(self.runtime.station_words(), ((5, 0, 0),))
+
+    def test_late_expiry_shutdown_and_epoch_failure_leave_original_image(self):
+        original = self.runtime.state()
+        for condition, code in (("clock", 409), ("stop", 503), ("identity", 403)):
+            payload = recipe(self.call())
+            with patch("hmi_service.time.time", return_value=1_800_000_000) as wall:
+                apply = self.runtime.apply_input_recipe
+                def delayed(expected, values, *, allow_commit):
+                    def last_check():
+                        if condition == "clock":
+                            self.clock.return_value += 1_500_000_000
+                        elif condition == "identity":
+                            wall.return_value = 5_000_000_000
+                        else:
+                            self.server.stop_requested = lambda: True
+                        return allow_commit()
+                    return apply(expected, values, allow_commit=last_check)
+                with patch.object(self.runtime, "apply_input_recipe", side_effect=delayed):
+                    self.call("recipe", payload, code=code)
+            self.server.stop_requested = lambda: False
+            self.assertEqual(self.runtime.state(), original)
+            self.assertEqual(self.server.run_epoch, payload["run_epoch"])
+        payload = recipe(self.call())
+        with patch("hmi_service.secrets.token_hex", return_value=payload["run_epoch"]):
+            self.call("recipe", payload, code=503)
+        self.assertEqual(self.runtime.state(), original)
+
+
 class Startup(unittest.TestCase):
     def test_rejects_bad_profile_before_bind(self):
         retained = json.loads(RAW)
@@ -394,9 +545,11 @@ class Startup(unittest.TestCase):
             configure.assert_called_with(tls.return_value, ca_path="ca", users_path="mapping")
             service.return_value.__exit__.assert_called_once()
             self.assertFalse(service.call_args.kwargs["local_alarms"])
+            self.assertFalse(service.call_args.kwargs["local_recipes"])
             server.handle_request.reset_mock()
-            hmi.main(options + ["--local-alarms"])
+            hmi.main(options + ["--local-alarms", "--local-recipes"])
             self.assertTrue(service.call_args.kwargs["local_alarms"])
+            self.assertTrue(service.call_args.kwargs["local_recipes"])
             server.handle_request.assert_called_once()
             self.assertEqual(handlers[signal.SIGTERM], signal.SIG_DFL)
 
@@ -420,7 +573,8 @@ class AlarmOperations(unittest.TestCase):
         with patch.object(ThreadingHTTPServer, "__init__", autospec=True, side_effect=memory_only), \
                 patch("server.threading.Thread") as thread:
             thread.return_value.ident = None
-            self.server = hmi.HMISimulator(RAW, ["Start"], Mock(), policy(), local_alarms=True)
+            self.server = hmi.HMISimulator(RAW, ["Start"], Mock(), policy(), local_alarms=True,
+                                           local_recipes=True)
         self.addCleanup(self.server.server_close)
         self.runtime = self.server.runtime
         clock = patch("hmi_service.time.monotonic_ns", return_value=1000)
@@ -441,6 +595,37 @@ class AlarmOperations(unittest.TestCase):
             self.cycle()
         self.assertEqual(self.runtime.mode, "STOP")
         self.assertTrue(self.runtime.scan_error)
+
+    def test_example_recipe_in_service_with_alarms_no_implicit_ack_or_run(self):
+        book = json.loads((EXAMPLES / "symbolik.recipes.json").read_bytes())
+        self.fail_tick()
+        self.call("run", run(self.call()))
+        self.cycle()
+        self.call("stop", {})
+        state = self.call()
+        self.assertEqual(book["project"], state["project"])
+        self.assertTrue(state["access"]["can_recipe"] and state["access"]["can_ack"])
+        offers = {state["ticket"], state["ack_ticket"], state["recipe_token"]}
+        self.assertEqual(len(offers), 3)
+        self.assertNotIn(None, offers)
+        self.call("ack", {**ack(state), "ticket": state["recipe_token"]}, code=409)
+        self.call("recipe", {**recipe(state), "recipe_token": state["ack_ticket"]}, code=409)
+        alarms = state["alarm_status"]
+        prior = self.server.trace.sequence
+        self.call("recipe", recipe(state, book["recipes"][1]["values"]))
+        self.call("ack", ack(state), code=409)
+        after = self.call()
+        self.assertEqual(after["alarm_status"], alarms)
+        self.assertEqual(self.runtime.mode, "STOP")
+        self.assertEqual(self.runtime.station_words(), ((5, 1, 0),))
+        self.assertEqual(self.server.trace.sequence, prior)
+        self.call("run", run(after))
+        self.cycle()
+        self.assertEqual(self.runtime.station_words(), ((5, 1, 1),))
+        self.call("stop", {})
+        self.call("recipe", recipe(self.call(who="Ben"), book["recipes"][0]["values"]), who="Ben")
+        self.assertEqual(self.runtime.station_words(), ((5, 0, 0),))
+        self.assertEqual(self.call()["alarm_status"], alarms)
 
     def test_active_ack_recovery_and_next_failure(self):
         empty = self.call()

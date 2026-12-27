@@ -11,12 +11,12 @@ from typing import Optional
 from live_access import Principal, configure_access
 from project_store import MAX_FILE_BYTES, decode_project, parse_project_json, project_of
 from project_versions import read_regular_file
-from server import ASSETS, ROOT, Handler, Simulator, _hex_id, _safe_counter
+from server import ASSETS, ROOT, Handler, Simulator, _hex_id, _recipe_fields, _safe_counter
 
 
 _PORT = 8444
 _LIFETIME_NS = 1_500_000_000
-_ROUTES = {"/api/hmi/input", "/api/hmi/run", "/api/hmi/stop", "/api/hmi/ack"}
+_ROUTES = {"/api/hmi/input", "/api/hmi/run", "/api/hmi/stop", "/api/hmi/ack", "/api/hmi/recipe"}
 _ACK_ROLES = ("Instandhaltung", "Leitung")
 _PAGES = {path: ASSETS[path] for path in
           ("/style.css", "/hmi.css", "/bus-plan.js", "/hmi-model.js", "/hmi-panel.js",
@@ -40,11 +40,19 @@ class _AlarmOffer:
 class _Offer:
     ticket: Optional[str]
     alarm: Optional[_AlarmOffer]
+    recipe: Optional[str]
     owner: Principal
     epoch: str
     mode: str
     inputs: tuple
     issued: int
+
+    def ticket_for(self, action):
+        if action == "recipe":
+            return self.recipe
+        if action == "ack":
+            return self.alarm.ticket if self.alarm else None
+        return self.ticket
 
 
 def _inputs(runtime):
@@ -120,6 +128,12 @@ class HMIHandler(Handler):
         state = {"project": server.hmi_project, "stations": stations, "mode": runtime.mode,
                  "run_epoch": epoch, "scan_error": bool(runtime.scan_error),
                  "access": access, "ticket": ticket}
+        recipe = None
+        if server.local_recipes:
+            access["can_recipe"] = principal.can_program and runtime.input_recipe_available
+            if access["can_recipe"]:
+                recipe = secrets.token_hex(16)
+            state["recipe_token"] = recipe
         alarm = None
         if server.local_alarms:
             snapshot = self._alarm_snapshot_locked()
@@ -132,14 +146,15 @@ class HMIHandler(Handler):
         server.offers.pop(principal.name, None)
         if ticket or alarm:
             # Maximal ein Angebot je konfigurierter Identität, auch über mehrere Tabs.
-            server.offers[principal.name] = _Offer(ticket, alarm, principal, epoch, runtime.mode,
+            server.offers[principal.name] = _Offer(ticket, alarm, recipe, principal, epoch, runtime.mode,
                                                    tuple((a, i) for a, i, _ in words), time.monotonic_ns())
         return 200, state
 
     def do_POST(self):
         if not self._local(post=True):
             return self.send(*_DENIED)
-        if self.path not in _ROUTES or (self.path == "/api/hmi/ack" and not self.server.local_alarms):
+        if (self.path not in _ROUTES or (self.path == "/api/hmi/ack" and not self.server.local_alarms)
+                or (self.path == "/api/hmi/recipe" and not self.server.local_recipes)):
             return self.send(404, {"error": "Unbekannter HMI-Pfad."})
         action = self.path.rsplit("/", 1)[1]
         principal = None
@@ -150,11 +165,19 @@ class HMIHandler(Handler):
                     or (action == "run" and principal.role != "Leitung")):
                 return self.send(*_DENIED)
         try:
-            raw = self._read_utf8_json_body("HMI-Anfrage", limit=512)
-            data = parse_project_json(raw.decode("utf-8"))
-            if not self._valid(action, data):
-                raise ValueError
-        except (ValueError, RecursionError, OSError):
+            if action == "recipe":
+                raw = self._read_utf8_json_body("HMI-Rezept")
+                fields = parse_project_json(raw.decode("utf-8"))
+                if type(fields) is not dict or fields.pop("confirmed", None) is not True:
+                    raise ValueError
+                project, epoch, ticket, inputs, values = _recipe_fields(fields)
+                data = dict(ticket=ticket, project=project, epoch=epoch, inputs=inputs, values=values)
+            else:
+                raw = self._read_utf8_json_body("HMI-Anfrage", limit=512)
+                data = parse_project_json(raw.decode("utf-8"))
+                if not self._valid(action, data):
+                    raise ValueError
+        except (TypeError, ValueError, RecursionError, OSError):
             self.close_connection = True
             return self.send(400, {"error": "Ungültige HMI-Anfrage."})
         if action != "stop" and self._principal() != principal:
@@ -192,8 +215,8 @@ class HMIHandler(Handler):
         offer = server.offers.get(principal.name)
         if not offer or offer.owner != principal:
             return _CONFLICT
-        expected = offer.alarm if action == "ack" else offer
-        if not expected or not expected.ticket or not secrets.compare_digest(data["ticket"], expected.ticket):
+        expected = offer.ticket_for(action)
+        if not expected or not secrets.compare_digest(data["ticket"], expected):
             return _CONFLICT
         del server.offers[principal.name]
         if action == "run" and not data["confirmed"]:
@@ -201,6 +224,8 @@ class HMIHandler(Handler):
         if (offer.epoch != self._run_epoch_locked() or offer.mode != runtime.mode
                 or offer.inputs != _inputs(runtime)):
             return _CONFLICT
+        if action == "recipe":
+            return self._apply_hmi_recipe_locked(offer, data)
         if action == "ack":
             if not server.local_alarms or principal.role not in _ACK_ROLES:
                 return _DENIED
@@ -208,8 +233,8 @@ class HMIHandler(Handler):
             if snapshot is None:
                 return 503, {"error": "Alarmanzeige nicht verfügbar."}
             index = data["seq"] - snapshot["discarded"] - 1
-            if (not data["project_id"] == expected.project_id == snapshot["project_id"]
-                    or not data["revision"] == expected.revision == snapshot["revision"]
+            if (not data["project_id"] == offer.alarm.project_id == snapshot["project_id"]
+                    or not data["revision"] == offer.alarm.revision == snapshot["revision"]
                     or not 0 <= index < len(snapshot["alarms"]) or snapshot["alarms"][index]["acknowledged"]):
                 return _CONFLICT
         elif action == "run":
@@ -219,12 +244,9 @@ class HMIHandler(Handler):
             target = server.allowed.get(data["symbol"])
             if target is None or not principal.can_program:
                 return _DENIED
-        if not principal.valid_at(time.time()):
-            return _DENIED
-        if not 0 <= time.monotonic_ns() - offer.issued < _LIFETIME_NS:
-            return _CONFLICT
-        if server.done.is_set() or server.stop_requested():
-            return _STOPPING
+        problem = self._offer_problem(offer)
+        if problem:
+            return problem
         if action == "ack":
             server.offers.clear()
             return self._commit_alarm_locked(snapshot, index)
@@ -235,18 +257,62 @@ class HMIHandler(Handler):
         server.offers.clear()
         return 200, {"accepted": True}
 
+    def _offer_problem(self, offer):
+        if not offer.owner.valid_at(time.time()):
+            return _DENIED
+        if not 0 <= time.monotonic_ns() - offer.issued < _LIFETIME_NS:
+            return _CONFLICT
+        if self.server.done.is_set() or self.server.stop_requested():
+            return _STOPPING
+        return None
+
+    def _apply_hmi_recipe_locked(self, offer, data):
+        server = self.server
+        runtime = server.runtime
+        if not server.local_recipes or not offer.owner.can_program:
+            return _DENIED
+        if (not runtime.input_recipe_available or data["epoch"] != offer.epoch
+                or data["project"] != server.hmi_project or data["project"] != project_of(runtime)
+                or tuple(data["inputs"].items()) != offer.inputs):
+            return _CONFLICT
+        if data["values"].keys() != server.allowed.keys():
+            return _DENIED
+        try:
+            epoch = secrets.token_hex(16)
+            if not _hex_id(epoch) or epoch == offer.epoch:
+                raise ValueError
+        except Exception:
+            return 503, {"error": "Neue Laufkennung nicht verfügbar."}
+
+        problem = None
+
+        def allow_commit():
+            nonlocal problem
+            problem = self._offer_problem(offer)
+            return problem is None
+
+        if not runtime.apply_input_recipe(data["inputs"], data["values"], allow_commit=allow_commit):
+            return problem or _CONFLICT
+        server.run_epoch = epoch
+        server.offers.clear()
+        return 200, {"accepted": True, "mode": "STOP", "run_epoch": epoch}
+
 
 class HMISimulator(Simulator):
     handler_type = HMIHandler
 
     def __init__(self, raw, names, context, policy, *, rust_backend=None, local_alarms=False,
-                 stop_requested=lambda: False):
+                 local_recipes=False, stop_requested=lambda: False):
         self._initial, self.hmi_project, self.allowed = _project(raw, names)
+        if local_recipes and any(s["port"] == "I" and s["name"] not in self.allowed
+                                 for s in self.hmi_project["symbols"]):
+            raise ValueError("Für Rezepte müssen alle Eingangssymbole ausdrücklich freigegeben sein.")
         self.policy = policy
         self.stop_requested = stop_requested
         self.offers = {}
         # Keine Projektdatei am Laufzeitkern: weder automatischer Demo-Ersatz noch Checkpoint.
-        super().__init__(port=_PORT, bind="127.0.0.1", rust_backend=rust_backend, local_alarms=local_alarms)
+        super().__init__(port=_PORT, bind="127.0.0.1", rust_backend=rust_backend,
+                         local_alarms=local_alarms, local_recipes=local_recipes)
         try:
             self.socket = context.wrap_socket(self.socket, server_side=True, do_handshake_on_connect=False)
         except BaseException:
@@ -275,6 +341,7 @@ def main(argv=None):
     parser.add_argument("--allow-input", required=True, action="append", metavar="SYMBOL")
     parser.add_argument("--rust-scan", action="store_true")
     parser.add_argument("--local-alarms", action="store_true", help="Scanalarme mit Rollenquittierung")
+    parser.add_argument("--local-recipes", action="store_true", help="BOOL-Eingangsrezepte nur in STOP")
     args = parser.parse_args(argv)
     stopping = False
 
@@ -298,7 +365,8 @@ def main(argv=None):
         for sig in (signal.SIGTERM, signal.SIGINT):
             previous[sig] = signal.signal(sig, stop)
         with HMISimulator(raw, args.allow_input, context, policy, rust_backend=backend,
-                          local_alarms=args.local_alarms, stop_requested=lambda: stopping) as server:
+                          local_alarms=args.local_alarms, local_recipes=args.local_recipes,
+                          stop_requested=lambda: stopping) as server:
             print(f"SENTINEL HMI · nur Simulator · https://127.0.0.1:{_PORT}", flush=True)
             server.timeout = 0.25
             while not stopping and not server.done.is_set():

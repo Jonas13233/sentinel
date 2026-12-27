@@ -262,7 +262,10 @@ def _input_matches(runtime, epoch, data):
 
 
 def _recipe_request(raw):
-    data = parse_project_json(raw.decode("utf-8"))
+    return _recipe_fields(parse_project_json(raw.decode("utf-8")))
+
+
+def _recipe_fields(data):
     if (type(data) is not dict or data.keys() != {"expected", "run_epoch", "recipe_token", "inputs", "values"}
             or not _hex_id(data["run_epoch"]) or not _hex_id(data["recipe_token"])):
         raise ValueError("Rezeptanfrage benötigt genau expected, run_epoch, recipe_token, inputs und values.")

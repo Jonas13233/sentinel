@@ -1,5 +1,9 @@
 # Rezepte im Simulator
 
+Hier geht es um den Engineering-Simulator. Im **getrennten** HMI-Dienst
+gilt stattdessen die [HMI-Rezept-API mit Rollenprüfung](HMI-DIENST.md#optionale-bool-rezepte-über-die-hmi-api).
+Das Einschalten eines Dienstes erteilt keine Freigabe für den anderen.
+
 Ein Rezept ist ein benannter Satz von Sollwerten für **alle symbolischen BOOL-Eingänge** eines V2-ST-Projekts. **Rezepte** ist eine eigene Seite im Projektbaum, kein Element des [HMI-Bilds](HMI.md). Ohne Freischaltung lassen sich Rezepte lokal im Browser bearbeiten, importieren und herunterladen. Das allein ändert weder das ST-Projekt noch den Simulatorzustand.
 
 ## Beispiel: vom Import zur Übernahme
