@@ -17,7 +17,7 @@ from uuid import uuid4
 from bench_transfer import inspect_project
 from dp_runner import load_project as load_dp_project
 from project_store import build_runtime, load_project, save_project
-from runtime import ValidationError
+from runtime import Runtime, ValidationError
 from server import Handler
 from st_library import preview_library
 
@@ -408,7 +408,9 @@ class KOPHandlerTest(KOPAssertions):
         initial_epoch = self.assert_run_epoch(self.request("/api/state"))
         inputs = self.request("/api/input", {"address": 5, "bit": 0, "value": True})
         self.assertEqual(self.assert_run_epoch(inputs), initial_epoch)
-        state = self.request("/api/project", {**project, "expected": V1})
+        # Der spätere Vergleich des gesamten RUN-Stands enthält auch das Probenalter.
+        with patch("project_store.Runtime", side_effect=lambda *, addresses: Runtime(addresses, clock_ns=lambda: 0)):
+            state = self.request("/api/project", {**project, "expected": V1})
         epoch = self.assert_run_epoch(state)
         self.assertNotEqual(epoch, initial_epoch)
         self.assert_profile(state, project)
@@ -439,6 +441,7 @@ class KOPHandlerTest(KOPAssertions):
         self.server.runtime.tick()
         self.assertEqual(self.request("/api/state")["stations"][0]["outputs"], 1)
         running = self.snapshot()
+        self.assertEqual(running[1]["observation"]["age_ms"], 0)
         self.assert_refused("/api/project", {**kop(rung("S5.Q1")), "expected": project})
         self.assertEqual(self.snapshot(), running)
         self.assertEqual(self.request("/api/mode", {"mode": "STOP"})["stations"][0]["outputs"], 0)
