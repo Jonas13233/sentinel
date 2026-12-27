@@ -152,6 +152,60 @@ class EngineeringHTTPTest(unittest.TestCase):
         self.server = self.make_server(Runtime())
         self.original = project_of(self.server.runtime)
 
+    def test_conditional_input_is_bound_to_runtime_mode_stop_and_station_word(self):
+        runtime = build_runtime(SYMBOLIC)
+        self.server.runtime = runtime
+        token = self.request("/api/state")[1]["run_epoch"]
+        guard = {"run_epoch": token, "mode": "STOP", "inputs": 0}
+        click = {"address": 5, "bit": 0, "value": True, "if_current": guard}
+
+        def conflict():
+            before = self.server.runtime.state()
+            self.assertEqual(self.request("/api/input", click)[0], 409)
+            self.assertEqual(self.server.runtime.state(), before)
+
+        runtime.set_mode("RUN")
+        conflict()  # STOP → RUN allein wechselt die Epoche nicht.
+        guard["mode"] = "RUN"
+        runtime.set_input(5, 15, True)
+        conflict()
+        guard["inputs"] = 32768
+        runtime.set_input(6, 1, True)  # Andere Station beeinflusst S5 nicht.
+        with patch.object(runtime, "set_input", wraps=runtime.set_input) as setter:
+            status, state = self.request("/api/input", click)
+            setter.assert_called_once_with(5, 0, True)
+        self.assertEqual(status, 200)
+        self.assertEqual(state["stations"][0], {"address": 5, "inputs": 32769, "outputs": 0})
+        conflict()
+        runtime.set_input(5, 0, False)
+        runtime.set_mode("STOP")
+        runtime.set_mode("RUN")
+        conflict()
+        guard["run_epoch"] = self.request("/api/state")[1]["run_epoch"]
+        self.server.runtime = build_runtime(SYMBOLIC)
+        self.server.runtime.set_mode("RUN")
+        self.server.runtime.set_input(5, 15, True)
+        conflict()
+        # Bestehende Clients können die bisherige unbedingte Schnittstelle weiter nutzen.
+        self.assertEqual(self.request("/api/input", {"address": 5, "bit": 0, "value": True})[0], 200)
+
+    def test_conditional_input_never_treats_invalid_guard_as_unconditional(self):
+        runtime = self.server.runtime = build_runtime(SYMBOLIC)
+        token = self.request("/api/state")[1]["run_epoch"]
+        valid = {"run_epoch": token, "mode": "STOP", "inputs": 0}
+        click = {"address": 5, "bit": 0, "value": True}
+        for invalid in (None, {}, [], False, {"inputs": 0}, {**valid, "extra": 0},
+                        {**valid, "mode": "stop"}, {**valid, "run_epoch": token[:-1]},
+                        *({**valid, "inputs": value} for value in (False, 0.0, -1, 65536, "0"))):
+            with self.subTest(invalid=invalid):
+                self.assertEqual(self.request("/api/input", {**click, "if_current": invalid})[0], 400)
+                self.assertEqual(runtime.station_words()[0], (5, 0, 0))
+        runtime.scan({5: 65535, 6: 0})
+        status, _ = self.request("/api/input", {**click, "value": False,
+                                               "if_current": {**valid, "inputs": 65535}})
+        self.assertEqual(status, 200)
+        self.assertEqual(runtime.station_words()[0], (5, 65534, 0))
+
     def assert_state_response(self, response, runtime_state):
         status, state = response
         self.assertEqual(status, 200)

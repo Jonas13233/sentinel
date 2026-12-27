@@ -299,7 +299,7 @@ async function fixture(state = stateOf(), {
       createObjectURL(blob) { exports.push(blob); return "blob:sentinel.invalid/test"; },
       revokeObjectURL() {},
     },
-    AbortSignal: { timeout() {} },
+    AbortSignal: { timeout() { window.prepareFetch?.(); } },
     async fetch(path, { method, body, mode, redirect, cache, signal }) {
       const payload = body === undefined ? undefined : JSON.parse(body);
       const request = { method, path, payload, mode, redirect };
@@ -2184,7 +2184,7 @@ for (const [action, control, feedback] of [
     /Änderung abgebrochen/],
 ]) {
   test(`${action} bleibt nach einem fehlgeschlagenen GET gesperrt`, async () => {
-    const f = await fixture();
+    const f = await fixture(stateOf(BASE, { runEpoch: RUN_EPOCH }));
     const button = control(f);
     const pending = deferred();
     const polling = f.poll(pending.promise);
@@ -2205,6 +2205,175 @@ for (const [action, control, feedback] of [
 const stationCard = (f, address) => f.$("station-cards").querySelector(`#station-${address}`);
 const stationWords = (f, address) => stationCard(f, address).querySelector(".station-words").children
   .map(({ children: [, value] }) => value.textContent);
+
+test("E/A-Monitor: abgelaufene Wörter, Bits und Symbole verschwinden auch während eines GET", async () => {
+  const image = stateOf(BASE, { mode: "RUN", runEpoch: RUN_EPOCH, io: { 5: { inputs: 1, outputs: 1 } } });
+  const f = await fixture(image);
+  const card = stationCard(f, 5), button = card.querySelector("button"), output = card.querySelector("span");
+  const check = (fresh) => {
+    assert.deepEqual(stationWords(f, 5), fresh ? ["1", "1"] : ["—", "—"]);
+    assert.equal(button.getAttribute("aria-pressed"), fresh ? "true" : null);
+    assert.equal(button.disabled, !fresh);
+    assert.equal(output.dataset.active, fresh ? "true" : undefined);
+    assert.equal(f.row(0).value.textContent, fresh ? "TRUE" : "—");
+    assert.equal(f.$("stop").disabled, false);
+  };
+  check(true);
+  f.advance(750);
+  const pending = deferred();
+  f.startStatePoll(pending.promise);
+  f.advance(749);
+  check(true);
+  f.advance(1);
+  check(false);
+  pending.resolve(image);
+  await flush();
+  check(true); // Während dieses GET ist die Vorgängerprobe abgelaufen.
+  f.advance(750);
+  check(false);
+  const late = deferred();
+  f.startStatePoll(late.promise);
+  f.advance(1500, false);
+  late.resolve(image);
+  await flush();
+  check(false);
+  await f.poll(image);
+  check(true);
+  f.window.dispatchEvent(new Event("offline"));
+  check(false);
+  button.dispatchEvent(new Event("click"));
+  await flush();
+  assert.deepEqual(f.posts(), []);
+});
+
+test("E/A-Monitor: Klick nach Uhrwechsel, verspätetem Timer oder ungültigem IW bleibt wirkungslos", async () => {
+  const image = stateOf(BASE, { runEpoch: RUN_EPOCH });
+  for (const move of [f => f.advance(1500, false), f => f.setWallClock(WALL_START + 1500),
+    f => f.setWallClock(WALL_START - 1)]) {
+    const f = await fixture(image);
+    const input = stationCard(f, 5).querySelector("button");
+    move(f);
+    input.click();
+    await flush();
+    assert.deepEqual(stationWords(f, 5), ["—", "—"]);
+    assert.equal(input.disabled, true);
+    assert.deepEqual(f.posts(), []);
+  }
+  const f = await fixture(stateOf());
+  const input = stationCard(f, 5).querySelector("button");
+  assert.equal(input.disabled, true); // Ohne Laufkennung nur lesen.
+  assert.deepEqual(stationWords(f, 5), ["0", "0"]);
+  await f.poll(stateOf(BASE, { runEpoch: RUN_EPOCH, io: { 5: { inputs: -1, outputs: 65536 } } }));
+  assert.deepEqual(stationWords(f, 5), ["—", "—"]);
+  assert.equal(input.disabled, true);
+  assert.equal(input.getAttribute("aria-pressed"), null);
+  assert.equal(f.row(0).value.textContent, "—");
+  input.dispatchEvent(new Event("click"));
+  await flush();
+  assert.deepEqual(f.posts(), []);
+});
+
+test("E/A-Monitor: verdeckte Seite und Offline-Ereignis entwerten ausstehende Bestätigungen", async () => {
+  const image = stateOf(BASE, { runEpoch: RUN_EPOCH });
+  for (const reason of ["offline", "pagehide", "hidden"]) {
+    const f = await fixture(image);
+    const late = deferred();
+    f.startStatePoll(late.promise);
+    if (reason === "hidden") {
+      f.document.hidden = true;
+      f.document.dispatchEvent(new Event("visibilitychange"));
+      f.document.hidden = false;
+      f.document.dispatchEvent(new Event("visibilitychange"));
+    } else {
+      f.window.dispatchEvent(new Event(reason));
+      if (reason === "pagehide") f.window.dispatchEvent(new Event("pageshow"));
+    }
+    assert.deepEqual(stationWords(f, 5), ["—", "—"]);
+    late.resolve(image);
+    await flush();
+    assert.deepEqual(stationWords(f, 5), ["—", "—"]);
+    await f.poll(image);
+    assert.deepEqual(stationWords(f, 5), ["0", "0"]);
+  }
+});
+
+test("E/A-Monitor: vorgemerkter Eingabeklick gehört zum angezeigten Stand und Wort", async () => {
+  const image = stateOf(BASE, { runEpoch: RUN_EPOCH });
+  for (const [next, delay] of [
+    [{ ...image, program: "S5.Q0 := FALSE;" }, 0],
+    [{ ...image, run_epoch: NEXT_RUN_EPOCH }, 0],
+    [{ ...image, mode: "RUN" }, 0],
+    [stateOf(BASE, { runEpoch: RUN_EPOCH, io: { 5: { inputs: 32768 } } }), 0],
+    [image, 1500],
+  ]) {
+    const f = await fixture(image);
+    f.advance(500);
+    const pending = deferred();
+    f.startStatePoll(pending.promise);
+    stationCard(f, 5).querySelector("button").click();
+    f.advance(Math.max(0, delay - 500), false);
+    pending.resolve(next);
+    await flush();
+    assert.deepEqual(f.posts(), []);
+    assert.match(f.$("feedback").textContent, /Änderung abgebrochen/);
+  }
+});
+
+test("E/A-Monitor: Druck und Loslassen dürfen nicht zwei verschiedene Wörter verwenden", async () => {
+  const image = stateOf(BASE, { runEpoch: RUN_EPOCH });
+  for (const press of [new Event("pointerdown"), Object.assign(new Event("keydown"), { key: " " })]) {
+    const f = await fixture(image);
+    const input = stationCard(f, 5).querySelector("button");
+    input.dispatchEvent(press);
+    await f.poll(stateOf(BASE, { runEpoch: RUN_EPOCH, io: { 5: { inputs: 1 } } }));
+    input.click();
+    await flush();
+    assert.deepEqual(f.posts(), []);
+    assert.match(f.$("feedback").textContent, /Änderung abgebrochen/);
+    assert.equal(input.textContent, "I0: 1");
+    f.reply("input", () => image);
+    input.dispatchEvent(press);
+    await f.poll(stateOf(BASE, { runEpoch: RUN_EPOCH, io: { 5: { inputs: 1, outputs: 1 } } }));
+    input.click();
+    await flush();
+    assert.deepEqual(f.posts(), [{ path: "/api/input", payload: { address: 5, bit: 0, value: false,
+      if_current: { run_epoch: RUN_EPOCH, mode: "STOP", inputs: 1 } } }]);
+  }
+});
+
+test("E/A-Monitor: Verfall beim Vorbereiten des POST verhindert noch den Versand", async () => {
+  const f = await fixture(stateOf(BASE, { runEpoch: RUN_EPOCH }));
+  f.advance(1499);
+  f.window.prepareFetch = () => f.advance(1, false);
+  stationCard(f, 5).querySelector("button").click();
+  await flush();
+  assert.deepEqual(f.posts(), []);
+  assert.match(f.$("feedback").textContent, /Änderung abgebrochen/);
+  assert.deepEqual(stationWords(f, 5), ["—", "—"]);
+  assert.equal(f.$("stop").disabled, false);
+});
+
+test("E/A-Monitor: entfernte Karte bleibt gesperrt, spätes POST bestätigt keine Werte", async () => {
+  const image = stateOf(BASE, { runEpoch: RUN_EPOCH });
+  const f = await fixture(image);
+  const old = stationCard(f, 5).querySelector("button");
+  await f.poll(stateOf({ program: "", addresses: [6] }, { runEpoch: NEXT_RUN_EPOCH }));
+  await f.poll({ ...image, run_epoch: THIRD_RUN_EPOCH });
+  old.dispatchEvent(new Event("click"));
+  await flush();
+  assert.deepEqual(f.posts(), []);
+  const pending = deferred();
+  f.reply("input", () => pending.promise);
+  stationCard(f, 5).querySelector("button").click();
+  await flush();
+  assert.deepEqual(f.posts(), [{ path: "/api/input", payload: { address: 5, bit: 0, value: true,
+    if_current: { run_epoch: THIRD_RUN_EPOCH, mode: "STOP", inputs: 0 } } }]);
+  f.advance(1500);
+  pending.resolve(stateOf(BASE, { runEpoch: THIRD_RUN_EPOCH, io: { 5: { inputs: 1 } } }));
+  await flush();
+  assert.deepEqual(stationWords(f, 5), ["—", "—"]);
+  assert.equal(f.$("stop").disabled, false);
+});
 
 test("Stationsmonitor zeigt uint16-Wörter und erhält die bestehenden Bits", async () => {
   const running = (io) => stateOf(SCALE_PROJECT, { mode: "RUN", io });
@@ -6423,7 +6592,8 @@ test("Grafik-Stromfluss: Input-WRITE und STOP-Vormerkung neutralisieren sofort; 
   old.resolve(fupFlowState(2, 500)); // GET während der WRITE-Vormerkung; Frist 1500 ms.
   await flush();
   assertNeutralFlow(f, "FUP", true);
-  assert.deepEqual(f.posts(), [{ path: "/api/input", payload: { address: 5, bit: 0, value: true } }]);
+  assert.deepEqual(f.posts(), [{ path: "/api/input", payload: { address: 5, bit: 0, value: true,
+    if_current: { run_epoch: RUN_EPOCH, mode: "RUN", inputs: 0 } } }]);
   writing.resolve(changedInput);
   await flush();
   assertNeutralFlow(f, "FUP", true);

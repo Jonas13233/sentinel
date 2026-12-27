@@ -67,6 +67,8 @@ let simulatorExpiryTimer = null;
 let simulatorReadCount = 0;
 let hmiReadCutoff = 0;
 let recipeMonitorPending = null;
+let stationSample = null;
+let stationGeneration = 0;
 const recipeSupersededEpochs = new Set();
 const recipeSupersededEpochLimit = 32;
 let simulatorObservation = null;
@@ -631,7 +633,56 @@ const canSwitchDraft = () => !graphLocked() && !writing && !importing;
 const canEditGraph = (kind) => !!graphEditors[kind].view && draftGraph?.language === kind && !graphLocked() && !importing;
 const graphRunBlocked = () => projectKind(state) !== "ST" && state.run_epoch === undefined;
 const monitorValuesAvailable = () => online && !recipeMonitorPending;
-const canSetInput = () => monitorValuesAvailable() && !writing;
+const stationRequest = (started = performance.now()) => ({
+  started, wall: Date.now(), generation: simulatorPageVisible() ? stationGeneration : null,
+});
+
+function stationRemaining(sample) {
+  if (!sample || sample.generation !== stationGeneration || !simulatorPageVisible()) return 0;
+  const elapsed = performance.now() - sample.started, wall = Date.now() - sample.wall;
+  if (!(elapsed >= 0 && wall >= 0)) return 0;
+  return simulatorFreshnessMs - Math.max(elapsed, wall);
+}
+
+function clearStationSample() {
+  if (stationSample) clearTimeout(stationSample.timer);
+  stationSample = null;
+}
+
+function invalidateStationMonitor(pageChanged = false) {
+  if (pageChanged) stationGeneration++;
+  clearStationSample();
+  if (!state) return;
+  renderStations(state.stations);
+  for (const { inputs } of stationViews.values()) {
+    for (const button of inputs) button.disabled = true;
+  }
+  for (const { value } of symbolViews) {
+    setText(value, "—");
+    value.title = "Wert nicht aktuell";
+  }
+}
+
+function checkStationSample() {
+  if (stationSample && !(stationRemaining(stationSample) > 0)) invalidateStationMonitor();
+}
+
+function acceptStationSample(sample) {
+  clearStationSample();
+  if (!sample || recipeMonitorPending || retiredScanEpochs.has(state.run_epoch)
+      || !(stationRemaining(sample) > 0)) return;
+  stationSample = sample;
+  function expire() {
+    if (stationSample !== sample) return;
+    const remaining = stationRemaining(sample);
+    if (remaining > 0) sample.timer = setTimeout(expire, Math.ceil(remaining));
+    else invalidateStationMonitor();
+  }
+  expire();
+}
+
+const stationValuesAvailable = () => monitorValuesAvailable() && stationRemaining(stationSample) > 0;
+const canSetInput = () => stationValuesAvailable() && isStateToken(state.run_epoch) && !writing;
 // In STOP, a new STOP can still invalidate a pending RUN from another client.
 const canStop = () => !!state && !stopQueued && writing !== "STOP"
   && (!online || state.mode === "RUN" || writing === "RUN" || state.run_epoch !== undefined || projectKind(state) !== "ST");
@@ -708,9 +759,10 @@ function updateControls({ syncGraphs = true } = {}) {
   else window.removeEventListener("beforeunload", warnBeforeUnload);
   const inputEnabled = canSetInput();
   for (const view of stationViews.values()) {
-    for (const button of view.inputs) button.disabled = !inputEnabled;
+    for (const button of view.inputs) button.disabled = !inputEnabled || !view.validInput;
   }
   updateSymbolRows(draft, problem, symbolsLocked);
+  checkStationSample();
   if (validationDraft && (!online || !validationIsCurrent(validationDraft, draft))) clearValidation();
   if (syncGraphs) {
     syncingGraphEditors = true;
@@ -807,7 +859,7 @@ function createSymbolRow() {
 
 function updateSymbolRows(draft, problem, readOnly) {
   if (!symbolViews.length) return;
-  const valuesAvailable = monitorValuesAvailable();
+  const valuesAvailable = stationValuesAvailable();
   const saved = new Map((state?.symbols ?? []).map((symbol) => [symbol.name, symbol]));
   const stations = new Map((state?.stations ?? []).map((station) => [station.address, station]));
   const ambiguous = new Set();
@@ -832,10 +884,11 @@ function updateSymbolRows(draft, problem, readOnly) {
     const symbol = draft.symbols[index];
     const stored = !ambiguous.has(symbol.name.toUpperCase()) && saved.get(symbol.name);
     const station = stored && sameSymbol(symbol, stored) ? stations.get(stored.address) : null;
-    setText(view.value, valuesAvailable && station
-      ? (bitSet(symbol.port === "I" ? station.inputs : station.outputs, symbol.bit) ? "TRUE" : "FALSE")
+    const word = symbol.port === "I" ? station?.inputs : station?.outputs;
+    setText(view.value, valuesAvailable && isWord(word)
+      ? (bitSet(word, symbol.bit) ? "TRUE" : "FALSE")
       : "—");
-    const title = station ? (valuesAvailable ? "Gespeicherte Zuordnung" : "Wert nicht aktuell") : "Keine eindeutige gespeicherte Zuordnung";
+    const title = station ? (valuesAvailable && isWord(word) ? "Gespeicherte Zuordnung" : "Wert nicht aktuell") : "Keine eindeutige gespeicherte Zuordnung";
     if (view.value.title !== title) view.value.title = title;
   }
 }
@@ -874,10 +927,29 @@ function createStation(address) {
       if (isInput) {
         indicator.type = "button";
         indicator.setAttribute("aria-label", title + ", Eingang " + name);
-        indicator.addEventListener("click", () => {
-          if (!canSetInput() || indicator.disabled) return;
+        let pressed;
+        const capture = () => {
+          checkStationSample();
+          if (!canSetInput() || indicator.disabled || stationViews.get(address)?.card !== card) return null;
           const station = state?.stations.find((entry) => entry.address === address);
-          if (station) void write("input", { address, bit, value: !bitSet(station.inputs, bit) });
+          if (!isWord(station?.inputs)) return null;
+          return { sample: stationSample, request: {
+            address, bit, value: !bitSet(station.inputs, bit),
+            if_current: { run_epoch: state.run_epoch, mode: state.mode, inputs: station.inputs },
+          } };
+        };
+        indicator.addEventListener("pointerdown", () => { pressed = capture(); });
+        indicator.addEventListener("pointercancel", () => { pressed = null; });
+        indicator.addEventListener("keydown", (event) => {
+          if (event.key === " " || event.key === "Enter") pressed = event.repeat ? null : capture();
+        });
+        indicator.addEventListener("click", () => {
+          // A poll can update this same DOM button between pressing and releasing it.
+          const action = pressed === undefined ? capture() : pressed;
+          pressed = undefined;
+          checkStationSample();
+          if (!action || !canSetInput() || indicator.disabled || stationViews.get(address)?.card !== card) return;
+          void write("input", action);
         });
         inputs.push(indicator);
       } else {
@@ -903,9 +975,10 @@ function renderStations(stations) {
   const cards = byId("station-cards");
   const links = byId("station-links");
   const monitorStatus = byId("station-observation-status");
-  const valuesAvailable = monitorValuesAvailable();
+  const valuesAvailable = stationValuesAvailable();
   const stationStatus = recipeMonitorPending ? "E/A-Werte nicht durch GET bestätigt"
-    : online ? "Im Simulator vorhanden" : "E/A-Werte nicht verfügbar";
+    : !valuesAvailable ? "E/A-Werte nicht verfügbar"
+    : !isStateToken(state.run_epoch) ? "Nur Anzeige · Laufkennung fehlt" : "Im Simulator vorhanden";
   if (monitorStatus) {
     const phase = recipeMonitorPending?.responseReceived ? "Serverantwort zur Rezeptübernahme"
       : online && writing === "recipe" ? "Rezeptübernahme angefragt" : "Rezeptübernahme unbestätigt";
@@ -935,23 +1008,27 @@ function renderStations(stations) {
       cards.append(view.card);
       links.append(view.item);
     }
+    view.validInput = isWord(station.inputs);
     setText(view.status, stationStatus);
     setText(view.inputWord, valuesAvailable && isWord(station.inputs) ? String(station.inputs) : "—");
     setText(view.outputWord, valuesAvailable && isWord(station.outputs) ? String(station.outputs) : "—");
     for (let bit = 0; bit < bits; bit++) {
       const input = view.inputs[bit];
       const output = view.outputs[bit];
-      if (valuesAvailable) {
+      if (valuesAvailable && view.validInput) {
         const inputSet = bitSet(station.inputs, bit);
-        const outputSet = bitSet(station.outputs, bit);
         input.setAttribute("aria-pressed", String(inputSet));
-        output.dataset.active = String(outputSet);
         setText(input, `I${bit}: ${Number(inputSet)}`);
-        setText(output, `Q${bit}: ${Number(outputSet)}`);
       } else {
         input.removeAttribute("aria-pressed");
-        delete output.dataset.active;
         setText(input, `I${bit}: —`);
+      }
+      if (valuesAvailable && isWord(station.outputs)) {
+        const outputSet = bitSet(station.outputs, bit);
+        output.dataset.active = String(outputSet);
+        setText(output, `Q${bit}: ${Number(outputSet)}`);
+      } else {
+        delete output.dataset.active;
         setText(output, `Q${bit}: —`);
       }
     }
@@ -1166,6 +1243,7 @@ function confirmRecipeMonitor(read, next) {
 }
 
 function applyState(next, { discard = false, savedDraft = null, simulatorRead = null, projectReplaced = false,
+  stationRead = simulatorRead?.stationRead,
   offlineEpoch = simulatorRead?.offlineEpoch ?? simulatorOfflineEpoch } = {}) {
   // A superseded response cannot replace the state or leave its previous observation confirmed.
   if (simulatorRead && recipeSupersededEpochs.has(next.run_epoch)) {
@@ -1211,6 +1289,7 @@ function applyState(next, { discard = false, savedDraft = null, simulatorRead = 
   }
   setText(byId("connection"), "Simulator verbunden");
   if (simulatorRead) confirmRecipeMonitor(simulatorRead, next);
+  if (!discard) acceptStationSample(stationRead);
   renderRuntime();
   if (simulatorRead) {
     confirmSimulatorRead(simulatorRead);
@@ -1239,6 +1318,7 @@ function renderRuntime() {
 
 function markOffline(message) {
   online = false;
+  clearStationSample();
   alarmOnline = false;
   invalidateAlarmConfirmation();
   syncEvents(false);
@@ -1249,15 +1329,17 @@ function markOffline(message) {
   renderRuntime();
 }
 
-async function requestJSON(path, payload, { onResponse, ...options } = {}) {
-  const response = await fetch("/api/" + path, {
+async function requestJSON(path, payload, { onResponse, beforeSend, ...options } = {}) {
+  const request = {
     method: payload === undefined ? "GET" : "POST",
     headers: payload === undefined ? undefined : { "Content-Type": "application/json" },
     body: payload === undefined ? undefined : JSON.stringify(payload),
     cache: "no-store",
     signal: AbortSignal.timeout(5000),
     ...options,
-  });
+  };
+  beforeSend?.();
+  const response = await fetch("/api/" + path, request);
   const data = await response.json().catch(() => null);
   if (response.status === 404 && ["project", "validate", "hardware", "bench-preview", "library-preview"].includes(path)) {
     throw new Error("/api/" + path + " auf diesem Server nicht verfügbar (HTTP 404).");
@@ -1268,10 +1350,11 @@ async function requestJSON(path, payload, { onResponse, ...options } = {}) {
   return data;
 }
 
-async function requestState(path, payload) {
+async function requestState(path, payload, beforeSend) {
   let eventProject;
   const data = await requestJSON(path, payload, {
-    ...(path === "recipe" ? { mode: "same-origin", redirect: "error" } : {}),
+    ...(path === "recipe" || path === "input" ? { mode: "same-origin", redirect: "error" } : {}),
+    beforeSend,
     onResponse(response) {
       try {
         const id = response.headers?.get?.("X-Sentinel-Event-Project");
@@ -1315,6 +1398,7 @@ function errorText(error) {
 
 function poll() {
   recheckHardware();
+  checkStationSample();
   if (reading || writing) return;
   // Count the whole GET, including parsing, and bind it to the current page and draft.
   const started = performance.now();
@@ -1325,6 +1409,7 @@ function poll() {
   }
   const simulatorRead = {
     started,
+    stationRead: stationRequest(started),
     // Count all started polls so an unpublished GET leaves a sequence gap.
     readId: simulatorReadCount < Number.MAX_SAFE_INTEGER ? ++simulatorReadCount : null,
     scanClockAtStart,
@@ -1394,8 +1479,22 @@ window.SentinelRecipeBridge = {
   },
 };
 
+class InputChanged extends Error {}
+
+function checkInputBeforeSend(clicked, payload) {
+  const expected = payload.if_current;
+  if (stopQueued || expected.run_epoch !== state.run_epoch || expected.mode !== state.mode
+      || state.stations.find(s => s.address === payload.address)?.inputs !== expected.inputs
+      || !sameProject(clicked.project, projectOf(state))
+      || !stationValuesAvailable() || !(stationRemaining(clicked.sample) > 0)) {
+    throw new InputChanged("Änderung abgebrochen: Simulatorstand oder Eingangswort erneut prüfen.");
+  }
+}
+
 async function write(path, payload, savedDraft = null, runNotice = "") {
   const operation = path === "mode" ? payload.mode : path;
+  const clicked = operation === "input" ? { sample: payload.sample, project: projectOf(state) } : null;
+  if (clicked) payload = payload.request;
   const starting = operation === "RUN";
   const stopping = operation === "STOP";
   const recipe = operation === "recipe" ? prepareRecipeWrite(payload) : null;
@@ -1458,7 +1557,8 @@ async function write(path, payload, savedDraft = null, runNotice = "") {
       renderRuntime();
       updateControls({ syncGraphs: false });
     }
-    const next = await requestState(path, payload);
+    const stationRead = stationRequest();
+    const next = await requestState(path, payload, clicked ? () => checkInputBeforeSend(clicked, payload) : undefined);
     const failedStart = starting && next.mode === "STOP" && next.scan_error;
     const graphInvolved = [next, payload, payload.expected].some((project) => projectKind(project) !== "ST");
     if (operation === "project" && graphInvolved && (next.mode !== "STOP" || !sameProject(payload, projectOf(next)))) {
@@ -1487,13 +1587,17 @@ async function write(path, payload, savedDraft = null, runNotice = "") {
       pending.writeEpoch = next.run_epoch;
       pending.afterReadId = simulatorReadCount;
     }
-    applyState(next, { savedDraft, offlineEpoch, projectReplaced: operation === "project" || operation === "program" });
+    applyState(next, { savedDraft, offlineEpoch, stationRead, projectReplaced: operation === "project" || operation === "program" });
     if (failedStart) runFailure = "RUN fehlgeschlagen: Simulator bleibt in STOP.";
     report(savedDraft
       ? ((operandDirty || dirty()) ? "Projekt gespeichert. Neuere Änderungen bleiben im Entwurf." : "Projekt gespeichert.")
       : runFailure || (stopping ? "STOP bestätigt." : recipe ? "Rezept per Serverantwort bestätigt." : "Änderung übernommen."));
     if (recipe) return true;
   } catch (error) {
+    if (error instanceof InputChanged) {
+      report(error.message);
+      return;
+    }
     markOffline("Zustand unbestätigt – erneute Abfrage");
     const reason = errorText(error);
     if (starting) runFailure = `RUN nicht bestätigt: ${reason}.`;
@@ -2526,6 +2630,7 @@ for (const [language, graphEditor] of graphKinds) {
 window.addEventListener("pagehide", () => {
   invalidateHardware();
   simulatorPageActive = false;
+  invalidateStationMonitor(true);
   syncEvents(false);
   invalidateSimulatorPage();
 });
@@ -2537,6 +2642,7 @@ window.addEventListener("pageshow", () => {
 });
 window.addEventListener("offline", () => {
   invalidateHardware();
+  invalidateStationMonitor(true);
   // A later GET can still reach the local simulator regardless of browser online status.
   simulatorOfflineEpoch++;
   alarmOnline = false;
@@ -2552,6 +2658,7 @@ window.addEventListener("offline", () => {
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
     invalidateHardware();
+    invalidateStationMonitor(true);
     invalidateSimulatorPage();
   } else {
     invalidateAlarmConfirmation();

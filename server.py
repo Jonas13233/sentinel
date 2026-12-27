@@ -248,6 +248,19 @@ def _hex_id(value):
     return type(value) is str and _HEX_ID.fullmatch(value) is not None
 
 
+def _input_matches(runtime, epoch, data):
+    """Vergleich unter derselben Simulatorsperre wie das anschließende set_input."""
+    guard = data["if_current"]
+    if (type(guard) is not dict or guard.keys() != {"run_epoch", "mode", "inputs"}
+            or not _hex_id(guard["run_epoch"]) or guard["mode"] not in ("STOP", "RUN")
+            or type(guard["inputs"]) is not int or not 0 <= guard["inputs"] <= 65535
+            or type(data["address"]) is not int):
+        raise ValueError("Für if_current werden Laufkennung, Modus und Eingangswort benötigt.")
+    return (guard["run_epoch"] == epoch and guard["mode"] == runtime.mode
+            and any(address == data["address"] and inputs == guard["inputs"]
+                    for address, inputs, _ in runtime.station_words()))
+
+
 def _recipe_request(raw):
     data = parse_project_json(raw.decode("utf-8"))
     if (type(data) is not dict or data.keys() != {"expected", "run_epoch", "recipe_token", "inputs", "values"}
@@ -962,6 +975,7 @@ class Handler(BaseHTTPRequestHandler):
             method, keys = routes[self.path]
             data = parse_project_json(body, graph_diagnostics=(method == "set_project"))
             optional = {"set_project": {"symbols", "graph"},
+                        "set_input": {"if_current"},
                         "set_mode": {"expected", "run_epoch"}}.get(method, set())
             if not isinstance(data, dict) or set(data) - optional != set(keys):
                 raise ValueError("Unerwartete Felder.")
@@ -994,6 +1008,9 @@ class Handler(BaseHTTPRequestHandler):
                                     events.mode_change(before, runtime.mode)
                                 except Exception:
                                     self.server.events = None
+                    elif (method == "set_input" and "if_current" in data
+                          and not _input_matches(runtime, self._run_epoch_locked(), data)):
+                        status, state = 409, {"error": "Simulatorstand oder Eingangswort geändert. Erneut prüfen."}
                     else:
                         getattr(runtime, method)(*(data[k] for k in keys))
                     if status == 200:

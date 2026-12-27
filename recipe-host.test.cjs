@@ -389,7 +389,8 @@ test("E/A-Monitor: I0 bleibt ohne GET gesperrt, auch bei direkt ausgelöstem Kli
   f.allow("input");
   inputs()[0].click();
   const input = await f.sent("input", 1);
-  assert.deepEqual(input.payload, { address: 5, bit: 0, value: false }, "Schaltet anhand des GET, nicht anhand eines Blindwerts");
+  assert.deepEqual(input.payload, { address: 5, bit: 0, value: false,
+    if_current: { run_epoch: epochB, mode: "STOP", inputs: result[0] } }, "Schaltet anhand des GET, nicht anhand eines Blindwerts");
   await input.answer(state({ run_epoch: epochB }, [result[0] & ~1, result[1], result[2]]));
 });
 
@@ -704,7 +705,8 @@ test("Bridge: bestehender Input-POST hat Vorrang und kann kein Rezept-Token best
   f.allow("input");
   f.$("station-5").querySelector("button").click();
   const input = await f.sent("input");
-  assert.deepEqual(input.payload, { address: 5, bit: 0, value: true }, "Keine Pflichtfelder für Altfunktionen");
+  assert.deepEqual(input.payload, { address: 5, bit: 0, value: true,
+    if_current: { run_epoch: epochA, mode: "STOP", inputs: initial[0] } }, "Prüft den angezeigten Stand ohne Rezept-Token");
   assert.equal(await f.apply(payloadFor()), false);
   f.confirmAbsent();
   const changed = state({ recipe_token: tokenB }, [result[0], initial[1], initial[2]]);

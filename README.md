@@ -292,6 +292,37 @@ print("OK: RUN, Scanfehler, STOP und erneuter RUN")
 PY
 ```
 
+## Eingänge im E/A-Monitor umschalten
+
+Unter **E/A-Monitor → Stationsstatus** einen Eingang der simulierten
+Station anklicken. Die **Eingänge** sind die aktuellen Vorgaben, die
+**Sollausgänge** die zuletzt übernommenen Simulatorwerte. Nach dem Klick
+kann das IW bereits geändert sein, während das QW noch zum vorigen Scan
+gehört. Für zusammengehörige Scanwerte die
+[Signalaufzeichnung](AUFZEICHNUNG.md) verwenden. Der Monitor zeigt weder
+einen garantierten Scanfortschritt noch eine physische Rückmeldung.
+
+Stationsbits, Wörter und die Werte gespeicherter Zuordnungen in der
+Symboltabelle gelten höchstens 1.500 ms ab Beginn der Zustandsabfrage
+oder der bestätigten Änderung. Die Anzeige prüft die Frist per Timer
+und bei Bedienung; der Browser kann Timer verzögern. Bei „—“, verdeckter
+Seite oder Verbindungsverlust auf eine neue Antwort warten. Ohne
+Laufkennung ist nur das Ablesen möglich. Nach einer Rezeptübernahme
+bleibt weiterhin eine neue passende Zustandsabfrage erforderlich.
+
+Wechselt während der Eingabe das Projekt, der Modus oder das Eingangswort
+der Station, den Stand erneut prüfen und bei Bedarf neu klicken. Es gibt
+keinen automatischen zweiten Schreibversuch. Der Browser schickt mit
+`POST /api/input` neben `address`, `bit`, `value` die Bedingung
+`if_current` mit `run_epoch`, `mode` und dem gesamten bisherigen IW
+(`inputs`, 0–65535). Der Simulator vergleicht unter derselben Sperre,
+unter der er das Bit setzt. Abweichung: HTTP 409 ohne Änderung; fehlerhafte
+Bedingung: HTTP 400. Alte Clients ohne dieses Feld setzen weiterhin
+unbedingt. Die Bedingung ist keine Benutzerfreigabe. Ein zwischenzeitlich
+geändertes und wieder identisches IW ist nicht unterscheidbar. Die
+Browserfrist ist keine serverseitige Zustellfrist. STOP hängt nicht
+von der E/A-Anzeige ab.
+
 ## Symbolik und ST-Diagnose ausprobieren
 
 1. Im Simulator **STOP** wählen und über **JSON als Entwurf importieren**

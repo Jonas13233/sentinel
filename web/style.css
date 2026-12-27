@@ -1376,12 +1376,12 @@ button:disabled { opacity: .6; }
   padding: .29rem .12rem;
   white-space: nowrap;
 }
-.simulator .bits button.bit { background: #fff; }
+.simulator .bits button.bit { min-height: 2.75rem; background: #fff; border-color: #647c93; }
 .simulator .bits button.bit:not(:disabled):hover { border-color: #44739a; background: #e6f0fa; }
 .simulator :is(.bit, #symbols td, #symbols td span):is([aria-pressed="true"], [data-active="true"]) {
   color: var(--active);
   background: var(--active-bg);
-  border-color: #6ea891;
+  border-color: #39765f;
   font-weight: 700;
 }
 .simulator .bits button.bit[aria-pressed="true"]:not(:disabled):hover { background: #c4ebdb; }
