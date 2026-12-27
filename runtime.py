@@ -1251,6 +1251,12 @@ class Runtime:
         """Kennzeichnet Simulatorlogik, die nicht im DP-Profil ausgeführt werden darf."""
         return self._local_initial is not None or self._graph is not None
 
+    def stateless_assignments(self):
+        """Unveränderliche BOOL-Zuweisungen für den Offline-Übersetzungsvergleich."""
+        if self.uses_locals:
+            raise ValidationError("Nur zustandslose BOOL-Zuweisungen ohne VAR, Bausteine oder Grafik.", "program")
+        return self._instructions
+
     @property
     def addresses(self) -> tuple[int, ...]:
         return self._addresses

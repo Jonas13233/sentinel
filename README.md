@@ -409,6 +409,11 @@ Busadresse 9** die Kacheln `S9.I3` und `S9.Q5` nacheinander auswählen und
 und übernehmen. Weder ST noch E/A werden umgeschrieben oder übertragen.
 Die Datei enthält den Quelltext. [Bedienung, Dateiformat und Sperren](KANALZUORDNUNG.md).
 
+**Zieltext ohne Bus prüfen:** `python3 -B runner_preview.py < examples/et200l-runner.map.json`
+zeigt für den eingebetteten Stand `S9.Q5 := S9.I3;` und die Mehrstationssperre.
+Das ist ein [Prüfbericht](KANALZUORDNUNG.md#zieltext-offline-prüfen), kein
+installiertes Projekt und kein Startbefehl.
+
 ## Virtuelle E/A-Zuordnung (Lernstation)
 
 [`examples/lernstation.bus.json`](examples/lernstation.bus.json) im
@@ -1200,6 +1205,8 @@ Inbetriebnahme. Für die Beispiele hier den Hardware-Prüfstand nicht öffnen.
   Diagnoseblöcke und Verlauf mit synthetischen Daten, ohne Server oder Geräte.
 - `node --test runner-map.test.cjs runner-map-panel.test.cjs`: ET-200L-Kanäle,
   explizite Verbindungen, Standvergleich, Import und Wiederherstellung.
+- `python3 -B -m unittest test_runner_preview`: Offline-Übersetzung,
+  Gegenprüfung im Runner-Decoder, Eingangsfolgen, CLI- und Fehlerfälle.
 - `node --test io-map.test.cjs`: Modell, Kanalprofil und Dateiformat der
   virtuellen E/A-Zuordnung, ohne Server oder Geräte. Bedien- und Fehlerprüfungen:
   [EA-ZUORDNUNG.md](EA-ZUORDNUNG.md).

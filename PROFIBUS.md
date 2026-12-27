@@ -15,6 +15,11 @@ Laufzeitgrenze: Das Programm läuft unabhängig vom Browser bis STOP oder
 Schutzabschaltung; Zyklusüberwachung, Kontaktprüfung und Gerätewatchdog
 bleiben aktiv. Siehe [LIVE.md](LIVE.md).
 
+Für die Prüfung einer Kanaldatei **ohne Busöffnung** dient ausschließlich die
+[lokale Zielvorschau](KANALZUORDNUNG.md#zieltext-offline-prüfen).
+Der Aufruf von `dp_runner.py` ist kein Offline-Prüfbefehl: Auch Nullbetrieb
+kann am realen Bus aktive Ausgänge abschalten.
+
 ## Voraussetzungen
 
 - Isolierter Prüfstand mit genau einem Master (Adresse 2), 19 200 Baud, 8E1.
@@ -37,10 +42,10 @@ Herstellerunterlagen, einer GSD oder einer Geräteerkennung:
 | Feld | Wert | Fundstelle |
 | --- | --- | --- |
 | Masteradresse, Identnummer | `2`, `0x0017` | [`MASTER`, `IDENT`](dp_runner.py#L23-L24) |
-| Übertragungsrate | 19 200 Baud | [`phy.setConfig`](dp_runner.py#L297) |
-| Konfigurations- und User-Parameterbytes | `21 11` und `00 00 00 00 00` (hex) | [`setCfgDataElements`, `setUserPrmData`](dp_runner.py#L306-L307) |
-| Prozessdaten je Station | 2 Byte Eingang (`I0`–`I15`), 2 Byte Sollausgang (`Q0`–`Q15`), Little Endian | [`ZERO`](dp_runner.py#L25), [`inputSize`, `outputSize`](dp_runner.py#L305), [Ausgang kodieren](dp_runner.py#L126-L130), [Eingang dekodieren](dp_runner.py#L401-L404) |
-| Gerätewatchdog, minTSDR | `1000 ms`, `30` | [`WATCHDOG_MS`](dp_runner.py#L26), [`setWatchdog`, `minTSDR`](dp_runner.py#L308-L309) |
+| Übertragungsrate | 19 200 Baud | [`BAUD`](dp_runner.py#L27), [`phy.setConfig`](dp_runner.py#L306) |
+| Konfigurations- und User-Parameterbytes | `21 11` und `00 00 00 00 00` (hex) | [Profilbytes](dp_runner.py#L28-L29), [`setCfgDataElements`, `setUserPrmData`](dp_runner.py#L315-L316) |
+| Prozessdaten je Station | 2 Byte Eingang (`I0`–`I15`), 2 Byte Sollausgang (`Q0`–`Q15`), Little Endian | [`ZERO`](dp_runner.py#L25), [`inputSize`, `outputSize`](dp_runner.py#L314), [Ausgang kodieren](dp_runner.py#L137), [Eingang dekodieren](dp_runner.py#L412) |
+| Gerätewatchdog, minTSDR | `1000 ms`, `30` | [Profil](dp_runner.py#L26-L30), [`setWatchdog`, `minTSDR`](dp_runner.py#L317-L318) |
 
 Die Bitbereiche bezeichnen das Datenabbild, nicht physische Klemmen. Die
 Sollausgänge sind keine Messwerte. Das Profil ist nicht mit dem getrennten

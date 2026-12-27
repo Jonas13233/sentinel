@@ -24,6 +24,10 @@ MASTER = 2
 IDENT = 0x0017
 ZERO = bytes(2)
 WATCHDOG_MS = 1000
+BAUD = 19200
+CONFIG_BYTES = (0x21, 0x11)
+USER_PARAMS = bytes(5)
+MIN_TSDR = 30
 SYNC_SECONDS = 4.0
 INPUT_TIMEOUT = 0.30
 ZERO_SECONDS = 0.60
@@ -60,6 +64,11 @@ def load_project(path):
         raise ValueError("Projekt muss eine reguläre Datei sein.")
     with path.open("rb") as file:
         raw = file.read(MAX_PROJECT_BYTES + 1)
+    return decode_project(raw)
+
+
+def decode_project(raw: bytes):
+    """Prüft dasselbe V1-Ziel wie die CLI, ohne Pfad oder Bus zu öffnen."""
     if len(raw) > MAX_PROJECT_BYTES:
         raise ValueError("Projekt ist größer als 64 KiB.")
     obj = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_keys)
@@ -294,7 +303,7 @@ def open_bus(port, addresses):
         if hasattr(serial_port, "write"):
             serial_port.exclusive = True
         serial_port.write_timeout = 0.05
-        phy.setConfig(baudrate=19200)
+        phy.setConfig(baudrate=BAUD)
         master = DPM1(phy, MASTER)
         master.dpTrans = CheckedTransceiver(master.fdlTrans, thisIsMaster=True)
         slaves = {}
@@ -303,10 +312,10 @@ def open_bus(port, addresses):
             slave.slaveAddr = slave.setPrmTelegram.da = slave.chkCfgTelegram.da = address
             slave.identNumber = slave.setPrmTelegram.identNumber = IDENT
             slave.inputSize = slave.outputSize = len(ZERO)
-            slave.setCfgDataElements([DpCfgDataElement(x) for x in (0x21, 0x11)])
-            slave.setUserPrmData(bytes(5))
+            slave.setCfgDataElements([DpCfgDataElement(x) for x in CONFIG_BYTES])
+            slave.setUserPrmData(USER_PARAMS)
             slave.setWatchdog(WATCHDOG_MS)
-            slave.setPrmTelegram.minTSDR = 30
+            slave.setPrmTelegram.minTSDR = MIN_TSDR
             slaves[address] = slave
         bus = DPBus(phy, master, slaves)
         bus.register_next()

@@ -62,6 +62,47 @@ Siemens-Baugruppe noch deren tatsächliche Verdrahtung.
   und verspätete Dateiergebnisse. Die Datei ist kein Weg zum Laden eines anderen
   Busplans oder Programms.
 
+## Zieltext offline prüfen
+
+Für den **gespeicherten** Entwurfsstand im Projektordner:
+
+```sh
+python3 -B runner_preview.py < examples/et200l-runner.map.json
+```
+
+Für den eigenen Stand die Beispieldatei durch den Pfad zum überprüften
+Download ersetzen. Das Werkzeug liest UTF-8 von der Standardeingabe.
+Es hat keinen Zugriff auf spätere Änderungen im Editor oder auf den
+installierten Dienststand. Es öffnet keinen Bus, schreibt keine Projektdatei
+und startet keine Laufzeit. Den Bericht nicht als V1-JSON verwenden.
+
+Das Beispiel ergibt die DP-Adressen `5, 9` in Planreihenfolge (auch die
+unbenutzte Station 5 bleibt enthalten), die zwei obigen Kanalpaare und
+`S9.Q5 := S9.I3;`. Bei Eingangswörtern 0 sind alle Sollausgänge AUS.
+Die Mehrstationsmeldung bedeutet: **Reale Nichtnull-Ausgaben bleiben
+gesperrt.** Auch ein Einzelstationsplan ist keine Schaltfreigabe.
+
+Prüfumfang: mindestens eine zustandslose BOOL-Ausgangszuweisung, keine
+lokalen Variablen, Bausteine oder Grafiken. Jeder verwendete Operand benötigt
+ein eindeutiges Symbol mit einem expliziten Link. Auch eine direkte Adresse
+wie `S5.I0` wird nur über den passenden Symboltabelleneintrag übersetzt.
+Ein unbenutztes Symbol darf frei bleiben, eine unbenutzte Bindung ist ein
+Fehler. Mehrfaches Schreiben desselben Ausgangs ist nicht zulässig.
+Der Übersetzer arbeitet auf den kompilierten Ausdrücken statt auf Texttreffern.
+Er prüft den erzeugten V1-Stand mit dem echten Projektdecoder des Runners
+(64 KiB) und vergleicht Stationsfolge, Ausgänge und Operatoren samt
+Eingangsreferenzen mit der übersetzten Quelllogik.
+
+Gegenproben in einer Kopie:
+
+- `Lampe := NOT Start;` ergibt die Warnung **bereits EIN: S9.Q5**.
+  Sie bezieht sich nur auf das rechnerische Null-Eingangsabbild, nicht auf
+  die reale Anfahrsequenz, Kontakte oder elektrische Rückmeldungen.
+- Den Start-Link entfernen, die Stations-ID 2 mit der Adresse 9 verwechseln,
+  den Master auf 0 ändern oder `Lampe := ;` einsetzen. Jeder Fall muss die
+  Vorschau ablehnen. Bei Prüffehlern: Exit 1, Diagnose auf stderr und
+  kein Zieltext auf stdout. Bei Erfolg: Exit 0 und UTF-8-Bericht auf stdout.
+
 ## Dateivertrag und Tests
 
 `sentinel-runner.map.json` ist striktes UTF-8-JSON bis 2 MiB. Genau die Felder

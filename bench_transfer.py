@@ -33,7 +33,7 @@ def inspect_project(project):
     return [channel for _, channel in channels]
 
 
-def _render(steps, inputs):
+def render_expression(steps, inputs):
     """Render the parsed postfix expression, preserving grouping and references."""
     stack = []
     for step in steps:
@@ -74,7 +74,7 @@ def prepare_transfer(project, mapping):
             inputs[address, mask] = target
         mapped_channels.append({**channel, "target": target})
 
-    program = f"{_OUTPUT_TARGET} := {_render(steps, inputs)};"
+    program = f"{_OUTPUT_TARGET} := {render_expression(steps, inputs)};"
     evaluate = compile_bench_program(program)
     truth = []
     for sample in range(4):

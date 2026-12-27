@@ -1,0 +1,183 @@
+"""Prüft einen lokalen Kanalentwurf und übersetzt ihn in eine reine DP-Vorschau."""
+
+import json
+import sys
+
+import dp_runner as dp
+from bench_transfer import render_expression
+from project_store import build_runtime, parse_project_json, validate_project
+from runtime import _evaluate
+
+
+MAX_MAP_BYTES = 2 * 1024 * 1024
+
+
+def _fields(value, names, label):
+    if not isinstance(value, dict) or set(value) != set(names.split()):
+        raise ValueError(f"{label}: genau diese Felder erforderlich: {names}.")
+
+
+def _list(value, lo, hi, label):
+    if not isinstance(value, list) or not lo <= len(value) <= hi:
+        raise ValueError(f"{label}: Liste mit {lo} bis {hi} Einträgen erforderlich.")
+    return value
+
+
+def _check_types(value, depth=0):
+    # In diesem Format gibt es weder boolesche Felder noch Fließkommazahlen.
+    # Vor dem Profilvergleich prüfen: In Python wären False == 0 und 2.0 == 2.
+    if depth > 7:
+        raise ValueError("Zuordnungsdatei zu tief verschachtelt.")
+    if isinstance(value, (dict, list)):
+        for child in value.values() if isinstance(value, dict) else value:
+            _check_types(child, depth + 1)
+    elif type(value) not in (str, int):
+        raise ValueError("Als Feldwerte sind nur Text und ganze Zahlen zulässig.")
+
+
+def _stations(plan):
+    _fields(plan, "format version master types stations", "Busplan")
+    profile = dict(kind="dp-runner-et200l-v1", ident=dp.IDENT, baud=dp.BAUD,
+                   config=list(dp.CONFIG_BYTES), userPrmData=list(dp.USER_PARAMS),
+                   inputBytes=len(dp.ZERO), outputBytes=len(dp.ZERO), byteOrder="little",
+                   watchdogMs=dp.WATCHDOG_MS, minTsdr=dp.MIN_TSDR)
+    if (plan["format"] != "sentinel-dp-plan" or plan["version"] != 2
+            or plan["master"] != dp.MASTER or plan["types"] != [profile]):
+        raise ValueError("V2-Festplan mit dem exakten ET-200L-Profil des DP-Runners erforderlich.")
+    stations = {}
+    for station in _list(plan["stations"], 1, 32, "Stationen"):
+        _fields(station, "id address ident slots parameters", "Station")
+        sid, address = station["id"], station["address"]
+        if type(sid) is not int or not 1 <= sid <= 2147483647 or sid in stations:
+            raise ValueError("Stations-ID fehlt, ist doppelt oder außerhalb von 1 bis 2147483647.")
+        if (type(address) is not int or not 0 <= address <= 125
+                or address == dp.MASTER or address in stations.values()):
+            raise ValueError("Stationsadresse ist ungültig, reserviert oder bereits vergeben.")
+        if station["ident"] != dp.IDENT or station["slots"] != [] or station["parameters"] != []:
+            raise ValueError(f"Station {sid} weicht vom festen Runner-Profil ab.")
+        stations[sid] = address
+    return stations
+
+
+def _name(signal):
+    address, port, mask = signal
+    return f"S{address}.{port}{mask.bit_length() - 1}"
+
+
+def _links(entries, symbols, stations):
+    by_name = {s["name"]: (s["address"], s["port"], 1 << s["bit"]) for s in symbols}
+    mapped, occupied = {}, set()
+    for entry in _list(entries, 0, 256, "Bindungen"):
+        _fields(entry, "stationId port bit symbol", "Bindung")
+        sid, port, bit, symbol = (entry[key] for key in ("stationId", "port", "bit", "symbol"))
+        if type(sid) is not int or sid not in stations or type(bit) is not int or not 0 <= bit <= 15:
+            raise ValueError("Bindung benötigt eine vorhandene Stations-ID und ein Bit von 0 bis 15.")
+        if not isinstance(symbol, str) or symbol not in by_name:
+            raise ValueError("Symbol fehlt im ST-Entwurf oder ist anders geschrieben.")
+        source = by_name[symbol]
+        if port != source[1]:
+            raise ValueError(f"Falsche Richtung für {symbol}.")
+        target = stations[sid], port, 1 << bit
+        if source in mapped or target in occupied:
+            raise ValueError(f"Symbol {symbol} oder Ziel {_name(target)} ist mehrfach zugeordnet.")
+        mapped[source] = target
+        occupied.add(target)
+    return mapped, {value: key for key, value in by_name.items()}
+
+
+def _translate(instructions, mapped, names):
+    if not instructions:
+        raise ValueError("Mindestens eine Ausgangszuweisung ist erforderlich.")
+    used, writers = set(), set()
+    for address, mask, steps in instructions:
+        output = address, "Q", mask
+        if output in writers:
+            raise ValueError(f"Ausgang {_name(output)} wird mehrfach beschrieben.")
+        writers.add(output)
+        used.add(output)
+        used.update((item[0], "I", item[1]) for item in steps if isinstance(item, tuple))
+    missing = used - mapped.keys()
+    if missing:
+        source = min(missing)
+        if source not in names:
+            raise ValueError(f"Für {_name(source)} fehlen Symbol und explizite Zuordnung.")
+        raise ValueError(f"Zuordnung für {names[source]} ({_name(source)}) fehlt.")
+    unused = mapped.keys() - used
+    if unused:
+        raise ValueError(f"Bindung für {names[min(unused)]} wird im Programm nicht verwendet.")
+
+    inputs = {(a, m): target for (a, port, m), target in mapped.items() if port == "I"}
+    operands = {key: _name(target) for key, target in inputs.items()}
+    substitutions = {key: (a, mask) for key, (a, _, mask) in inputs.items()}
+    lines, expected = [], []
+    for address, mask, steps in instructions:
+        target = mapped[address, "Q", mask]
+        lines.append(f"{_name(target)} := {render_expression(steps, operands)};\n")
+        # Unabhängig vom Renderer: nur Eingangsreferenzen im Postfix ersetzen.
+        translated = tuple(substitutions[s] if isinstance(s, tuple) else s for s in steps)
+        expected.append((target[0], target[2], translated))
+    return "".join(lines), tuple(expected)
+
+
+def preview(raw: bytes) -> dict:
+    """Keine Installation oder Freigabe. Prüft nur die beiden eingebetteten Stände."""
+    if not isinstance(raw, bytes) or not 0 < len(raw) <= MAX_MAP_BYTES:
+        raise ValueError("Zuordnungsdatei muss 1 Byte bis 2 MiB groß sein.")
+    try:
+        doc = parse_project_json(raw.decode("utf-8"))
+    except (UnicodeError, json.JSONDecodeError, RecursionError) as exc:
+        raise ValueError("Ungültige oder zu tief verschachtelte UTF-8-JSON-Datei.") from exc
+    _check_types(doc)
+    _fields(doc, "format version plan project links", "Kanalzuordnung")
+    if doc["format"] != "sentinel-runner-map" or doc["version"] != 1:
+        raise ValueError("Kanalzuordnung sentinel-runner-map Version 1 erforderlich.")
+    stations = _stations(doc["plan"])
+    project = doc["project"]
+    _fields(project, "addresses program symbols", "ST-Entwurf")
+    symbols = _list(project["symbols"], 1, 256, "ST-Symbole")
+    validate_project(project)
+    instructions = build_runtime(project).stateless_assignments()
+    mapped, names = _links(doc["links"], symbols, stations)
+    program, expected = _translate(instructions, mapped, names)
+
+    target = dict(version=1, addresses=list(stations.values()), program=program)
+    addresses, runtime = dp.decode_project(json.dumps(target, separators=(",", ":")).encode("utf-8"))
+    actual = runtime.stateless_assignments()
+    if addresses != tuple(stations.values()) or actual != expected:
+        raise ValueError("Das kompilierte Runner-Ziel weicht von der zugeordneten Quelllogik ab.")
+    zeros = dict.fromkeys(addresses, 0)
+    starts_on = [_name((a, "Q", mask)) for a, mask, steps in actual if _evaluate(steps, zeros)]
+    channels = [dict(symbol=names[s], source=_name(s), target=_name(mapped[s])) for s in sorted(mapped)]
+    return dict(target=target, channels=channels, starts_on=starts_on, multi_station=len(addresses) > 1)
+
+
+def _report(report):
+    lines = ["Offline-Vorschau · keine Übertragung, kein Start, keine Gerätefreigabe",
+             "DP-Stationen in Planreihenfolge: " + ", ".join(map(str, report["target"]["addresses"]))]
+    for channel in report["channels"]:
+        lines.append(f'{channel["symbol"]}: {channel["source"]} → {channel["target"]}')
+    if report["multi_station"]:
+        lines.append("Mehrstationsplan: Reale Nichtnull-Ausgaben bleiben gesperrt.")
+    if report["starts_on"]:
+        lines.append("WARNUNG – bei Eingangswörtern 0 bereits EIN: " + ", ".join(report["starts_on"]))
+    else:
+        lines.append("Bei Eingangswörtern 0 sind alle Sollausgänge AUS.")
+    lines.extend(["Geprüfter Zieltext (V1):", report["target"]["program"]])
+    return "\n".join(lines)
+
+
+def main():
+    try:
+        if len(sys.argv) != 1:
+            raise ValueError("Aufruf: python3 -B runner_preview.py < Zuordnungsdatei")
+        report = preview(sys.stdin.buffer.read(MAX_MAP_BYTES + 1))
+        sys.stdout.buffer.write(_report(report).encode("utf-8"))
+        sys.stdout.buffer.flush()
+    except (ValueError, OSError) as exc:
+        sys.stderr.buffer.write(f"Vorschau abgelehnt: {exc}\n".encode("utf-8", errors="backslashreplace"))
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
