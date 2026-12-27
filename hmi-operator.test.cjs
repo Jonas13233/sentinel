@@ -454,3 +454,116 @@ test("HMI-Alarm: unpassende Quittierantwort, Ablehnung und Ausfall, keine automa
     assert.equal(f.alarm("ack-1").getAttribute("aria-disabled"), "false");
   }
 });
+
+function recipeState(patch = {}) {
+  return state({ recipe_token: "7".repeat(32), access: { ...state().access, can_recipe: true }, ...patch });
+}
+
+async function recipePanel(data = recipeState()) {
+  const f = fixture();
+  const { browser, source } = f;
+  const r = id => browser.document.getElementById("recipes-" + id);
+  require("./web/recipes.js").mount(r("root"), require("./web/recipe-model.js"), source, browser.SentinelRecipeBridge, browser);
+  await f.calls[0].answer(data);
+  const bytes = Uint8Array.from(readFileSync(join(__dirname, "examples/symbolik.recipes.json")));
+  r("import-file").files = [{ name: "test.json", size: bytes.length, arrayBuffer: async () => bytes.buffer }];
+  r("import-file").dispatchEvent(new Event("change"));
+  await flush();
+  assert.equal(r("import-accept").disabled, false);
+  r("import-accept").click();
+  r("select").value = "1";
+  r("select").dispatchEvent(new Event("change"));
+  r("preview").click();
+  assert.equal(f.calls.length, 1);
+  return { ...f, r };
+}
+
+test("HMI-Rezept: stabile Vorschau, frisches Einzelangebot und Bestätigung nur für STOP mit neuer Epoche", async () => {
+  const f = await recipePanel();
+  const { r } = f;
+  assert.equal(r("apply").disabled, false);
+  assert.match(r("diff").textContent, /FALSE → TRUE/);
+  const first = f.source.get().recipeToken;
+  assert.notEqual(first, recipeState().recipe_token);
+  const p = f.poll();
+  assert.equal(r("apply").disabled, true);
+  r("apply").dispatchEvent(new Event("click"));
+  assert.equal(f.calls.length, 2);
+  const newer = recipeState({ recipe_token: "8".repeat(32) });
+  await f.calls[1].answer(newer);
+  await p;
+  assert.equal(f.source.get().recipeToken, first);
+  assert.equal(r("apply").disabled, false);
+  f.review();
+  r("apply").click();
+  r("apply").click();
+  assert.equal(f.calls.length, 3);
+  assert.equal(f.calls[2].path, "/api/hmi/recipe");
+  assert.deepEqual(f.calls[2].data, { confirmed: true, expected: project, inputs: [{ address: 5, inputs: 0 }],
+    run_epoch: newer.run_epoch, recipe_token: newer.recipe_token, values: [{ name: "Start", value: true }] });
+  assert.equal(f.source.get(), null);
+  assert.equal(f.get("confirm").checked, false);
+  const next = "c".repeat(32);
+  await f.calls[2].answer({ accepted: true, mode: "STOP", run_epoch: next });
+  assert.match(r("result").textContent, /im STOP bestätigt/);
+  assert.equal(f.source.get(), null);
+  await f.calls[3].answer(newer);
+  assert.equal(f.source.get(), null, "vor der Übernahme abgelöste Epoche");
+  f.poll();
+  await f.calls[4].answer(recipeState({ run_epoch: next, stations: [{ address: 5, inputs: 1, outputs: 0 }] }));
+  assert.equal(f.source.get().stations[0].inputs, 1);
+  assert.equal(f.get("run").disabled, true);
+  assert.equal(f.calls.filter(c => c.data).length, 1);
+});
+
+test("HMI-Rezept: Freigabe und durchgängige Bindung an Person, Stand, IW und Projekt", async () => {
+  for (const patch of [
+    { access: { ...recipeState().access, name: "Andere" } },
+    { access: { ...recipeState().access, role: "Bedienung", can_run: false } },
+    { access: { ...recipeState().access, can_recipe: false } }, { recipe_token: state().ticket },
+    { recipe_token: null }, { scan_error: true }, { run_epoch: "d".repeat(32) },
+    { project: { ...project, program: "Lampe := FALSE;" } },
+    { stations: [{ address: 5, inputs: 2, outputs: 0 }] },
+  ]) {
+    const f = await recipePanel();
+    assert.equal(f.r("apply").disabled, false);
+    f.poll();
+    await f.calls[1].answer(recipeState(patch));
+    assert.equal(f.r("apply-preview").hidden, true);
+    f.r("apply").dispatchEvent(new Event("click"));
+    assert.equal(f.calls.length, 2);
+  }
+  for (const role of ["Instandhaltung", "Beobachtung"]) {
+    const f = await recipePanel(recipeState({ ticket: null,
+      access: { name: "Test", role, can_run: false, inputs: [], can_recipe: true } }));
+    assert.equal(f.r("preview").disabled, true);
+    assert.match(f.r("simulator-status").textContent, /Keine Berechtigung/);
+  }
+});
+
+test("HMI-Rezept: Abbruch, Frist, Ablehnung, unklare Antworten und überholte Antwort nach STOP", async () => {
+  for (const scenario of ["cancel", "expiry", "failed", "late", "unchanged", "run", "denied", "conflict"]) {
+    const f = await recipePanel();
+    if (scenario === "cancel") f.r("preview-cancel").click();
+    if (scenario === "expiry") f.advance(1500, false);
+    f.r("apply").dispatchEvent(new Event("click"));
+    if (scenario === "expiry" || scenario === "cancel") {
+      assert.equal(f.calls.length, 1);
+      continue;
+    }
+    const answer = { accepted: true, mode: "STOP", run_epoch: "c".repeat(32) };
+    if (scenario === "late") {
+      f.get("stop").click();
+      assert.equal(f.calls[2].path, "/api/hmi/stop");
+      await f.calls[2].answer({ mode: "STOP" });
+      await f.calls[3].answer(recipeState({ run_epoch: "d".repeat(32) }));
+      await f.calls[1].answer(answer);
+      assert.equal(f.get("result").textContent, "STOP bestätigt.");
+    } else if (scenario === "failed") await f.calls[1].fail();
+    else if (scenario === "denied" || scenario === "conflict") await f.calls[1].answer({}, scenario === "denied" ? 403 : 409);
+    else await f.calls[1].answer(scenario === "run" ? { ...answer, mode: "RUN" } : { ...answer, run_epoch: state().run_epoch });
+    assert.match(f.r("result").textContent, /unbestätigt/);
+    if (scenario === "conflict") assert.match(f.get("result").textContent, /Tab.*vorprüfen/);
+    assert.equal(f.calls.filter(c => c.path === "/api/hmi/recipe").length, 1);
+  }
+});

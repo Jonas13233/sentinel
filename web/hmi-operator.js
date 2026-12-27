@@ -26,8 +26,14 @@
       && (data.ack_ticket === null || (canAck && token(data.ack_ticket) && data.ack_ticket !== ticket));
     const alarmStatus = !enabled ? undefined : valid ? data.alarm_status : null;
     const ackTicket = valid ? data.ack_ticket : null;
+    const recipeBlocked = data.recipe_token === undefined ? "Rezeptübernahme nicht freigeschaltet (--local-recipes)."
+      : !operate ? "Keine Berechtigung zur Rezeptübernahme."
+      : scan_error ? "Scanfehler. Keine Rezeptübernahme."
+      : mode !== "STOP" || access.can_recipe !== true || inputs.size !== access.inputs.length
+        || !token(data.recipe_token) || data.recipe_token === ticket || data.recipe_token === data.ack_ticket
+        ? "Keine vollständige Rezeptfreigabe für dieses Projekt." : "";
     return { project: saved, stations, mode, runEpoch: run_epoch, access, ticket, fault: scan_error,
-      alarmStatus, ackTicket };
+      alarmStatus, ackTicket, recipeBlocked, recipeTicket: recipeBlocked ? null : data.recipe_token };
   }
 
   function mount(browser, model) {
@@ -36,6 +42,7 @@
     const stop = get("stop"), run = get("run"), confirm = get("confirm");
     const mode = get("mode"), status = get("status"), result = get("result");
     const listeners = new Set();
+    const retiredRecipes = new Set();
     let sample = null, reading = null, writing = null, visible = true, timer = null, sequence = 0;
     let reviewed = null, reviewStart, pictureFailed = false;
     let alarms, ackProject = null;
@@ -55,6 +62,9 @@
       return duration >= 0 && elapsed >= 0 ? 1500 - Math.max(duration, elapsed) : 0;
     };
     const current = () => remaining(sample) > 0 ? sample : null;
+    const sameRecipe = (a, b) => a?.recipeTicket && b.recipeTicket
+      && a.access.name === b.access.name && a.access.role === b.access.role && a.runEpoch === b.runEpoch
+      && model.sameProject(a.project, b.project) && a.stations.every((s, i) => s.inputs === b.stations[i].inputs);
     const sameStart = (a, b) => a && b && a.access.can_run && b.access.can_run
       && a.access.name === b.access.name && a.runEpoch === b.runEpoch && a.fault === b.fault
       && model.sameProject(a.project, b.project) && a.stations.every((s, i) => s.inputs === b.stations[i].inputs);
@@ -136,8 +146,16 @@
         }
         const data = check(await response.json(), model);
         if (reading !== item) return;
+        if (retiredRecipes.has(data.runEpoch)) {
+          clear("Überholter Stand vor einer Rezeptübernahme. Neuer Abruf erforderlich.");
+          return;
+        }
         if (!(remaining(item) > 0)) { clear(); return; }
         if (sample && !current()) clear();
+        // Nur eine lokale Vorschaukennung weiterreichen. Jeder GET ersetzt das echte Angebot.
+        if (data.recipeTicket) {
+          data.previewKey = sameRecipe(sample, data) ? sample.previewKey : item.readId.toString(16).padStart(32, "0");
+        }
         browser.clearTimeout(timer);
         reading = null;
         sample = Object.assign(item, data, { receivedAt: browser.Date.now() });
@@ -175,7 +193,15 @@
         const response = await browser.fetch("/api/hmi/" + action, request);
         const data = await response.json();
         if (writing !== job) return;
-        if (response.ok && action === "ack") {
+        if (response.ok && action === "recipe") {
+          if (Object.keys(data).length !== 3 || data.accepted !== true || data.mode !== "STOP"
+              || !token(data.run_epoch) || data.run_epoch === expected.runEpoch
+              || retiredRecipes.has(data.run_epoch)) throw new Error();
+          retiredRecipes.add(expected.runEpoch);
+          if (retiredRecipes.size > 32) retiredRecipes.delete(retiredRecipes.values().next().value);
+          update(result, "Rezept im STOP angenommen. Aktuelles Eingangsabbild erneut prüfen.");
+          return true;
+        } else if (response.ok && action === "ack") {
           if (Object.keys(data).length !== 4 || data.acknowledged !== true || data.project_id !== body.project_id
               || data.seq !== body.seq || !Number.isSafeInteger(data.revision)
               || data.revision !== body.revision + 1) throw new Error();
@@ -185,6 +211,8 @@
         } else if (response.ok && (action === "stop" ? data.mode === "STOP" : data.accepted === true)) {
           result.dataset.action = action;
           update(result, action === "stop" ? "STOP bestätigt." : "Auftrag angenommen. Zustand erneut prüfen.");
+        } else if (action === "recipe" && response.status === 409) {
+          update(result, "Rezept abgelehnt: Stand oder Angebot überholt. Nur einen Tab pro Benutzer verwenden und erneut vorprüfen.");
         } else if (response.status === 403 || response.status === 409) {
           update(result, "Auftrag abgelehnt. Rechte und aktuellen Stand prüfen.");
         } else throw new Error();
@@ -199,6 +227,28 @@
         }
       }
     }
+
+    browser.SentinelRecipeBridge = Object.freeze({
+      async apply(payload) {
+        const s = current();
+        if (reading || writing || pictureFailed || !s?.recipeTicket || browser.navigator?.onLine === false
+            || s.previewKey !== payload?.recipe_token || s.runEpoch !== payload.run_epoch
+            || !model.sameProject(s.project, payload.expected)) return false;
+        const inputs = s.stations.map(({ address, inputs }) => ({ address, inputs }));
+        const points = s.project.symbols.filter(point => point.port === "I");
+        if (!Array.isArray(payload.inputs) || inputs.length !== payload.inputs.length
+            || !inputs.every((row, i) => row.address === payload.inputs[i]?.address && row.inputs === payload.inputs[i].inputs)
+            || !Array.isArray(payload.values) || points.length !== payload.values.length) return false;
+        const values = [];
+        for (const [i, { name }] of points.entries()) {
+          const entry = payload.values[i];
+          if (entry?.name !== name || typeof entry.value !== "boolean") return false;
+          values.push({ name, value: entry.value });
+        }
+        return (await send("recipe", { expected: s.project, run_epoch: s.runEpoch,
+          recipe_token: s.recipeTicket, inputs, values, confirmed: true }, s)) === true;
+      },
+    });
 
     confirm.parentNode.addEventListener("pointerdown", () => { reviewStart = current(); });
     confirm.parentNode.addEventListener("pointercancel", () => { reviewStart = null; });
@@ -237,7 +287,7 @@
         if (!s) return null;
         const { project, stations, mode, readId, receivedAt, runEpoch } = s;
         return { project, stations, mode, readId, receivedAt, runEpoch, inputs: s.access.inputs,
-          refreshing: !!reading };
+          refreshing: !!reading, recipeToken: s.previewKey, recipeBlocked: s.recipeBlocked };
       },
       setInput(symbol, value, readId) {
         const s = current();

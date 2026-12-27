@@ -379,6 +379,9 @@ wählen, **Übernahme vorprüfen** und danach **Im Simulator übernehmen** ankli
 separatem RUN. Standardmäßig bleibt es beim lokalen Bearbeiten, Importieren
 und Exportieren. Die Option ist unabhängig von `--local-alarms` und gilt nicht
 für LAN, Live oder Hardware. Siehe [Beispiel, Bedienung und API-Grenzen](REZEPTE.md).
+Auf der [getrennten HMI-Bedienseite](HMI-DIENST.md#rezepte-auf-der-bedienseite)
+erfordert die Übernahme eine eigene Freischaltung am HMI-Dienst und die
+Rolle **Bedienung** oder **Leitung**.
 
 ## GSD-Gerätekatalog ausprobieren
 

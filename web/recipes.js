@@ -232,6 +232,8 @@
         : !visible || !connected ? "Nur lokaler Editor: Seite nicht sichtbar oder Browser offline."
         : snapshot?.mode === "RUN" ? "Keine Übernahme in RUN. STOP bei Bedarf separat im Simulator wählen."
         : snapshot?.mode !== "STOP" ? "Keine frische Bestätigung des unveränderten aktiven ST-Projekts im STOP."
+        : snapshot.recipeBlocked ? snapshot.recipeBlocked
+        : snapshot.refreshing ? "Abruf läuft. Rezeptübernahme kurzzeitig gesperrt."
         : !hex(snapshot.recipeToken) ? "Nur lokaler Editor: Keine lokale Rezeptfreigabe für diesen STOP-Stand. Sie erfordert einen geeigneten lokalen Simulator mit --local-recipes."
         : !fresh || fresh.readId <= usedReadId ? "Warte auf ein frisches, vollständiges Eingangsabbild aus einem Zustandsabruf im STOP."
         : "Die Übernahme beginnt mit einer Vorprüfung und erfordert danach eine eigene Bestätigung.";
@@ -246,8 +248,9 @@
           preview.seen = { readId: fresh.readId, receivedAt: fresh.receivedAt };
         }
       }
-      prepare.disabled = !available;
-      confirmApply.disabled = !preview || !available;
+      const ready = available && !snapshot.refreshing;
+      prepare.disabled = !ready;
+      confirmApply.disabled = !preview || !ready;
       previewView.section.hidden = !preview;
       if (hidFocusedPreview) {
         const active = doc.activeElement;
@@ -256,7 +259,7 @@
           simulator.heading.focus();
         }
       }
-      return available ? fresh : null;
+      return ready ? fresh : null;
     }
 
     function openDraft(kind) {

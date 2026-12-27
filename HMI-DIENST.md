@@ -141,6 +141,33 @@ sein, sonst scheitert der Start vor dem Öffnen des Dienstes. Ohne Option
 fehlen die Rezeptfelder und `/api/hmi/recipe` ist nicht verfügbar (404).
 Diese Option ist unabhängig vom [Engineering-Simulator](REZEPTE.md).
 
+### Rezepte auf der Bedienseite
+
+1. Beim Beispielstart mit `examples/symbolik.json` zusätzlich
+   `--local-recipes` angeben. Unter **Rezepte** die Datei
+   [symbolik.recipes.json](examples/symbolik.recipes.json) auswählen,
+   prüfen und **Datei lokal übernehmen**. Dafür ist kein HMI-Bild nötig.
+   Import, Bearbeitung und Download bleiben lokal, auch ohne Freischaltung.
+   „ST-Entwurf“ meint hier das vom Dienst geladene Projekt.
+2. In STOP **Startsignal** wählen und **Übernahme vorprüfen**.
+   Für das unveränderte Startbild muss bei Start (S5.I0) **FALSE → TRUE**
+   stehen. Alle Zeilen prüfen. Erst **Im Simulator übernehmen** sendet
+   die Werte. Die Bestätigung ist kein aktueller Messwert: nach dem
+   nächsten Abruf unter **Geladenes ST-Programm und Eingangsvorgaben**
+   das IW kontrollieren. RUN erfordert eine neue, getrennte Prüfung.
+3. Die Vorschau bleibt über aufeinanderfolgende frische Abrufe erhalten,
+   solange Person, Rolle, Freigabe, Projekt, STOP-Epoche und Eingangsbild
+   gleich bleiben. Beim Abruf ist die Übernahme kurz gesperrt. Ab 1.500 ms
+   ohne frischen Stand verfällt die Vorschau. Die Seite verwirft Abrufe
+   aus den letzten 32 hier durch Rezeptbestätigungen abgelösten Epochen.
+4. Pro Benutzer nur einen Tab verwenden: Ein weiterer Abruf ersetzt das
+   Angebot auch bei gleichem IW. Bei Konflikt (409) andere Tabs schließen,
+   neu lesen und erneut vorprüfen. Bei unklarer Antwort oder gleichzeitigem
+   STOP kann die Übernahme schon erfolgt sein. STOP bleibt bedienbar,
+   macht aber **keine Eingangsänderung rückgängig**.
+
+### Ablauf der Rezeptanfrage
+
 1. `GET /api/hmi/state` liefert zusätzlich `access.can_recipe` und
    `recipe_token`. Nur bei passender Rolle in STOP ohne Scanfehler ist das
    Recht aktiv und das Angebot nicht null. Das normale Eingabeticket und
@@ -229,7 +256,7 @@ Protokoll darüber, welche Person quittiert hat.
 
 ```sh
 python3 -B -m unittest test_hmi_service test_live_access test_engineering test_retain_service test_alarm_store test_alarms test_recipes
-node --test --test-concurrency=1 hmi-model.test.cjs hmi-panel.test.cjs hmi-operator.test.cjs alarms.test.cjs
+node --test --test-concurrency=1 hmi-model.test.cjs hmi-panel.test.cjs hmi-operator.test.cjs alarms.test.cjs recipe*.test.cjs
 ```
 
 Die Tests verwenden Speicheranfragen, künstliche TLS-Identitäten und

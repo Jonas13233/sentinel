@@ -94,12 +94,13 @@ class Operations(unittest.TestCase):
         self.assertIn('id="op-stop"', page)
         self.assertNotIn("Lampe := Start", page)
         scripts = re.findall(r'<script src="([^"]+)" defer>', page)
-        self.assertEqual(scripts, ["bus-plan.js", "hmi-model.js", "alarms.js", "hmi-operator.js", "hmi-panel.js"])
+        self.assertEqual(scripts, ["bus-plan.js", "hmi-model.js", "alarms.js", "hmi-operator.js",
+                                   "hmi-panel.js", "recipe-model.js", "recipes.js"])
         files = re.findall(r'(?:src|href)="([^"]+)"', page)
         self.assertEqual({"/" + name for name in files}, hmi._PAGES.keys() - {"/"})
         for name in files:
             self.assertTrue(self.call("/" + name, who="Unbekannt"))
-        for path in ("/app.js", "/live.js", "/recipes.js", "/index.html", "/hmi-operator.js?alt"):
+        for path in ("/app.js", "/live.js", "/recipes.js?alt", "/index.html", "/hmi-operator.js?alt"):
             self.call(path, code=404)
         self.call(who="Unbekannt", code=403)
         self.assertFalse(self.server.offers)
@@ -321,6 +322,16 @@ class RecipeOperations(unittest.TestCase):
         self.call("recipe", payload, who="Unbekannt", code=403)
         self.call("/api/recipe", payload, code=404)
         self.assertEqual(self.runtime.station_words(), ((5, 0, 0),))
+
+    def test_second_tab_same_identity_replaces_only_the_prior_offer(self):
+        first = self.call(who="Ben")
+        second = self.call(who="Ben")
+        self.assertEqual(first["run_epoch"], second["run_epoch"])
+        self.assertNotEqual(first["recipe_token"], second["recipe_token"])
+        self.call("recipe", recipe(first), who="Ben", code=409)
+        self.assertEqual(self.runtime.station_words(), ((5, 0, 0),))
+        self.call("recipe", recipe(second), who="Ben")
+        self.assertEqual(self.runtime.station_words(), ((5, 1, 0),))
 
     def test_multiple_stations_preserve_unmapped_bits_and_invalidate_run_even_if_unchanged(self):
         doc = json.loads(RAW)
