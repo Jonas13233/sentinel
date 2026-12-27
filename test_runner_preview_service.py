@@ -20,6 +20,7 @@ from test_engineering import MemoryHandler
 
 
 ROUTE = "/api/runner-preview"
+PROFILE = "/api/profile-check"
 HOST = "192.0.2.1:8080"
 MAX_BYTES = 1024 * 1024
 EXAMPLE = Path(__file__).with_name("examples") / "et200l-runner.map.json"
@@ -66,6 +67,8 @@ class RunnerPreviewServiceTest(unittest.TestCase):
     def setUpClass(cls):
         # Read only the checked-in fixture, before any request is dispatched.
         cls.raw = EXAMPLE.read_bytes()
+        cls.profile = EXAMPLE.with_name("mischprofil.shadow.json").read_text(encoding="utf-8")
+        cls.inputs = ["S5:0000", "S6:0100", "S7:01000080"]
 
     def request(self, *, status, raw=None, path=ROUTE, method="POST", headers=None,
                 extra_headers=(), address="192.0.2.1", server_state=None,
@@ -110,6 +113,44 @@ class RunnerPreviewServiceTest(unittest.TestCase):
             self.assertIsInstance(value["error"], str)
             self.assertTrue(value["error"].strip())
         return value
+
+    def test_profile_scan_no_server_state_or_io(self):
+        payload = encoded(dict(profile=self.profile, inputs=self.inputs))
+        value = self.request(path=PROFILE, raw=payload, status=200)
+        self.assertEqual(value, {"master": 0, "stations": [
+            dict(address=5, ident=23, input="0000", computed=32768, at_zero=0),
+            dict(address=6, ident=23, input="0100", computed=1, at_zero=0),
+            dict(address=7, ident=21, input="01000080", computed=None, at_zero=None)]})
+        doc = json.loads(self.profile)
+        doc["program"] = "S5.Q0 := NOT S7.I31;"
+        payload = encoded(dict(profile=json.dumps(doc), inputs=list(reversed(self.inputs))))
+        row = self.request(path=PROFILE, raw=payload, status=200)["stations"][0]
+        self.assertEqual((row["computed"], row["at_zero"]), (0, 1))
+
+    def test_profile_check_simulator_only_exact_post(self):
+        raw = encoded(dict(profile=self.profile, inputs=self.inputs))
+        self.request(path=PROFILE, raw=raw, status=404, handler_type=MemoryLiveHandler,
+                     headers={"Origin": "https://" + HOST}, consumed=0)
+        self.request(path=PROFILE, raw=raw, method="GET", status=404, consumed=0)
+        self.request(path=PROFILE, raw=raw, status=403, headers={"Origin": "null"}, consumed=0)
+        self.request(path=PROFILE + "?x", raw=raw, status=400, consumed=0)
+        self.request(path=PROFILE, raw=raw, status=400, headers={"Content-Type": "text/plain"}, consumed=0)
+        self.request(path=PROFILE, raw=raw, status=400, headers={"Content-Length": str(MAX_BYTES + 1)}, consumed=0)
+
+    def test_profile_check_rejects_bad_inputs_and_invalid_plans_atomically(self):
+        good = dict(profile=self.profile, inputs=self.inputs)
+        for inputs in ([], self.inputs[:-1], ["S5:0000", "S5:0000", "S7:00000000"],
+                       ["S5:0000", "S6:0100", "S7:0100"], self.inputs + ["S9:0000"],
+                       [False, {}, None], "S7:01000080", [*self.inputs[:2], "S8:01000080"]):
+            self.request(path=PROFILE, raw=encoded({**good, "inputs": inputs}), status=400)
+        for raw in (encoded({**good, "run": True}), encoded(good).replace(b'"inputs":', b'"inputs":[],"inputs":'),
+                    b"\xff", self.raw, encoded({**good, "profile": self.profile + " " * 65536}),
+                    encoded({**good, "profile": self.profile.replace('"master": 0', '"master": 5')}),
+                    encoded({**good, "profile": self.profile.replace('"master": 0', '"master": 5,"master": 0')})):
+            self.request(path=PROFILE, raw=raw, status=400)
+        bad = self.profile.replace("S5.Q15", "S7.Q15")
+        data = self.request(path=PROFILE, raw=encoded({**good, "profile": bad}), status=400, diagnostic=True)
+        self.assertEqual(data["diagnostic"]["line"], 1)
 
     def test_example_and_exact_utf8_document(self):
         self.assertEqual(self.request(status=200, consumed=len(self.raw)), EXPECTED)

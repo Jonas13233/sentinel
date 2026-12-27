@@ -311,7 +311,7 @@
 
   // JSON.parse allein würde doppelte (auch unterschiedlich maskierte) Schlüssel
   // überschreiben. Vorab die Struktur begrenzt ablaufen, bevor Objekte entstehen.
-  function checkJson(text, maxDepth, subject) {
+  function checkJson(text, maxDepth, subject, integerSyntax) {
     const atom = /(?:true|false|null|-?(0|[1-9][0-9]*)(?:\.([0-9]+))?(?:[eE]([+-]?[0-9]+))?)/y;
     let offset = 0;
 
@@ -382,6 +382,7 @@
         if (!token) syntax();
         const [, whole, decimal = "", exponent = "0"] = token;
         if (token[2] !== undefined || token[3] !== undefined) {
+          if (integerSyntax) fail(`Nur Ganzzahlschreibweise im ${subject} (Zeichen ${offset + 1}).`);
           // JSON.parse kann Nachkommastellen zu einer erlaubten Ganzzahl runden.
           let end = whole.length + decimal.length;
           while (end > 0 && (end > whole.length ? decimal[end - whole.length - 1] : whole[end - 1]) === "0") end--;
@@ -400,7 +401,7 @@
 
   // Auch das E/A-Zuordnungspaket enthält nur Ganzzahlen und einen Busentwurf.
   function readStrictJson(bytes, { maxBytes = MAX_BYTES, maxDepth = MAX_DEPTH, subject = "Busentwurf",
-    file = "Busentwurfsdatei", sizeMessage = MAX_BYTES_MESSAGE } = {}) {
+    file = "Busentwurfsdatei", sizeMessage = MAX_BYTES_MESSAGE, integerSyntax = false } = {}) {
     if (typedArrayKind.call(bytes) !== "Uint8Array") {
       fail(`Zum Laden des ${subject}s werden Dateibytes (Uint8Array) benötigt.`);
     }
@@ -411,7 +412,7 @@
     } catch {
       fail(`Die ${file} ist kein gültiger UTF-8-Text.`);
     }
-    checkJson(text, maxDepth, subject);
+    checkJson(text, maxDepth, subject, integerSyntax);
     try {
       return JSON.parse(text);
     } catch {

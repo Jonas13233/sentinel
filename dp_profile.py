@@ -138,6 +138,32 @@ def _inputs(args, plan):
     return replies
 
 
+def check_request(body):
+    """Zwei rein rechnerische Abbildungen für den Profil-Editor; keine laufende SPS."""
+    data = parse_project_json(body.decode("utf-8"))
+    if (type(data) is not dict or set(data) != {"profile", "inputs"}
+            or type(data["profile"]) is not str or type(data["inputs"]) is not list):
+        raise ValueError("Profiltext und vollständige Eingangsfolge erforderlich.")
+    scan = ProfileScan(data["profile"].encode("utf-8"))
+    try:
+        plan = scan.plan
+        args = data["inputs"]
+        if len(args) != len(plan.stations) or any(type(arg) is not str for arg in args):
+            raise ValueError("Eine Eingangsangabe je Station erforderlich.")
+        replies = _inputs(args, plan)
+        plan.words(replies)  # Vor dem ersten Scan auf Vollständigkeit und Länge prüfen.
+        zero = scan.evaluate(_inputs([], plan), now_ns=0)
+        result = scan.evaluate(replies, now_ns=1)
+        return {"master": plan.master, "stations": [
+            {"address": a, "ident": layout.ident, "input": replies[a].hex(),
+             "computed": result.get(a), "at_zero": zero.get(a)}
+            for a, layout in plan.stations]}
+    except ScanError as exc:
+        raise ValueError("Die Beispielrunde konnte nicht ausgewertet werden.") from exc
+    finally:
+        scan.stop()
+
+
 def check(raw, args):
     scan = ProfileScan(raw)
     try:

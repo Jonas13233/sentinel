@@ -61,6 +61,48 @@ keine fest im Runner vorgegebenen Adressen oder Gerätebefunde. Der Plan ist
 keine Eingabe für die DP-CLI oder den Live-Dienst. Er ändert weder Runner- noch
 Live-Konfiguration und legt keine Zuordnung zum ST- oder Simulatorprojekt an.
 
+## Mischprofil im Browser
+
+Im Projektbaum **ET 200L · Mischprofil** wählen. Das ist ein eigener
+Entwurf ohne Verbindung zu einem laufenden Projekt. Änderungen gelten
+weder für die grafische V2-Kanalzuordnung noch für den Live-Dienst.
+
+1. **Beispiel laden** und Ersatz bestätigen. Alternativ **Profil öffnen**
+   und [mischprofil.shadow.json](examples/mischprofil.shadow.json)
+   auswählen. Beim Laden sind alle Prüfbytes 0.
+2. Master 0, Stationen 5 und 6 mit **0x0017**, Station 7 mit **0x0015**
+   kontrollieren. Für einen eigenen Plan Stationen hinzufügen oder entfernen,
+   Adressen und Typen direkt in den Karten ändern. Adress- und Typwechsel
+   setzen die Bytefolge der betroffenen Station zurück. ST-Referenzen werden
+   **nicht** automatisch umgeschrieben. Ein Masterkonflikt wie Master 5
+   im Beispiel blockiert Prüfung und Download.
+3. Die drei Felder **Prüfbytes** in Stationsreihenfolge auf `0000`, `0100`,
+   `01000080` setzen. **Beispielrunde am Simulatorserver prüfen** sendet
+   nach Bestätigung das vollständige Profil samt ST und Bytefolgen an den
+   Simulatorserver der Seite. Nur mit einem dafür freigegebenen Server
+   verwenden. Ablehnen sendet nichts. Es gibt keinen Buszugriff.
+4. Ergebnis im Beispiel: S5 berechnet 32768, S6 berechnet 1, S7 hat
+   keine Ausgänge. Die Spalte „bei Eingängen 0“ bezieht sich auf ein
+   zweites, vollständig auf 0 gesetztes Eingangsbild. Als Gegenprobe
+   `S6.Q0 := NOT S7.I0;` einsetzen: bei Null wäre S6.Q0 EIN. Änderungen
+   löschen die Anzeige, verspätete Antworten gelten nicht für den neuen
+   Stand. Eine ungültige Zuweisung wie `S7.Q0 := TRUE;` wird abgewiesen.
+5. **Entwurf herunterladen** erzeugt `sentinel.shadow.json` mit ST, ohne
+   Prüfbytes oder Resultate. Auch unvollständiger ST ist als Entwurf
+   zulässig. Eine gestartete Downloadaktion bestätigt keine Speicherung.
+   Die Datei kann man wieder öffnen oder mit dem folgenden CLI prüfen.
+   Beim Öffnen im Editor werden ST-Zeilenenden zu LF vereinheitlicht.
+
+Nur der Simulator nimmt `POST /api/profile-check` an. UTF-8-JSON bis
+1 MiB mit genau `profile` (Inhalt der Profildatei als Text, max. 64 KiB)
+und `inputs` (z. B. `["S5:0000","S6:0100","S7:01000080"]`). Der Server
+prüft vollständige Eingänge, kompiliert einmal und führt auf einem separaten
+Kern zwei zustandslose Scans aus. Die Antwort enthält `master` und
+`stations` in Planreihenfolge, jeweils `address`, `ident`, `input`
+(kleine Hexziffern), `computed` und `at_zero` (Ganzzahlen, bei reinen
+Eingängen beide `null`). Keine Speicherung, keine Bedienroute und kein
+Zugriff auf den Laufzustand des Simulators. Fehler ergeben keinen Teilbericht.
+
 ## Mischprofil ohne Bus prüfen
 
 Für unterschiedliche Stationen gibt es ein eigenes **Offline-Format**.

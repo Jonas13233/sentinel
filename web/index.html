@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="/alarms.css">
   <link rel="stylesheet" href="hmi.css">
   <link rel="stylesheet" href="runner-map.css">
+  <link rel="stylesheet" href="dp-profile.css">
   <link rel="stylesheet" href="recipes.css">
   <script src="st-editor.js" defer></script>
   <script src="kop.js" defer></script>
@@ -32,6 +33,7 @@
   <script src="hmi-model.js" defer></script>
   <script src="runner-map.js" defer></script>
   <script src="runner-map-panel.js" defer></script>
+  <script src="dp-profile.js" defer></script>
   <script src="hmi-panel.js" defer></script>
   <script src="recipe-model.js" defer></script>
   <script src="recipes.js" defer></script>
@@ -81,6 +83,7 @@
             <li><a href="#dp-diagnosis">Diagnoseaufzeichnung</a></li>
             <li class="st-only"><a href="#io-map">Virtuelle E/A-Zuordnung</a></li>
             <li><a href="#runner-map">ET 200L · Kanalzuordnung</a></li>
+            <li><a href="#dp-profile">ET 200L · Mischprofil</a></li>
             <li><details open>
               <summary>ET 200L-Stationen</summary>
               <ul id="station-links"><li>Warte auf Zustand …</li></ul>
@@ -658,6 +661,30 @@ S5.Q0 := M.Aktiv;</code></pre>
           </section>
         </div>
         <noscript>Für die lokale Kanalzuordnung muss JavaScript aktiviert sein.</noscript>
+      </section>
+      <section id="dp-profile" class="panel" aria-labelledby="mp-title" tabindex="-1">
+        <h2 id="mp-title">ET 200L · Mischprofil</h2>
+        <p>Eigener Offline-Entwurf · keine Verbindung zu Simulatorprojekt, Live-Dienst oder Bus.
+          Master und Stationen eindeutig von 0 bis 125 wählen. Keine automatische Geräteerkennung.</p>
+        <div class="actions">
+          <button type="button" id="mp-example" disabled>Beispiel laden</button>
+          <button type="button" id="mp-choose" disabled>Profil öffnen</button>
+          <input type="file" id="mp-file" accept=".json,application/json" hidden disabled>
+          <button type="button" id="mp-save" disabled>Entwurf herunterladen</button>
+        </div>
+        <label>Masteradresse <input id="mp-master" inputmode="numeric" disabled></label>
+        <p class="hint">Prüfbytes als Hexpaare in Empfangsreihenfolge, ohne Leerzeichen.
+          0100 setzt I0, 00000080 setzt I31. Adress- und Typwechsel setzen die Prüfbytes dieser Station auf 0.</p>
+        <div id="mp-stations"></div>
+        <div class="actions"><button type="button" id="mp-add" disabled>Station hinzufügen</button></div>
+        <label for="mp-program">ST im Mischprofil · direkte BOOL-Zuweisungen</label>
+        <textarea id="mp-program" spellcheck="false" disabled></textarea>
+        <p class="hint">Die Profildatei enthält ST, aber keine Prüfbytes oder Ergebnisse. Der Download
+          prüft nur die Dateistruktur. Erst nach Bestätigung erhält der Simulatorserver Profil,
+          ST und Prüfbytes. Die Prüfung speichert nichts und öffnet keinen Bus.</p>
+        <div class="actions"><button type="button" id="mp-check" disabled>Beispielrunde am Simulatorserver prüfen</button></div>
+        <p id="mp-status" role="status" aria-atomic="true" tabindex="-1">Mischprofil-Editor nicht verfügbar.</p>
+        <div id="mp-result" hidden></div>
       </section>
       <section id="hmi-panel" class="panel" aria-labelledby="hmi-title" tabindex="-1">
         <h2 id="hmi-title">HMI-Bild</h2>

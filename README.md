@@ -402,10 +402,12 @@ Siehe [Diagnoseaufzeichnung: Bedienung, Dateiformat und Diagnoseauslegung](DIAGN
 
 ## ET 200L · Kanalzuordnung
 
-**Unterschiedliche Stationstypen?** Im [separaten Offline-Mischprofil](PROFIBUS.md#mischprofil-ohne-bus-prüfen)
-lassen sich Masteradresse, Stationen mit 16 DI/16 DO oder 32 DI und eine
-vollständige Eingangsfolge für einen Scan prüfen. Keine Busöffnung und
-keine Änderung am folgenden Festplan.
+**Unterschiedliche Stationstypen?** Unter **ET 200L · Mischprofil** im
+Projektbaum kann man Masteradresse, Stationen mit 16 DI/16 DO oder 32 DI,
+direkten ST-Text und eine vollständige Eingangsfolge für einen Scan angeben.
+[Beispiel im Browser](PROFIBUS.md#mischprofil-im-browser) oder
+[lokale Prüfung per CLI](PROFIBUS.md#mischprofil-ohne-bus-prüfen).
+Keine Busöffnung und keine Änderung am folgenden Festplan.
 
 `python3 -B dp_identify.py examples/mischprofil.shadow.json` zeigt nur die
 erwarteten Typen. Der getrennte [aktive Typabgleich](PROFIBUS.md#stationstypen-mit-dem-mischprofil-vergleichen)
@@ -1202,6 +1204,8 @@ Inbetriebnahme. Für die Beispiele hier den Hardware-Prüfstand nicht öffnen.
   Der echte CLI-Schalter `--shadow` startet dagegen aktive Buskommunikation.
 - `python3 -B -m unittest test_dp_profile`: Offline-Mischprofil, Masterkonflikte,
   Signalfolge und alle 32 Eingangsbits ohne Bus oder Adapter.
+- `node --test dp-profile.test.cjs` und `python3 -B -m unittest test_runner_preview_service`:
+  Mischprofil-Editor, getrennte Beispielrunde und Nullbild; DOM und Speicher-HTTP.
 - `python3 -B -m unittest test_dp_identify test_wire_stop`: Typabgleich,
   Ablehnungen und STOP an der Schreibgrenze mit Speichertransport.
 - `python3 -m unittest -v`: vollständiger Testlauf mit echten lokalen

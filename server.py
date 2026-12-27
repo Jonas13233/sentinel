@@ -17,6 +17,7 @@ from uuid import uuid4
 
 from alarm_store import AlarmStore, CAPACITY as ALARM_CAPACITY
 from bench_transfer import inspect_project, prepare_transfer
+from dp_profile import check_request as check_profile
 from event_store import EventStore
 from hardware_report import read_hardware_report
 from modbus_read import ModbusReader, report_to_stderr
@@ -55,6 +56,8 @@ ASSETS = {
     "/runner-map.js": ("runner-map.js", "text/javascript"),
     "/runner-map-panel.js": ("runner-map-panel.js", "text/javascript"),
     "/runner-map.css": ("runner-map.css", "text/css"),
+    "/dp-profile.js": ("dp-profile.js", "text/javascript"),
+    "/dp-profile.css": ("dp-profile.css", "text/css"),
     "/hmi-panel.js": ("hmi-panel.js", "text/javascript"),
     "/hmi.css": ("hmi.css", "text/css"),
     "/recipe-model.js": ("recipe-model.js", "text/javascript"),
@@ -629,12 +632,13 @@ class Handler(BaseHTTPRequestHandler):
     def _read_recipe(self):
         return _recipe_request(self._read_utf8_json_body("Rezeptanfrage"))
 
-    def _runner_preview(self):
+    def _runner_preview(self, path):
         # Auch vor der Normalisierung führender Schrägstriche nur genau diese Route.
-        if self.requestline.split()[1] != "/api/runner-preview":
+        if self.requestline.split()[1] != path:
             return self.send(400, {"error": "Die Runner-Vorschau erwartet keine Pfadvarianten oder Parameter."})
         try:
-            result = preview_runner(self._read_utf8_json_body("Runner-Prüfanfrage", allow_padding=True))
+            verify = check_profile if path == "/api/profile-check" else preview_runner
+            result = verify(self._read_utf8_json_body("Runner-Prüfanfrage", allow_padding=True))
         except TimeoutError:
             self.close_connection = True
             return self.send(400, {"error": "Zeitüberschreitung beim Lesen der Prüfanfrage."})
@@ -896,8 +900,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._ack_alarm()
         if path == _RECIPE_PATH:
             return self._post_recipe()
-        if path == "/api/runner-preview":
-            return self._runner_preview()
+        if path in ("/api/runner-preview", "/api/profile-check"):
+            return self._runner_preview(path)
         routes = {"/api/mode": ("set_mode", ("mode",)),
                   "/api/project": ("set_project", ("addresses", "program", "expected")),
                   "/api/program": ("set_program", ("program", "expected")),
