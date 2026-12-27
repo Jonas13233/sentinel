@@ -19,6 +19,7 @@ from alarm_store import AlarmStore, CAPACITY as ALARM_CAPACITY
 from bench_transfer import inspect_project, prepare_transfer
 from event_store import EventStore
 from modbus_read import ModbusReader, report_to_stderr
+from mqtt_publish import MqttPublisher
 from project_store import (build_runtime, load_project, parse_project_json, project_of,
                            save_project, validate_project)
 from retain_store import RetainError, restore_checkpoint, save_checkpoint
@@ -988,6 +989,57 @@ def _close_modbus_reader(reader):
             _report_modbus("Adapter konnte nicht sauber beendet werden.")
 
 
+def _mqtt_callbacks(server, stations, stopping):
+    """Bind one sample at a time to the Runtime instance it came from."""
+    sampled_runtime = None
+
+    def snapshot():
+        nonlocal sampled_runtime
+        sampled_runtime = None
+        lock = server.lock
+        if stopping() or not lock.acquire(blocking=False):
+            return None
+        try:
+            if not server._ready.is_set() or stopping():
+                return None
+            runtime = getattr(server, "runtime", None)
+            if runtime is None:
+                return None
+            words = tuple(row for row in runtime.station_words() if row[0] in stations)
+            if stopping():
+                return None
+            sampled_runtime = runtime
+            return words
+        finally:
+            lock.release()
+
+    def current():
+        nonlocal sampled_runtime
+        # Consume the identity even on contention; this sample is never retried.
+        runtime, sampled_runtime = sampled_runtime, None
+        lock = server.lock
+        if runtime is None or not lock.acquire(blocking=False):
+            return False
+        try:
+            return server._ready.is_set() and not stopping() and server.runtime is runtime
+        finally:
+            lock.release()
+
+    return snapshot, current
+
+
+def _report_mqtt(message):
+    report_to_stderr(f"MQTT: {message}")
+
+
+def _close_mqtt_publisher(publisher):
+    if publisher is not None:
+        try:
+            publisher.close()
+        except Exception:
+            _report_mqtt("Adapter konnte nicht sauber beendet werden.")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, epilog=(
         "Pro Projektpfad nur einen Simulator betreiben und das Sperrverzeichnis "
@@ -998,7 +1050,14 @@ def main(argv=None):
         "ein --modbus-station. FC04 liest nullbasiert IW bei 2*Adresse und Soll-QW "
         "bei 2*Adresse+1 (0 in STOP, keine physische Rückmeldung). "
         "Die Freigabe ist statisch: Auch nach Projektersatz werden nur freigegebene, "
-        "aktuell konfigurierte Adressen ausgegeben; fehlende Stationen bleiben Registerlücken."
+        "aktuell konfigurierte Adressen ausgegeben; fehlende Stationen bleiben Registerlücken. "
+        "MQTT ist standardmäßig aus und erfordert --local-mqtt-port und mindestens ein "
+        "--mqtt-station. Nur für einen separat vertrauenswürdig konfigurierten, rein lokalen "
+        "Testbroker ohne Bridges (Klartext, keine Zugangsdaten). MQTT veröffentlicht nur die "
+        "aktuell konfigurierten Adressen der separaten statischen MQTT-Freigabe, auch nach "
+        "Projektersatz; ohne Treffer ist die Stationsliste leer. Die letzte Prüfung vor dem "
+        "Senden ist nicht atomar mit Projektersatz oder Beenden. Der Simulator kontrolliert "
+        "weder Brokerzugriff noch Weiterleitung und bestätigt keine Zustellung."
     ))
     parser.add_argument("--bind", help="Konkrete Heimnetz-IP oder Loopback (Standard: 127.0.0.1)")
     parser.add_argument("--project", type=Path, default=ROOT.parent / "data/project.json")
@@ -1009,6 +1068,10 @@ def main(argv=None):
                         help="Lesendes Modbus-TCP nur auf 127.0.0.1 (1024–65535; nicht der Web-Port)")
     parser.add_argument("--modbus-station", type=int, action="append", metavar="ADRESSE",
                         help="Stationsadresse statisch freigeben (0–125 außer 2; wiederholbar)")
+    parser.add_argument("--local-mqtt-port", type=int, metavar="PORT",
+                        help="MQTT-Testbroker auf 127.0.0.1 (1024–65535; nicht der Web- oder Modbus-Port)")
+    parser.add_argument("--mqtt-station", type=int, action="append", metavar="ADRESSE",
+                        help="Stationsadresse separat für MQTT freigeben (0–125 außer 2; wiederholbar)")
     args = parser.parse_args(argv)
     if args.local_recipes and args.bind != "127.0.0.1":
         parser.error("--local-recipes erfordert ein explizites --bind 127.0.0.1.")
@@ -1031,6 +1094,22 @@ def main(argv=None):
             parser.error("--modbus-station muss zwischen 0 und 125 liegen (außer 2).")
         if len(modbus_stations) != len(selected_stations):
             parser.error("--modbus-station darf dieselbe Adresse nicht mehrfach freigeben.")
+    mqtt_port = args.local_mqtt_port
+    selected_mqtt_stations = args.mqtt_station or ()
+    mqtt_stations = frozenset(selected_mqtt_stations)
+    if (mqtt_port is not None) != bool(selected_mqtt_stations):
+        parser.error("--local-mqtt-port und mindestens ein --mqtt-station sind gemeinsam erforderlich.")
+    if mqtt_port is not None:
+        if not 1024 <= mqtt_port <= 65535:
+            parser.error("--local-mqtt-port muss zwischen 1024 und 65535 liegen.")
+        if bind != "127.0.0.1":
+            parser.error("--local-mqtt-port ist nur bei Simulator-Bind 127.0.0.1 zulässig.")
+        if mqtt_port in (_WEB_PORT, modbus_port):
+            parser.error("--local-mqtt-port darf nicht dem Web- oder Modbus-Port entsprechen.")
+        if any(not 0 <= address <= 125 or address == 2 for address in mqtt_stations):
+            parser.error("--mqtt-station muss zwischen 0 und 125 liegen (außer 2).")
+        if len(mqtt_stations) != len(selected_mqtt_stations):
+            parser.error("--mqtt-station darf dieselbe Adresse nicht mehrfach freigeben.")
     stopping = False
 
     def request_stop(_signum, _frame):
@@ -1050,27 +1129,42 @@ def main(argv=None):
                 print("Projekt schreibgeschützt: Projektspeicherung und RETAIN sind deaktiviert.", flush=True)
             server.timeout = 0.25
 
-            def modbus_stopping():
+            def adapters_stopping():
                 return stopping or server.done.is_set()
 
-            reader = None
+            reader = publisher = None
             try:
-                if modbus_port is not None and not modbus_stopping():
+                if modbus_port is not None and not adapters_stopping():
                     try:
                         # Nur die Freigabe bleibt fest, nicht die beim Start aktive Runtime.
                         reader = ModbusReader(modbus_port, lambda: server.modbus_snapshot(modbus_stations),
-                                              stopping=modbus_stopping)
-                        if not modbus_stopping():
+                                              stopping=adapters_stopping)
+                        if not adapters_stopping():
                             reader.start()
                     except Exception:
                         _close_modbus_reader(reader)
                         reader = None
                         _report_modbus("Adapter konnte nicht gestartet werden; der Websimulator läuft weiter.")
+                if mqtt_port is not None and not adapters_stopping():
+                    try:
+                        mqtt_snapshot, mqtt_current = _mqtt_callbacks(server, mqtt_stations, adapters_stopping)
+                        publisher = MqttPublisher(mqtt_port, mqtt_stations, mqtt_snapshot,
+                                                  current=mqtt_current, stopping=adapters_stopping,
+                                                  report=_report_mqtt)
+                        if not adapters_stopping():
+                            publisher.start()
+                    except Exception:
+                        _close_mqtt_publisher(publisher)
+                        publisher = None
+                        _report_mqtt("Adapter konnte nicht gestartet werden; der Websimulator läuft weiter.")
                 done = getattr(server, "done", None)
                 while not (done is not None and done.is_set()) and not stopping:
                     server.handle_request()
             finally:
-                _close_modbus_reader(reader)
+                try:
+                    _close_mqtt_publisher(publisher)
+                finally:
+                    _close_modbus_reader(reader)
     except RetainError as exc:
         parser.exit(1, f"SENTINEL Simulator: {exc}\n")
     finally:

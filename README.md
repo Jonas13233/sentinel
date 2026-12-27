@@ -42,6 +42,18 @@ Für die Modbus-Offline-Prüfung nur gezielt
 Die manuelle Verbindung wurde nicht erprobt; echte TCP-Interoperabilität ist
 nicht nachgewiesen.
 
+## Simulator-Stationswörter lokal per MQTT veröffentlichen
+
+Der MQTT-3.1.1-Client ist standardmäßig vollständig aus. Er veröffentlicht
+nur beim exakten Simulator-Bind `127.0.0.1`, mit `--local-mqtt-port PORT`
+und mindestens einer ausdrücklichen Freigabe `--mqtt-station ADRESSE`.
+Er sendet nur simulierte Eingangs- und Sollausgangswörter an einen separat
+vertrauenswürdig konfigurierten rein lokalen Testbroker ohne Bridges.
+Klartext, keine Steuerung, keine Zustellgarantie und keine Live-, DP- oder
+Hardwarefreigabe. Siehe [Startoptionen, Datenformat und Protokollbelege](MQTT.md).
+Die gezielte Offline-Prüfung lautet
+`python3 -B -m unittest test_mqtt_publish test_mqtt_service` (keine echten Sockets).
+
 ## Simulatorprojekte offline versionieren
 
 Mit `project_versions.py` lokale Stände gültiger Simulatorprojekte (V1–V5)
