@@ -19,6 +19,12 @@ const flush = () => new Promise(setImmediate);
 const MAX_BYTES = 1024 * 1024;
 const emptyPlan = { format: "sentinel-dp-plan", version: 1, master: 2, types: [], stations: [] };
 const offlineScripts = ["gsd.js", "bus-plan.js", "bus-panel.js", "gsd-panel.js"];
+const ioScripts = ["io-map.js", "io-map-panel.js"];
+const runnerLabel = /DP-Runner\s*·\s*ET\s*200L\s+0x0017/i;
+const noGsd = /Keine Hersteller-GSD\.\s*Keine Geräteprüfung oder Freigabe\./i;
+const fixedReason = /DP-Runner|Festprofil|festes Profil|(?:Busentwurf|Busplan).*Version 2/i;
+const runnerExample = () => read("examples/et200l-runner.bus.json");
+const learningMap = () => read("examples/lernstation.io.json");
 
 function file(name, payload = packageText, options = {}) {
   const data = typeof payload === "string" ? bytes(payload) : Uint8Array.from(payload);
@@ -34,9 +40,14 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-function fixture(t) {
+function fixture(t, project = null) {
   const effects = [], downloads = [], confirms = [], confirmations = [], revoked = [], timers = [];
   const urls = new Map();
+  const listeners = new Set();
+  let snapshot = { project, error: null, stations: null, mode: null };
+  // Synthetische Veröffentlichung am vorhandenen Simulatoradapter; kein app.js und kein Polling.
+  const adapter = Object.freeze({ get: () => snapshot,
+    subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); } });
   let nextUrl = 0;
   const faults = {};
   const forbid = (what) => () => { effects.push(what); throw new Error(`Nicht erlaubter Zugriff: ${what}`); };
@@ -72,7 +83,7 @@ function fixture(t) {
     navigator: { sendBeacon: forbid("sendBeacon"), usb: { requestDevice: forbid("USB") }, serial: { requestPort: forbid("Serial") } },
   };
   const browser = Object.assign(new EventTarget(), guards, {
-    document, Blob, TextEncoder, TextDecoder,
+    document, Blob, TextEncoder, TextDecoder, SentinelSimulatorSnapshot: adapter,
     confirm(message) { confirms.push(message); return confirmations.shift() ?? false; },
     URL: {
       createObjectURL(blob) {
@@ -96,8 +107,9 @@ function fixture(t) {
     assert.deepEqual(effects, [], "Kein Netzwerk-, Speicher-, Hardware- oder fremder UI-Zugriff");
     assert.deepEqual(preserved.map((id) => domState($(id))), before, "ST, Simulator und Hardware-UI unverändert");
   });
-  const scripts = root.querySelectorAll("script").filter((tag) => offlineScripts.includes(tag.getAttribute("src")));
-  assert.deepEqual(scripts.map((tag) => tag.getAttribute("src")), offlineScripts);
+  const wantedScripts = project === null ? offlineScripts : [...offlineScripts, ...ioScripts];
+  const scripts = root.querySelectorAll("script").filter((tag) => wantedScripts.includes(tag.getAttribute("src")));
+  assert.deepEqual(scripts.map((tag) => tag.getAttribute("src")), wantedScripts);
   const sources = scripts.map((tag) => {
     assert.notEqual(tag.getAttribute("defer"), null);
     return read(`web/${tag.getAttribute("src")}`);
@@ -135,8 +147,12 @@ function fixture(t) {
   }
   return {
     B, G, document, root, rows, action, click, clickBus, input, downloads, revoked, confirms, confirmations, faults,
+    bus: browser.SentinelBusPanel,
+    I: (name) => $(`iomap-${name}`),
+    publish(patch) { snapshot = { ...snapshot, ...patch }; for (const listener of listeners) listener(); },
     pickBus: (selected) => pick(B("file"), selected),
     pickGsd: (selected) => pick(G("file"), selected),
+    pickMap: (selected) => pick($("iomap-file"), selected),
     async importGsd(name = "lernstation.gsd", text = example) {
       click(G("choose"));
       await pick(G("file"), file(name, text));
@@ -623,4 +639,327 @@ test("Download blockiert offene Eingaben; kein falscher Speichererfolg bei Brows
   assert.equal(f.warns(), false);
   assert.equal(f.rows().length, 1);
   assert.deepEqual(await f.download(), emptyPlan);
+});
+
+test("Diagnose-Profil folgt nur dem übernommenen Plan; abgewiesener Download erhält die Dateivorschau", async (t) => {
+  for (const [current, preview, fixed] of [
+    [packageText, runnerExample(), false],
+    [runnerExample(), packageText, true],
+  ]) {
+    const f = fixture(t);
+    const { getDiagnosisPlan, isFixedPlan } = f.bus;
+    await f.pickBus(file("aktuell.bus.json", current));
+    assert.equal(isFixedPlan(), false, "Ein leerer V1-Plan wird durch die Vorschau nicht zum Festprofil");
+    assert.equal(getDiagnosisPlan(), null);
+    f.clickBus("file-accept");
+    const adopted = getDiagnosisPlan();
+    assert.equal(adopted.version, fixed ? 2 : 1);
+    assert.equal(isFixedPlan(), fixed);
+
+    f.clickBus("station-1");
+    f.input("station-address", "8");
+    assert.equal(getDiagnosisPlan(), null);
+    assert.equal(isFixedPlan(), fixed);
+    await f.pickBus(file("vorschau.bus.json", preview));
+    const status = f.B("file-status").textContent;
+    assert.equal(f.B("file-accept").hidden, false);
+    assert.equal(getDiagnosisPlan(), null);
+    assert.equal(isFixedPlan(), fixed, "Auch eine geprüfte Vorschau ist noch nicht übernommen");
+
+    f.clickBus("download");
+    f.error(/offene Eingaben.*Teilnehmeradresse/i);
+    assert.equal(f.downloads.length, 0);
+    assert.equal(f.B("file-status").textContent, status);
+    assert.equal(f.B("file-actions").hidden, false);
+    assert.equal(f.B("file-accept").hidden, false);
+    assert.equal(f.document.activeElement, f.B("station-address"));
+    assert.equal(getDiagnosisPlan(), null, "Das Profilmerkmal gibt keinen Snapshot frei");
+    assert.equal(isFixedPlan(), fixed);
+
+    f.clickBus("file-cancel");
+    assert.equal(f.B("file-actions").hidden, true);
+    assert.equal(f.B("station-address").value, "8");
+    assert.equal(getDiagnosisPlan(), null, "Nach Datei-Abbruch blockiert der Adressentwurf weiter");
+    assert.equal(isFixedPlan(), fixed);
+    f.clickBus("station-address-reset");
+    assert.deepEqual(getDiagnosisPlan(), adopted);
+
+    await f.pickBus(file("vorschau.bus.json", preview));
+    assert.equal(getDiagnosisPlan(), null);
+    assert.equal(isFixedPlan(), fixed);
+    f.clickBus("file-accept");
+    assert.equal(getDiagnosisPlan().version, fixed ? 1 : 2);
+    assert.equal(isFixedPlan(), !fixed);
+  }
+});
+
+test("Runner-Aktion verlangt eine explizite Adresse; Profilwerte sind pro Station sichtbar, nur die Adresse editierbar", async (t) => {
+  const f = fixture(t);
+  const add = f.B("add-runner");
+  assert.equal(add.textContent, "ET 200L aus Runner-Profil hinzufügen");
+  assert.ok(f.B("strand").contains(add));
+  const help = f.document.getElementById(add.getAttribute("aria-describedby")).textContent;
+  assert.match(help, /Live-Prüfstand.*Master\s+0/i);
+  assert.match(help, /keine automatische Zuordnung oder Übertragung/i);
+  f.click(add);
+  assert.match(f.B("add-model").textContent, runnerLabel);
+  assert.equal(f.B("add-address").value, "");
+  assert.equal(f.document.activeElement, f.B("add-address"));
+  assert.equal(f.warns(), true);
+  f.clickBus("add-accept");
+  f.error(/Dezimaladresse von 0 bis 125/);
+  assert.equal(f.stations().length, 0);
+  f.clickBus("download");
+  f.error(/offene Eingaben|Stationsauswahl/i);
+  assert.equal(f.downloads.length, 0);
+  assert.equal(f.bus.getDiagnosisPlan(), null);
+  assert.equal(f.bus.isFixedPlan(), false, "Eine offene Runner-Auswahl ist kein übernommenes Festprofil");
+  f.clickBus("add-cancel");
+  assert.equal(f.bus.getDiagnosisPlan().version, 1);
+  assert.equal(f.document.activeElement, add);
+  assert.equal(f.warns(), false);
+  assert.deepEqual(await f.download(), emptyPlan);
+
+  f.click(add);
+  f.input("add-address", "2");
+  f.clickBus("add-accept");
+  f.error(/für den Offline-Master reserviert/);
+  f.input("add-address", "5");
+  f.clickBus("add-accept");
+  assert.equal(f.document.activeElement, f.B("station-1"));
+  f.click(add);
+  f.input("add-address", "5");
+  f.clickBus("add-accept");
+  f.error(/bereits an eine Station vergeben/);
+  assert.equal(f.document.activeElement, f.B("add-address"));
+  assert.equal(f.stations().length, 1);
+  f.input("add-address", "9");
+  f.clickBus("add-accept");
+  assert.equal(f.document.activeElement, f.B("station-2"));
+  assert.equal(f.rows().length, 0);
+  const values = [
+    [/Master/, /^2$/], [/Übertragungsrate|Baud/i, /^19\s?200 Baud$/i],
+    [/Konfiguration/, /^(?:0x)?21\s+(?:0x)?11$/i], [/Parameter/, /^(?:(?:0x)?00\s+){4}(?:0x)?00$/i],
+    [/^Eingang/, /2 Byte.*I0\s*(?:…|\.\.\.|[–-]|bis)\s*I15/i],
+    [/^Sollausgang/, /2 Byte.*Q0\s*(?:…|\.\.\.|[–-]|bis)\s*Q15/i],
+    [/Byte-Reihenfolge/, /Little[ -]Endian/i], [/Watchdog/i, /^1000\s*ms$/i], [/minTSDR/i, /^30$/],
+  ];
+  for (const toggle of f.stations()) {
+    assert.match(toggle.textContent, runnerLabel);
+    const card = toggle.parentNode;
+    assert.match(card.textContent, noGsd);
+    const labels = card.querySelectorAll("dt");
+    for (const [label, expected] of values) {
+      const field = labels.find((node) => label.test(node.textContent));
+      assert.ok(field, `${toggle.textContent}: ${label} fehlt`);
+      assert.equal(field.nextElementSibling?.tagName, "DD");
+      assert.match(field.nextElementSibling.textContent, expected, `${toggle.textContent}: ${label}`);
+    }
+  }
+  assert.equal(f.B("editor-2").querySelector("select"), null);
+  assert.equal(f.B("editor-2").querySelector("textarea"), null);
+  assert.equal(f.B("editor-2").querySelector(".bus-slots"), null);
+  assert.equal(f.B("master-current").textContent, "Adresse 2");
+  assert.equal(f.B("master").disabled, true);
+  assert.equal(f.B("master-apply").disabled, true);
+  // Selbst ein künstliches Event auf einem gesperrten Feld setzt keine Master-Änderung um.
+  f.input("master", "0");
+  f.B("master-apply").dispatchEvent(new Event("click"));
+  assert.deepEqual(await f.download(), JSON.parse(runnerExample()));
+
+  f.input("station-address", "5");
+  f.clickBus("station-address-apply");
+  f.error(/bereits an eine Station vergeben/);
+  assert.equal(f.document.activeElement, f.B("station-address"));
+  assert.match(f.B("station-2").textContent, /^Adresse 9/);
+  f.input("station-address", "8");
+  f.clickBus("station-1");
+  f.clickBus("download");
+  f.error(/offene Eingaben.*Teilnehmeradresse/i);
+  assert.equal(f.B("station-address").value, "8");
+  assert.equal(f.document.activeElement, f.B("station-address"));
+  f.clickBus("station-address-apply");
+  assert.equal(f.document.activeElement, f.B("station-address"));
+  const updated = JSON.parse(runnerExample());
+  updated.stations[1].address = 8;
+  assert.deepEqual(await f.download(), updated);
+
+  f.confirmations.push(false);
+  f.clickBus("station-remove");
+  assert.match(f.B("status").textContent, /Entfernen abgebrochen/);
+  assert.deepEqual(await f.download(), updated);
+  f.confirmations.push(true);
+  f.clickBus("station-remove");
+  assert.equal(f.document.activeElement, f.B("station-1"));
+  assert.deepEqual(await f.download(), { ...updated, stations: updated.stations.slice(0, 1) });
+  f.clickBus("station-1");
+  f.confirmations.push(true);
+  f.clickBus("station-remove");
+  assert.equal(f.stations().length, 0);
+  assert.equal(f.B("master").disabled, false);
+  assert.ok([add, f.B("master")].includes(f.document.activeElement));
+  assert.deepEqual(await f.download(), emptyPlan);
+});
+
+test("Runner und GSD werden trotz gleicher Identnummer nicht gemischt; Master und offene Eingaben bleiben erhalten", async (t) => {
+  const f = fixture(t);
+  f.input("master", "13");
+  f.clickBus("master-apply");
+  f.clickBus("add-runner");
+  f.error(/Master.*\b2\b/i);
+  assert.equal(f.B("add").hidden, true);
+  assert.deepEqual(await f.download(), { ...emptyPlan, master: 13 });
+  f.input("master", "2");
+  f.clickBus("add-runner");
+  f.error(/Master.*\b2\b/i);
+  assert.equal(f.B("master").value, "2");
+  assert.equal(f.B("master-current").textContent, "Adresse 13");
+  assert.equal(f.B("add").hidden, true);
+  f.clickBus("master-apply");
+  const row = await f.importGsd("synthetisch-0017.gsd", example.replace("Ident_Number=0x5A31", "Ident_Number=0x0017"));
+  f.clickBus("add-runner");
+  f.input("add-address", "5");
+  f.clickBus("add-accept");
+  const fixed = await f.download();
+  f.start(row);
+  f.error(/GSD.*Runner|Runner.*GSD/i);
+  assert.equal(f.B("add").hidden, true);
+  assert.deepEqual(await f.download(), fixed);
+  assert.deepEqual(f.rows(), [row]);
+
+  f.confirmations.push(true);
+  f.clickBus("reset");
+  f.add("5", row);
+  assert.match(f.B("station-1").textContent, /Lernstation/);
+  assert.doesNotMatch(f.B("station-1").textContent, runnerLabel);
+  assert.ok(f.B("editor-1").querySelector(".bus-slots"));
+  const gsdPlan = await f.download();
+  assert.equal(gsdPlan.version, 1);
+  assert.equal(gsdPlan.stations[0].ident, 23);
+  f.input("parameters", "255 2 16");
+  f.clickBus("add-runner");
+  f.error(/Runner.*GSD|GSD.*Runner/i);
+  assert.equal(f.B("add").hidden, true);
+  assert.equal(f.B("parameters").value, "255 2 16");
+  f.clickBus("parameters-reset");
+  assert.deepEqual(await f.download(), gsdPlan);
+});
+
+test("Runner-JSON bleibt Vorschau bis zur Übernahme; Verwerfen und ungültige Dateien erhalten offene Eingaben", async (t) => {
+  const f = fixture(t);
+  await f.pickBus(file("lernen.json"));
+  f.clickBus("file-accept");
+  f.clickBus("station-1");
+  f.input("station-address", "7");
+  const runner = runnerExample();
+  const source = file("et200l-runner.bus.json", runner);
+  await f.pickBus(source);
+  assert.equal(source.reads, 1);
+  assert.match(f.B("file-status").textContent, /2 Teilnehmer, Masteradresse 2/);
+  assert.match(f.B("file-status").textContent, runnerLabel);
+  assert.match(f.B("station-1").textContent, /Lernstation/);
+  assert.equal(f.B("station-address").value, "7");
+  assert.equal(f.B("master").disabled, false);
+  f.clickBus("file-cancel");
+  assert.equal(f.document.activeElement, f.B("load"));
+  assert.equal(f.B("station-address").value, "7");
+  assert.equal(f.warns(), true);
+
+  const pending = deferred();
+  await f.pickBus(file("später-runner.bus.json", runner, { read: () => pending.promise }));
+  f.input("station-address", "8");
+  pending.resolve(bytes(runner).buffer);
+  await flush();
+  assert.equal(f.B("file-accept").hidden, true);
+  f.B("file-accept").dispatchEvent(new Event("click"));
+  assert.match(f.B("station-1").textContent, /Lernstation/);
+  assert.equal(f.B("station-address").value, "8");
+
+  const forged = JSON.parse(runner);
+  forged.types[0].config[0] = 17;
+  await f.pickBus(file("manipuliert.bus.json", JSON.stringify(forged)));
+  f.error(/Konfig|config|Runner|Festprofil/i, "file-status");
+  assert.equal(f.B("file-accept").hidden, true);
+  f.B("file-accept").dispatchEvent(new Event("click"));
+  assert.match(f.B("station-1").textContent, /Lernstation/);
+  assert.equal(f.B("station-address").value, "8");
+
+  await f.pickBus(source);
+  f.clickBus("file-accept");
+  assert.match(f.B("station-1").textContent, runnerLabel);
+  assert.equal(f.B("master").disabled, true);
+  assert.equal(f.rows().length, 0);
+  assert.equal(f.warns(), false);
+  assert.deepEqual(await f.download(), JSON.parse(runner));
+  const payload = new Uint8Array(await f.downloads.at(-1).blob.arrayBuffer());
+  const reloaded = fixture(t);
+  await reloaded.pickBus(file("heruntergeladen.bus.json", payload));
+  assert.equal(reloaded.stations().length, 0);
+  reloaded.clickBus("file-accept");
+  assert.deepEqual(await reloaded.download(), JSON.parse(runner));
+});
+
+test("V2 sperrt alte Lernzuordnung und Signalprobe auch bei passenden Simulatorwerten; V1 bleibt wiederherstellbar", async (t) => {
+  const mapping = JSON.parse(learningMap());
+  const f = fixture(t, mapping.project);
+  const { I } = f;
+  const values = () => I("probe-items").querySelectorAll(".iomap-value").map((node) => node.textContent);
+  let dialogs = 0;
+  I("file").addEventListener("click", () => { dialogs++; });
+  await f.pickBus(file("lernen.json"));
+  f.clickBus("file-accept");
+  f.click(I("couple"));
+  f.click(I("choose"));
+  assert.equal(dialogs, 1);
+  await f.pickMap(file("lernstation.io.json", learningMap()));
+  f.click(I("accept"));
+  f.publish({ stations: [{ address: 5, inputs: 1, outputs: 0 }], mode: "STOP" });
+  assert.deepEqual(values(), ["TRUE", "FALSE"]);
+
+  const forged = { ...mapping, plan: JSON.parse(runnerExample()) };
+  await f.pickMap(file("festprofil.io.json", JSON.stringify(forged)));
+  assert.equal(I("accept").disabled, true);
+  assert.match(I("file-status").textContent, fixedReason);
+  assert.deepEqual(values(), ["TRUE", "FALSE"], "Der abgewiesene Import ändert den aktiven Lernstand nicht");
+  await f.pickMap(file("noch-nicht-übernommen.io.json", JSON.stringify({ ...mapping, links: [] })));
+  assert.equal(I("accept").disabled, false);
+  await f.pickBus(file("festprofil.bus.json", runnerExample()));
+  f.clickBus("file-accept");
+  assert.equal(I("work").hidden, true);
+  assert.equal(I("couple").disabled, true);
+  assert.equal(I("file-actions").hidden, true);
+  assert.equal(I("accept").disabled, true);
+  const explanation = `${I("source").textContent} ${I("status").textContent}`;
+  assert.match(explanation, fixedReason);
+  assert.match(explanation, /Dateiimport.*Signalprobe.*gesperrt/i);
+  assert.ok(values().every((value) => value === "—"));
+  for (const key of ["choose", "accept", "assign", "unlink", "save"]) {
+    I(key).dispatchEvent(new Event("click"));
+  }
+  assert.equal(dialogs, 1);
+  assert.equal(f.downloads.length, 0);
+  const late = file("verspätet.io.json", learningMap());
+  await f.pickMap(late);
+  assert.equal(late.reads, 0, "Keine Zuordnungsdatei lesen, solange V2 aktiv ist");
+
+  f.clickBus("station-1");
+  const address = f.B("station-address");
+  address.focus();
+  f.input("station-address", "8");
+  f.publish({ stations: [{ address: 5, inputs: 0, outputs: 1 }], mode: "RUN" });
+  assert.ok(values().every((value) => value === "—"), "Publikation reaktiviert keine alte Probe");
+  assert.equal(f.document.activeElement, address);
+  assert.equal(f.B("station-address"), address);
+  assert.equal(address.value, "8");
+  f.clickBus("station-address-reset");
+  assert.equal(f.document.activeElement, address);
+  assert.deepEqual(await f.download(), JSON.parse(runnerExample()));
+
+  await f.pickBus(file("zurück-zu-lernen.json"));
+  f.clickBus("file-accept");
+  assert.equal(I("work").hidden, true, "Kein automatisches Wiederankoppeln");
+  f.confirmations.push(true);
+  f.click(I("couple"));
+  assert.equal(I("work").hidden, false);
+  assert.deepEqual(values(), ["FALSE", "TRUE"], "Die alte V1-Zuordnung blieb unverändert und ist nur explizit nutzbar");
 });

@@ -82,6 +82,7 @@
     }
 
     if (!model || !["create", "validate", "encode", "decode", "channels"].every((key) => typeof model[key] === "function") ||
+        typeof model.FIXED_PLAN_MESSAGE !== "string" ||
         typeof bus?.getDiagnosisPlan !== "function" || typeof bus.onDiagnosisPlanChange !== "function" ||
         typeof simulator?.get !== "function" || typeof simulator.subscribe !== "function") {
       setText(source, "E/A-Zuordnung nicht verfügbar: Lokales Modell, Busentwurf oder ST-Entwurfsadapter fehlt.");
@@ -90,6 +91,7 @@
 
     let plan = null;
     let planKey = "null";
+    let lastFixed = false;
     let lastDraft = null;
     let context = null;
     let contextError = "";
@@ -211,8 +213,6 @@
       work.hidden = true;
       locked.hidden = false;
       report(rescueStatus, "");
-      report(status, "Busentwurf oder ST-Entwurf (einschließlich Symbole) geändert. Zuordnung und Signalprobe sind gesperrt. "
-        + "Die bisherige Zuordnung ist ein alter Stand. Koppeln oder bestätigen Sie den Stand bewusst erneut.", true);
     }
 
     function sync(readPlan = false) {
@@ -224,13 +224,17 @@
         planChanged = key !== planKey;
         planKey = key;
       }
+      // Ohne Snapshot liefert der Adapter nur den Profilstatus des übernommenen Plans.
+      const fixed = plan === null ? bus.isFixedPlan?.() === true : plan.version === 2;
+      const fixedChanged = fixed !== lastFixed;
+      lastFixed = fixed;
       // Auch beim Blättern und Öffnen direkt lesen: Ein verzögerter Ablauf-Timer
       // oder fehlender Callback darf keine alten Signalwerte sichtbar lassen.
       let snapshot;
       try { snapshot = simulator.get(); } catch { snapshot = null; }
       const draft = snapshot?.project ?? null;
       const draftChanged = !sameProject(lastDraft, draft);
-      if (draftChanged || planChanged) {
+      if (draftChanged || planChanged || fixedChanged) {
         // Auch project=null während des ST-Imports entwertet die Zuordnungsdatei-Vorschau.
         if (active) lock();
         // Entwurfsdaten im Adapter können pro Benachrichtigung neue Objekte sein.
@@ -242,12 +246,19 @@
         };
         context = null;
         contextError = "";
-        if (plan && draft) {
+        if (plan && draft && !fixed) {
           try { context = model.create(plan, draft); }
           catch (error) { contextError = error.message; }
         }
+        if (!active && map) {
+          report(status, fixed ? `${model.FIXED_PLAN_MESSAGE} Die bisherige Zuordnung bleibt als alter Stand erhalten.`
+            : "Busentwurf oder ST-Entwurf (einschließlich Symbole) geändert. Zuordnung und Signalprobe sind gesperrt. "
+              + "Die bisherige Zuordnung ist ein alter Stand. Koppeln oder bestätigen Sie den Stand bewusst erneut.", true);
+        }
       }
       setText(source, !plan ? "Kein gültiger Busentwurf. Übernehmen oder verwerfen Sie zuerst offene Planeingaben."
+          + (fixed ? ` ${model.FIXED_PLAN_MESSAGE}` : "")
+        : fixed ? model.FIXED_PLAN_MESSAGE
         : !draft ? snapshot?.error || "Kein ST-Entwurf für die lokale Zuordnung verfügbar."
         : contextError || "Plan und ST-Entwurfsdaten passen zum Zuordnungsformat. ST-Syntax ungeprüft.");
       couple.disabled = !context || active;
@@ -448,10 +459,11 @@
       let bytes;
       try { bytes = new Uint8Array(await file.arrayBuffer()); }
       catch {
-        if (pending === ticket) {
-          clearFile();
-          report(fileStatus, "Die lokale Datei konnte nicht gelesen werden.", true);
-        }
+        if (pending !== ticket) return;
+        sync(true);
+        if (!active || pending !== ticket) return;
+        clearFile();
+        report(fileStatus, "Die lokale Datei konnte nicht gelesen werden.", true);
         return;
       }
       if (pending !== ticket) return;

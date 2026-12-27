@@ -5,6 +5,8 @@
   const FORMAT = "sentinel-io-map";
   const VERSION = 1;
   const PROFILE = "lernstation-v1";
+  const FIXED_PLAN_MESSAGE = "DP-Runner-Festprofil (Busplan V2): Virtuelle E/A-Zuordnung einschließlich Dateiimport "
+    + "und Signalprobe sind gesperrt. Sie sind nur für das steckplatzbasierte Lernprofil vorgesehen.";
   const MAX_BYTES = 2 * 1024 * 1024;
   const MAX_BYTES_MESSAGE = "Die E/A-Zuordnungsdatei überschreitet die Grenze von 2 MiB (2.097.152 UTF-8-Bytes).";
   const MAX_SYMBOLS = 256;
@@ -168,6 +170,7 @@
       // BusPlan.validate gibt bereits ausschließlich eigene feste Diagnosen aus.
       fail(`Ungültiger Busentwurf für die E/A-Zuordnung: ${error.message}`);
     }
+    if (plan.version === 2) fail(FIXED_PLAN_MESSAGE);
     if (plan.types.some((type) => JSON.stringify(type) !== learningType)) {
       fail("Das virtuelle Profil lernstation-v1 unterstützt nur den exakten Lernstation-Typstand aus examples/lernstation.gsd.");
     }
@@ -241,9 +244,21 @@
     return boundedJson(snapshotMap(map));
   }
 
+  function isFixedImportPlan(api, plan) {
+    try {
+      return Object.getOwnPropertyDescriptor(plan ?? {}, "version")?.value === 2
+        && api.validate(plan).version === 2;
+    } catch {
+      // Ungültige Pläne wie bisher erst nach der Dateiprüfung diagnostizieren.
+      return false;
+    }
+  }
+
   function decode(bytes, plan, project) {
+    const api = busPlan();
+    if (isFixedImportPlan(api, plan)) fail(FIXED_PLAN_MESSAGE);
     // Eine zusätzliche Ebene gegenüber dem alleinstehenden Busentwurf.
-    const map = validate(busPlan().readStrictJson(bytes, { maxBytes: MAX_BYTES, maxDepth: 7,
+    const map = validate(api.readStrictJson(bytes, { maxBytes: MAX_BYTES, maxDepth: 7,
       subject: "E/A-Zuordnungsentwurf", file: "E/A-Zuordnungsdatei", sizeMessage: MAX_BYTES_MESSAGE }));
     const current = create(plan, project);
     // Beide Validatoren bauen Objektschlüssel in fester Reihenfolge neu auf. Listen bleiben unverändert geordnet.
@@ -272,7 +287,7 @@
     return result;
   }
 
-  const api = Object.freeze({ MAX_BYTES, create, validate, encode, decode, channels });
+  const api = Object.freeze({ MAX_BYTES, FIXED_PLAN_MESSAGE, create, validate, encode, decode, channels });
   if (commonJS) module.exports = api;
   if (typeof window !== "undefined") window.SentinelIOMap = api;
 })();

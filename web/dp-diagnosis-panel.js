@@ -3,6 +3,7 @@
   "use strict";
 
   const WORK_PER_SLICE = 256;
+  const RUNNER_NAME = "DP-Runner · ET 200L";
   const KINDS = { rx: "Antwort aufgezeichnet", timeout: "Timeout", invalid: "Ungültige Antwort", unseen: "Nicht geprüft" };
   const OPEN_INPUT = "Auswertung abgebrochen: Übernehmen oder verwerfen Sie zuerst die offenen Eingaben und Auswahlen im Busentwurf."
     + " Wählen Sie anschließend die Diagnoseaufzeichnung erneut.";
@@ -60,6 +61,7 @@
     let selection = null;
     let comparison = null;
     let typeNames = null;
+    let fixedProfile = false;
     let frameIndex = 0;
     let openStation = null;
 
@@ -111,9 +113,14 @@
     const showNotes = pager(find("notes"), "Stationshinweise", 8, (note) => element("li", note));
     const showFaults = pager(find("faults"), "Erweiterte Diagnose", 8, (fault) => {
       const entry = element("li", `Referenz ${fault.ref}`);
-      entry.append(fault.slot === null ? " · nicht zugeordnet" : ` · Steckplatz ${fault.slot}`);
-      if (fault.moduleName !== null) entry.append(" · ", element("bdi", fault.moduleName));
-      if (fault.channel !== null) entry.append(` · Kanal ${fault.channel}`);
+      if (fixedProfile) {
+        entry.append(" · nur Rohreferenz");
+      } else {
+        entry.append(fault.slot === null ? " · nicht zugeordnet" : ` · Steckplatz ${fault.slot}`);
+        if (fault.moduleName !== null) entry.append(" · ", element("bdi", fault.moduleName));
+      }
+      if (fault.channel !== null) entry.append(` · Kanal ${fault.channel}${fixedProfile ? " (roh)" : ""}`);
+      else if (fault.rawChannel !== null) entry.append(` · Kanal-Rohfeld: ${fault.rawChannel} (kein Einzelkanal)`);
       if (fault.direction !== null) entry.append(` · Richtung: ${fault.direction}`);
       if (fault.resolution !== null) entry.append(` · Auflösungscode ${fault.resolution}`);
       if (fault.error !== null) entry.append(` · Fehlercode ${fault.error}`);
@@ -205,6 +212,7 @@
         if (candidate.reader?.readyState === 1) candidate.reader.abort();
       }
       comparison = typeNames = null;
+      fixedProfile = false;
       input.value = "";
       analyze.disabled = true;
       actions.hidden = result.hidden = true;
@@ -243,7 +251,8 @@
     function publish(candidate, finished, plan, filename) {
       candidate.file = null;
       comparison = finished;
-      typeNames = new Map(plan.types.map((type) => [type.ident, type.name]));
+      fixedProfile = plan.version === 2;
+      typeNames = new Map(plan.types.map((type) => [type.ident, fixedProfile ? RUNNER_NAME : type.name]));
       for (const [index, frame] of comparison.frames.entries()) {
         const option = element("option", timestamp(frame.ms));
         option.value = String(index);
@@ -254,8 +263,10 @@
       showFrame(0);
       result.hidden = false;
       const count = plan.stations.length;
+      const profile = fixedProfile ? ` ${RUNNER_NAME} ${ident(plan.types[0].ident)} (Offline-Festprofil).`
+        + " Keine Hersteller-GSD. Keine Geräteprüfung oder Freigabe." : "";
       report(`${comparison.frames.length} Diagnoserunden · ${count ? `${count} geplante Teilnehmer` : "keine Teilnehmer geplant"}`
-        + ` · Masteradresse im Entwurf: ${plan.master}.`, false, filename);
+        + ` · Masteradresse im Entwurf: ${plan.master}.${profile}`, false, filename);
       if (document.activeElement === cancel) time.focus();
     }
 

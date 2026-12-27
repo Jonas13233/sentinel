@@ -1,0 +1,23 @@
+{
+  "format": "sentinel-dp-plan",
+  "version": 2,
+  "master": 2,
+  "types": [
+    {
+      "kind": "dp-runner-et200l-v1",
+      "ident": 23,
+      "baud": 19200,
+      "config": [33, 17],
+      "userPrmData": [0, 0, 0, 0, 0],
+      "inputBytes": 2,
+      "outputBytes": 2,
+      "byteOrder": "little",
+      "watchdogMs": 1000,
+      "minTsdr": 30
+    }
+  ],
+  "stations": [
+    { "id": 1, "address": 5, "ident": 23, "slots": [], "parameters": [] },
+    { "id": 2, "address": 9, "ident": 23, "slots": [], "parameters": [] }
+  ]
+}

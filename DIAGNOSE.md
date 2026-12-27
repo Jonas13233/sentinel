@@ -21,13 +21,17 @@ Der Simulator wertet vorbereitete lokale `.dpdiag`-Dateien mit `Slave_Diag`-Nutz
 
 `MAP <adresse> <ident4hex> <referenz> <steckplatz> <modulindex>` ist nur vor dem ersten `AT` erlaubt. Adresse `0..125`, Identnummer `0001..FFFE` (genau vier Hexziffern), Referenz `0..63` (nullbasiert), Steckplatz `1..64` (einsbasiert), Modulindex `0..255` (nullbasiert im Modulfeld des geplanten Typs). Außer der Identnummer sind alle Felder dezimal. Je Adresse ist nur eine Identnummer zulässig, und weder Referenz noch Steckplatz dürfen doppelt vorkommen.
 
-Im **SENTINEL-Aufzeichnungsprofil** ist die Referenz der nullbasierte Bitmapindex oder der untere 6-Bit-Wert der Kanaldiagnose. Das Modell benennt Steckplatz und Modul nur, wenn die Adresse geplant ist, Ist-, Soll- und `MAP`-Identnummer übereinstimmen und der genannte Steckplatz im geprüften Plan mit genau dem passenden Modulindex belegt ist. Sonst bleibt die Rohreferenz sichtbar. Die Tabelle ändert den Plan nicht und ist kein Herstellerbeleg dafür, was eine Referenz an einem realen Gerät bedeutet.
+Im **SENTINEL-Aufzeichnungsprofil** ist die Referenz der nullbasierte Bitmapindex oder der untere 6-Bit-Wert der Kanaldiagnose. Bei einem GSD-Plan (V1) benennt das Modell Steckplatz und Modul nur, wenn die Adresse geplant ist, Ist-, Soll- und `MAP`-Identnummer übereinstimmen und der genannte Steckplatz im geprüften Plan mit genau dem passenden Modulindex belegt ist. Sonst bleibt die Rohreferenz sichtbar. Die Tabelle ändert den Plan nicht und ist kein Herstellerbeleg dafür, was eine Referenz an einem realen Gerät bedeutet.
+
+Bei einem Runner-Plan (V2) wird `MAP` weiterhin auf gültige Dateisyntax geprüft, an Feststationen aber nicht angewendet. Auch eine passende `MAP`-Identnummer ergibt keinen Steckplatz und kein Modul. Diagnose- und Kanalreferenzen bleiben roh; eine Kanalnummer aus der Aufzeichnung wird weder einem Prozessdatenbit (`I`/`Q`) noch einer Klemme zugeordnet.
 
 ## Auslegung
 
 ### Adresse, Typ und Master
 
 Je Runde sind die Zeilen nach Adresse sortiert und enthalten die geplanten sowie in dieser Runde aufgezeichneten Adressen. Das Modell vergleicht zuerst die Adresse und separat die Typ-ID. „Unbekannter Gerätetyp“ bedeutet: Die gelesene Typ-ID fehlt in der Typenliste des geprüften Busentwurfs. Eine Typ-ID kann auch bekannt, aber an dieser Adresse ungeplant oder gegenüber dem Solltyp abweichend sein. Die Hinweise können sich überlagern. Master `FF` bedeutet „nicht zugeordnet“; `00..7D` sind Adressen `0..125`. Weicht eine gelesene Masteradresse vom Offline-Soll ab, meldet das Modell „Fremdmaster“, nicht etwa eine aktuell bestehende Verbindung. Die Identnummer muss `0001..FFFE` sein.
+
+Als Soll lässt sich auch [`examples/et200l-runner.bus.json`](examples/et200l-runner.bus.json) übernehmen. Dort sind `5` und `9` mit Typ-ID `0x0017` geplant, Offline-Master ist `2`. Eine Antwort mit Master `0` ergibt deshalb einen Fremdmaster-Hinweis in der Aufzeichnung, keine Zuordnung zum Live-Prüfstand. Die Diagnose prüft weder die übrigen festen Runner-Werte noch einen realen Aufbau.
 
 ### Standardbytes
 
@@ -49,7 +53,7 @@ Die oberen zwei Bits des jeweiligen Blockheaders bestimmen die Auslegung in dies
 | --- | --- |
 | `00xxxxxx` | Gerätebezogener Block. Die unteren sechs Bits geben die Länge einschließlich Header an (mindestens 1). Der Inhalt wird übersprungen; sichtbar bleibt ein nicht aufgelöster Stationshinweis, keine Modul- oder Kanalzuordnung. |
 | `01xxxxxx` | Kennungsbezogene Diagnose. Die unteren sechs Bits geben die Länge einschließlich Header an (mindestens 2). Im ersten Bitmapbyte meint Bit 0 die Referenz 0, Bit 1 die Referenz 1 usw.; das nächste Byte beginnt bei Referenz 8. Nur gesetzte Bits ergeben Einträge; eine leere Bitmap bleibt als Hinweis sichtbar. Referenzen außerhalb des `MAP`-Bereichs bleiben roh. |
-| `10xxxxxx` | Kanaldiagnose, genau drei Bytes. Byte 1: untere sechs Bits = Referenz. Byte 2: obere zwei Bits = Richtung (`01` Eingang, `10` Ausgang, `11` kombiniert, `00` herstellerspezifisch), untere sechs Bits = Kanalnummer. Byte 3: obere drei Bits = Auflösungscode, untere fünf Bits = Fehlercode. Bei Auflösungscode `000` kann die Meldung modulweit gelten; ein Einzelkanal wird nicht behauptet. |
+| `10xxxxxx` | Kanaldiagnose, genau drei Bytes. Byte 1: untere sechs Bits = Referenz. Byte 2: obere zwei Bits = Richtung (`01` Eingang, `10` Ausgang, `11` kombiniert, `00` herstellerspezifisch), untere sechs Bits = Kanalfeld. Byte 3: obere drei Bits = Auflösungscode, untere fünf Bits = Fehlercode. Bei Auflösungscode `000` bleibt das Kanalfeld als Rohwert sichtbar; es bezeichnet hier weder einen Einzelkanal noch eine Klemme. Die `MAP`-Regeln bleiben unverändert. |
 | `11xxxxxx` | In diesem Profil nicht unterstützt; die Datei wird zurückgewiesen. |
 
 Über alle Runden zusammen sind höchstens **16 384 Einzelmeldungen** zulässig. Jedes gesetzte Bitmap-Bit und jede Kanaldiagnose zählen als je eine Einzelmeldung; Hinweise (`notes`) zählen nicht. Beim Überschreiten wird die gesamte Datei ohne Teilergebnis abgelehnt. Der Fehler nennt die physische Zeile der Antwort, in der die Grenze überschritten wird.
@@ -74,12 +78,39 @@ Der Verlauf zeigt je Adresse die erste auswertbare Antwort, die Übergänge zu `
 
 Für einen Fehlerfall auf einer **Kopie** bei `100 ms` das letzte Byte `21` aus der Antwortzeile von Adresse 5 entfernen. Der abgeschnittene Kanalblock verwirft die **gesamte Datei**, mit der physischen Zeilennummer der Antwort. Doppelte Beobachtungsadressen, rückläufige Zeiten, unzulässige `MAP`-Dopplungen, falsche Hexfelder oder Blockkennung `11` führen ebenfalls zum Abbruch. Falsche Endung, Übergröße, nicht lesbare Datei oder kein gültiger Plan verhindern den Vergleich; dabei gibt es nicht immer eine Zeilennummer. Offene Planeingaben zuerst abschließen und die Aufzeichnung neu wählen. Ein formal gültiges, aber nicht mit dem Plan übereinstimmendes `MAP` ist dagegen kein Dateifehler: Die Ausgabe behält die Rohreferenz.
 
+### Synthetische Bedienprobe für das Runner-Profil
+
+Den [Runner-Beispielplan](examples/et200l-runner.bus.json) übernehmen und den folgenden Text als lokale `.dpdiag`-Datei auswerten. Die Werte sind Testdaten, kein ET-200L-Mitschnitt.
+
+```text
+SENTINEL-DP-DIAG 1
+MAP 5 0017 1 2 1
+AT 0
+5 RX 08 0C 00 02 00 17 42 02 81 83 21
+12 RX 00 0C 00 02 00 17
+AT 10
+5 TIMEOUT
+9 RX 00 0C 00 00 00 18
+```
+
+Bei `0 ms` passen an `5` Typ und Master; beide Einträge tragen Rohreferenz `1`, die Kanaldiagnose zeigt Kanal `3` roh. Trotz `MAP` gibt es keine Auflösung zu Steckplatz `2` oder einem Modul. Adresse `9` ist nicht geprüft; `12` hat einen bekannten Typ, ist aber ungeplant. Bei `10 ms` hat `5` einen aufgezeichneten Timeout; bei `9` weichen Typ (`0x0018`) und Master (`0`) vom Plan ab. Wird im Test `MAP`-Steckplatz `2` durch `0` ersetzt, ist die Datei trotz nicht angewendeter Zuordnung syntaktisch ungültig und wird abgewiesen.
+
+Eine zweite Bedienprobe für Auflösungscode `0`:
+
+```text
+SENTINEL-DP-DIAG 1
+AT 0
+5 RX 08 04 00 02 00 17 81 43 01
+```
+
+Für Adresse `5` zeigt das Panel Rohreferenz `1`, „Kanal-Rohfeld: 3 (kein Einzelkanal)“, Richtung Eingang, Auflösungscode `0` und Fehlercode `1`. `80 37 01` statt `81 43 01` ergibt Rohreferenz `0` und Kanal-Rohfeld `55`, ebenfalls ohne Einzelkanal. Mit `81 43 21` ist der Auflösungscode `1`; das Panel zeigt stattdessen „Kanal 3 (roh)“. Keine dieser Anzeigen ordnet ein Prozessdatenbit oder eine Klemme zu.
+
 ## Lokales Modell und Prüfungen
 
 [`web/dp-diagnosis.js`](web/dp-diagnosis.js) exportiert `MAX_BYTES` und `analyze(bytes, plan)` über CommonJS bzw. `window.SentinelDPDiagnosis`. Die öffentliche Modellfunktion `analyze` bleibt synchron; die paketweise Verarbeitung im Panel ändert ihre Schnittstelle nicht. Die Funktion erwartet ein `Uint8Array` und einen gültigen `SentinelBusPlan`, auch `SentinelBusPlan.empty()`. Sie ändert weder Bytes noch Plan und liefert `{ frames, events }`:
 
 - `frames`: `{ ms, rows }`. Jede Zeile enthält `address`, `kind` (`rx`, `timeout`, `invalid`, `unseen`), `expected`, `ident`, `master`, `status`, `notes` und `faults`. Fehlende Typ- oder Masterwerte sind `null`; Master `FF` bleibt `255`. `status` enthält bei `rx` drei Rohbytes, sonst keine. `notes` enthält deutsche Hinweise.
-- `faults`: `{ ref, slot, moduleName, channel, direction, resolution, error }`. Nicht ableitbare Angaben sind `null`.
+- `faults`: `{ ref, slot, moduleName, channel, rawChannel, direction, resolution, error }`. Nicht ableitbare Angaben sind `null`. Bei Kanaldiagnose mit Auflösungscode `0` enthält `rawChannel` die unteren sechs Bits des zweiten Blockbytes; `channel` ist `null`. Bei anderen Auflösungscodes steht der Wert wie bisher in `channel`, und `rawChannel` ist `null`. Bei Bitmap-Einträgen sind beide Felder `null`.
 - `events`: `{ ms, address, text }` in zeitlicher Folge; `text` ist deutsch. Das Panel zeigt Hinweise und Ereignisse als Text an.
 - Fehler werden als `Error` mit deutscher `message` und `.line` gemeldet (`1`-basierte physische Zeile oder `null`).
 

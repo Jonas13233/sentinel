@@ -4,6 +4,21 @@
 
   const FORMAT = "sentinel-dp-plan";
   const VERSION = 1;
+  const RUNNER_VERSION = 2;
+  const RUNNER_MASTER = 2;
+  const RUNNER_TYPE = Object.freeze({
+    kind: "dp-runner-et200l-v1",
+    ident: 23,
+    baud: 19200,
+    config: Object.freeze([33, 17]),
+    userPrmData: Object.freeze([0, 0, 0, 0, 0]),
+    inputBytes: 2,
+    outputBytes: 2,
+    byteOrder: "little",
+    watchdogMs: 1000,
+    minTsdr: 30,
+  });
+  const RUNNER_TYPE_KEYS = Object.keys(RUNNER_TYPE);
   const MAX_BYTES = 1024 * 1024;
   const MAX_BYTES_MESSAGE = "Die Busentwurfsdatei überschreitet die Grenze von 1 MiB (1.048.576 UTF-8-Bytes).";
   const MAX_STATIONS = 32;
@@ -55,6 +70,11 @@
 
   function empty() {
     return { format: FORMAT, version: VERSION, master: 2, types: [], stations: [] };
+  }
+
+  // Versionsmerkmal für bereits validierte Pläne; die Identnummer allein reicht nicht.
+  function isFixed(plan) {
+    return plan?.format === FORMAT && plan.version === RUNNER_VERSION;
   }
 
   function integer(value, min, max, label) {
@@ -148,6 +168,26 @@
         (byte, i) => this.number(byte, 0, 255, `${label}: Byte ${i + 1}`));
     }
 
+    runnerType(value) {
+      const label = "Festes DP-Runner-Profil (Version 2)";
+      const source = this.record(value, RUNNER_TYPE_KEYS, label);
+      const type = {};
+      for (const key of RUNNER_TYPE_KEYS) {
+        const expected = RUNNER_TYPE[key];
+        const field = `${label}: ${key}`;
+        if (Array.isArray(expected)) {
+          const bytes = this.bytes(source[key], expected.length, expected.length, field);
+          if (bytes.some((byte, i) => byte !== expected[i])) fail(`${field} weicht vom festen Profilwert ab.`);
+          type[key] = bytes;
+        } else {
+          if (source[key] !== expected) fail(`${field} weicht vom festen Profilwert ab.`);
+          this.charge(JSON.stringify(expected).length);
+          type[key] = expected;
+        }
+      }
+      return type;
+    }
+
     type(value, label) {
       const source = this.record(value, TYPE_KEYS, label);
       if (source.modular !== true) fail(`${label}: Nur modulare GSD-Gerätemodelle sind im Busentwurf erlaubt.`);
@@ -182,24 +222,46 @@
     return withInputDiagnosis(() => snapshotPlan(plan), "Die Daten des Busentwurfs konnten nicht gelesen werden.");
   }
 
+  function hasOnlyGsdTypes(types) {
+    // Nur zur alten Versionsdiagnose; keine Getter auf unvalidierten Typen aufrufen.
+    if (!Array.isArray(types)) return false;
+    const length = types.length;
+    if (!Number.isInteger(length) || length < 1 || length > MAX_TYPES) return false;
+    for (let i = 0; i < length; i++) {
+      const type = Object.getOwnPropertyDescriptor(types, i)?.value;
+      if (!isRecord(type) || Object.getOwnPropertyDescriptor(type, "modular")?.value !== true
+        || !Array.isArray(Object.getOwnPropertyDescriptor(type, "modules")?.value)) return false;
+    }
+    return true;
+  }
+
   function snapshotPlan(plan) {
     const snapshot = new Snapshot();
     const source = snapshot.record(plan, PLAN_KEYS, "Busentwurf");
     if (source.format !== FORMAT) fail("Die Datei hat nicht das erwartete Format sentinel-dp-plan.");
-    if (source.version !== VERSION) fail("Die Busentwurfsversion wird nicht unterstützt; erwartet wird Version 1.");
-    snapshot.charge(FORMAT.length + 2 + String(VERSION).length);
+    const { version } = source;
+    const fixed = isFixed(source);
+    if (fixed && hasOnlyGsdTypes(source.types)) {
+      fail("Die Busentwurfsversion wird nicht unterstützt; erwartet wird Version 1.");
+    }
+    if (version !== VERSION && !fixed) {
+      fail("Die Busentwurfsversion wird nicht unterstützt; erwartet wird Version 1 (GSD) oder Version 2 (festes DP-Runner-Profil).");
+    }
+    snapshot.charge(FORMAT.length + 2 + String(version).length);
     const master = snapshot.number(source.master, 0, 125, "Offline-Masteradresse");
+    if (fixed && master !== RUNNER_MASTER) fail(`Das feste DP-Runner-Profil benötigt Offline-Masteradresse ${RUNNER_MASTER}.`);
     const typesByIdent = new Map();
-    const types = snapshot.list(source.types, 0, MAX_TYPES, "Gerätetypen", (item, i) => {
-      const type = snapshot.type(item, `Gerätetyp ${i + 1}`);
-      if (typesByIdent.has(type.ident)) fail(`Für Identnummer ${type.ident} darf nur ein Typstand eingetragen sein.`);
-      typesByIdent.set(type.ident, type);
-      return type;
-    });
+    const types = snapshot.list(source.types, fixed ? 1 : 0, fixed ? 1 : MAX_TYPES,
+      fixed ? "Typenliste für das feste DP-Runner-Profil (Version 2)" : "Gerätetypen", (item, i) => {
+        const type = fixed ? snapshot.runnerType(item) : snapshot.type(item, `Gerätetyp ${i + 1}`);
+        if (typesByIdent.has(type.ident)) fail(`Für Identnummer ${type.ident} darf nur ein Typstand eingetragen sein.`);
+        typesByIdent.set(type.ident, type);
+        return type;
+      });
     const usedTypes = new Set();
     const ids = new Set();
     const addresses = new Set();
-    const stations = snapshot.list(source.stations, 0, MAX_STATIONS, "Stationen", (item, i) => {
+    const stations = snapshot.list(source.stations, fixed ? 1 : 0, MAX_STATIONS, "Stationen", (item, i) => {
       const label = `Station ${i + 1}`;
       const station = snapshot.record(item, STATION_KEYS, label);
       const id = snapshot.number(station.id, 1, MAX_ID, `${label}: Stations-ID`);
@@ -211,8 +273,16 @@
       addresses.add(address);
       const ident = snapshot.number(station.ident, 1, 65534, `${label}: Identnummer`);
       const type = typesByIdent.get(ident);
-      if (!type) fail(`${label}: Zu Identnummer ${ident} fehlt der Gerätetyp.`);
+      if (!type) {
+        fail(fixed ? `${label}: Das feste DP-Runner-Profil benötigt Identnummer ${RUNNER_TYPE.ident}.`
+          : `${label}: Zu Identnummer ${ident} fehlt der Gerätetyp.`);
+      }
       usedTypes.add(ident);
+      if (fixed) {
+        const slots = snapshot.list(station.slots, 0, 0, `${label}: Steckplatzliste im festen DP-Runner-Profil`);
+        const parameters = snapshot.bytes(station.parameters, 0, 0, `${label}: Stationsparameterliste im festen DP-Runner-Profil`);
+        return { id, address, ident, slots, parameters };
+      }
       let previousPosition = 0;
       const slots = snapshot.list(station.slots, 0, type.maxModules, `${label}: Steckplätze`, (entry, j) => {
         const slotLabel = `${label}, Steckplatzeintrag ${j + 1}`;
@@ -232,7 +302,7 @@
     for (const type of types) {
       if (!usedTypes.has(type.ident)) fail(`Der Gerätetyp mit Identnummer ${type.ident} wird von keiner Station verwendet.`);
     }
-    return { format: FORMAT, version: VERSION, master, types, stations };
+    return { format: FORMAT, version, master, types, stations };
   }
 
   function encode(plan) {
@@ -353,8 +423,19 @@
     return validate(readStrictJson(bytes));
   }
 
+  function nextStationId(stations) {
+    const ids = new Set(stations.map((station) => station.id));
+    let id = Math.max(0, ...ids) + 1;
+    if (id > MAX_ID) {
+      id = 1;
+      while (ids.has(id)) id++;
+    }
+    return id;
+  }
+
   function addStation(plan, model, address) {
     const copy = validate(plan);
+    if (isFixed(copy)) fail("GSD-Gerätetypen und das feste DP-Runner-Profil dürfen nicht gemischt werden.");
     if (copy.stations.length >= MAX_STATIONS) fail(`Der Busentwurf ist auf ${MAX_STATIONS} Stationen begrenzt.`);
     const candidate = withInputDiagnosis(() => new Snapshot().type(model, "Ausgewählter Gerätetyp"),
       "Die Daten des ausgewählten Gerätetyps konnten nicht gelesen werden.");
@@ -362,15 +443,26 @@
     if (existing && JSON.stringify(existing) !== JSON.stringify(candidate)) {
       fail(`Für Identnummer ${candidate.ident} verwendet der Busentwurf bereits einen anderen Typstand.`);
     }
-    const ids = new Set(copy.stations.map((station) => station.id));
-    let id = Math.max(0, ...ids) + 1;
-    if (id > MAX_ID) {
-      id = 1;
-      while (ids.has(id)) id++;
-    }
+    const id = nextStationId(copy.stations);
     const type = existing ?? candidate;
     if (!existing) copy.types.push(type);
     copy.stations.push({ id, address, ident: type.ident, slots: [], parameters: type.userPrmData.slice() });
+    return validate(copy);
+  }
+
+  function addFixedStation(plan, address) {
+    const copy = validate(plan);
+    if (!isFixed(copy)) {
+      if (copy.stations.length !== 0) fail("GSD-Gerätetypen und das feste DP-Runner-Profil dürfen nicht gemischt werden.");
+      if (copy.master !== RUNNER_MASTER) {
+        fail(`Für das feste DP-Runner-Profil muss die Offline-Masteradresse des leeren Entwurfs bereits ${RUNNER_MASTER} sein.`);
+      }
+      copy.version = RUNNER_VERSION;
+      copy.types = [RUNNER_TYPE];
+    }
+    if (copy.stations.length >= MAX_STATIONS) fail(`Der Busentwurf ist auf ${MAX_STATIONS} Stationen begrenzt.`);
+    const id = nextStationId(copy.stations);
+    copy.stations.push({ id, address, ident: RUNNER_TYPE.ident, slots: [], parameters: [] });
     return validate(copy);
   }
 
@@ -380,13 +472,15 @@
     const index = copy.stations.findIndex((station) => station.id === target);
     if (index < 0) fail(`Im Busentwurf gibt es keine Station mit ID ${target}.`);
     const [removed] = copy.stations.splice(index, 1);
+    if (isFixed(copy) && copy.stations.length === 0) return empty();
     if (!copy.stations.some((station) => station.ident === removed.ident)) {
       copy.types = copy.types.filter((type) => type.ident !== removed.ident);
     }
     return copy;
   }
 
-  const api = Object.freeze({ MAX_BYTES, empty, validate, encode, decode, addStation, removeStation, readStrictJson });
+  const api = Object.freeze({ MAX_BYTES, empty, validate, encode, decode, addStation, removeStation, readStrictJson,
+    addFixedStation, isFixed, RUNNER_TYPE });
   if (typeof module === "object" && module?.exports) module.exports = api;
   if (typeof window !== "undefined") window.SentinelBusPlan = api;
 })();

@@ -1192,6 +1192,15 @@ button:disabled { opacity: .6; }
 .simulator .bus-master h3 { color: var(--ink-blue); }
 .simulator .bus-station-toggle { inline-size: 100%; text-align: start; }
 .simulator .bus-station-toggle[aria-expanded="true"] { border-color: #44739a; background: #e6f0fa; }
+.simulator .bus-runner-profile {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(12rem, 100%), 1fr));
+  gap: .3rem .65rem;
+  margin: 0;
+  font-size: .86rem;
+}
+.simulator .bus-runner-profile dt { font-weight: 650; }
+.simulator .bus-runner-profile dd { margin: 0; }
 .simulator .bus-station-editor { display: grid; gap: .55rem; border-block-start: 1px solid var(--edge); padding-block-start: .55rem; }
 .simulator .bus-editor-field { display: grid; justify-items: start; gap: .3rem; min-width: 0; }
 .simulator .bus-editor-field label { font-weight: 650; font-size: .86rem; }

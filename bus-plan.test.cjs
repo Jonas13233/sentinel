@@ -4,8 +4,11 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { runInNewContext } = require('node:vm');
 const bus = require('./web/bus-plan.js');
 const gsd = require('./web/gsd.js');
+const dp = require('./web/dp-diagnosis.js');
+const ioMap = require('./web/io-map.js');
 
 const example = (name) => fs.readFileSync(path.join(__dirname, 'examples', name));
 const fixture = example('lernstation.bus.json');
@@ -26,9 +29,9 @@ function rejects(action, label) {
   }, label);
 }
 
-function rejectsEdits(cases) {
+function rejectsEdits(cases, fresh = planFromFile) {
   for (const [label, change] of cases) {
-    const plan = planFromFile();
+    const plan = fresh();
     change(plan);
     rejects(() => bus.validate(plan), label);
     rejects(() => bus.decode(bytes(JSON.stringify(plan))), label);
@@ -376,4 +379,239 @@ test('removeStation entfernt per ID nur die Zielstation und räumt Typen erst na
   assert.deepEqual(oneLess.stations, original.stations.slice(1));
   assert.deepEqual(oneLess.types, original.types);
   assert.deepEqual(mixed, original);
+});
+
+// Erwartungswerte unabhängig vom Produktivexport und von der Beispieldatei.
+const runnerType = () => ({
+  kind: 'dp-runner-et200l-v1', ident: 23, baud: 19200, config: [33, 17],
+  userPrmData: [0, 0, 0, 0, 0], inputBytes: 2, outputBytes: 2, byteOrder: 'little',
+  watchdogMs: 1000, minTsdr: 30,
+});
+const runnerStation = (id, address) => ({ id, address, ident: 23, slots: [], parameters: [] });
+const runnerPlan = () => ({
+  format: 'sentinel-dp-plan', version: 2, master: 2, types: [runnerType()],
+  stations: [runnerStation(1, 5), runnerStation(2, 9)],
+});
+const gsdIdent23 = () => gsd.parse(bytes(gsdFixture.toString('utf8').replace('Ident_Number=0x5A31', 'Ident_Number=0x0017')));
+
+test('Runner-Profil ist exakt und tief eingefroren; Beispieldatei und kanonischer Download stimmen', () => {
+  const expected = runnerPlan();
+  assert.deepEqual(bus.RUNNER_TYPE, runnerType());
+  for (const part of [bus.RUNNER_TYPE, bus.RUNNER_TYPE.config, bus.RUNNER_TYPE.userPrmData]) {
+    assert.equal(Object.isFrozen(part), true);
+  }
+  assert.throws(() => { bus.RUNNER_TYPE.baud = 9600; }, TypeError);
+  assert.throws(() => { bus.RUNNER_TYPE.config[0] = 17; }, TypeError);
+  assert.throws(() => { bus.RUNNER_TYPE.userPrmData.push(0); }, TypeError);
+  assert.deepEqual(bus.RUNNER_TYPE, runnerType());
+
+  const file = example('et200l-runner.bus.json');
+  assert.deepEqual(JSON.parse(file.toString('utf8')), expected);
+  const decoded = bus.decode(file);
+  assert.deepEqual(decoded, expected);
+  assert.equal(bus.isFixed(decoded), true);
+  assert.deepEqual(bus.validate(decoded), expected);
+  const canonical = bus.encode(decoded);
+  assert.deepEqual(JSON.parse(canonical), expected);
+  assert.deepEqual(bus.decode(bytes(canonical)), expected);
+  assert.equal(bus.encode(bus.decode(bytes(canonical))), canonical);
+  assert.equal(bus.encode(reverseKeys({ ...expected,
+    types: expected.types.map(reverseKeys), stations: expected.stations.map(reverseKeys),
+  })), canonical);
+});
+
+test('Runner-Stationen: nur explizites Hinzufügen aus leerem V1/Master 2 oder V2; Rückkehr zu leerem V1', () => {
+  const initial = bus.empty();
+  const original = JSON.parse(JSON.stringify(initial));
+  assert.equal(bus.isFixed(initial), false);
+  const one = bus.addFixedStation(initial, 0);
+  const both = bus.addFixedStation(one, 125);
+  assert.deepEqual(initial, original);
+  assert.equal(bus.isFixed(one), true);
+  const [first, second] = both.stations;
+  assert.notEqual(first.id, second.id);
+  assert.deepEqual(one, { ...runnerPlan(), stations: [runnerStation(first.id, 0)] });
+  assert.deepEqual(both, { ...runnerPlan(), stations: [runnerStation(first.id, 0), runnerStation(second.id, 125)] });
+  assert.deepEqual(bus.validate({ ...one, stations: [runnerStation(2147483647, 0)] }).stations,
+    [runnerStation(2147483647, 0)]);
+  for (const address of [-1, 126, '5', 5.5, undefined]) {
+    assert.throws(() => bus.addFixedStation(one, address), /Adresse/i);
+  }
+  assert.throws(() => bus.addFixedStation(one, 2), /Master/i);
+  assert.throws(() => bus.addFixedStation(one, 0), /Adresse.*(?:bereits|belegt|vergeben|doppelt)/i);
+  const wrongMaster = { ...initial, master: 0 };
+  assert.throws(() => bus.addFixedStation(wrongMaster, 5), /Master.*\b2\b/i);
+  assert.deepEqual(wrongMaster, { ...original, master: 0 });
+  const rest = bus.removeStation(both, first.id);
+  assert.deepEqual(rest, { ...runnerPlan(), stations: [second] });
+  assert.equal(bus.isFixed(rest), true);
+  const cleared = bus.removeStation(rest, second.id);
+  assert.deepEqual(cleared, original);
+  assert.equal(bus.isFixed(cleared), false);
+  assert.deepEqual(both.stations, [runnerStation(first.id, 0), runnerStation(second.id, 125)]);
+});
+
+test('GSD-V1 bleibt auch mit Ident 23 ein eigener Typ; Mischpläne und falsche Versionen werden abgewiesen', () => {
+  const model = gsdIdent23();
+  assert.equal(model.ident, 23);
+  const learning = bus.addStation(bus.empty(), model, 5);
+  const fixed = runnerPlan();
+  assert.equal(learning.version, 1);
+  assert.equal(bus.isFixed(learning), false);
+  assert.deepEqual(bus.decode(bytes(bus.encode(learning))), learning);
+  for (const current of [learning, planFromFile()]) {
+    const before = bus.encode(current);
+    assert.throws(() => bus.addFixedStation(current, 11), /GSD|misch|leer/i);
+    assert.equal(bus.encode(current), before);
+    const mislabeled = { ...current, version: 2 };
+    assert.throws(() => bus.validate(mislabeled), /Version 1/);
+    assert.throws(() => bus.decode(bytes(JSON.stringify(mislabeled))), /Version 1/);
+  }
+  assert.throws(() => bus.addStation(fixed, model, 11), /Runner|Festprofil|GSD|misch/i);
+  assert.deepEqual(fixed, runnerPlan());
+  rejectsEdits([
+    ['Runner-Typ im V1', (p) => { p.version = 1; }],
+    ['GSD und Runner in V2', (p) => { p.types.push(modelFromGsd()); }],
+    ['GSD-Station in V2', (p) => { p.stations.push(planFromFile().stations[0]); }],
+  ], runnerPlan);
+});
+
+test('V2-Schema weist Manipulationen aller Festwerte, Felder, Adressen und IDs ab', () => {
+  const changedType = {
+    kind: 'gsd', ident: 24, baud: 9600, config: [17, 33], userPrmData: [0, 1, 0, 0, 0],
+    inputBytes: 4, outputBytes: 1, byteOrder: 'big', watchdogMs: 999, minTsdr: 31,
+  };
+  rejectsEdits([
+    ...Object.entries(changedType).map(([field, value]) => [`geändertes Festfeld ${field}`, (p) => { p.types[0][field] = value; }]),
+    ...Object.keys(changedType).map((field) => [`fehlendes Festfeld ${field}`, (p) => { delete p.types[0][field]; }]),
+    ...['vendor', 'revision', 'modules'].map((field) => [`unbelegtes Festfeld ${field}`, (p) => { p.types[0][field] = null; }]),
+    ['anderes Format', (p) => { p.format = 'sentinel-projekt'; }],
+    ['Version als Text', (p) => { p.version = '2'; }],
+    ['Zusatzfeld am Plan', (p) => { p.note = ''; }],
+    ['Live-Master 0', (p) => { p.master = 0; }],
+    ['Master als Text', (p) => { p.master = '2'; }],
+    ['kein Typ', (p) => { p.types = []; }],
+    ['doppelter Typ', (p) => { p.types.push(runnerType()); }],
+    ['kein Teilnehmer', (p) => { p.stations = []; }],
+    ['33 Teilnehmer', (p) => { p.stations = Array.from({ length: 33 }, (_, i) => runnerStation(i + 1, i + 3)); }],
+    ['Masteradresse belegt', (p) => { p.stations[0].address = 2; }],
+    ['doppelte Adresse', (p) => { p.stations[1].address = 5; }],
+    ['doppelte ID', (p) => { p.stations[1].id = 1; }],
+    ...[-1, 126, 5.5, '5'].map((address) => [`Adresse ${JSON.stringify(address)}`, (p) => { p.stations[0].address = address; }]),
+    ...[0, 2147483648, 1.5, '1'].map((id) => [`ID ${JSON.stringify(id)}`, (p) => { p.stations[0].id = id; }]),
+    ['abweichende Stationsidentität', (p) => { p.stations[0].ident = 24; }],
+    ['Identität als Text', (p) => { p.stations[0].ident = '23'; }],
+    ['erfundener Steckplatz', (p) => { p.stations[0].slots.push({ position: 1, ident: 23, module: 0 }); }],
+    ['bearbeitbare Stationsparameter', (p) => { p.stations[0].parameters = runnerType().userPrmData; }],
+    ['Parameter sind keine Liste', (p) => { p.stations[0].parameters = {}; }],
+    ['fehlende Slots', (p) => { delete p.stations[0].slots; }],
+    ['erfundene Klemmen', (p) => { p.stations[0].terminals = []; }],
+    ...[-1, 256, 33.5, '33', null].map((byte) => [`Konfigurationsbyte ${JSON.stringify(byte)}`, (p) => { p.types[0].config[0] = byte; }]),
+    ['verlängerte Typ-Parameter', (p) => { p.types[0].userPrmData.push(0); }],
+  ], runnerPlan);
+  const max = { ...runnerPlan(), stations: Array.from({ length: 32 }, (_, i) => runnerStation(i + 1, i + 3)) };
+  assert.deepEqual(bus.decode(bytes(bus.encode(max))), max);
+  assert.throws(() => bus.addFixedStation(max, 125), /32/);
+});
+
+test('V2 verwendet dieselben strikten JSON- und Direkt-API-Regeln wie V1', () => {
+  const valid = JSON.stringify(runnerPlan());
+  for (const text of [
+    valid.replace('"version":2', '"version":2,"version":2'),
+    valid.replace('"baud":19200', String.raw`"ba\u0075d":19200,"baud":19200`),
+    valid.replace('"id":1', '"id":1,"id":1'),
+  ]) {
+    assert.notEqual(text, valid);
+    assert.deepEqual(JSON.parse(text), runnerPlan());
+    rejects(() => bus.decode(bytes(text)), 'doppelter JSON-Schlüssel in V2');
+  }
+  const escapedOnce = valid.replace('"baud"', String.raw`"ba\u0075d"`);
+  assert.deepEqual(bus.decode(bytes(escapedOnce)), runnerPlan());
+  rejects(() => bus.decode(bytes(valid + '{}')), 'zweites JSON-Objekt');
+  const deep = valid.replace('"slots":[]', `"slots":${'['.repeat(15000)}0${']'.repeat(15000)}`);
+  rejects(() => bus.decode(bytes(deep)), 'übertiefe V2-Slots');
+  for (const tamper of [
+    (p) => { delete p.types[0].config[0]; },
+    (p) => { p.types[0].userPrmData.note = 0; },
+    (p) => { p.stations[0].slots[Symbol('extra')] = 0; },
+    (p) => { Object.defineProperty(p.types[0], 'baud', { get() { return 19200; } }); },
+  ]) {
+    const plan = runnerPlan();
+    tamper(plan);
+    rejects(() => bus.validate(plan), 'kein exakter JSON-Datensnapshot');
+    rejects(() => bus.encode(plan), 'kein exakter JSON-Download');
+  }
+});
+
+test('Offline-Replay vergleicht V2 nach Adresse, Ident und Master 2, aber löst MAP ausschließlich für V1 auf', () => {
+  const capture = bytes('SENTINEL-DP-DIAG 1\nMAP 5 0017 1 1 0\nAT 0\n'
+    + '5 RX 08 0C 00 02 00 17 42 02 81 83 21\n'
+    + '9 RX 00 0C 00 00 5A 31\n12 RX 00 0C 00 02 00 17\n'
+    + 'AT 1\n9 RX 00 0C 00 02 00 17\n');
+  const plan = bus.decode(bytes(JSON.stringify(runnerPlan())));
+  const result = dp.analyze(capture, plan);
+  const steps = dp.analyzeSteps(capture, plan);
+  let step;
+  do { step = steps.next(); } while (!step.done);
+  assert.deepEqual(step.value, result, 'derselbe Auswertungspfad wie im Offline-Panel');
+  const [initial, next] = result.frames;
+  assert.deepEqual(initial.rows.map(({ address, expected, ident, master }) => [address, expected, ident, master]), [
+    [5, 23, 23, 2], [9, 23, 23089, 0], [12, null, 23, 2],
+  ]);
+  const [matched, mismatch, unplanned] = initial.rows;
+  assert.match(matched.notes.join(' '), /stimmt.*überein/i);
+  assert.doesNotMatch(matched.notes.join(' '), /Fremdmaster/i);
+  assert.match(mismatch.notes.join(' '), /abweich.*Typ.*0x5A31.*0x0017/i);
+  assert.match(mismatch.notes.join(' '), /Fremdmaster.*\b0\b.*\b2\b/i);
+  assert.match(unplanned.notes.join(' '), /ungeplant|nicht.*geplant/i);
+  assert.equal(next.rows[0].kind, 'unseen');
+  assert.equal(next.rows[0].expected, 23);
+  assert.match(matched.notes.join(' '), /MAP.*(?:nicht angewendet|ignoriert).*\broh\b/i);
+  assert.deepEqual(matched.faults.map(({ ref, slot, moduleName, channel }) => [ref, slot, moduleName, channel]), [
+    [1, null, null, null], [1, null, null, 3],
+  ]);
+
+  const learning = bus.addStation(bus.empty(), gsdIdent23(), 5);
+  learning.stations[0].slots = [{ position: 1, ident: 23, module: 0 }];
+  const resolved = dp.analyze(capture, learning).frames[0].rows[0];
+  assert.deepEqual(resolved.faults.map(({ ref, slot, moduleName, channel }) => [ref, slot, moduleName, channel]), [
+    [1, 1, '8 DI', null], [1, 1, '8 DI', 3],
+  ]);
+});
+
+test('Diagnose-Replay liest bei passendem MAP nie .modules des Festprofils', () => {
+  const sources = ['bus-plan.js', 'dp-diagnosis.js'].map((file) => fs.readFileSync(path.join(__dirname, 'web', file), 'utf8'));
+  // Nur im isolierten VM-Kontext beobachten: Ein exakter Runner-Snapshot besitzt kein Feld modules.
+  const reads = runInNewContext(`${sources.join('\n;\n')}
+    let reads = 0;
+    Object.defineProperty(Object.prototype, 'modules', {
+      get() { if (this.kind === 'dp-runner-et200l-v1') reads++; },
+    });
+    window.SentinelDPDiagnosis.analyze(capture, JSON.parse(planText));
+    reads;
+  `, { window: {}, TextEncoder, TextDecoder, planText: JSON.stringify(runnerPlan()),
+    capture: bytes('SENTINEL-DP-DIAG 1\nMAP 5 0017 1 1 0\nAT 0\n5 RX 08 0C 00 02 00 17 42 02\n'),
+  });
+  assert.equal(reads, 0);
+});
+
+test('E/A-Modell lehnt V2 als aktuellen Plan und in einer Zuordnungsdatei mit eigener Begründung ab', () => {
+  const learningFile = example('lernstation.io.json');
+  const learning = JSON.parse(learningFile.toString('utf8'));
+  const fixed = runnerPlan();
+  const forged = { ...learning, plan: fixed };
+  const reason = /Runner|Festprofil|festes Profil|(?:Busentwurf|Busplan).*Version 2/i;
+  assert.deepEqual(ioMap.decode(learningFile, learning.plan, learning.project), learning);
+  for (const action of [
+    () => ioMap.create(fixed, learning.project),
+    () => ioMap.validate(forged),
+    () => ioMap.encode(forged),
+    () => ioMap.channels(forged),
+    () => ioMap.decode(learningFile, fixed, learning.project),
+    () => ioMap.decode(bytes(JSON.stringify(forged)), learning.plan, learning.project),
+  ]) {
+    assert.throws(action, reason);
+  }
+  assert.deepEqual(fixed, runnerPlan());
+  assert.deepEqual(ioMap.decode(learningFile, learning.plan, learning.project), learning);
 });

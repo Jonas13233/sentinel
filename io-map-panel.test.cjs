@@ -11,6 +11,7 @@ const { htmlDocument } = require("./test-support/offline-dom.cjs");
 const read = (path) => readFileSync(join(__dirname, path), "utf8");
 const html = read("web/index.html");
 const samplePlan = () => JSON.parse(read("examples/lernstation.bus.json"));
+const fixedPlan = () => JSON.parse(read("examples/et200l-runner.bus.json"));
 const sampleMap = () => JSON.parse(read("examples/lernstation.io.json"));
 const sampleProject = () => sampleMap().project;
 const link = (direction, channel, symbol) => ({ stationId: 2, slot: 2, direction, channel, type: "BOOL", symbol });
@@ -397,6 +398,76 @@ test("Exakter Lernstation-Typstand; echte Planeingabe und ST-Wechsel sperren bis
   assert.equal(f.downloads.length, 0);
 });
 
+test("Busplan V2 sperrt alte Lernzuordnung und Signalprobe, behält aber den alten Entwurf", async (t) => {
+  const f = fixture(t);
+  const { I, press, selectFile } = f;
+  await f.loadPlan();
+  press("couple");
+  f.choose(I("station"), "2");
+  f.editChannel("DI3", "START");
+  const rows = [{ address: 5, inputs: 1, outputs: 0 }];
+  f.publish({ stations: rows, mode: "STOP" });
+  assert.deepEqual(f.values(), ["TRUE"]);
+  const pending = slowFile(sampleMap(), "alter-lernstand.json");
+  await selectFile(pending.selected);
+
+  const fixed = fixedPlan();
+  const reason = /DP-Runner-Festprofil \(Busplan V2\).*E\/A-Zuordnung.*Dateiimport.*Signalprobe.*gesperrt/;
+  await f.previewPlan(fixed);
+  assert.match(I("source").textContent, /offene Planeingaben/);
+  assert.doesNotMatch(I("source").textContent, reason, "Eine bloße V2-Dateivorschau aktiviert das Festprofil nicht");
+  f.click(f.B("file-accept"));
+  assert.deepEqual(f.plan(), fixed);
+  assert.match(I("source").textContent, reason);
+  assert.match(I("status").textContent, reason);
+  assert.equal(I("couple").disabled, true);
+  assert.equal(I("locked").hidden, false);
+  assert.equal(I("work").hidden, true);
+  assert.equal(I("file-actions").hidden, true);
+  assert.equal(I("accept").disabled, true);
+  assert.deepEqual(f.values(), ["—"]);
+  assert.equal(f.warnsBeforeUnload(), true, "Ungesicherte Lernzuordnung bleibt erhalten");
+
+  await f.previewPlan();
+  assert.equal(f.plan(), null, "Auch unter V2 wird bei offenen Eingaben kein Snapshot freigegeben");
+  assert.match(I("source").textContent, /offene Planeingaben/);
+  assert.match(I("source").textContent, reason, "Die Sperre folgt dem aktiven V2-Profil, nicht der V1-Vorschau");
+  assert.match(I("status").textContent, reason);
+  assert.equal(I("couple").disabled, true);
+  const busUnchanged = f.guardBus();
+  const lockedFile = file(sampleMap());
+  let dialogs = 0;
+  I("file").addEventListener("click", () => { dialogs++; });
+  I("choose").click();
+  assert.equal(dialogs, 0);
+  I("file").files = [lockedFile];
+  I("file").dispatchEvent(new Event("change"));
+  I("accept").click();
+  I("unlink").click();
+  I("save").click();
+  await pending.finish();
+  assert.equal(lockedFile.reads, 0);
+  assert.equal(I("file-status").textContent, "", "Verspätete Lern-Datei erzeugt unter V2 keine Vorschau");
+  assert.equal(I("file-actions").hidden, true);
+  assert.equal(I("accept").disabled, true);
+  assert.equal(f.downloads.length, 0);
+  I("probe").dispatchEvent(new Event("toggle"));
+  f.publish({ stations: rows, mode: "RUN", project: null });
+  assert.match(I("source").textContent, reason, "Sperrgrund auch ohne ST-Entwurf");
+  assert.deepEqual(f.values(), ["—"]);
+  busUnchanged();
+
+  f.publish({ project: sampleProject() });
+  f.click(f.B("file-accept"));
+  assert.deepEqual(f.plan(), samplePlan());
+  assert.doesNotMatch(I("source").textContent, reason, "Der alte V2-Stand liefert keinen Sperrgrund für V1");
+  assert.equal(I("work").hidden, true, "Keine automatische Reaktivierung");
+  f.confirm(/für denselben Stand wieder aktivieren/);
+  press("couple");
+  coverage(f, 1, 1);
+  assert.deepEqual((await f.download()).links, [link("DI", 3, "Start")]);
+});
+
 test("Dateiimport: beide Stände und Struktur prüfen, erst bewusst übernehmen, keinen ST ausführen", async (t) => {
   const project = { ...sampleProject(), program: "IF ???\n" }; // Der lokale ST-Entwurf muss nicht syntaktisch freigegeben sein.
   const expected = { ...sampleMap(), project };
@@ -414,6 +485,7 @@ test("Dateiimport: beide Stände und Struktur prüfen, erst bewusst übernehmen,
     busUnchanged();
   };
   for (const [invalid, error] of [
+    [{ ...expected, plan: fixedPlan() }, /DP-Runner-Festprofil.*Dateiimport.*gesperrt/],
     [{ ...expected, plan: { ...samplePlan(), master: 3 } }, /anderer Planstand/],
     [{ ...expected, project: { ...project, program: "IF ??? \n" } }, /anderer ST- oder Symbolstand/],
     [JSON.stringify(expected).replace('"version":1', '"version":1,"versio\\u006e":1'), /Doppelter JSON-Schlüssel/],

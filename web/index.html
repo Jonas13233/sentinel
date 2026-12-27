@@ -385,10 +385,10 @@ S5.Q0 := M.Aktiv;</code></pre>
             <h2 id="bus-title">PROFIBUS-Busentwurf</h2>
           </div>
         </header>
-        <p><strong>Nur ein lokaler Entwurf.</strong> Das neutrale Offlineprofil hat keinen realen Master.
-          Kein Transfer, kein Buszugriff und keine Änderung am ST- oder Simulatorprojekt. Der Entwurf bleibt
-          nur bis zum Verlassen der Seite im Browser; sichern Sie ihn per JSON-Download.</p>
-        <p class="hint">Die Prüfung umfasst Struktur, Referenzen und Werte, keine Geräteauslegung.
+        <p><strong>Nur ein lokaler Entwurf.</strong> Kein Transfer, kein Buszugriff und keine Änderung am
+          ST- oder Simulatorprojekt. Der Entwurf bleibt nur bis zum Verlassen der Seite im Browser;
+          sichern Sie ihn per JSON-Download.</p>
+        <p class="hint">Für GSD-Pläne prüft der Editor Struktur, Referenzen und Werte, keine Geräteauslegung.
           Lücken sind zulässig; aus Konfigurationsbytes werden weder Datenlängen noch Regeln für wiederholte
           Module oder zulässige Positionen abgeleitet.</p>
         <div class="actions" role="group" aria-label="Busentwurf-Datei">
@@ -409,8 +409,14 @@ S5.Q0 := M.Aktiv;</code></pre>
         <details id="bus-strand" open>
           <summary>PROFIBUS-DP-Strang · Offlineprofil</summary>
           <div class="bus-body">
-            <p class="hint">Adressen: 0–125, für Master und Teilnehmer eindeutig. Eine neue Station beginnt
-              mit „Station planen“ an einem übernommenen Typ im <a href="#gsd-catalog">Sitzungskatalog</a>.</p>
+            <p class="hint">Adressen: 0–125, für Master und Teilnehmer eindeutig. GSD-Stationen planen Sie
+              an einem übernommenen Typ im <a href="#gsd-catalog">Sitzungskatalog</a>.</p>
+            <div class="actions">
+              <button id="bus-add-runner" type="button" aria-describedby="bus-runner-help" disabled>ET 200L aus Runner-Profil hinzufügen</button>
+            </div>
+            <p id="bus-runner-help" class="hint">Das feste Runner-Profil braucht einen eigenen Plan mit Master 2.
+              Keine Mischung mit GSD-Stationen. Der Live-Prüfstand nutzt Master 0 und andere Stationen;
+              es gibt keine automatische Zuordnung oder Übertragung.</p>
             <section id="bus-add" class="bus-card" aria-labelledby="bus-add-title" hidden>
               <h3 id="bus-add-title">Station planen</h3>
               <p id="bus-add-model"></p>
@@ -426,9 +432,10 @@ S5.Q0 := M.Aktiv;</code></pre>
             <ul id="bus-line" class="bus-line" role="list" aria-label="Master und Teilnehmer am Offline-Bus">
               <li class="bus-node">
                 <div class="bus-card bus-master">
-                  <h3>DP-Master · neutrales Offlineprofil</h3>
+                  <h3 id="bus-master-title">DP-Master · neutrales Offlineprofil</h3>
                   <p id="bus-master-current">Adresse 2</p>
-                  <div class="bus-editor-field">
+                  <p id="bus-master-fixed" class="hint" hidden>Masteradresse 2 ist in diesem Runner-Plan fest.</p>
+                  <div id="bus-master-editor" class="bus-editor-field">
                     <label for="bus-master">Masteradresse bearbeiten</label>
                     <input id="bus-master" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" disabled>
                     <div class="actions">

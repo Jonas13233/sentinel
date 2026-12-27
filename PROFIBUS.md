@@ -29,6 +29,32 @@ bleiben aktiv. Siehe [LIVE.md](LIVE.md).
   unter `/home/a/ET200L-PROFIBUS/.venv` installiert. Keine zwei Masterprozesse
   gleichzeitig auf denselben Adapter starten.
 
+## Festes Profil der DP-CLI
+
+Die folgenden Werte stammen aus [`dp_runner.py`](dp_runner.py), nicht aus
+Herstellerunterlagen, einer GSD oder einer Geräteerkennung:
+
+| Feld | Wert | Fundstelle |
+| --- | --- | --- |
+| Masteradresse, Identnummer | `2`, `0x0017` | [`MASTER`, `IDENT`](dp_runner.py#L23-L24) |
+| Übertragungsrate | 19 200 Baud | [`phy.setConfig`](dp_runner.py#L297) |
+| Konfigurations- und User-Parameterbytes | `21 11` und `00 00 00 00 00` (hex) | [`setCfgDataElements`, `setUserPrmData`](dp_runner.py#L306-L307) |
+| Prozessdaten je Station | 2 Byte Eingang (`I0`–`I15`), 2 Byte Sollausgang (`Q0`–`Q15`), Little Endian | [`ZERO`](dp_runner.py#L25), [`inputSize`, `outputSize`](dp_runner.py#L305), [Ausgang kodieren](dp_runner.py#L126-L130), [Eingang dekodieren](dp_runner.py#L401-L404) |
+| Gerätewatchdog, minTSDR | `1000 ms`, `30` | [`WATCHDOG_MS`](dp_runner.py#L26), [`setWatchdog`, `minTSDR`](dp_runner.py#L308-L309) |
+
+Die Bitbereiche bezeichnen das Datenabbild, nicht physische Klemmen. Die
+Sollausgänge sind keine Messwerte. Das Profil ist nicht mit dem getrennten
+Live-Prüfstand gleichzusetzen: Dort sind [Master `0` und Stationen `2`
+(`0x0017`) und `3` (`0x0015`)](live_wire.py#L13-L15) festgelegt. Eine
+Übereinstimmung einzelner Werte ist kein Nachweis der Eignung oder Freigabe.
+
+Der Simulator kann diese Quellwerte als [separaten Offline-Busentwurf V2](BUSPLAN.md#festes-runner-profil-als-eigenen-plan-anlegen)
+darstellen. Die Teilnehmeradressen werden dort von Hand gewählt; `5` und `9`
+in der [Beispieldatei](examples/et200l-runner.bus.json) sind Planadressen,
+keine fest im Runner vorgegebenen Adressen oder Gerätebefunde. Der Plan ist
+keine Eingabe für die DP-CLI oder den Live-Dienst. Er ändert weder Runner- noch
+Live-Konfiguration und legt keine Zuordnung zum ST- oder Simulatorprojekt an.
+
 ## Ablauf
 
 1. Stationsliste und Programm zunächst in der Web-IDE simulieren. STOP, speichern,
@@ -60,7 +86,8 @@ bleiben aktiv. Siehe [LIVE.md](LIVE.md).
 ## Scan, Fristen und Fehler in der DP-CLI
 
 - Die CLI lädt ausschließlich Projekt-JSON **Version 1** (`version`,
-  `addresses`, `program`), keine V2-Symbolprojekte. Sie beginnt mit
+  `addresses`, `program`), keine V2-Symbolprojekte und keine Dateien des
+  [Offline-Busentwurfs](BUSPLAN.md). Sie beginnt mit
   Nullausgängen. Der erste `Runtime.scan()` erfordert ein frisches
   Eingangswort (2 Bytes, Little Endian) von jeder konfigurierten Station.
   Jede weitere Runde sammelt erneut ein Wort je Station; Mehrfachantworten

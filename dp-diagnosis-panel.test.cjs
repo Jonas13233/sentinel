@@ -178,9 +178,9 @@ function fixture(t) {
   const stations = () => D("rows").querySelectorAll(".dpdiag-station").map((row) => row.querySelector("button"));
   return { $, D, B, G, document, root, readers, confirmations, click, pick, select, start, snapshot, clear, items, stations,
     clock, computing,
-    async previewPlan(bytes = planBytes) {
+    async previewPlan(bytes = planBytes, name = "lernstation.bus.json") {
       click(B("load"));
-      pick(B("file"), file("lernstation.bus.json", bytes));
+      pick(B("file"), file(name, bytes));
       await new Promise(setImmediate);
       assert.equal(B("file-accept").hidden, false, B("file-status").textContent);
     },
@@ -310,6 +310,58 @@ test("mitgelieferte synthetische Lernstation: explizite Auswertung, Soll/Ist, Mo
   assert.deepEqual(state(G("catalog")), catalogUI);
 });
 
+test("V2-Offline-Festprofil: Solltyp, Fremdmaster und rohe Diagnose ohne Steckplatzzuordnung", async (t) => {
+  const f = fixture(t);
+  const { D, B, click } = f;
+  const name = "et200l-runner.bus.json";
+  await f.previewPlan(read(`examples/${name}`), name);
+  click(B("file-accept"));
+  const before = f.snapshot(), planUI = state(B("plan"));
+  assert.equal(before.version, 2);
+  f.run(file("runner-synthetisch.dpdiag", `${HEADER}\nMAP 5 0017 1 2 1\nAT 0\n5 RX 08 0C 00 02 00 17 42 02 81 83 21`
+    + "\nAT 20\n9 RX 00 0C 00 00 00 18"));
+  assert.match(D("status").textContent, /Masteradresse im Entwurf: 2.*DP-Runner · ET 200L 0x0017 \(Offline-Festprofil\)/);
+  assert.match(D("status").textContent, /Keine Hersteller-GSD\. Keine Geräteprüfung oder Freigabe\./);
+  assert.deepEqual(texts(f.stations()), ["Adresse 5 · Antwort aufgezeichnet", "Adresse 9 · Nicht geprüft"]);
+  assert.deepEqual(f.detail(5, "Antwort aufgezeichnet"), { "Typ-ID (Ist)": "0x0017", Solltyp: "0x0017 · DP-Runner · ET 200L",
+    Master: "Adresse 2", "Stationsstatus 1 / 2 / 3": "08 0C 00" });
+  assert.match(D("notes").textContent, /MAP wird nicht angewendet.*Kanalreferenzen bleiben roh/);
+  assert.deepEqual(texts(f.items("faults")), ["Referenz 1 · nur Rohreferenz",
+    "Referenz 1 · nur Rohreferenz · Kanal 3 (roh) · Richtung: Ausgang · Auflösungscode 1 · Fehlercode 1"]);
+  assert.doesNotMatch(D("faults").textContent, /Steckplatz|Modul|\b[IQ]\d+\b/);
+
+  click(D("next"));
+  assert.equal(f.detail(9, "Antwort aufgezeichnet")["Typ-ID (Ist)"], "0x0018");
+  assert.match(D("notes").textContent, /Abweichender Typ.*Fremdmaster aufgezeichnet: Adresse 0 statt Offline-Soll 2/s);
+  assert.equal(f.items("faults").length, 0);
+  click(D("cancel"));
+  f.clear(false);
+  assert.equal(f.document.activeElement, D("choose"));
+  assert.deepEqual(f.snapshot(), before);
+  assert.deepEqual(state(B("plan")), planUI);
+});
+
+test("V2: Auflösungscode 0 zeigt das Kanal-Rohfeld, nicht einen Einzelkanal", async (t) => {
+  const f = fixture(t);
+  const name = "et200l-runner.bus.json";
+  await f.previewPlan(read(`examples/${name}`), name);
+  f.click(f.B("file-accept"));
+  const rx = "5 RX 08 04 00 02 00 17";
+  f.run(file("rohes-kanalfeld.dpdiag", source(`${rx} 81 43 01`)));
+  f.detail(5, "Antwort aufgezeichnet");
+  assert.deepEqual(texts(f.items("faults")), [
+    "Referenz 1 · nur Rohreferenz · Kanal-Rohfeld: 3 (kein Einzelkanal) · Richtung: Eingang · Auflösungscode 0 · Fehlercode 1",
+  ]);
+
+  f.run(file("vergleich.dpdiag", source(`${rx} 80 37 01 81 43 21 80 00 01`)));
+  f.detail(5, "Antwort aufgezeichnet");
+  assert.deepEqual(texts(f.items("faults")), [
+    "Referenz 0 · nur Rohreferenz · Kanal-Rohfeld: 55 (kein Einzelkanal) · Richtung: herstellerspezifisch · Auflösungscode 0 · Fehlercode 1",
+    "Referenz 1 · nur Rohreferenz · Kanal 3 (roh) · Richtung: Eingang · Auflösungscode 1 · Fehlercode 1",
+    "Referenz 0 · nur Rohreferenz · Kanal-Rohfeld: 0 (kein Einzelkanal) · Richtung: herstellerspezifisch · Auflösungscode 0 · Fehlercode 1",
+  ]);
+});
+
 test("ohne geplante Stationen: Sitzungskatalog zählt nicht; unauflösbare Daten bleiben roh", async (t) => {
   const f = fixture(t);
   const { D, G, click } = f;
@@ -326,7 +378,9 @@ test("ohne geplante Stationen: Sitzungskatalog zählt nicht; unauflösbare Daten
     Master: "0xFF · nicht zugeordnet", "Stationsstatus 1 / 2 / 3": "0A 0C 80" });
   for (const pattern of [/Unbekannter Gerätetyp/, /Keine Masterzuordnung/, /Station nicht bereit/, /Diagnoseüberlauf/,
     /Gerätebezogene Diagnose nicht aufgelöst.*Stationshinweis/]) assert.match(D("notes").textContent, pattern);
-  assert.deepEqual(texts(f.items("faults")), ["Referenz 1 · nicht zugeordnet · Richtung: Ausgang · Auflösungscode 0 · Fehlercode 1"]);
+  assert.deepEqual(texts(f.items("faults")), [
+    "Referenz 1 · nicht zugeordnet · Kanal-Rohfeld: 3 (kein Einzelkanal) · Richtung: Ausgang · Auflösungscode 0 · Fehlercode 1",
+  ]);
   click(f.page("notes", "Stationshinweise: nächste Seite"));
   assert.match(D("notes").textContent, /Rohreferenz.*kein einzelner Kanal/s);
   assert.doesNotMatch(D("notes").textContent, /gesund|störungsfrei/i);

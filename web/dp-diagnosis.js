@@ -252,13 +252,14 @@
     let emptyBitmaps = 0;
     let hasRawRef = false;
     let hasUnresolvedChannel = false;
-    function fault(ref, channel = null, direction = null, resolution = null, error = null) {
+    function fault(ref, channelField = null, direction = null, resolution = null, error = null) {
       if (faultBudget.remaining === 0) fail(line, `Die Diagnoseaufzeichnung überschreitet ${MAX_FAULTS} Einzelmeldungen.`);
       faultBudget.remaining--;
       const match = mapping?.get(ref);
       if (!match) hasRawRef = true;
       faults.push({ ref, slot: match?.slot ?? null, moduleName: match?.moduleName ?? null,
-        channel, direction, resolution, error });
+        channel: resolution === 0 ? null : channelField, rawChannel: resolution === 0 ? channelField : null,
+        direction, resolution, error });
     }
     for (let i = 6; i < bytes.length;) {
       const header = bytes[i];
@@ -283,8 +284,7 @@
         const resolution = bytes[i + 2] >> 5;
         // Der Code 0 lässt in diesem Profil keinen einzelnen Kanal sicher erkennen.
         if (resolution === 0) hasUnresolvedChannel = true;
-        fault(low, resolution === 0 ? null : bytes[i + 1] & 0x3f,
-          DIRECTIONS[bytes[i + 1] >> 6], resolution, bytes[i + 2] & 0x1f);
+        fault(low, bytes[i + 1] & 0x3f, DIRECTIONS[bytes[i + 1] >> 6], resolution, bytes[i + 2] & 0x1f);
       }
       i += length;
       yield 1;
@@ -297,12 +297,16 @@
     if (hasUnresolvedChannel) notes.push("Auflösungscode 0: kein einzelner Kanal sicher ableitbar.");
   }
 
-  function* evaluateRow(address, observation, station, types, master, mapping, faultBudget) {
+  function* evaluateRow(address, observation, station, types, master, mapping, faultBudget, fixedProfile) {
     const row = { address, kind: observation?.kind ?? "unseen", expected: station?.ident ?? null,
       ident: null, master: null, status: [], notes: [], faults: [] };
     const { notes } = row;
     if (!station) notes.push(row.kind === "rx" ? "Antwort an einer ungeplanten Adresse."
       : "Keine Station für diese Adresse geplant.");
+    else if (fixedProfile) {
+      notes.push("DP-Runner-Festprofil: MAP wird nicht angewendet. Diagnose- und Kanalreferenzen bleiben roh; "
+        + "keine Steckplatz-, Modul- oder E/A-Zuordnung.");
+    }
     if (row.kind === "unseen") notes.push("Geplante Adresse in dieser Runde nicht geprüft (kein Datensatz).");
     if (row.kind === "timeout") notes.push(TIMEOUT);
     if (row.kind === "invalid") notes.push(INVALID);
@@ -395,7 +399,10 @@
     const snapshot = checkedPlan(plan);
     const stations = new Map(snapshot.stations.map((station) => [station.address, station]));
     const types = new Map(snapshot.types.map((type) => [type.ident, type]));
-    const mappings = yield* matchMappings(recording.mappings, stations, types);
+    // Nur GSD-Pläne haben Module und Steckplätze. Auch ein passender MAP-Eintrag
+    // ist im gültigen V2-Festprofil keine Zuordnung; die Identnummer allein ist kein Plantyp.
+    const fixedProfile = snapshot.version === 2;
+    const mappings = fixedProfile ? null : (yield* matchMappings(recording.mappings, stations, types));
     const events = [];
     const history = new Map();
     const faultBudget = { remaining: MAX_FAULTS };
@@ -409,7 +416,7 @@
       for (const address of addresses) {
         const observation = observations.get(address);
         const row = yield* evaluateRow(address, observation, stations.get(address), types, snapshot.master,
-          mappings.get(address), faultBudget);
+          mappings?.get(address), faultBudget, fixedProfile);
         recordEvent(roundEvents, history, ms, row, observation);
         rows.push(row);
         yield 4;

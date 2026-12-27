@@ -183,8 +183,8 @@ test('JSON-Roundtrip erhält aufgelöste Referenzen und explizite null-Werte', (
   const text = `${header}\nMAP 5 5A31 1 2 1\nAT 0\n5 RX 08 0C 00 02 5A 31 42 03`;
   const { frames } = JSON.parse(JSON.stringify(analyze(text)));
   assert.deepEqual(station(frames[0], 5).faults, [
-    { ref: 0, slot: null, moduleName: null, channel: null, direction: null, resolution: null, error: null },
-    { ref: 1, slot: 2, moduleName: '8 DO', channel: null, direction: null, resolution: null, error: null },
+    { ref: 0, slot: null, moduleName: null, channel: null, rawChannel: null, direction: null, resolution: null, error: null },
+    { ref: 1, slot: 2, moduleName: '8 DO', channel: null, rawChannel: null, direction: null, resolution: null, error: null },
   ]);
 });
 
@@ -212,6 +212,74 @@ test('MAP verlangt passende Adresse, Identnummer und tatsächlich bestückten Mo
   unmapped(station(analyze(source(correct), bus.validate(changed)).frames[0], 5).faults[0], 1);
 });
 
+test('V2-Festprofil: Master, Adresse und Typ-ID vergleichen, MAP und Kanäle bleiben roh', () => {
+  const p = freezeTree(bus.decode(example('et200l-runner.bus.json')));
+  assert.equal(p.version, 2);
+  const original = JSON.stringify(p);
+  const validMap = 'MAP 5 0017 1 2 1';
+  const text = `${header}\n${validMap}\nAT 0\n5 RX 08 0C 00 02 00 17 42 02 81 83 21\n12 RX 00 0C 00 02 00 17`
+    + '\nAT 10\n5 TIMEOUT\n9 RX 00 0C 00 00 00 18';
+  const { frames } = analyze(text, p);
+  assert.deepEqual(frames[0].rows.map(({ address }) => address), [5, 9, 12]);
+  const matched = station(frames[0], 5);
+  assert.equal(matched.expected, 23);
+  assert.equal(matched.ident, 23);
+  assert.equal(matched.master, 2);
+  assert.match(notes(matched), /Typ-ID stimmt mit dem Solltyp überein/);
+  assert.doesNotMatch(notes(matched), /Fremdmaster|Unbekannter Gerätetyp/);
+  assert.match(notes(matched), /MAP wird nicht angewendet.*Kanalreferenzen bleiben roh/);
+  assert.equal(matched.faults.length, 2);
+  for (const fault of matched.faults) unmapped(fault, 1);
+  assert.equal(matched.faults[1].channel, 3);
+  assert.equal(matched.faults[1].error, 1);
+
+  withoutResponse(station(frames[0], 9), 'unseen', 23);
+  withoutResponse(station(frames[1], 5), 'timeout', 23);
+  const unplanned = station(frames[0], 12);
+  assert.equal(unplanned.expected, null);
+  assert.equal(unplanned.ident, 23);
+  assert.match(notes(unplanned), /bekannt, aber nicht an dieser Adresse geplant/);
+  const mismatch = station(frames[1], 9);
+  assert.equal(mismatch.expected, 23);
+  assert.equal(mismatch.ident, 24);
+  assert.equal(mismatch.master, 0);
+  assert.match(notes(mismatch), /Abweichender Typ: gelesen 0x0018, geplant 0x0017/);
+  assert.match(notes(mismatch), /Fremdmaster aufgezeichnet: Adresse 0 statt Offline-Soll 2/);
+
+  assert.throws(() => analyze(text.replace(validMap, 'MAP 5 0017 1 0 1'), p), { line: 2, message: /MAP-Steckplatz/ });
+  assert.throws(() => analyze(text, { ...p, master: 0 }), { line: null, message: /gültiger Busentwurf/ });
+  assert.equal(JSON.stringify(p), original);
+});
+
+test('V2: Auflösungscode 0 behält Kanal-Rohfeld ohne Einzelkanal oder MAP-Zuordnung', () => {
+  const p = bus.decode(example('et200l-runner.bus.json'));
+  const rx = '5 RX 08 04 00 02 00 17 81 43 01';
+  for (const text of [base(rx), `${header}\nMAP 5 0017 1 2 1\nAT 0\n${rx}`]) {
+    const row = station(analyze(text, p).frames[0], 5);
+    assert.deepEqual(row.faults, [
+      { ref: 1, slot: null, moduleName: null, channel: null, rawChannel: 3, direction: 'Eingang', resolution: 0, error: 1 },
+    ]);
+    assert.match(notes(row), /Auflösungscode 0: kein einzelner Kanal/);
+  }
+});
+
+test('V1 mit Identnummer 0x0017 bleibt ein GSD-Plan mit regulärer MAP-Auflösung', () => {
+  const p = plan();
+  p.types[0].ident = 23;
+  for (const station of p.stations) {
+    station.ident = 23;
+    for (const slot of station.slots) slot.ident = 23;
+  }
+  const text = `${header}\nMAP 5 0017 1 2 1\nAT 0\n5 RX 08 0C 00 02 00 17 42 02 81 43 01`;
+  const row = station(analyze(text, p).frames[0], 5);
+  assert.equal(row.expected, 23);
+  assert.deepEqual(row.faults, [
+    { ref: 1, slot: 2, moduleName: '8 DO', channel: null, rawChannel: null, direction: null, resolution: null, error: null },
+    { ref: 1, slot: 2, moduleName: '8 DO', channel: null, rawChannel: 3, direction: 'Eingang', resolution: 0, error: 1 },
+  ]);
+  assert.doesNotMatch(notes(row), /DP-Runner-Festprofil/);
+});
+
 test('Kanaldiagnose dekodiert Richtung und Codes; Auflösung 0 bezeichnet keinen Einzelkanal', () => {
   const text = base('5 RX 08 0C 00 02 5A 31 BF 7F FF 81 C5 32 80 37 01');
   const { faults } = station(analyze(text).frames[0], 5);
@@ -221,14 +289,17 @@ test('Kanaldiagnose dekodiert Richtung und Codes; Auflösung 0 bezeichnet keinen
   const vendor = faults.find(({ ref }) => ref === 0);
   unmapped(input, 63);
   assert.equal(input.channel, 63);
+  assert.equal(input.rawChannel, null);
   assert.match(input.direction, /eingang|input/i);
   assert.equal(input.resolution, 7);
   assert.equal(input.error, 31);
   assert.equal(combined.channel, 5);
+  assert.equal(combined.rawChannel, null);
   assert.match(combined.direction, /kombin|(?:ein|in).*?(?:aus|out)|bidirektional|bidirectional/i);
   assert.equal(combined.resolution, 1);
   assert.equal(combined.error, 18);
   assert.equal(vendor.channel, null);
+  assert.equal(vendor.rawChannel, 55);
   assert.match(vendor.direction, /hersteller|vendor|manufacturer/i);
   assert.equal(vendor.resolution, 0);
   assert.equal(vendor.error, 1);

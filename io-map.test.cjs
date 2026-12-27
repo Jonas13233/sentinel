@@ -101,6 +101,7 @@ test('Browser-Global bietet denselben Offline-Modellvertrag wie CommonJS', () =>
   const model = context.SentinelIOMap;
   assert.ok(model);
   assert.equal(model.MAX_BYTES, io.MAX_BYTES);
+  assert.equal(model.FIXED_PLAN_MESSAGE, io.FIXED_PLAN_MESSAGE);
   for (const key of ['create', 'validate', 'channels', 'encode', 'decode']) assert.equal(typeof model[key], 'function', key);
   context.planText = JSON.stringify(plan());
   context.projectText = JSON.stringify(project());
@@ -227,6 +228,51 @@ test('Erlaubt ist der vollständige GSD-Modellstand, nicht nur Identnummer, Name
   station.slots = []; // Fremdtyp auch unbestückt ablehnen; verlinkt ist nur die Lernstation.
   assert.deepEqual(bus.validate(mixed), mixed);
   rejects(() => io.create(mixed, project()), 'weiterer, fremder Gerätetyp');
+});
+
+test('Das DP-Runner-Festprofil sperrt die alte Lernzuordnung auch ohne Links und beim Import', () => {
+  const fixed = freezeTree(bus.addFixedStation(bus.addFixedStation(bus.empty(), 5), 9));
+  const draft = project();
+  const learningMap = mapping();
+  const reason = /DP-Runner-Festprofil \(Busplan V2\).*E\/A-Zuordnung.*Dateiimport.*Signalprobe.*gesperrt/;
+  assert.equal(bus.validate(fixed).version, 2);
+  assert.throws(() => io.create(fixed, draft), reason);
+  assert.throws(() => io.decode(json(learningMap), fixed, draft), reason);
+  for (const links of [[], knownLinks()]) {
+    const imported = freezeTree(mapping(fixed, draft, links));
+    assert.throws(() => io.validate(imported), reason);
+    assert.throws(() => io.channels(imported), reason);
+    assert.throws(() => io.encode(imported), reason);
+    assert.throws(() => io.decode(json(imported), plan(), draft), reason);
+  }
+  assert.deepEqual(io.decode(json(learningMap), plan(), project()), learningMap);
+
+  const v1Ident23 = plan();
+  v1Ident23.types[0].ident = 23;
+  for (const station of v1Ident23.stations) {
+    station.ident = 23;
+    for (const slot of station.slots) slot.ident = 23;
+  }
+  assert.deepEqual(bus.validate(v1Ident23), v1Ident23);
+  assert.throws(() => io.create(v1Ident23, draft), /exakten Lernstation-Typstand/);
+  assert.throws(() => io.create({ ...plan(), version: 2 }, draft), /Ungültiger Busentwurf/);
+});
+
+test('Beim aktiven Festprofil hat die Importsperre Vorrang vor Dateidiagnosen', () => {
+  const fixed = bus.addFixedStation(bus.empty(), 5);
+  const draft = project();
+  for (const [invalid, fileError] of [
+    [new Uint8Array(io.MAX_BYTES + 1), /Grenze von 2 MiB/],
+    [Uint8Array.of(0xff), /kein gültiger UTF-8-Text/],
+    [bytes('{'), /JSON/],
+    [null, /Dateibytes \(Uint8Array\)/],
+  ]) {
+    assert.throws(() => io.decode(invalid, fixed, draft), { message: io.FIXED_PLAN_MESSAGE });
+    assert.throws(() => io.decode(invalid, plan(), draft), fileError);
+  }
+  const invalidFixed = { ...fixed, master: 3 };
+  assert.throws(() => io.decode(Uint8Array.of(0xff), invalidFixed, draft), /kein gültiger UTF-8-Text/);
+  assert.throws(() => io.decode(json(mapping()), invalidFixed, draft), /Ungültiger Busentwurf/);
 });
 
 test('Datei und Entwurf erzwingen exakte Felder, V2-Symbole sowie gültige Adressen und Bits', () => {

@@ -349,12 +349,21 @@ Siehe [GSD: Bedienung, Parsergrenzen und Offline-Tests](GSD.md).
 
 ## PROFIBUS-Busentwurf ausprobieren
 
-Über **Station planen** am übernommenen GSD-Katalogeintrag, eine manuell
-vergebene Teilnehmeradresse und **Station übernehmen** entsteht eine Karte
-am aufklappbaren **PROFIBUS-DP-Strang · Offlineprofil**. Die Masterkarte
-reserviert zunächst Adresse `2`, ohne einen echten Master zu konfigurieren.
-Teilnehmeradresse, nummerierte Steckplätze und stationseigene Parameterbytes
-lassen sich auf jeder Stationskarte unabhängig ändern.
+Für einen GSD-Entwurf (Busplan V1) am übernommenen Katalogeintrag
+**Station planen** wählen, die Teilnehmeradresse manuell eingeben und
+**Station übernehmen** klicken. Die Karte erscheint am aufklappbaren
+**PROFIBUS-DP-Strang · Offlineprofil**. Die Masterkarte reserviert zunächst
+Adresse `2`, ohne einen echten Master zu konfigurieren. Teilnehmeradresse,
+nummerierte Steckplätze und stationseigene Parameterbytes lassen sich auf
+jeder GSD-Stationskarte unabhängig ändern.
+
+Für einen getrennten Busplan V2 mit leerem Entwurf und Master `2` beginnen:
+**ET 200L aus Runner-Profil hinzufügen** wählen, eine freie Teilnehmeradresse
+eingeben und **Station übernehmen**. Die Karte **DP-Runner · ET 200L 0x0017**
+zeigt die festen Werte aus `dp_runner.py`, keine Hersteller-GSD. Nur die
+Teilnehmeradresse ist bearbeitbar; GSD- und Runner-Stationen sind nicht mischbar.
+Auch [`examples/et200l-runner.bus.json`](examples/et200l-runner.bus.json) lässt
+sich ohne Katalog laden und ausdrücklich übernehmen.
 
 Mit **Busentwurf als JSON herunterladen** den Entwurf als separate lokale
 Datei sichern. Über **Busentwurf laden (.json)** lässt sich beispielsweise
@@ -363,7 +372,10 @@ leerem Sitzungskatalog öffnen und nach der Prüfung ausdrücklich übernehmen.
 Das Laden ändert den Katalog nicht. Die Busplanung nutzt keine API, keinen
 Bus, keine Geräte und kein Livesystem, ändert kein ST- oder Simulatorprojekt
 und führt keinen Transfer aus. Die Strukturprüfung ist keine Freigabe.
-Siehe [Busentwurf: Lernstation nachbauen, Fehlerfälle und Formatgrenzen](BUSPLAN.md).
+Der Offline-Busentwurf ist keine Eingabedatei für die [DP-CLI mit festem
+ET-200L-Profil](PROFIBUS.md#festes-profil-der-dp-cli) und konfiguriert den
+[separaten Live-Prüfstand](LIVE.md) nicht.
+Siehe [Busentwurf: Lernstation, Runner-Profil, Fehlerfälle und JSON](BUSPLAN.md).
 
 ## PROFIBUS-DP-Diagnoseaufzeichnung offline auswerten
 
@@ -377,7 +389,9 @@ zeigt unter anderem den aufgezeichneten Timeout bei `200 ms` und die nächste
 auswertbare Antwort bei `300 ms`.
 
 Die Auswertung liest nur die lokale Datei und vergleicht sie im Browser mit
-einer gültigen Kopie des Busentwurfs (auch ohne geplante Teilnehmer). Sie
+einer gültigen Kopie des Busentwurfs (auch ohne geplante Teilnehmer). Mit dem
+Runner-Plan V2 vergleicht sie Adresse, Solltyp `0x0017` und Master `2`; `MAP`
+wird nicht angewendet, erweiterte Diagnose- und Kanalreferenzen bleiben roh. Sie
 speichert oder sendet keine Daten und ändert weder Busentwurf, Katalog, ST
 noch Live-Konfiguration. Kein Scan, kein FDL- oder Buszugriff; alle Aussagen
 beziehen sich nur auf die Aufzeichnung, nicht auf den physischen Zustand.
@@ -396,6 +410,7 @@ An **Station 2 · Busadresse 9**, **Steckplatz 2** lassen sich `DI3` mit
 
 Nur für das virtuelle Profil `lernstation-v1`: keine automatische Zuordnung,
 keine Steuerungs- oder Buszugriffe und keine Änderung am Plan, ST oder Modus.
+Busplan V2 (Runner) sperrt die Lernzuordnung einschließlich Import und Signalprobe.
 Die Signalprobe zeigt nur Werte aus einem frischen, passenden Simulator-Abbild;
 der Zuordnungseditor benötigt bei vorhandenen gültigen Entwürfen keine Signalwerte.
 Der lokale Download enthält **den vollständigen Bus- und ST-Entwurf samt Quelltext

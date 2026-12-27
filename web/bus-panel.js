@@ -4,6 +4,8 @@
 
   const ADDRESS_MAX_LENGTH = 16;
   const PARAMETER_MAX_LENGTH = 8192;
+  const RUNNER_NAME = "DP-Runner · ET 200L 0x0017";
+  const RUNNER_WARNING = "Keine Hersteller-GSD. Keine Geräteprüfung oder Freigabe.";
   const STALE_SELECTION = "Die Stationsauswahl ist veraltet: Der ursprünglich gewählte Katalogeintrag ist nicht mehr vorhanden. "
     + "Verwerfen Sie die Stationsauswahl und wählen Sie den Typ im Sitzungskatalog erneut.";
   const hex = (value, width) => `0x${value.toString(16).toUpperCase().padStart(width, "0")}`;
@@ -45,6 +47,7 @@
     const fileAccept = find("file-accept");
     const fileCancel = find("file-cancel");
     const addBox = find("add");
+    const addRunner = find("add-runner");
     const addAddress = find("add-address");
     const addAccept = find("add-accept");
     const addCancel = find("add-cancel");
@@ -75,6 +78,15 @@
     const diagnosisListeners = new Set();
     let lastDiagnosisPlan = plan;
     let lastDiagnosisBlocked = false;
+
+    function fixedPlan(candidate = plan) {
+      return api.isFixed?.(candidate) === true;
+    }
+
+    // Nur das Profil des übernommenen Plans melden, auch wenn der Snapshot gesperrt ist.
+    function isFixedPlan() {
+      return fixedPlan();
+    }
 
     function diagnosisBlocked() {
       return Boolean(drafts.size || pendingStation || pendingFile);
@@ -130,14 +142,13 @@
     }
 
     function clearFile() {
-      const hadFile = pendingFile !== null;
+      // Nur den Zustand ändern: Aufrufer veröffentlichen den fertigen Übergang.
       pendingFile = null;
       fileInput.value = "";
       fileStatus.hidden = true;
       fileStatus.replaceChildren();
       fileActions.hidden = true;
       fileAccept.hidden = true;
-      if (hadFile) updateDiagnosisPlan();
     }
 
     function markInput(field, key, initial) {
@@ -167,6 +178,7 @@
       const tooLong = `${label}: Die Eingabe ist zu lang (höchstens ${limit} Zeichen). `
         + "Der bisherige Wert bleibt unverändert. Bearbeiten Sie das Feld erneut, bevor Sie es übernehmen.";
       field.addEventListener("paste", (event) => {
+        if (field.disabled) return;
         const text = event.clipboardData?.getData("text/plain");
         const start = field.selectionStart ?? field.value.length;
         const end = field.selectionEnd ?? start;
@@ -178,6 +190,7 @@
         }
       });
       field.addEventListener("input", () => {
+        if (field.disabled) return;
         if (field.value.length > limit) {
           clearFile();
           showInput(field, key, initial());
@@ -206,7 +219,6 @@
     }
 
     function applyEdit(field, key, makePlan, redraw, message) {
-      clearFile();
       if (hasRejectedInput(field, key)) return;
       try {
         plan = api.validate(makePlan(field.value));
@@ -214,6 +226,7 @@
         rejectInput(field, key, error.message);
         return;
       }
+      clearFile();
       drafts.delete(key);
       redraw();
       updateNotice();
@@ -269,18 +282,7 @@
       return group;
     }
 
-    function stationEditor(station, type) {
-      const editor = element("div", "", "bus-station-editor");
-      editor.id = `bus-editor-${station.id}`;
-      const address = element("input");
-      address.id = "bus-station-address";
-      address.type = "text";
-      address.inputMode = "numeric";
-      address.autocomplete = "off";
-      address.spellcheck = false;
-      editor.append(editorField(address, "Teilnehmeradresse", `${station.id}:address`, String(station.address),
-        (value) => amendedStation(station.id, { address: addressOf(value) }), "Teilnehmeradresse übernommen."));
-
+    function appendGsdFields(editor, station, type) {
       const slots = new Map(station.slots.map((slot) => [slot.position, slot]));
       const slotList = element("ul", "", "bus-slots");
       slotList.setAttribute("role", "list");
@@ -317,18 +319,55 @@
       } else {
         editor.append(element("p", "Dieser Typ hat keine stationseigenen Parameterbytes.", "hint"));
       }
+    }
+
+    function stationEditor(station, type, fixed) {
+      const editor = element("div", "", "bus-station-editor");
+      editor.id = `bus-editor-${station.id}`;
+      const address = element("input");
+      address.id = "bus-station-address";
+      address.type = "text";
+      address.inputMode = "numeric";
+      address.autocomplete = "off";
+      address.spellcheck = false;
+      editor.append(editorField(address, "Teilnehmeradresse", `${station.id}:address`, String(station.address),
+        (value) => amendedStation(station.id, { address: addressOf(value) }), "Teilnehmeradresse übernommen."));
+      if (!fixed) appendGsdFields(editor, station, type);
       const controls = element("div", "", "actions");
-      const remove = button("Station entfernen", () => removeStation(station));
+      const remove = button("Station entfernen", () => removeStation(station, fixed));
       remove.id = "bus-station-remove";
       controls.append(remove);
       editor.append(controls);
       return editor;
     }
 
+    function appendRunnerProfile(card, type) {
+      const fields = element("dl", "", "bus-runner-profile");
+      const hexBytes = (values) => values.map((value) => hex(value, 2).slice(2)).join(" ");
+      const baud = String(type.baud).replace(/\B(?=(\d{3})+(?!\d))/g, "\u202f");
+      const byteOrder = type.byteOrder === "little" ? "Little Endian" : type.byteOrder;
+      for (const [label, value, code] of [
+        ["Offline-Master", String(plan.master)], ["Übertragungsrate", `${baud} Baud`],
+        ["Konfiguration (Hex)", hexBytes(type.config), true], ["Parameter (Hex)", hexBytes(type.userPrmData), true],
+        ["Eingang", `${type.inputBytes} Byte · I0…I${8 * type.inputBytes - 1}`],
+        ["Sollausgang", `${type.outputBytes} Byte · Q0…Q${8 * type.outputBytes - 1}`],
+        ["Byte-Reihenfolge", byteOrder], ["Gerätewatchdog", `${type.watchdogMs} ms`],
+        ["minTSDR", String(type.minTsdr)],
+      ]) {
+        const item = element("div");
+        const data = element("dd");
+        data.append(code ? element("code", value) : value);
+        item.append(element("dt", label), data);
+        fields.append(item);
+      }
+      card.append(fields, element("p", RUNNER_WARNING, "hint"));
+    }
+
     function renderStations() {
       for (const row of stationNodes.splice(0)) row.remove();
       find("empty").hidden = plan.stations.length > 0;
       const types = new Map(plan.types.map((type) => [type.ident, type]));
+      const fixed = fixedPlan();
       for (const station of plan.stations) {
         const type = types.get(station.ident);
         const row = element("li", "", "bus-node");
@@ -344,11 +383,16 @@
         toggle.className = "bus-station-toggle";
         toggle.setAttribute("aria-expanded", String(expanded));
         if (expanded) toggle.setAttribute("aria-controls", `bus-editor-${station.id}`);
-        toggle.append(element("bdi", type.name));
-        const note = `${hex(type.ident, 4)} · ${station.slots.length}/${type.maxModules} Steckplätze belegt`
-          + (station.slots.length ? "" : " · Unvollständig (unbestückt)");
-        card.append(toggle, element("p", note, "hint"));
-        if (expanded) card.append(stationEditor(station, type));
+        toggle.append(element("bdi", fixed ? RUNNER_NAME : type.name));
+        card.append(toggle);
+        if (fixed) {
+          appendRunnerProfile(card, type);
+        } else {
+          const note = `${hex(type.ident, 4)} · ${station.slots.length}/${type.maxModules} Steckplätze belegt`
+            + (station.slots.length ? "" : " · Unvollständig (unbestückt)");
+          card.append(element("p", note, "hint"));
+        }
+        if (expanded) card.append(stationEditor(station, type, fixed));
         row.append(card);
         line.append(row);
         stationNodes.push(row);
@@ -356,7 +400,12 @@
     }
 
     function renderMaster() {
+      const fixed = fixedPlan();
+      find("master-title").textContent = fixed ? "DP-Master · festes Runner-Profil" : "DP-Master · neutrales Offlineprofil";
       find("master-current").textContent = `Adresse ${plan.master}`;
+      find("master-editor").hidden = fixed;
+      find("master-fixed").hidden = !fixed;
+      for (const control of [masterInput, masterApply, masterReset]) control.disabled = fixed;
       showInput(masterInput, "master", String(plan.master));
     }
 
@@ -364,14 +413,15 @@
       pendingStation = null;
       drafts.delete("add");
       addBox.hidden = true;
+      find("add-title").textContent = "Station planen";
       find("add-model").replaceChildren();
       addAddress.value = "";
       addAddress.setAttribute("aria-invalid", "false");
     }
 
-    function removeStation(station) {
-      clearFile();
-      if (!browser?.confirm?.(`Station an Adresse ${station.address} samt Belegung, Parameterbytes und nicht übernommenen Eingaben entfernen?`)) {
+    function removeStation(station, fixed) {
+      const removed = fixed ? "nicht übernommenen Eingaben" : "Belegung, Parameterbytes und nicht übernommenen Eingaben";
+      if (!browser?.confirm?.(`Station an Adresse ${station.address} samt ${removed} entfernen?`)) {
         report("Entfernen abgebrochen. Der Busentwurf bleibt unverändert.");
         return;
       }
@@ -381,12 +431,17 @@
         report(error.message, true);
         return;
       }
+      clearFile();
       for (const key of drafts.keys()) if (key.startsWith(`${station.id}:`)) drafts.delete(key);
       openStation = openSlot = null;
+      renderMaster();
       renderStations();
       updateNotice();
-      report(`Station an Adresse ${station.address} entfernt.`);
-      (find(`station-${plan.stations[0]?.id}`) || masterInput).focus();
+      const emptiedRunner = fixed && !plan.stations.length;
+      report(`Station an Adresse ${station.address} entfernt.`
+        + (emptiedRunner ? " Ein leerer Entwurf mit Masteradresse 2 ist geöffnet." : ""));
+      const firstStation = find(`station-${plan.stations[0]?.id}`);
+      (firstStation || (emptiedRunner ? addRunner : masterInput)).focus();
     }
 
     function replacePlan(next, message) {
@@ -401,7 +456,7 @@
       renderStations();
       updateNotice();
       report(message);
-      masterInput.focus();
+      (fixedPlan() ? find(`station-${plan.stations[0].id}`) : masterInput).focus();
     }
 
     function showStaleSelection() {
@@ -409,17 +464,64 @@
       addCancel.focus();
     }
 
-    function planStation(model, isCurrent) {
-      clearFile();
-      strand.open = true;
-      if (pendingStation) {
-        if (!pendingStation.isCurrent()) showStaleSelection();
-        else {
-          report("Eine Station ist bereits ausgewählt. Übernehmen oder verwerfen Sie diese Auswahl zuerst.", true);
-          addAddress.focus();
-        }
-        return;
+    function selectionCurrent() {
+      return pendingStation.fixed || pendingStation.isCurrent();
+    }
+
+    function hasPendingStation() {
+      if (!pendingStation) return false;
+      if (!selectionCurrent()) showStaleSelection();
+      else {
+        report("Eine Station ist bereits ausgewählt. Übernehmen oder verwerfen Sie diese Auswahl zuerst.", true);
+        addAddress.focus();
       }
+      return true;
+    }
+
+    function beginStation(selection, name, note) {
+      clearFile();
+      pendingStation = selection;
+      find("add-title").textContent = selection.fixed ? "Runner-Station planen" : "Station planen";
+      find("add-model").replaceChildren(element("bdi", name), note);
+      addBox.hidden = false;
+      updateNotice();
+      report("Die Station ist ausgewählt. Geben Sie die Teilnehmeradresse ein und bestätigen Sie die Übernahme.");
+      addAddress.focus();
+    }
+
+    function rejectGsdInRunner() {
+      if (!fixedPlan()) return false;
+      report("GSD-Stationen und das Runner-Profil dürfen nicht gemischt werden. Verwenden Sie einen separaten GSD-Entwurf.", true);
+      status.focus();
+      return true;
+    }
+
+    function rejectRunnerInGsd() {
+      if (fixedPlan()) return false;
+      if (plan.stations.length) {
+        report("Das Runner-Profil kann nicht mit GSD-Stationen gemischt werden. Verwenden Sie einen separaten leeren Entwurf mit Master 2.", true);
+        status.focus();
+      } else if (drafts.has("master")) {
+        report("Übernehmen oder verwerfen Sie zuerst die offene Eingabe der Masteradresse. Das Runner-Profil benötigt Master 2.", true);
+        masterInput.focus();
+      } else if (plan.master !== 2) {
+        report("Das Runner-Profil benötigt Masteradresse 2. Stellen Sie diese im leeren Entwurf ausdrücklich ein.", true);
+        masterInput.focus();
+      } else {
+        return false;
+      }
+      return true;
+    }
+
+    function planRunnerStation() {
+      strand.open = true;
+      if (hasPendingStation() || rejectRunnerInGsd()) return;
+      beginStation({ fixed: true }, RUNNER_NAME, ` · ${RUNNER_WARNING}`);
+    }
+
+    function planStation(model, isCurrent) {
+      strand.open = true;
+      if (rejectGsdInRunner() || hasPendingStation()) return;
       if (typeof isCurrent !== "function" || !isCurrent()) {
         report("Dieser Gerätetyp ist nicht mehr im Sitzungskatalog. Wählen Sie einen aktuellen Eintrag.", true);
         status.focus();
@@ -430,12 +532,7 @@
         status.focus();
         return;
       }
-      pendingStation = { model, isCurrent };
-      find("add-model").replaceChildren(element("bdi", model.name), ` · ${hex(model.ident, 4)}`);
-      addBox.hidden = false;
-      updateNotice();
-      report("Die Station ist ausgewählt. Geben Sie die Teilnehmeradresse ein und bestätigen Sie die Übernahme.");
-      addAddress.focus();
+      beginStation({ fixed: false, model, isCurrent }, model.name, ` · ${hex(model.ident, 4)}`);
     }
 
     function reportFile(file, message, error = false) {
@@ -446,7 +543,10 @@
 
     async function readFile(file) {
       clearFile();
-      if (!file) return;
+      if (!file) {
+        updateDiagnosisPlan();
+        return;
+      }
       const candidate = { plan: null };
       pendingFile = candidate;
       fileActions.hidden = false;
@@ -483,8 +583,9 @@
         reportFile(file, error.message, true);
         return;
       }
+      const profile = fixedPlan(candidate.plan) ? `Festes Planprofil (Version 2): ${RUNNER_NAME}. ${RUNNER_WARNING} ` : "";
       reportFile(file, `Struktur geprüft: ${candidate.plan.stations.length} Teilnehmer, Masteradresse ${candidate.plan.master}. `
-        + "Erst die Übernahme ersetzt den aktuellen Entwurf einschließlich aller nicht übernommenen Eingaben.");
+        + profile + "Erst die Übernahme ersetzt den aktuellen Entwurf einschließlich aller nicht übernommenen Eingaben.");
       fileAccept.hidden = false;
     }
 
@@ -511,8 +612,9 @@
       if (drafts.has("master")) {
         report(`${message} DP-Master: Masteradresse (aktuell ${plan.master}).`, true);
         masterInput.focus();
-      } else if (pendingStation?.isCurrent()) {
-        report(`${message} Offene Stationsauswahl: Teilnehmeradresse für Typ ${hex(pendingStation.model.ident, 4)}.`, true);
+      } else if (pendingStation && selectionCurrent()) {
+        const type = pendingStation.fixed ? RUNNER_NAME : `Typ ${hex(pendingStation.model.ident, 4)}`;
+        report(`${message} Offene Stationsauswahl: Teilnehmeradresse für ${type}.`, true);
         addAddress.focus();
       } else if (pendingStation) {
         report(`${message} ${STALE_SELECTION}`, true);
@@ -525,11 +627,13 @@
 
     load.addEventListener("click", () => {
       clearFile();
+      updateDiagnosisPlan();
       fileInput.click();
     });
     fileInput.addEventListener("change", () => void readFile(fileInput.files?.[0]));
     fileCancel.addEventListener("click", () => {
       clearFile();
+      updateDiagnosisPlan();
       report("Dateiauswahl verworfen. Der Busentwurf bleibt unverändert.");
       load.focus();
     });
@@ -537,11 +641,12 @@
       if (pendingFile?.plan) replacePlan(pendingFile.plan, "Busentwurf aus der Datei übernommen. Der Sitzungskatalog bleibt unverändert.");
     });
     download.addEventListener("click", () => {
-      clearFile();
       if (drafts.size || pendingStation) {
         revealOpenInput();
         return;
       }
+      clearFile();
+      updateDiagnosisPlan();
       let url;
       try {
         const json = api.encode(plan);
@@ -566,7 +671,6 @@
       }
     });
     reset.addEventListener("click", () => {
-      clearFile();
       if ((plan.stations.length || plan.master !== 2 || drafts.size || pendingStation) &&
           !browser?.confirm?.("Den aktuellen Busentwurf samt nicht übernommenen Eingaben verwerfen?")) {
         report("Verwerfen abgebrochen. Der Busentwurf bleibt unverändert.");
@@ -575,26 +679,36 @@
       replacePlan(api.empty(), "Busentwurf verworfen. Ein leerer Entwurf ist geöffnet.");
     });
     watchText(masterInput, "master", () => String(plan.master), ADDRESS_MAX_LENGTH, "Masteradresse");
-    masterReset.addEventListener("click", () => editReset(masterInput, "master", String(plan.master)));
-    masterApply.addEventListener("click", () => applyEdit(masterInput, "master", (value) => ({ ...plan, master: addressOf(value) }),
-      renderMaster, "Masteradresse übernommen."));
+    masterReset.addEventListener("click", () => {
+      if (!fixedPlan()) editReset(masterInput, "master", String(plan.master));
+    });
+    masterApply.addEventListener("click", () => {
+      if (fixedPlan()) return;
+      applyEdit(masterInput, "master", (value) => ({ ...plan, master: addressOf(value) }),
+        renderMaster, "Masteradresse übernommen.");
+    });
+    if (addRunner && typeof api.addFixedStation === "function" && typeof api.isFixed === "function") {
+      addRunner.disabled = false;
+      addRunner.addEventListener("click", planRunnerStation);
+    }
     watchText(addAddress, "add", () => "", ADDRESS_MAX_LENGTH, "Teilnehmeradresse");
     addCancel.addEventListener("click", () => {
       if (!pendingStation) return;
+      const focus = pendingStation.fixed ? addRunner : status;
       clearFile();
       clearAdd();
       updateNotice();
       report("Stationsauswahl verworfen. Der Busentwurf bleibt unverändert.");
-      status.focus();
+      focus.focus();
     });
     addAccept.addEventListener("click", () => {
       if (!pendingStation) return;
-      clearFile();
-      if (!pendingStation.isCurrent()) {
+      if (!selectionCurrent()) {
         showStaleSelection();
         return;
       }
-      if (hasRejectedInput(addAddress, "add")) return;
+      const fixed = pendingStation.fixed;
+      if ((fixed ? rejectRunnerInGsd() : rejectGsdInRunner()) || hasRejectedInput(addAddress, "add")) return;
       let address;
       try {
         address = addressOf(addAddress.value);
@@ -608,18 +722,21 @@
       }
       addAddress.setAttribute("aria-invalid", "false");
       try {
-        plan = api.addStation(plan, pendingStation.model, address);
+        plan = fixed ? api.addFixedStation(plan, address) : api.addStation(plan, pendingStation.model, address);
       } catch (error) {
         report(error.message, true);
         addAccept.focus();
         return;
       }
+      clearFile();
       clearAdd();
       openStation = plan.stations.find((station) => station.address === address).id;
       openSlot = null;
+      renderMaster();
       renderStations();
       updateNotice();
-      report(`Station an Adresse ${address} übernommen. Bestücken Sie die Steckplätze im Entwurf.`);
+      report(`Station an Adresse ${address} übernommen. `
+        + (fixed ? "Die Werte stammen aus dem festen Runner-Profil." : "Bestücken Sie die Steckplätze im Entwurf."));
       find(`station-${openStation}`).focus();
     });
 
@@ -628,8 +745,8 @@
     renderMaster();
     renderStations();
     updateNotice();
-    for (const control of [load, download, reset, masterInput, masterApply, masterReset]) control.disabled = false;
-    return { planStation, getDiagnosisPlan, onDiagnosisPlanChange };
+    for (const control of [load, download, reset]) control.disabled = false;
+    return { planStation, getDiagnosisPlan, isFixedPlan, onDiagnosisPlanChange };
   }
 
   if (typeof module === "object" && module.exports) {
