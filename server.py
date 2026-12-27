@@ -18,6 +18,7 @@ from uuid import uuid4
 from alarm_store import AlarmStore, CAPACITY as ALARM_CAPACITY
 from bench_transfer import inspect_project, prepare_transfer
 from event_store import EventStore
+from hardware_report import read_hardware_report
 from modbus_read import ModbusReader, report_to_stderr
 from mqtt_publish import MqttPublisher
 from opcua_read import OpcUaReader
@@ -804,24 +805,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(400, {"error": "Die Fehlerhistorie erwartet keine Parameter."})
             return self._events()
         if self.path == "/api/hardware":
-            empty = {"active": False, "stations": [], "timestamp": None}
-            try:
-                path = self.server.hardware_status
-                if path is None or not path.exists():
-                    return self.send(200, {**empty, "message": "Kein lokaler PROFIBUS-Lauf gemeldet."})
-                with path.open("rb") as f:
-                    buf = f.read(65537)
-                if len(buf) > 65536:
-                    raise ValueError()
-                hw = json.loads(buf)
-                stamp = hw["timestamp"]
-                if type(stamp) not in (int, float) or not 0 <= time.time() - stamp <= 3:
-                    return self.send(200, {**empty, "message": "Keine aktuelle Busmeldung."})
-                if not isinstance(hw["stations"], list) or type(hw["active"]) is not bool:
-                    raise ValueError()
-                return self.send(200, {k: hw[k] for k in ("active", "stations", "message", "timestamp")})
-            except (OSError, ValueError, TypeError, KeyError):
-                return self.send(200, {**empty, "message": "Busmeldung nicht lesbar."})
+            return self.send(200, read_hardware_report(self.server.hardware_status))
         if self.path in ASSETS:
             name, mime = ASSETS[self.path]
             return self.send(200, (ROOT / name).read_bytes(), mime)

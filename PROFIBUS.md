@@ -74,8 +74,9 @@ Live-Konfiguration und legt keine Zuordnung zum ST- oder Simulatorprojekt an.
        /home/a/ET200L-PROFIBUS/.venv/bin/python dp_runner.py /pfad/zur/geprueften-kopie.json \
          --port /dev/serial/by-id/DEIN_ADAPTER --duration 5 --status-file data/hardware.json
 
-3. Die Hardwarediagnose im Browser zeigt nur zeitnahe Statusmeldungen dieses
-   Prozesses: Eingangsabbild und **befohlene**, nicht elektrisch gemessene Ausgänge.
+3. Die [Hardwarediagnose im Browser](#lokale-runner-meldung-lesen) zeigt nur
+   zeitnahe Statusmeldungen dieses Prozesses: letzte einzelne Eingangsantworten
+   und **Sollwerte**, nicht elektrisch gemessene Ausgänge.
    Ein fehlender oder veralteter Status ist kein Nachweis stromloser Klemmen.
 4. Nur für eine einzelne Station am freigegebenen, überwachten Prüfstand: Der lokale CLI-Schalter
    `--enable-outputs` erlaubt dem geprüften Programm, reale Ausgänge zu setzen.
@@ -87,6 +88,50 @@ Live-Konfiguration und legt keine Zuordnung zum ST- oder Simulatorprojekt an.
    1–60 Sekunden begrenzt. Ctrl+C fordert die Nullphase an. Bei Leitungsbruch
    kann der Pi keinen Nulltransfer garantieren; der Gerätewatchdog ersetzt
    keine unabhängige Sicherheitsabschaltung.
+
+## Lokale Runner-Meldung lesen
+
+Im Simulator **Hardwarediagnose · Nur Anzeige** öffnen. Nicht mit dem
+separaten HTTPS-Prüfstand verwechseln. Die Option `--hardware-status` des
+Simulators muss auf dieselbe lokale Datei zeigen wie `--status-file` des
+Runners. Nur ein vertrauenswürdiger Schreiber und ein geschützter Ordner:
+Die Datei ist **nicht authentifiziert** und enthält keine Projektkennung.
+Keine Zuordnung zum gerade geöffneten ST-Entwurf. Aus der Diagnose kann
+weder ein Start noch ein STOP ausgelöst werden.
+
+- **DP-Status nicht bestätigt**: keine verwertbare Meldung. Keine Aussage über
+  Betrieb, Stillstand, Nulltransfer oder Spannung. Stationswerte werden entfernt.
+- Bei gültiger Meldung: UTC-Zeit und Meldungstext lesen, **Diagnosedaten**
+  aufklappen. „Sollausgänge freigegeben“ gibt nur das Freigabefeld des Runners
+  zum Meldezeitpunkt wieder. Es sagt nicht, dass ein bestimmtes Bit gesetzt,
+  übertragen oder physisch wirksam war. Umgekehrt bedeutet „keine Sollausgänge
+  freigegeben“ nicht, dass die Ausgänge sicher AUS sind.
+- **IW** ist das letzte gemeldete Eingangswort (vor der ersten Antwort 0),
+  **Soll-QW** das vom Runner vorgesehene Ausgangswort. Beispiel:
+  `S5 · Antwort gemeldet · IW 32768 · Soll-QW 32` entspricht I15 und Q5.
+  Kein gemeinsamer Scan. „Nicht online gemeldet“ kann auch bei einem alten
+  IW ungleich null auftreten. Beim Abbruch etwa kann Soll-QW schon 0 sein,
+  obwohl **Nulltransfer nicht bestätigt** gemeldet wird.
+
+Der Simulator liest für `GET /api/hardware` eine reguläre UTF-8-JSON-Datei
+bis 65 536 Byte (Linux mit vertrauenswürdigem procfs, kein symbolischer Link
+am Endpunkt). Er prüft Zeitstempel, Freigabe, Meldung und jede Station:
+eindeutige Adresse 0–125 außer Master 2, zwei U16-Wörter und boolesches
+Online-Feld. Eine leere Stationsliste bleibt zulässig. Zusatzfelder werden
+nicht durchgereicht. Doppelte JSON-Schlüssel, ungültige Zeilen, Lesefehler,
+zukünftige oder zu alte Zeitstempel ergeben keine Teilanzeige. Bei fehlender
+Bestätigung liefert die API `timestamp: null`, `age_ms: null`, leere
+Stationen und als Platzhalter `active: false`.
+
+Bei sichtbarer Seite fragt der Browser etwa jede Sekunde nach. Das Alter
+der **Meldung** wird serverseitig auf ganze Millisekunden aufgerundet.
+Ab 3000 ms einschließlich der Zeit seit Beginn des GET wird die Anzeige
+verworfen. Wiederholungen desselben Zeitstempels verlängern die Frist nicht;
+bei Widerspruch oder Rücksprung ist ein neuerer Zeitstempel erforderlich.
+Seitenwechsel oder ein Offline-Ereignis entwerten ausstehende Antworten.
+Wird JavaScript angehalten, kann die Anzeige erst bei erneuter Ausführung
+reagieren. Die Anzeige ersetzt weder die 300-ms-Eingangsüberwachung des
+Runners noch den Watchdog oder eine unabhängige Abschaltung.
 
 ## Scan, Fristen und Fehler in der DP-CLI
 

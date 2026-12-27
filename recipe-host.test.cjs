@@ -169,7 +169,7 @@ function lab(t, { panel = false, alarms = false } = {}) {
     assert.ok(R("preview"), "Tatsächlicher Auto-Mount im Simulator");
   }
   assert.deepEqual(requests.map(({ key }) => key), ["GET /api/state", "GET /api/hardware"]);
-  assert.deepEqual(intervals.map(({ ms }) => ms), [750, 3000], "Kein eigener Rezept-Poll");
+  assert.deepEqual(intervals.map(({ ms }) => ms), [750, 1000], "Kein eigener Rezept-Poll");
   const first = requests[0];
   const source = browser.SentinelSimulatorSnapshot;
   const get = () => structuredClone(source.get());

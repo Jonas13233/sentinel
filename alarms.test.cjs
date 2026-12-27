@@ -224,7 +224,7 @@ function host(t, { fail = "", missing = false, beforeAlarmSync } = {}) {
     },
   };
   runInNewContext(read("web/app.js"), f.context, { filename: "web/app.js" });
-  assert.deepEqual(f.intervals.map(({ delay }) => delay).sort((a, b) => a - b), [750, 3000], "Nur bisheriger Zustandspoll und Hardwarediagnose");
+  assert.deepEqual(f.intervals.map(({ delay }) => delay).sort((a, b) => a - b), [750, 1000], "Nur bisheriger Zustandspoll und Hardwarediagnose");
   const gets = () => f.calls.filter(({ key }) => key === "GET /api/state");
   assert.equal(gets().length, 1, "Genau ein initialer Zustandsabruf");
   return Object.assign(f, {

@@ -1,0 +1,262 @@
+"""GET /api/hardware: Wegwerfdateien, HTTP im Speicher und kontrollierte Uhr."""
+
+import io
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import dp_runner
+import server
+from runtime import Runtime
+from test_dp_runner import FakeBus
+
+
+NOW = 1024.0
+MAX_REPORT_BYTES = 65536  # bestehendes Limit des GET-Handlers
+PRIVATE_MARKER = "INTERNER_TESTMARKER"
+
+
+def station(address=5, inputs=0, outputs=65535, online=True):
+    return dict(address=address, inputs=inputs, outputs=outputs, online=online)
+
+
+def report(**changes):
+    return {"timestamp": NOW, "active": True, "message": "Lokale Busmeldung",
+            "stations": [station()], **changes}
+
+
+def encode(document):
+    return json.dumps(document, separators=(",", ":")).encode("utf-8")
+
+
+class MemoryHandler(server.Handler):
+    """Führt do_GET und send aus, ohne den HTTP-Server zu instanziieren."""
+
+    def __init__(self, state):
+        self.server = state
+        self.command = "GET"
+        self.path = "/api/hardware"
+        self.requestline = f"{self.command} {self.path} HTTP/1.1"
+        self.request_version = "HTTP/1.1"
+        self.wfile = io.BytesIO()
+
+    def local(self):
+        return True  # Host-/Origin-Prüfung ist nicht Gegenstand dieser Tests.
+
+    def response(self):
+        self.do_GET()
+        headers, body = self.wfile.getvalue().split(b"\r\n\r\n", 1)
+        status = int(headers.split(b"\r\n", 1)[0].split()[1])
+        return status, json.loads(body)
+
+
+class HardwareReportTests(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "report.json"
+
+    def raw(self, data):
+        self.path.write_bytes(data)
+        return self.get_path(self.path)
+
+    def get_path(self, path, *, now=NOW):
+        runtime = {"ticks": 17, "outputs": {5: 23}}
+        trace = [{"tick": 17}]
+        state = SimpleNamespace(hardware_status=path, runtime=runtime, trace=trace)
+        with patch.object(server.time, "time", return_value=now):
+            status, body = MemoryHandler(state).response()
+        self.assertEqual(status, 200)
+        self.assertEqual(set(vars(state)), {"hardware_status", "runtime", "trace"})
+        self.assertIs(state.hardware_status, path)
+        self.assertIs(state.runtime, runtime)
+        self.assertIs(state.trace, trace)
+        self.assertEqual(runtime, {"ticks": 17, "outputs": {5: 23}})
+        self.assertEqual(trace, [{"tick": 17}])
+        return body
+
+    def get_report(self, document):
+        return self.raw(encode(document))
+
+    def assert_unconfirmed(self, body):
+        self.assertEqual(set(body), {"active", "timestamp", "age_ms", "message", "stations"})
+        self.assertIsNone(body["age_ms"])
+        self.assertIs(body["active"], False)
+        self.assertIsNone(body["timestamp"])
+        self.assertEqual(body["stations"], [])
+        self.assertIsInstance(body["message"], str)
+        self.assertRegex(body["message"].lower(),
+                         r"kein|nicht|fehlt|fehlend|keine|ohne|veraltet|ungültig|unlesbar|abgelaufen|fehler")
+        self.assertNotIn(PRIVATE_MARKER, body["message"])
+
+    def assert_confirmed(self, body, document, age_ms):
+        # Python vergleicht bool und int sonst als gleich (True == 1).
+        self.assertIs(type(body["age_ms"]), int)
+        self.assertIs(body["active"], document["active"])
+        for row in body["stations"]:
+            for field in ("address", "inputs", "outputs"):
+                self.assertIs(type(row[field]), int)
+            self.assertIs(type(row["online"]), bool)
+        self.assertEqual(body, {**document, "age_ms": age_ms})
+
+    def test_runner_reports_through_atomic_file_on_input_loss_and_shutdown(self):
+        bus = FakeBus((5,))
+        bus.reply_at((0, 5, 32768))  # Danach keine weiteren Nutzdaten.
+        bus.missing = lambda address: True  # Auch Nulltransfer bleibt unbestätigt.
+        runtime = Runtime([5])
+        runtime.set_program("S5.Q5 := S5.I15;")
+        observed = []
+
+        def publish(data):
+            dp_runner.atomic_status(self.path, data)
+            observed.append(self.get_path(self.path, now=data["timestamp"]))
+
+        with patch.object(dp_runner, "time", side_effect=lambda: NOW + bus.clock()):
+            code, message = dp_runner.run(bus, runtime, (5,), 1, enable_outputs=True,
+                                          publish=publish, clock=bus.clock, pause=bus.pause)
+        self.assertEqual(code, 1)
+        self.assertIn("keine frischen Eingangsdaten", message)
+        self.assertIn("Nulltransfer nicht bestätigt", message)
+        self.assertEqual(runtime.mode, "STOP")
+        self.assertFalse(observed[0]["active"])
+        self.assertEqual(observed[0]["stations"], [station(5, 0, 0, False)])
+        self.assertTrue(any(row["active"] and row["stations"] == [station(5, 32768, 32)]
+                            for row in observed))
+        end = observed[-1]
+        self.assertFalse(end["active"])
+        self.assertEqual(end["stations"], [station(5, 32768, 0, False)])
+        self.assertEqual(end["message"], message)
+        self.assert_unconfirmed(self.get_path(self.path, now=end["timestamp"] + 3))
+
+    def test_age_uses_report_timestamp_and_rounds_up(self):
+        for delta, age_ms in ((0, 0), (0.00025, 1), (0.125, 125), (2.9985, 2999)):
+            with self.subTest(delta=delta):
+                document = report(timestamp=NOW - delta)
+                self.assert_confirmed(self.get_report(document), document, age_ms)
+
+    def test_age_at_cutoff_future_or_rounded_to_cutoff_is_unconfirmed(self):
+        for delta in (-0.00025, 2.9995, 3.0, 3.0005):
+            with self.subTest(delta=delta):
+                self.assert_unconfirmed(self.get_report(report(timestamp=NOW - delta)))
+
+    def test_missing_empty_or_unreadable_report_is_unconfirmed(self):
+        self.assert_unconfirmed(self.get_path(None))
+        self.assert_unconfirmed(self.get_path(self.path))
+        for data in (b"", b" \r\n"):
+            self.assert_unconfirmed(self.raw(data))
+        with patch("hardware_report.read_regular_file", side_effect=PermissionError(PRIVATE_MARKER)):
+            self.assert_unconfirmed(self.get_path(self.path))
+
+    def test_only_regular_file_without_link_or_fifo(self):
+        self.assert_unconfirmed(self.get_path(self.path.parent))
+        self.assert_confirmed(self.get_report(report()), report(), 0)
+        alias = self.path.with_name("alias")
+        alias.symlink_to(self.path)
+        self.assert_unconfirmed(self.get_path(alias))
+        fifo = self.path.with_name("pipe")
+        os.mkfifo(fifo)
+        # Bei einer Regression nicht auf einen FIFO-Schreiber warten.
+        original_open = os.open
+
+        def guarded_open(path, flags, *args, **kwargs):
+            if path == fifo:
+                self.assertTrue(flags & os.O_PATH)
+            return original_open(path, flags, *args, **kwargs)
+
+        with patch("os.open", guarded_open):
+            self.assert_unconfirmed(self.get_path(fifo))
+
+    def test_fresh_active_report_with_empty_station_list_is_supported(self):
+        for message in ("Test", ""):
+            with self.subTest(message=message):
+                document = report(stations=[], message=message)
+                self.assert_confirmed(self.get_report(document), document, 0)
+
+    def test_valid_station_range_and_max_count_in_fresh_inactive_report(self):
+        rows = [station(address, inputs=65535 if address % 2 else 0,
+                        outputs=0 if address % 2 else 65535, online=bool(address % 2))
+                for address in range(126) if address != 2]
+        self.assertEqual(len(rows), 125)
+        document = report(timestamp=int(NOW), active=False, stations=rows)
+        self.assert_confirmed(self.get_report(document), document, 0)
+        self.assert_unconfirmed(self.get_report(report(stations=rows + [station(0)])))
+
+    def test_extra_fields_are_not_forwarded_or_used_as_age(self):
+        document = report(stations=[station(0, 123, 456, False), station(125)],
+                          timestamp=NOW - 0.125)
+        extended = {**document, "age_ms": 1, "private": PRIVATE_MARKER,
+                    "stations": [{**row, "extra": {"detail": PRIVATE_MARKER}}
+                                 for row in document["stations"]]}
+        self.assert_confirmed(self.get_report(extended), document, 125)
+
+    def test_report_requires_an_object_with_all_correctly_typed_fields(self):
+        for root in (None, [], [report()], False, "Meldung", 1):
+            with self.subTest(root=root):
+                self.assert_unconfirmed(self.get_report(root))
+        invalid = {
+            "timestamp": (True, None, str(NOW), [], {}, float("nan"), float("inf"),
+                          -float("inf"), 10**400),
+            "active": (1, 0, "true", None, [], {}),
+            "message": (1, False, None, [], {"text": "verschachtelt"}),
+            "stations": (None, {}, "[]", 1, False),
+        }
+        for field, values in invalid.items():
+            with self.subTest(missing=field):
+                incomplete = report()
+                del incomplete[field]
+                self.assert_unconfirmed(self.get_report(incomplete))
+            for value in values:
+                with self.subTest(field=field, value=value):
+                    self.assert_unconfirmed(self.get_report(report(**{field: value})))
+
+    def test_a_single_invalid_station_invalidates_the_whole_report(self):
+        for row in (None, [], [station()], 5, "Station", False):
+            with self.subTest(row=row):
+                self.assert_unconfirmed(self.get_report(report(stations=[station(0), row])))
+        invalid = {
+            "address": (-1, 2, 126, True, 5.0, "5", None, [5]),
+            "inputs": (-1, 65536, False, 0.0, "0", None, {"word": 0}),
+            "outputs": (-1, 65536, True, 1.0, "1", None, [1]),
+            "online": (0, 1, "true", None, [], {}),
+        }
+        for field, values in invalid.items():
+            with self.subTest(missing=field):
+                incomplete = station()
+                del incomplete[field]
+                self.assert_unconfirmed(self.get_report(report(stations=[station(0), incomplete])))
+            for value in values:
+                with self.subTest(field=field, value=value):
+                    row = {**station(), field: value}
+                    self.assert_unconfirmed(self.get_report(report(stations=[station(0), row])))
+        with self.subTest(label="doppelte Adresse mit anderen Werten"):
+            rows = [station(5), station(5, inputs=1, online=False)]
+            self.assert_unconfirmed(self.get_report(report(stations=rows)))
+
+    def test_truncated_damaged_or_deeply_nested_file_is_unconfirmed(self):
+        raw = encode(report())
+        nested = b"[" * 2048 + b"0" + b"]" * 2048
+        cases = {
+            "abgeschnittenes Objekt": raw[:-5],
+            "doppeltes Feld": raw.replace(b'"active":true', b'"active":false,"active":true'),
+            "isoliertes Surrogat": raw.replace(b"Lokale", b"\\ud800"),
+            "ungültiges UTF-8": raw.replace(b"Lokale", b"\xffLokale"),
+            "Daten nach der Meldung": raw + b' {"extra":true}',
+            "tief verschachteltes Feld": raw.replace(b'"Lokale Busmeldung"', nested),
+        }
+        for label, data in cases.items():
+            with self.subTest(label=label):
+                self.assert_unconfirmed(self.raw(data))
+
+    def test_size_cap_rejects_even_valid_json_one_byte_over_limit(self):
+        document = report()
+        raw = encode(document).ljust(MAX_REPORT_BYTES, b" ")
+        self.assert_confirmed(self.raw(raw), document, 0)
+        self.assert_unconfirmed(self.raw(raw + b" "))
+
+
+if __name__ == "__main__":
+    unittest.main()

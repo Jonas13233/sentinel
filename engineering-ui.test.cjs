@@ -358,6 +358,11 @@ async function fixture(state = stateOf(), {
       state = next;
       intervals[0]();
     },
+    hardware(next) {
+      replies.set("GET /api/hardware", async () => ({ data: await next }));
+      intervals[1]();
+      return flush();
+    },
     localRows: () => $("local-rows").children.map((row) => row.children.map((cell) => cell.textContent)),
     row(index) {
       const [name, address, port, bit, value, remove] = $("symbol-rows").children[index].children
@@ -1454,6 +1459,111 @@ test("Mapping-Snapshot stellt Kopien ohne Requests bereit und isoliert Listenerf
   unsubscribeRejecting();
   await f.poll(new Error("Offline"));
   assert.deepEqual(observed, [[[], "RUN"]]);
+});
+
+const dpReport = (timestamp, age_ms = 0) => ({
+  timestamp, age_ms, message: "DP-Meldung", active: true,
+  stations: [{ address: 5, inputs: 32768, outputs: 32, online: true }],
+});
+
+function assertNoHardware(f) {
+  const { $ } = f;
+  assert.equal($("hardware-details").hidden, true);
+  for (const suffix of ["summary", "stations", "timestamp"]) assert.equal($("hardware-" + suffix).textContent, "");
+  assert.doesNotMatch($("hardware-status").textContent, /Hardware (?:in)?aktiv|freigegeben|abgeschaltet/i);
+}
+
+test("DP-Meldung: fehlende Meldung ist kein AUS, der Antwortweg verbraucht die Restzeit", async () => {
+  const f = await fixture();
+  assertNoHardware(f);
+  const held = deferred();
+  await f.hardware(held.promise);
+  f.advance(749);
+  held.resolve(dpReport(1000, 2250));
+  await flush();
+  assert.equal(f.$("hardware-details").hidden, false);
+  assert.match(f.$("hardware-status").textContent, /Sollausgänge freigegeben/);
+  assert.match(f.$("hardware-stations").textContent, /32768.*32/);
+  f.advance(1);
+  assertNoHardware(f);
+  const late = deferred();
+  await f.hardware(late.promise);
+  f.advance(1000);
+  late.resolve(dpReport(1001, 2000));
+  await flush();
+  assertNoHardware(f);
+  await f.hardware({ ...dpReport(1002), active: false, stations: [] });
+  assert.match(f.$("hardware-status").textContent, /keine Sollausgänge freigegeben/i);
+  assert.match(f.$("hardware-stations").textContent, /Keine Stationen/);
+  assert.deepEqual(f.posts(), []);
+});
+
+test("DP-Meldung: auch ohne Ablaufcallback prüft der nächste Zustandspoll beide Uhren", async () => {
+  for (const move of [(f) => f.advance(101, false), (f) => f.setWallClock(WALL_START + 101)]) {
+    const f = await fixture();
+    await f.hardware({ ...dpReport(1000, 2900), stations: [] });
+    assert.match(f.$("hardware-status").textContent, /Sollausgänge freigegeben/);
+    assert.match(f.$("hardware-stations").textContent, /Keine Stationen/);
+    move(f);
+    f.startStatePoll(stateOf());
+    assertNoHardware(f);
+    await flush();
+  }
+});
+
+test("DP-Meldung: gleiches Datum verlängert nichts, Widerspruch und Rücksprung neutralisieren", async () => {
+  const f = await fixture();
+  await f.hardware(dpReport(123, 2900));
+  f.advance(90);
+  await f.hardware(dpReport(123, 0));
+  f.advance(10);
+  assertNoHardware(f);
+  await f.hardware(dpReport(123, 0));
+  assertNoHardware(f);
+  await f.hardware(dpReport(124));
+  assert.equal(f.$("hardware-details").hidden, false);
+  await f.hardware({ ...dpReport(124), active: false });
+  assertNoHardware(f);
+  await f.hardware(dpReport(124));
+  assertNoHardware(f);
+  await f.hardware(dpReport(125));
+  await f.hardware(dpReport(124));
+  assertNoHardware(f);
+  await f.hardware(dpReport(126));
+  assert.equal(f.$("hardware-details").hidden, false);
+});
+
+test("DP-Meldung: bei Verbindungsverlust und Seitenwechsel zählen alte GETs nicht", async () => {
+  const f = await fixture();
+  let time = 20;
+  for (const transition of [
+    () => f.window.dispatchEvent(new Event("offline")),
+    () => { for (const hidden of [true, false]) {
+      f.document.hidden = hidden;
+      f.document.dispatchEvent(new Event("visibilitychange"));
+    } },
+    () => { f.window.dispatchEvent(new Event("pagehide")); f.window.dispatchEvent(new Event("pageshow")); },
+  ]) {
+    await f.hardware(dpReport(time++));
+    assert.equal(f.$("hardware-details").hidden, false);
+    const held = deferred();
+    await f.hardware(held.promise);
+    transition();
+    assertNoHardware(f);
+    held.resolve(dpReport(time++));
+    await flush();
+    assertNoHardware(f);
+  }
+});
+
+test("DP-Meldung: unplausible Werte ergeben keine aktuelle Anzeige", async () => {
+  const f = await fixture(), sample = dpReport(50), row = sample.stations[0];
+  for (const patch of [{ age_ms: 3000 }, { age_ms: -1 }, { age_ms: 0.1 }, { age_ms: undefined },
+    { timestamp: null }, { timestamp: Infinity }, { stations: [row, row] }, { stations: [{ ...row, address: 2 }] },
+    { stations: [{ ...row, inputs: 65536 }] }, { stations: [{ ...row, online: 1 }] }, { stations: [{ ...row, outputs: -1 }] }]) {
+    await f.hardware({ ...sample, ...patch });
+    assertNoHardware(f);
+  }
 });
 
 test("Runner-Entwurfsadapter liest auch bei frischem GET keine Prozesswerte", async () => {

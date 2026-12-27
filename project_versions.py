@@ -81,7 +81,8 @@ def _path_flags():
     return os.O_PATH | os.O_NOFOLLOW
 
 
-def _read_regular(directory, name, limit):
+def read_regular_file(name, limit, *, directory=None):
+    """Liest nur einen geprüften regulären Endpunkt, auch bei atomarem Dateitausch."""
     # O_PATH öffnet nicht zum Lesen. Das erneute Öffnen setzt ein echtes,
     # vertrauenswürdiges procfs unter /proc voraus; niemals den Namen erneut öffnen.
     pinned = os.open(name, _path_flags(), dir_fd=directory)
@@ -235,7 +236,7 @@ def _filename(number):
 
 def _read_revision(directory, number):
     try:
-        raw = _read_regular(directory, _filename(number), _MAX_CONTAINER)
+        raw = read_regular_file(_filename(number), _MAX_CONTAINER, directory=directory)
         try:
             record = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_object,
                                 parse_int=_small_int, parse_float=_invalid_number,
@@ -372,7 +373,7 @@ def _save(archive, source_path, label, result):
                 raise _Error("Quelle muss außerhalb des Archivs liegen.")
             metadata = _archive_metadata(directory)
         try:
-            source = _read_regular(source_parent, source_path.name, MAX_FILE_BYTES)
+            source = read_regular_file(source_path.name, MAX_FILE_BYTES, directory=source_parent)
             version = _project_version(source)
         except (OSError, _Error) as exc:
             detail = _io_hint(exc) if isinstance(exc, OSError) else str(exc)

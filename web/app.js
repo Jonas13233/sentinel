@@ -51,7 +51,10 @@ let writing = null;
 let stopQueued = false;
 let importing = false;
 let operandDirty = false;
-let hardwareReading = false;
+let hardwareReading = null;
+let lastHardwareReport = null;
+let hardwareExpiry = null;
+const hardwareLifetime = 3000;
 let validationDraft = null;
 let draftGraph;
 let draftReplacement = 0;
@@ -1269,6 +1272,7 @@ function errorText(error) {
 }
 
 function poll() {
+  recheckHardware();
   if (reading || writing) return;
   // Count the whole GET, including parsing, and bind it to the current page and draft.
   const started = performance.now();
@@ -2315,29 +2319,95 @@ projectFile.addEventListener("change", async () => {
   }
 });
 
+function clearHardware(message = "Keine aktuelle Busmeldung.") {
+  if (hardwareExpiry !== null) clearTimeout(hardwareExpiry);
+  hardwareExpiry = null;
+  setText(byId("hardware-status"), "DP-Status nicht bestätigt.");
+  setText(byId("hardware-message"), message);
+  for (const id of ["hardware-timestamp", "hardware-summary", "hardware-stations"]) setText(byId(id), "");
+  byId("hardware-details").hidden = true;
+}
+
+function invalidateHardware() {
+  hardwareReading = null;
+  clearHardware();
+}
+
+function hardwareRows(stations) {
+  const seen = new Set();
+  const word = (value) => Number.isInteger(value) && value >= 0 && value <= 65535;
+  return stations.map(({ address, inputs, outputs, online }) => {
+    if (!Number.isInteger(address) || address < 0 || address > 125 || address === 2 || seen.has(address)
+        || !word(inputs) || !word(outputs) || typeof online !== "boolean") {
+      throw new Error("Ungültige Stationsmeldung.");
+    }
+    seen.add(address);
+    return `S${address} · ${online ? "Antwort gemeldet" : "nicht online gemeldet"} · IW ${inputs} · Soll-QW ${outputs}`;
+  });
+}
+
+function recheckHardware() {
+  // Ein verzögerter Timer darf die Anzeige beim nächsten UI-Takt nicht verlängern.
+  if (hardwareExpiry !== null) expireHardware(lastHardwareReport, false);
+}
+
+function expireHardware(sample, schedule = true) {
+  if (lastHardwareReport !== sample) return;
+  const remaining = Math.min(sample.deadline - performance.now(), sample.wallDeadline - Date.now());
+  if (!(remaining > 0 && remaining <= hardwareLifetime)) {
+    sample.invalid = true;
+    clearHardware();
+    return;
+  }
+  if (schedule) hardwareExpiry = setTimeout(() => expireHardware(sample), Math.ceil(remaining));
+}
+
 async function pollHardware() {
-  if (hardwareReading) return;
-  hardwareReading = true;
+  recheckHardware();
+  if (hardwareReading || !simulatorPageVisible()) return;
+  const read = { start: performance.now(), wall: Date.now() };
+  hardwareReading = read;
   try {
     const data = await requestJSON("hardware");
+    if (hardwareReading !== read || !simulatorPageVisible()) return;
     if (typeof data?.active !== "boolean" || !Array.isArray(data.stations)
-        || typeof data.message !== "string"
-        || (data.timestamp !== null && !Number.isFinite(data.timestamp))) {
+        || data.stations.length > 125 || typeof data.message !== "string") {
       throw new Error("Ungültige Diagnoseantwort");
     }
-    setText(byId("hardware-status"), data.active ? "Hardware aktiv" : "Hardware inaktiv");
+    if (data.timestamp === null && !data.active && !data.stations.length) return clearHardware(data.message);
+    const { timestamp, age_ms: age } = data;
+    if (!Number.isFinite(timestamp) || !Number.isInteger(age) || age < 0 || age >= hardwareLifetime
+        || performance.now() < read.start || Date.now() < read.wall) return clearHardware();
+    const rows = hardwareRows(data.stations);
+    const sample = {
+      timestamp, content: JSON.stringify([data.active, data.message, rows]),
+      deadline: read.start + hardwareLifetime - age, wallDeadline: read.wall + hardwareLifetime - age,
+    };
+    const prior = lastHardwareReport;
+    if (prior && timestamp <= prior.timestamp) {
+      if (timestamp < prior.timestamp || prior.invalid || sample.content !== prior.content) {
+        prior.invalid = true;
+        return clearHardware("Ältere oder widersprüchliche Busmeldung.");
+      }
+      sample.deadline = Math.min(sample.deadline, prior.deadline);
+      sample.wallDeadline = Math.min(sample.wallDeadline, prior.wallDeadline);
+    }
+    if (hardwareExpiry !== null) clearTimeout(hardwareExpiry);
+    lastHardwareReport = sample;
+    expireHardware(sample);
+    if (sample.invalid) return;
+    setText(byId("hardware-status"), data.active
+      ? "DP-Runner meldet: Sollausgänge freigegeben."
+      : "DP-Runner meldet: keine Sollausgänge freigegeben.");
     setText(byId("hardware-message"), data.message);
-    setText(byId("hardware-timestamp"), "Zeitstempel: " + (data.timestamp ?? "—"));
-    setText(byId("hardware-summary"), "Diagnosedaten · Stationen: " + data.stations.length);
-    setText(byId("hardware-stations"), data.stations.length ? JSON.stringify(data.stations, null, 2) : "Keine Stationen gemeldet.");
+    setText(byId("hardware-timestamp"), "Meldung (UTC): " + new Date(timestamp * 1000).toISOString());
+    setText(byId("hardware-summary"), "Diagnosedaten · Stationen: " + rows.length);
+    setText(byId("hardware-stations"), rows.join("\n") || "Keine Stationen gemeldet.");
     byId("hardware-details").hidden = false;
-  } catch (error) {
-    setText(byId("hardware-status"), "Hardwarediagnose nicht verfügbar: " + errorText(error));
-    setText(byId("hardware-message"), "");
-    setText(byId("hardware-timestamp"), "");
-    byId("hardware-details").hidden = true;
+  } catch {
+    if (hardwareReading === read) clearHardware("Hardwarediagnose nicht verfügbar.");
   } finally {
-    hardwareReading = false;
+    if (hardwareReading === read) hardwareReading = null;
   }
 }
 
@@ -2412,6 +2482,7 @@ for (const [language, graphEditor] of graphKinds) {
   });
 }
 window.addEventListener("pagehide", () => {
+  invalidateHardware();
   simulatorPageActive = false;
   syncEvents(false);
   invalidateSimulatorPage();
@@ -2423,6 +2494,7 @@ window.addEventListener("pageshow", () => {
   showGraphObservation();
 });
 window.addEventListener("offline", () => {
+  invalidateHardware();
   // A later GET can still reach the local simulator regardless of browser online status.
   simulatorOfflineEpoch++;
   alarmOnline = false;
@@ -2436,8 +2508,10 @@ window.addEventListener("offline", () => {
   notifySimulatorSnapshot();
 });
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) invalidateSimulatorPage();
-  else {
+  if (document.hidden) {
+    invalidateHardware();
+    invalidateSimulatorPage();
+  } else {
     invalidateAlarmConfirmation();
     showGraphObservation();
   }
@@ -2446,4 +2520,5 @@ updateControls();
 poll();
 setInterval(poll, 750);
 pollHardware();
-setInterval(pollHardware, 3000);
+// Rechtzeitig vor Ablauf nachfragen; die Frist der bisherigen Meldung bleibt unverändert.
+setInterval(pollHardware, 1000);
