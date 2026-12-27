@@ -1,4 +1,4 @@
-"""Validiert das Simulator-KOP-Profil und kompiliert direkt in Scan-Postfix."""
+"""Validiert das Simulator-KOP-Profil und erstellt einen gegliederten Scanplan."""
 
 import re
 
@@ -74,17 +74,17 @@ def compile_graph(graph, addresses, symbols):
         coils[target] = number
         sections = rung["sections"]
         _require_group(sections, _MAX_SECTIONS, location, "Abschnitte")
-        steps, copied_sections, contacts = [], [], 0
+        plan_sections, copied_sections, contacts = [], [], 0
         for section_index, section in enumerate(sections, 1):
             at_section = f"{location}, Abschnitt {section_index}"
             _require_fields(section, {"branches"}, at_section, "Genau branches erforderlich.")
             branches = section["branches"]
             _require_group(branches, _MAX_BRANCHES, at_section, "Zweige")
-            copied_branches = []
+            plan_branches, copied_branches = [], []
             for branch_index, branch in enumerate(branches, 1):
                 at_branch = f"{at_section}, Zweig {branch_index}"
                 _require_group(branch, _MAX_BRANCH_CONTACTS, at_branch, "Kontakte")
-                copied_contacts = []
+                plan_contacts, copied_contacts = [], []
                 for contact_index, contact in enumerate(branch, 1):
                     at_contact = f"{at_branch}, Kontakt {contact_index}"
                     contacts += 1
@@ -94,21 +94,14 @@ def compile_graph(graph, addresses, symbols):
                     operand, negated = contact["operand"], contact["negated"]
                     if type(negated) is not bool:
                         raise GraphError(f"{at_contact}: negated muss ein boolescher Wert sein (true oder false).")
-                    steps.append(resolve_operand(operand, "I", addresses, aliases, at_contact))
-                    if negated:
-                        steps.append("NOT")
-                    if contact_index > 1:
-                        steps.append("AND")
+                    signal = resolve_operand(operand, "I", addresses, aliases, at_contact)
+                    plan_contacts.append((*signal, negated))
                     copied_contacts.append((operand, negated))
-                if branch_index > 1:
-                    steps.append("OR")
+                plan_branches.append(tuple(plan_contacts))
                 copied_branches.append(tuple(copied_contacts))
-            if section_index > 1:
-                steps.append("AND")
+            plan_sections.append(tuple(plan_branches))
             copied_sections.append(tuple(copied_branches))
-        # Maximal 64 Leseschritte + 64 NOT + 63 Verknüpfungen je Ausdruck;
-        # mit Zuweisung sind es insgesamt höchstens 16 × 192 = 3072 Schritte.
-        instructions.append((*target, tuple(steps)))
+        instructions.append((*target, tuple(plan_sections)))
         snapshot.append((coil, tuple(copied_sections)))
     return tuple(snapshot), tuple(instructions)
 
@@ -122,3 +115,42 @@ def graph_state(snapshot):
             for branches in sections]}
         for coil, sections in snapshot
     ]}
+
+
+def scan_plan(plan, inputs, outputs):
+    """Setzt die Spulen und erfasst dabei den Stromfluss in Graphreihenfolge."""
+    rungs = []
+    for target, mask, sections in plan:
+        supply = True
+        observed_sections = []
+        for branches in sections:
+            section_flow = False
+            observed_branches = []
+            for contacts in branches:
+                flow = supply
+                observed_contacts = []
+                for address, input_mask, negated in contacts:
+                    # Auch hinter einer Unterbrechung wird der echte Rohwert erfasst.
+                    value = bool(inputs[address] & input_mask)
+                    flow = flow and (value != negated)
+                    observed_contacts.append((value, flow))
+                observed_branches.append(tuple(observed_contacts))
+                section_flow = section_flow or flow
+            observed_sections.append((tuple(observed_branches), section_flow))
+            supply = section_flow
+        if supply:
+            outputs[target] |= mask
+        rungs.append((tuple(observed_sections), supply))
+    return tuple(rungs)
+
+
+def observation_state(rungs):
+    """Kopiert die unveränderliche Scanprobe in JSON-fähige Listen und Objekte."""
+    return [
+        {"coil": coil, "sections": [
+            {"flow": section_flow, "branches": [
+                [{"value": value, "flow": flow} for value, flow in branch]
+                for branch in branches]}
+            for branches, section_flow in sections]}
+        for sections, coil in rungs
+    ]

@@ -82,6 +82,16 @@ Solche verwaisten Referenzen machen den Entwurf ungültig; er lässt sich
 weder speichern noch in RUN ausführen. FUP läuft nur im Simulator. Siehe [FUP: grafischer Nachbau,
 Wahrheitstabelle, Diagnose und API](FUP.md).
 
+### Online-Stromfluss im Projekteditor
+
+In **RUN** zeigen KOP und FUP den letzten bestätigten Simulator-Scan mit Scan-Nr.,
+Legende und BOOL-Werten. Nach einem Klick im **E/A-Monitor** auf den nächsten
+bestätigten Scan warten: Der Plan zeichnet nicht aus den aktuellen Eingängen
+nach. **Kein aktueller Stromfluss** bedeutet, dass keine frische Probe vorliegt,
+nicht dass alle Signale `FALSE` sind. Die Anzeige ist weder eine physische
+Rückmeldung noch ein vollständiges Recording. Siehe [Bedienung, Referenzfolgen
+und GET-Frist](STROMFLUSS.md).
+
 ## Schrittkette (SFC) ausprobieren
 
 In **STOP** [`examples/schrittkette.json`](examples/schrittkette.json) über
@@ -780,6 +790,12 @@ Die Legacy-Route `/api/program` ist für Grafikprojekte gesperrt.
   `scan_error` (Text). Ein gültiger STOP-Scan löscht die Meldung nicht; ein
   explizites RUN oder erfolgreiches Speichern eines Projekts/Programms in
   STOP entfernt sie. Eine Entwurfsprüfung ändert sie nicht.
+- KOP und FUP können auf oberster Ebene zusätzlich `observation` enthalten:
+  `language`, `scan_seq`, `age_ms` und je nach Sprache `rungs` oder `nodes`.
+  Die Probe gehört zum letzten erfolgreich übernommenen RUN-Scan. Sie ist
+  weder Projektfeld noch Teil von `expected`. Nur ein frischer GET bestätigt
+  die Browseranzeige; die Frist ist `GET-Start + 1500 ms − age_ms`.
+  Siehe [Format und Zeitbasis](STROMFLUSS.md#zustands-api-und-zeitbasis).
 - `POST /api/project` speichert ST in STOP mit
   `{addresses, program, symbols, expected: {addresses, program, symbols}}`
   bei bisherigem ST-Stand. `expected` ist der erwartete bisherige Projektstand

@@ -161,6 +161,29 @@
     return s === undefined ? rung?.coil : rung?.sections[s]?.branches[b]?.[c];
   }
 
+  const boolText = (bit) => bit ? "TRUE" : "FALSE";
+
+  // The host confirms freshness and program identity. Copy the nested data
+  // against the displayed graph; the renderer never executes the contacts.
+  function copyObservation(sample, graph) {
+    if (!graph || sample?.language !== "KOP" || !Number.isSafeInteger(sample.scan_seq) || sample.scan_seq < 1
+        || !Number.isSafeInteger(sample.age_ms) || sample.age_ms < 0) return null;
+    function aligned(items, source, copy) {
+      if (!Array.isArray(items) || items.length !== source.length) throw new Error();
+      return source.map((_, i) => copy(items[i], source[i]));
+    }
+    function bit(value) {
+      if (typeof value !== "boolean") throw new Error();
+      return value;
+    }
+    return { scan: sample.scan_seq, rungs: aligned(sample.rungs, graph.rungs, (rung, plan) => ({
+      coil: bit(rung.coil), sections: aligned(rung.sections, plan.sections, (section, structure) => ({
+        flow: bit(section.flow), branches: aligned(section.branches, structure.branches, (branch, contacts) =>
+          aligned(branch, contacts, (contact) => ({ value: bit(contact.value), flow: bit(contact.flow) }))),
+      })),
+    })) };
+  }
+
   function mount(root, onChange, onDraftChange = () => {}) {
     const doc = root.ownerDocument;
     const prefix = `sentinel-kop-${++mounts}`;
@@ -185,6 +208,62 @@
     let reportedDirty = false;
     let deferred = null;
     const dropSites = new Map();
+    const flowStatus = el("p", "scan-flow-status");
+    let mode = null, observation = null, flowTargets = [];
+
+    function bindFlow(node, read, { incoming, badge, describe, decoration = false } = {}) {
+      const label = describe && node.getAttribute("aria-label");
+      const title = badge && node.title;
+      flowTargets.push((sample) => {
+        function setBit(key, value) {
+          if (value === undefined) {
+            if (node.dataset[key] !== undefined) delete node.dataset[key];
+          } else if (node.dataset[key] !== String(value)) node.dataset[key] = String(value);
+        }
+        setBit("flow", sample ? read(sample) : undefined);
+        if (incoming) setBit("flowIn", sample ? incoming(sample) : undefined);
+        if (decoration && node.hidden === Boolean(sample)) node.hidden = !sample;
+        if (badge) {
+          const text = sample ? boolText(badge.read(sample)) : "";
+          if (badge.node.textContent !== text) badge.node.textContent = text;
+          if (badge.node.hidden === Boolean(sample)) badge.node.hidden = !sample;
+        }
+        if (describe) {
+          const suffix = sample ? ` · ${describe(sample)}` : "";
+          if (node.getAttribute("aria-label") !== label + suffix) node.setAttribute("aria-label", label + suffix);
+          if (badge && node.title !== title + suffix) node.title = title + suffix;
+        }
+      });
+    }
+
+    function paintObservation() {
+      if (!view) return;
+      // A local redraw can run after expiry but before the host's timer.
+      if (observation?.fresh && !observation.fresh()) observation = null;
+      const shown = !deferred && !operandDraft ? observation : null;
+      const text = shown ? `Online-Stromfluss · Scan #${shown.scan} · Blau/dick: gespeist · Grau/dünn: kein Durchgang · Kontaktwert: TRUE/FALSE vor Negation`
+        : mode === "RUN" ? "Kein aktueller Stromfluss" : "";
+      if (flowStatus.textContent !== text) flowStatus.textContent = text;
+      flowStatus.hidden = !text;
+      if (!view.graph) {
+        if (text && !flowStatus.parentNode) root.append(flowStatus);
+        else if (!text) flowStatus.remove();
+      }
+      const rung = shown?.rungs[selection[0]];
+      for (const paint of flowTargets) paint(rung);
+    }
+
+    function observe(sample, nextMode, fresh) {
+      mode = nextMode;
+      observation = null;
+      if (mode === "RUN" && !deferred && !operandDraft) {
+        try {
+          observation = copyObservation(sample, view?.graph);
+          if (observation) observation.fresh = fresh;
+        } catch { /* A bad sample must not interfere with the editor. */ }
+      }
+      paintObservation();
+    }
 
     function markFocus(node, key) {
       node.dataset.kopFocus = key;
@@ -393,13 +472,23 @@
       svg.setAttribute("viewBox", "0 0 48 24");
       svg.setAttribute("aria-hidden", "true");
       svg.setAttribute("focusable", "false");
-      const path = doc.createElementNS(ns, "path");
-      path.setAttribute("d", glyphs[kind]);
-      path.setAttribute("fill", "none");
-      path.setAttribute("stroke", "currentColor");
-      path.setAttribute("stroke-width", "2");
-      path.setAttribute("vector-effect", "non-scaling-stroke");
-      svg.append(path);
+      function stroke(d, name) {
+        const path = doc.createElementNS(ns, "path");
+        path.setAttribute("class", name);
+        path.setAttribute("d", d);
+        path.setAttribute("fill", "none");
+        path.setAttribute("stroke", "currentColor");
+        path.setAttribute("stroke-width", "2");
+        path.setAttribute("vector-effect", "non-scaling-stroke");
+        if (name !== "kop-flow-glyph-base" && name !== "kop-flow-glyph-coil") path.setAttribute("display", "none");
+        svg.append(path);
+      }
+      stroke(glyphs[kind], kind === "coil" ? "kop-flow-glyph-coil" : "kop-flow-glyph-base");
+      if (kind !== "coil") {
+        stroke("M0 12h16 M16 4v16", "kop-flow-glyph-in");
+        stroke(kind === "negated" ? "M32 4v16 M32 12h16 M13 22L35 2" : "M32 4v16 M32 12h16", "kop-flow-glyph-out");
+        stroke("M16 12h16", "kop-flow-glyph-bridge");
+      }
       return svg;
     }
 
@@ -422,6 +511,20 @@
       node.append(el("span", "kop-operand", operand), glyph(coil ? "coil" : negated ? "negated" : "normal"));
       if (problem) node.append(el("span", "kop-problem-mark", "!"));
       if (!coil && canEdit()) makeDraggable(node, { kind: "move", path });
+      const valueBadge = el("span", "scan-flow-value kop-flow-value");
+      valueBadge.hidden = true;
+      valueBadge.setAttribute("aria-hidden", "true");
+      node.append(valueBadge);
+      const [, s, b, c] = path;
+      const partSample = (sample) => sample.sections[s].branches[b][c];
+      const flow = (sample) => coil ? sample.coil : partSample(sample).flow;
+      const value = (sample) => coil ? sample.coil : partSample(sample).value;
+      bindFlow(node, flow, {
+        incoming: (sample) => coil ? sample.coil : branchFeed(sample, s, b, c),
+        badge: { node: valueBadge, read: value },
+        describe: (sample) => coil ? `Spule ${boolText(value(sample))}`
+          : `Eingangswert ${boolText(value(sample))}, Durchgang ${boolText(flow(sample))}`,
+      });
       return node;
     }
 
@@ -441,38 +544,76 @@
       return node;
     }
 
+    // A segment takes its value from the preceding probe field, never from
+    // the operand or the negation symbol on screen.
+    const sectionFeed = (sample, s) => s === 0 || sample.sections[s - 1].flow;
+    const branchFeed = (sample, s, b, c) => c === 0 ? sectionFeed(sample, s) : sample.sections[s].branches[b][c - 1].flow;
+
     function schematic(r, rung) {
       const scroll = markFocus(el("div", "kop-scroll"), "schematic");
       scroll.tabIndex = 0;
       scroll.setAttribute("role", "region");
       scroll.setAttribute("aria-label", `Stromlaufplan, Netzwerk ${r + 1}, bei Bedarf horizontal scrollen`);
       const circuit = el("div", "kop-circuit");
-      const rail = () => {
+      const rail = (read) => {
         const node = el("div", "kop-rail");
         node.setAttribute("aria-hidden", "true");
+        bindFlow(node, read);
         return node;
       };
-      circuit.append(rail());
+      function link(row, kind, read) {
+        const wire = el("span", `kop-flow-link ${kind}`);
+        wire.hidden = true;
+        wire.setAttribute("aria-hidden", "true");
+        row.append(wire);
+        bindFlow(wire, read, { decoration: true });
+      }
+      circuit.append(rail(() => true));
       rung.sections.forEach(({ branches }, s) => {
         const section = el("div", "kop-section");
         section.setAttribute("role", "group");
         section.setAttribute("aria-label", `Abschnitt ${s + 1}`);
+        const feed = (sample) => sectionFeed(sample, s);
+        const collected = (sample) => sample.sections[s].flow;
+        bindFlow(section, collected, { incoming: feed,
+          describe: (sample) => `Speisung ${boolText(feed(sample))}, Sammelpunkt ${boolText(collected(sample))}` });
         branches.forEach((branch, b) => {
           const row = el("div", "kop-branch");
           row.setAttribute("role", "group");
           row.setAttribute("aria-label", `Zweig ${b + 1}`);
+          const before = (c) => (sample) => branchFeed(sample, s, b, c);
+          const end = before(branch.length);
+          bindFlow(row, end, { describe: (sample) => `Durchgang ${boolText(end(sample))}` });
+          link(row, "kop-flow-edge kop-flow-feed", feed);
           branch.forEach((_, c) => {
-            if (canEdit()) row.append(insertButton([r, s, b, c]));
+            const arriving = before(c);
+            if (c > 0) link(row, "kop-flow-gap", arriving);
+            if (canEdit()) {
+              const insert = insertButton([r, s, b, c]);
+              bindFlow(insert, arriving);
+              row.append(insert);
+              link(row, "kop-flow-gap", arriving);
+            }
             row.append(component([r, s, b, c]));
           });
-          if (canEdit()) row.append(insertButton([r, s, b, branch.length]));
+          if (canEdit()) {
+            link(row, "kop-flow-gap", end);
+            const insert = insertButton([r, s, b, branch.length]);
+            bindFlow(insert, end);
+            row.append(insert);
+          }
+          link(row, "kop-flow-edge kop-flow-return", end);
           section.append(row);
         });
         circuit.append(section);
       });
       const terminal = el("div", "kop-branch kop-terminal");
+      const output = (sample) => sample.coil;
+      bindFlow(terminal, output);
+      link(terminal, "kop-flow-edge", output);
       terminal.append(component([r]));
-      circuit.append(terminal, rail());
+      link(terminal, "kop-flow-edge", output);
+      circuit.append(terminal, rail(output));
       scroll.append(circuit);
       return scroll;
     }
@@ -636,8 +777,10 @@
       dropSites.clear();
       clearDrop();
       status = null;
+      flowTargets = [];
       if (!view.graph) {
         root.replaceChildren(...(view.error ? [el("p", "kop-error", view.error)] : []));
+        paintObservation();
         return;
       }
       const [r] = selection;
@@ -704,7 +847,8 @@
       status.setAttribute("role", "status");
       status.setAttribute("aria-atomic", "true");
       const scroll = schematic(r, rung);
-      root.replaceChildren(...content, scroll, inspector(rung), status);
+      root.replaceChildren(...content, flowStatus, scroll, inspector(rung), status);
+      paintObservation();
       scroll.scrollLeft = oldScroll;
       announce(notice, noticeError);
       const wanted = focus === "selection" ? `part-${keyOf(selection)}` : (focus || activeKey);
@@ -741,6 +885,7 @@
       const enabled = normalized !== null && editable;
       const context = JSON.stringify([stations, table, enabled, error]);
       const graphChanged = view?.signature !== signature;
+      if (graphChanged) observation = null;
       const accepted = pending?.signature === signature ? pending : null;
       const applied = accepted?.applying && accepted.applying === operandDraft;
       if (operandDraft && graphChanged && !applied) {
@@ -753,7 +898,7 @@
         if (refresh) {
           announce(draftMessage());
           render();
-        }
+        } else paintObservation();
         return;
       }
       const wasDeferred = deferred !== null;
@@ -804,7 +949,7 @@
       reportDraft();
     }
 
-    return { sync, discardOperand };
+    return { sync, observe, discardOperand };
   }
 
   window.SentinelKOP = { create, normalize, mount };

@@ -1,0 +1,161 @@
+/* Simulator-only rendering of the last confirmed KOP/FUP RUN sample. */
+.simulator :is(#kop-editor, #fup-editor) {
+  --scan-on: #0756af;
+  --scan-off: #596a7d;
+  --scan-paper: #fff;
+  --scan-on-bg: #e4f0ff;
+}
+.simulator :is(#kop-editor, #fup-editor) .scan-flow-status {
+  padding: .25rem .5rem;
+  border-inline-start: .2rem solid var(--scan-on);
+  font-size: .85rem;
+  overflow-wrap: anywhere;
+}
+.simulator :is(#kop-editor, #fup-editor) .scan-flow-value {
+  padding-inline: .2em;
+  border: 1px solid currentColor;
+  border-radius: .2rem;
+  color: var(--scan-off);
+  background: var(--scan-paper);
+  white-space: nowrap;
+  font: 720 .7rem/1.2 var(--mono);
+}
+.simulator :is(#kop-editor, #fup-editor) :is(.scan-flow-status, .scan-flow-value)[hidden] { display: none; }
+
+/* KOP: the neutral schematic keeps its original continuous underlay. With a
+   sample, the end pieces absorb the same flex space and each gap is explicit. */
+.simulator #kop-editor .kop-flow-link { display: none; }
+.simulator #kop-editor .kop-branch[data-flow] { gap: 0; padding-inline: 0; }
+.simulator #kop-editor .kop-branch[data-flow]::before { content: none; }
+.simulator #kop-editor .kop-flow-link[data-flow] {
+  display: block;
+  align-self: stretch;
+  position: relative;
+  pointer-events: none;
+}
+.simulator #kop-editor .kop-flow-link.kop-flow-edge { flex: 1 0 .5rem; }
+.simulator #kop-editor .kop-flow-link.kop-flow-gap { flex: 0 0 .15rem; }
+.simulator #kop-editor [data-flow="false"] { --kop-after: var(--scan-off); --kop-after-size: 1.5px; }
+.simulator #kop-editor [data-flow="true"] { --kop-after: var(--scan-on); --kop-after-size: 3px; }
+.simulator #kop-editor [data-flow-in="false"] { --kop-before: var(--scan-off); --kop-before-size: 1.5px; }
+.simulator #kop-editor [data-flow-in="true"] { --kop-before: var(--scan-on); --kop-before-size: 3px; }
+.simulator #kop-editor :is(.kop-flow-link, .kop-add-contact)[data-flow]::before,
+.simulator #kop-editor .kop-part[data-flow]::after,
+.simulator #kop-editor .kop-part[data-flow-in]::before {
+  content: "";
+  position: absolute;
+  inset-block-start: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+.simulator #kop-editor :is(.kop-flow-link, .kop-add-contact)[data-flow]::before {
+  inset-inline: 0;
+  border-block-start: var(--kop-after-size) solid var(--kop-after);
+}
+.simulator #kop-editor .kop-part[data-flow-in]::before {
+  inset-inline-start: -1px;
+  inset-inline-end: calc(50% + 1.5rem);
+  border-block-start: var(--kop-before-size) solid var(--kop-before);
+}
+.simulator #kop-editor .kop-part[data-flow]::after {
+  inset-inline-start: calc(50% + 1.5rem);
+  inset-inline-end: -1px;
+  border-block-start: var(--kop-after-size) solid var(--kop-after);
+}
+.simulator #kop-editor .kop-section[data-flow]::after,
+.simulator #kop-editor .kop-section[data-flow-in]::before { transform: translateY(-50%); }
+.simulator #kop-editor .kop-section[data-flow]::after { border-block-start: var(--kop-after-size) solid var(--kop-after); }
+.simulator #kop-editor .kop-section[data-flow-in]::before { border-block-start: var(--kop-before-size) solid var(--kop-before); }
+/* The vertical return is common to the whole section, not the branch end. */
+.simulator #kop-editor .kop-section[data-flow="false"] { --kop-collector: var(--scan-off); --kop-collector-size: 1.5px; }
+.simulator #kop-editor .kop-section[data-flow="true"] { --kop-collector: var(--scan-on); --kop-collector-size: 3px; }
+.simulator #kop-editor .kop-section[data-flow] .kop-branch:not(:only-child)::after {
+  border-inline-start-color: var(--kop-before);
+  border-inline-start-width: var(--kop-before-size);
+  border-inline-end-color: var(--kop-collector);
+  border-inline-end-width: var(--kop-collector-size);
+}
+.simulator #kop-editor .kop-section[data-flow] .kop-branch:not(:only-child) :is(.kop-flow-feed, .kop-flow-return)::after {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  inset-block-start: 50%;
+  transform: translateY(-50%);
+  inline-size: .38rem;
+  block-size: .38rem;
+  border-radius: 50%;
+}
+.simulator #kop-editor .kop-flow-feed[data-flow]::after { inset-inline-start: -1px; background: var(--kop-before); }
+.simulator #kop-editor .kop-flow-return[data-flow]::after { inset-inline-end: -1px; background: var(--kop-collector); }
+.simulator #kop-editor .kop-rail[data-flow] { position: relative; border-inline-start-color: transparent; }
+.simulator #kop-editor .kop-rail[data-flow]::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0;
+  border-inline-end: var(--kop-after-size) solid var(--kop-after);
+}
+/* Keep the neutral SVG unchanged. Online, split the contact at its switch so
+   even a blocking contact has a live left leg if it is fed. */
+.simulator #kop-editor :is(.kop-flow-glyph-in, .kop-flow-glyph-out, .kop-flow-glyph-bridge),
+.simulator #kop-editor .kop-part[data-flow] .kop-flow-glyph-base { display: none; }
+.simulator #kop-editor .kop-part[data-flow-in] .kop-flow-glyph-in {
+  display: initial;
+  stroke: var(--kop-before);
+  stroke-width: var(--kop-before-size);
+}
+.simulator #kop-editor .kop-part[data-flow] .kop-flow-glyph-out,
+.simulator #kop-editor .kop-part[data-flow="true"] .kop-flow-glyph-bridge,
+.simulator #kop-editor .kop-part[data-flow] .kop-flow-glyph-coil {
+  display: initial;
+  stroke: var(--kop-after);
+  stroke-width: var(--kop-after-size);
+}
+.simulator #kop-editor .kop-flow-value { position: absolute; inset-block-end: .12rem; inset-inline-start: .35rem; }
+
+/* FUP: retain the routed paths, view extents and pin hit areas. The selected
+   net can be thicker independently of its signal; the signal is also dashed
+   for FALSE. Block and pin focus/selection borders remain distinct. */
+.simulator #fup-editor .fup-wire[data-flow="true"] { stroke: var(--scan-on); stroke-width: 2.2px; }
+.simulator #fup-editor .fup-wire[data-flow="false"] {
+  stroke: var(--scan-off);
+  stroke-width: 1.5px;
+  stroke-dasharray: 4 2.5;
+  stroke-linecap: butt;
+}
+.simulator #fup-editor .fup-wire[data-flow][data-net-highlight="true"] { stroke-width: 2.6px; }
+.simulator #fup-editor .fup-junction[data-flow="true"] { fill: var(--scan-on); }
+.simulator #fup-editor .fup-junction[data-flow="false"] { fill: var(--scan-paper); stroke: var(--scan-off); }
+.simulator #fup-editor .fup-pin[data-flow="true"] .fup-pin-face { color: #fff; background: var(--scan-on); border-color: var(--scan-on); }
+.simulator #fup-editor .fup-pin[data-flow="false"] .fup-pin-face {
+  color: var(--scan-off);
+  background: var(--scan-paper);
+  border-color: var(--scan-off);
+  border-style: dashed;
+}
+.simulator #fup-editor .fup-block[data-flow] .fup-glyph { justify-self: start; margin-inline-start: .35rem; }
+.simulator #fup-editor .fup-flow-value {
+  position: absolute;
+  inset-inline-end: .28rem;
+  inset-block-start: 50%;
+  transform: translateY(-50%);
+}
+.simulator #fup-editor .fup-flow-wire-value { margin-inline-start: .4em; }
+.simulator #fup-editor [data-flow="true"] > .scan-flow-value { color: var(--scan-on); background: var(--scan-on-bg); }
+
+@media (forced-colors: active) {
+  .simulator :is(#kop-editor, #fup-editor) {
+    --scan-on: LinkText;
+    --scan-off: CanvasText;
+    --scan-paper: Canvas;
+    --scan-on-bg: Canvas;
+  }
+  .simulator #kop-editor :is(.kop-flow-link, .kop-rail, .kop-part svg) { forced-color-adjust: none; }
+  .simulator #kop-editor .kop-section[data-flow]::before,
+  .simulator #kop-editor .kop-section[data-flow]::after,
+  .simulator #kop-editor .kop-branch[data-flow]::after,
+  .simulator #kop-editor .kop-part[data-flow]::before,
+  .simulator #kop-editor .kop-part[data-flow]::after,
+  .simulator #kop-editor .kop-add-contact[data-flow]::before { forced-color-adjust: none; }
+  .simulator #fup-editor .fup-pin[data-flow="true"] .fup-pin-face { color: LinkText; background: Canvas; }
+}

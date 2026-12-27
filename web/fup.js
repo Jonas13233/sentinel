@@ -38,6 +38,7 @@
   const pinKey = (id, pin) => `${id}:${pin}`;
   const blockName = (id) => `Block #${id}`;
   const wireName = ({ from, to, pin }) => `${blockName(from)} → ${blockName(to)}, Pin ${pin}`;
+  const boolText = (bit) => bit ? "TRUE" : "FALSE";
   const integer = (value, min, max) => Number.isInteger(value) && value >= min && value <= max;
 
   function fail(where, message) {
@@ -366,6 +367,21 @@
     return { columns, rows, nets };
   }
 
+  // Keep the scan slots separate from both the graph and the routed SVG. The
+  // host has already checked scan freshness, identity and actual outputs.
+  function copyObservation(sample, graph) {
+    if (!graph || sample?.language !== "FUP" || !Number.isSafeInteger(sample.scan_seq) || sample.scan_seq < 1
+        || !Number.isSafeInteger(sample.age_ms) || sample.age_ms < 0
+        || !Array.isArray(sample.nodes) || sample.nodes.length !== graph.nodes.length) return null;
+    const values = new Map();
+    for (const [i, { id }] of graph.nodes.entries()) {
+      const slot = sample.nodes[i];
+      if (slot?.id !== id || typeof slot.value !== "boolean") return null;
+      values.set(id, slot.value);
+    }
+    return { scan: sample.scan_seq, values };
+  }
+
   let mounts = 0;
   function mount(root, onChange, onDraftChange = () => {}) {
     const doc = root.ownerDocument, prefix = `sentinel-fup-${++mounts}`;
@@ -385,6 +401,63 @@
     let operandDraft = null, reportedDirty = false, deferred = null, pending = null;
     let notice = "", noticeError = false, drag = null, dropMark = null, destinations = new Map();
     let rasterCursor, coordinateTarget, wireTarget, typeTarget;
+    const flowStatus = el("p", "scan-flow-status");
+    let mode = null, observation = null, flowTargets = [];
+
+    function bindFlow(elem, source, { badge, labelled = false } = {}) {
+      const label = labelled && elem.getAttribute("aria-label");
+      const title = labelled && elem.title;
+      flowTargets.push((values) => {
+        const value = values?.get(source);
+        const text = value === undefined ? "" : boolText(value);
+        if (value === undefined) {
+          if (elem.dataset.flow !== undefined) delete elem.dataset.flow;
+        } else if (elem.dataset.flow !== String(value)) elem.dataset.flow = String(value);
+        if (badge) {
+          if (badge.textContent !== text) badge.textContent = text;
+          if (badge.hidden !== !text) badge.hidden = !text;
+        }
+        if (labelled) {
+          const suffix = text ? ` · Wert ${text}` : "";
+          if (elem.getAttribute("aria-label") !== label + suffix) elem.setAttribute("aria-label", label + suffix);
+          if (elem.title !== title + suffix) elem.title = title + suffix;
+        }
+      });
+    }
+
+    function valueBadge(extra) {
+      const badge = el("span", `scan-flow-value ${extra}`);
+      badge.hidden = true;
+      return badge;
+    }
+
+    function paintObservation() {
+      if (!view) return;
+      // A local redraw can run after expiry but before the host's timer.
+      if (observation?.fresh && !observation.fresh()) observation = null;
+      const shown = !deferred && !operandDraft ? observation : null;
+      const text = shown ? `Online-Stromfluss · Scan #${shown.scan} · TRUE: blau/durchgezogen · FALSE: grau/gestrichelt`
+        : mode === "RUN" ? "Kein aktueller Stromfluss" : "";
+      if (flowStatus.textContent !== text) flowStatus.textContent = text;
+      flowStatus.hidden = !text;
+      if (!view.graph) {
+        if (text && !flowStatus.parentNode) root.append(flowStatus);
+        else if (!text) flowStatus.remove();
+      }
+      for (const paint of flowTargets) paint(shown?.values);
+    }
+
+    function observe(sample, nextMode, fresh) {
+      mode = nextMode;
+      observation = null;
+      if (mode === "RUN" && !deferred && !operandDraft) {
+        try {
+          observation = copyObservation(sample, view?.graph);
+          if (observation) observation.fresh = fresh;
+        } catch { /* A bad sample must not interfere with the editor. */ }
+      }
+      paintObservation();
+    }
 
     function mark(elem, key) {
       elem.dataset.fupFocus = key;
@@ -605,7 +678,17 @@
         .concat(rows.edges.slice(y0, y1 + 1).map((edge) => `M0 ${edge - offsetY + .5}H${width}`));
       canvas.append(svg("path", { d: grid.join(" "), class: "fup-gridlines" }));
       const highlight = tool?.kind === "wire" ? tool.id : selected;
-      const pathAttrs = (d, id, cls) => ({ d, class: cls, "data-net-highlight": String(id === highlight) });
+      function netMark(tag, id, attrs) {
+        const elem = svg(tag, { ...attrs, "data-net-highlight": String(id === highlight) });
+        flowTargets.push((values) => {
+          const bit = values?.get(id);
+          const value = bit === undefined ? null : String(bit);
+          if (elem.getAttribute("data-flow") === value) return;
+          if (value === null) elem.removeAttribute("data-flow");
+          else elem.setAttribute("data-flow", value);
+        });
+        canvas.append(elem);
+      }
       const horizontal = nets.flatMap(({ id, horizontal }) => horizontal.map((line) => ({ id, ...line })));
       // Cut the vertical only at crossings with another net; same-net elbows
       // must touch. Limit a gap near a same-net junction so it stays connected.
@@ -626,14 +709,14 @@
           }
           draw(hi);
         }
-        if (runs.length) canvas.append(svg("path", pathAttrs(runs.join(" "), net.id, "fup-wire fup-wire-vertical")));
+        if (runs.length) netMark("path", net.id, { d: runs.join(" "), class: "fup-wire fup-wire-vertical" });
       }
       for (const net of nets) {
         const d = net.horizontal.map(({ fixed, lo, hi }) => `M${lo - offsetX} ${fixed - offsetY}H${hi - offsetX}`).join(" ");
-        if (d) canvas.append(svg("path", pathAttrs(d, net.id, "fup-wire")));
+        if (d) netMark("path", net.id, { d, class: "fup-wire" });
       }
       for (const net of nets) for (const [x, y] of net.junctions) {
-        canvas.append(svg("circle", { cx: x - offsetX, cy: y - offsetY, r: 3, class: "fup-junction", "data-net-highlight": String(net.id === highlight) }));
+        netMark("circle", net.id, { cx: x - offsetX, cy: y - offsetY, r: 3, class: "fup-junction" });
       }
       preview = svg("path", { class: "fup-wire-preview" });
       canvas.append(preview);
@@ -652,6 +735,10 @@
       body.append(el("span", "fup-block-title", `#${id} ${type}${view.affected.has(id) ? " !" : ""}`),
         el("span", "fup-glyph", glyph));
       if (operand !== undefined) body.append(el("span", "fup-block-operand", operand));
+      const badge = valueBadge("fup-flow-value");
+      badge.setAttribute("aria-hidden", "true");
+      body.append(badge);
+      bindFlow(body, id, { badge, labelled: true });
       cell.append(body);
       draggable(body, { kind: "move", id });
       pins.forEach((pinY, pin) => {
@@ -666,6 +753,7 @@
         elem.title = `${name}, Eingangspin ${pin}${connected ? ` von ${blockName(connected.from)}` : " (offen)"}`;
         elem.setAttribute("aria-label", elem.title);
         elem.dataset.pinState = connected ? "linked" : "open";
+        if (connected) bindFlow(elem, connected.from, { labelled: true });
         destinations.set(elem, { kind: "pin", id, pin });
         cell.append(elem);
       });
@@ -682,6 +770,7 @@
         output.title = `${name}, Ausgangspin · ${count} ${count === 1 ? "Leitung" : "Leitungen"}`;
         output.setAttribute("aria-label", output.title);
         output.setAttribute("aria-pressed", String(tool?.kind === "wire" && tool.id === id));
+        bindFlow(output, id, { labelled: true });
         draggable(output, { kind: "wire", id });
         cell.append(output);
       }
@@ -908,7 +997,9 @@
       const outgoing = view.outgoing.get(id);
       function unlink(wire, text, key) {
         const row = el("li");
-        row.append(el("span", null, text));
+        const badge = valueBadge("fup-flow-wire-value");
+        row.append(el("span", null, text), badge);
+        bindFlow(row, wire.from, { badge });
         if (writable()) {
           const cut = button("Trennen", key, () => change((draft) => {
             draft.wires = draft.wires.filter(({ to, pin }) => to !== wire.to || pin !== wire.pin);
@@ -1009,9 +1100,11 @@
       focusNodes = new Map();
       destinations = new Map();
       surface = preview = status = null;
+      flowTargets = [];
       if (!view.graph) {
         root.replaceChildren(...(view.error ? [el("p", "fup-status fup-schema-error", view.error)] : []));
         bounds = null;
+        paintObservation();
         return;
       }
       const scroll = schematic();
@@ -1024,7 +1117,8 @@
       status.setAttribute("role", "status");
       status.setAttribute("aria-atomic", "true");
       const fields = toolForm();
-      root.replaceChildren(toolbar(), el("p", "hint", `${help} ${legend}`), ...(fields ? [fields] : []), status, scroll, diagnostics(open), inspector());
+      root.replaceChildren(toolbar(), el("p", "hint", `${help} ${legend}`), ...(fields ? [fields] : []), status, flowStatus, scroll, diagnostics(open), inspector());
+      paintObservation();
       if (previous) {
         scroll.scrollLeft = oldLeft - bounds.left;
         scroll.scrollTop = oldTop - bounds.top;
@@ -1062,6 +1156,7 @@
       const enabled = normalized !== null && editable;
       const context = JSON.stringify([stations, table, enabled, error]);
       const graphChanged = view?.signature !== signature;
+      if (graphChanged) observation = null;
       const accepted = pending?.signature === signature ? pending : null;
       const applied = accepted?.applying && accepted.applying === operandDraft;
       if (operandDraft && graphChanged && !applied) {
@@ -1072,7 +1167,7 @@
         if (refresh) {
           announce(draftMessage());
           render();
-        }
+        } else paintObservation();
         return;
       }
       const wasDeferred = deferred !== null;
@@ -1095,7 +1190,7 @@
       reportDraft();
     }
 
-    return { sync, discardOperand };
+    return { sync, observe, discardOperand };
   }
 
   window.SentinelFUP = { create, normalize, mount };

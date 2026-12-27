@@ -162,14 +162,14 @@ function mount(graph = graphOf(), options = {}, onDraftChange) {
   }
   // Gleicher Rückkanal wie im Host: eine akzeptierte Struktur wird zurückgespielt.
   const window = { confirm(message) { prompts.push(message); return false; } };
-  const editor = load({ document, window }).mount(root, (next) => {
+  const editor = load({ document, window, fetch: forbid("fetch") }).mount(root, (next) => {
     proposals.push(json(next));
     sync({ graph: next });
   }, onDraftChange && ((dirty) => onDraftChange(dirty, sync)));
   sync({});
   return {
     document, root, proposals, prompts, sync, discardOperand: () => editor.discardOperand(),
-    graph: () => json(view.graph), ...controls(root),
+    observe: (sample, mode) => editor.observe(sample, mode), graph: () => json(view.graph), ...controls(root),
   };
 }
 
@@ -251,6 +251,122 @@ test("Stromlaufplan zeigt Reihenabschnitte, Parallelzweige, Öffner und rechte E
   assert.equal(f.document.activeElement, f.get("operand", "input"));
   assert.equal(f.document.activeElement.value, "Sperre");
   assert.equal(f.proposals.length, 0);
+});
+
+test("KOP-Stromfluss markiert Kontakte, Leitungsstücke und Sammelpunkte des gewählten Netzwerks", () => {
+  const initial = graphOf(rung("S5.Q0",
+    section([contact(), contact("S5.I1"), contact()], [contact("S5.I0", true)], [contact("S5.I1", true)]),
+    section([contact("S5.I2")]), section([contact(), contact("S5.I1", true)])), rung("S5.Q1"));
+  // Festes Scan-Ergebnis für I0=TRUE, I1=FALSE, I2=FALSE, kein Eingangswort im Editor.
+  const bit = (value, flow) => ({ value, flow });
+  const probe = { language: "KOP", scan_seq: 12, age_ms: 3, rungs: [
+    { sections: [
+      { branches: [[bit(true, true), bit(false, false), bit(true, false)], [bit(true, false)], [bit(false, true)]], flow: true },
+      { branches: [[bit(false, false)]], flow: false },
+      { branches: [[bit(true, false), bit(false, false)]], flow: false },
+    ], coil: false },
+    { sections: [{ branches: [[bit(true, true)]], flow: true }], coil: true },
+  ] };
+  const original = json(initial);
+  const f = mount(initial, { editable: false });
+  const find = (selector) => f.root.querySelector(selector);
+  const all = (selector) => f.root.querySelectorAll(selector);
+  const banner = () => find(".scan-flow-status");
+  const flow = (nodes) => nodes.map((node) => node.dataset.flow);
+  const scroll = () => find(".kop-scroll");
+  const neutralLabel = f.get("part-0.0.1.0").getAttribute("aria-label");
+  const neutralTitle = f.get("part-0.0.1.0").title;
+  function part(key, incoming, outgoing, value) {
+    const node = f.get(`part-${key}`);
+    assert.deepEqual([node.dataset.flowIn, node.dataset.flow], [incoming, outgoing], key);
+    const badge = node.querySelector(".kop-flow-value");
+    assert.equal(badge.hidden, false, key);
+    assert.equal(badge.textContent, value, key);
+    assert.match(node.getAttribute("aria-label"), new RegExp(key.includes(".")
+      ? `Eingangswert ${value}, Durchgang ${outgoing.toUpperCase()}` : `Spule ${value}`));
+  }
+  function firstRung() {
+    const groups = all(".kop-section");
+    assert.deepEqual(groups.map((node) => [node.dataset.flowIn, node.dataset.flow]), [
+      ["true", "true"], ["true", "false"], ["false", "false"],
+    ]);
+    assert.match(groups[0].getAttribute("aria-label"), /Speisung TRUE, Sammelpunkt TRUE/);
+    assert.match(groups[1].getAttribute("aria-label"), /Speisung TRUE, Sammelpunkt FALSE/);
+    assert.deepEqual(groups.map((node) => flow(node.children)), [["false", "false", "true"], ["false"], ["false"]]);
+    assert.deepEqual(flow(all(".kop-flow-feed")), ["true", "true", "true", "true", "false"]);
+    assert.deepEqual(flow(all(".kop-flow-return")), ["false", "false", "true", "false", "false"]);
+    assert.deepEqual(flow(all(".kop-flow-gap")), ["true", "false", "false"], "Längsleitungen folgen dem jeweils vorigen Kontakt");
+    assert.deepEqual(flow(all(".kop-rail")), ["true", "false"]);
+    assert.ok(all(".kop-flow-link").every((line) => !line.hidden));
+    part("0.0.0.0", "true", "true", "TRUE");
+    part("0.0.0.1", "true", "false", "FALSE");
+    part("0.0.0.2", "false", "false", "TRUE");
+    part("0.0.1.0", "true", "false", "TRUE");
+    part("0.0.2.0", "true", "true", "FALSE");
+    part("0.1.0.0", "true", "false", "FALSE");
+    part("0.2.0.0", "false", "false", "TRUE");
+    part("0.2.0.1", "false", "false", "FALSE");
+    part("0", "false", "false", "FALSE");
+  }
+
+  f.observe(null, "RUN");
+  assert.equal(banner().textContent, "Kein aktueller Stromfluss");
+  const viewport = scroll(), firstContact = f.get("part-0.0.0.0");
+  viewport.scrollLeft = 85;
+  firstContact.focus();
+  f.observe(probe, "RUN");
+  f.sync({ graph: json(initial) }); // Äquivalentes Host-Echo wie beim Poll.
+  f.observe({ ...probe, age_ms: 11 }, "RUN");
+  assert.equal(scroll(), viewport);
+  assert.equal(f.get("part-0.0.0.0"), firstContact);
+  assert.equal(f.document.activeElement, firstContact);
+  assert.equal(scroll().scrollLeft, 85);
+  assert.equal(banner().hidden, false);
+  assert.match(banner().textContent, /Scan #12.*Blau.*Grau.*TRUE\/FALSE/);
+  firstRung();
+
+  dispatch(f.get("part-0.0.1.0"), "click", { detail: 0 });
+  assert.equal(f.get("part-0.0.1.0").getAttribute("aria-pressed"), "true");
+  assert.equal(f.get("part-0.0.0.0").getAttribute("aria-pressed"), "false");
+  assert.equal(f.document.activeElement, f.get("selection-info", "h4"));
+  assert.equal(scroll().scrollLeft, 85);
+  firstRung();
+  f.get("network", "select").focus();
+  f.network(1);
+  assert.equal(f.document.activeElement, f.get("network", "select"));
+  assert.equal(f.get("network", "select").value, "1");
+  assert.deepEqual(flow(all(".kop-rail")), ["true", "true"]);
+  part("1.0.0.0", "true", "true", "TRUE");
+  part("1", "true", "true", "TRUE");
+  f.network(0);
+  firstRung();
+
+  const selected = f.get("part-0.0.1.0");
+  const afterNavigation = scroll();
+  selected.focus();
+  afterNavigation.scrollLeft = 23;
+  f.observe(null, "RUN");
+  assert.equal(scroll(), afterNavigation);
+  assert.equal(scroll().scrollLeft, 23);
+  assert.equal(f.document.activeElement, selected);
+  assert.equal(selected.getAttribute("aria-label"), neutralLabel);
+  assert.equal(selected.title, neutralTitle);
+  assert.equal(banner().textContent, "Kein aktueller Stromfluss");
+  for (const selector of [".kop-rail", ".kop-section", ".kop-branch", ".kop-flow-link", ".kop-part"]) {
+    for (const node of all(selector)) {
+      assert.equal(node.dataset.flow, undefined, selector);
+      assert.equal(node.dataset.flowIn, undefined, selector);
+      assert.doesNotMatch(node.getAttribute("aria-label") ?? "", /TRUE|FALSE/);
+    }
+  }
+  assert.ok(all(".kop-flow-link").every((line) => line.hidden));
+  assert.ok(all(".kop-flow-value").every((badge) => badge.hidden && badge.textContent === ""));
+  assert.doesNotMatch(f.root.textContent, /\b(?:TRUE|FALSE)\b/);
+  f.observe(null, "STOP");
+  assert.equal(banner().hidden, true);
+  assert.deepEqual(f.graph(), original);
+  assert.deepEqual(initial, original);
+  assert.deepEqual(f.proposals, []);
 });
 
 test("DOM-Drag aus der Palette kopiert an die gewählte Position, Abbruch und fremde Drops ändern nichts", () => {

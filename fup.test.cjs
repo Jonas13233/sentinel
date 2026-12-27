@@ -172,7 +172,7 @@ function mount(initial = minimal, options = {}) {
   }
   sync({});
   return { document, root, proposals, changes, sync, plan: () => clone(view.graph),
-    discardOperand: editor.discardOperand, ...controls(root) };
+    observe: (sample, mode) => editor.observe(sample, mode), discardOperand: editor.discardOperand, ...controls(root) };
 }
 
 const px = (value) => {
@@ -380,6 +380,126 @@ test("FUP: echtes Raster, Blocktypen, beschriftete Pins, Leitungs-SVG und Abzwei
   assert.ok(svg.querySelectorAll("circle").some((node) => node.getAttribute("data-net-highlight") === "true"), "Echte Verzweigung des gewählten Quellsignals");
   assert.match(f.root.querySelector(".fup-diagnostics").textContent, /Keine offenen Anschlüsse oder Bezüge/);
   assert.deepEqual(f.proposals, []);
+});
+
+test("FUP-Stromfluss folgt Block-IDs, Pins und verzweigten Leitungszügen unabhängig von der Auswahl", () => {
+  // Absichtlich keine Sortierung nach ID oder Berechnungsreihenfolge. Beide
+  // Fan-outs (IN und NOT) versorgen je zwei Blöcke mit unterschiedlichen Pins.
+  const initial = graph([
+    block(41, "IN", 0, 1, "S5.I0"), block(208, "OUT", 3, 3, "S5.Q1"), block(92, "AND", 2, 0),
+    block(3, "NOT", 1, 2), block(72, "OUT", 3, 0, "S5.Q0"), block(11, "OR", 2, 3),
+  ], [wire(41, 3), wire(41, 92), wire(3, 92, 1), wire(41, 11), wire(3, 11, 1), wire(92, 72), wire(11, 208)]);
+  const sample = (scan_seq, values) => ({ language: "FUP", scan_seq, age_ms: 4,
+    nodes: initial.nodes.map(({ id }, index) => ({ id, value: values[index] })) });
+  const a = sample(23, [true, true, false, false, false, true]);
+  const b = sample(24, [false, true, false, true, false, true]);
+  const original = clone(initial);
+  const f = mount(initial, { editable: false });
+  const board = () => f.root.querySelector(".fup-grid");
+  const scroll = () => f.root.querySelector(".fup-scroll");
+  const canvas = () => board().querySelector("svg");
+  const banner = () => f.root.querySelector(".scan-flow-status");
+  const drawing = () => [...wirePaths(canvas()), ...canvas().querySelectorAll("circle")];
+  const neutral = (key) => {
+    const node = f.get(key);
+    return [node.getAttribute("aria-label"), node.title];
+  };
+  const neutralNot = neutral("node-3"), neutralPin = neutral("in-92-0");
+
+  function assertProbe(probe, selected) {
+    const values = new Map(probe.nodes.map(({ id, value }) => [id, String(value)]));
+    const pin = (key, value) => {
+      const node = f.get(key);
+      assert.equal(node.dataset.flow, value, key);
+      assert.match(node.getAttribute("aria-label"), new RegExp(`Wert ${value.toUpperCase()}$`), key);
+    };
+    assert.equal(banner().hidden, false);
+    assert.match(banner().textContent, new RegExp(`Scan #${probe.scan_seq}.*TRUE.*FALSE`));
+    for (const { id, type } of initial.nodes) {
+      const body = f.get(`node-${id}`), value = values.get(id);
+      assert.equal(body.dataset.flow, value, `Block ${id}`);
+      assert.equal(body.getAttribute("aria-pressed"), String(id === selected), `Auswahl Block ${id}`);
+      const badge = body.querySelector(".fup-flow-value");
+      assert.equal(badge.hidden, false);
+      assert.equal(badge.textContent, value.toUpperCase(), `Block ${id} (${type})`);
+      assert.match(body.getAttribute("aria-label"), new RegExp(`Wert ${value.toUpperCase()}$`));
+      if (type !== "OUT") pin(`out-${id}`, value);
+    }
+    const paths = wirePaths(canvas()).map((path) => ({ path, runs: wireRuns(path) }));
+    function attached({ runs }, button) {
+      const [x, y] = pinPoint(button);
+      return runs.some(({ axis, fixed, lo, hi }) => axis === "H" && fixed === y && lo <= x && x <= hi);
+    }
+    for (const { from, to, pin: index } of initial.wires) {
+      const input = `in-${to}-${index}`, label = `${from} → ${to}:${index}`;
+      pin(input, values.get(from)); // Bei NOT/AND/OR zählt hier der Treiber und nicht der Zielwert.
+      const nets = paths.filter((net) => attached(net, f.get(`out-${from}`)));
+      assert.equal(nets.length, 1, label);
+      assert.ok(attached(nets[0], f.get(input)), label);
+      assert.equal(nets[0].path.getAttribute("data-flow"), values.get(from), label);
+      assert.equal(nets[0].path.getAttribute("data-net-highlight"), String(from === selected), label);
+    }
+    const highlight = drawing().filter((node) => node.getAttribute("data-net-highlight") === "true");
+    assert.ok(highlight.some((node) => svgClass(node, "fup-wire-vertical")), "Senkrechter Leitungszug des gewählten Fan-outs");
+    assert.ok(highlight.some((node) => svgClass(node, "fup-junction")), "Sichtbarer Abzweig am gewählten Fan-out");
+    assert.ok(highlight.every((node) => node.getAttribute("data-flow") === values.get(selected)));
+    assert.ok(drawing().every((node) => ["true", "false"].includes(node.getAttribute("data-flow"))));
+    assert.equal(canvas().querySelectorAll("path").find((path) => svgClass(path, "fup-wire-preview")).getAttribute("data-flow"), null);
+  }
+
+  f.observe(null, "RUN");
+  assert.equal(banner().textContent, "Kein aktueller Stromfluss");
+  const grid = board(), viewport = scroll(), svg = canvas(), paths = drawing(), focus = f.get("in-92-0");
+  Object.assign(viewport, { scrollLeft: 81, scrollTop: 49 });
+  focus.focus();
+  f.observe(a, "RUN");
+  assertProbe(a, 41);
+  f.sync({ graph: clone(initial) });
+  f.observe(b, "RUN");
+  assertProbe(b, 41);
+  assert.equal(board(), grid);
+  assert.equal(canvas(), svg);
+  assert.equal(scroll(), viewport);
+  paths.forEach((node, index) => assert.equal(drawing()[index], node));
+  assert.equal(f.get("in-92-0"), focus);
+  assert.equal(f.document.activeElement, focus);
+  assert.deepEqual([scroll().scrollLeft, scroll().scrollTop], [81, 49]);
+
+  f.click("node-3", 0);
+  assert.equal(f.document.activeElement, f.get("selection-info", "p"));
+  assert.deepEqual([scroll().scrollLeft, scroll().scrollTop], [81, 49]);
+  assertProbe(b, 3);
+  f.click("extent", 0);
+  assert.equal(f.document.activeElement, f.get("extent"));
+  assertProbe(b, 3);
+  // Nächster Scan mit umgekehrten Pegeln an beiden Fan-outs.
+  const c = { ...a, scan_seq: 25 };
+  f.observe(c, "RUN");
+  assertProbe(c, 3);
+
+  const selected = f.get("node-3"), active = f.document.activeElement, afterExtent = scroll();
+  f.observe(null, "RUN");
+  assert.equal(scroll(), afterExtent);
+  assert.equal(f.document.activeElement, active);
+  assert.equal(f.get("node-3"), selected);
+  assert.equal(selected.getAttribute("aria-pressed"), "true");
+  assert.deepEqual(neutral("node-3"), neutralNot);
+  assert.deepEqual(neutral("in-92-0"), neutralPin);
+  assert.equal(banner().textContent, "Kein aktueller Stromfluss");
+  assert.ok(drawing().every((node) => node.getAttribute("data-flow") === null));
+  assert.ok(drawing().some((node) => node.getAttribute("data-net-highlight") === "true"));
+  for (const node of f.root.querySelectorAll("button")) {
+    assert.equal(node.dataset.flow, undefined);
+    assert.doesNotMatch(node.getAttribute("aria-label") ?? "", /TRUE|FALSE/);
+  }
+  assert.ok(f.root.querySelectorAll(".scan-flow-value").every((badge) => badge.hidden && badge.textContent === ""));
+  assert.doesNotMatch(f.root.textContent, /\b(?:TRUE|FALSE)\b/);
+  f.observe(null, "STOP");
+  assert.equal(banner().hidden, true);
+  assert.deepEqual(f.plan(), original);
+  assert.deepEqual(initial, original);
+  assert.deepEqual(f.proposals, []);
+  assert.deepEqual(f.changes, []);
 });
 
 test("FUP: eine Leitung zur Nachbarspalte bleibt vor einem unverdrahteten Fremd-Pin sichtbar", () => {

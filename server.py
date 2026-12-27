@@ -41,6 +41,7 @@ ASSETS = {
     "/io-map.js": ("io-map.js", "text/javascript"),
     "/io-map-panel.js": ("io-map-panel.js", "text/javascript"),
     "/style.css": ("style.css", "text/css"),
+    "/flow.css": ("flow.css", "text/css"),
 }
 
 

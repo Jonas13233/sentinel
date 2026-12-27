@@ -134,8 +134,9 @@ def compile_graph(graph, addresses, symbols):
                 coils[signal] = block
             resolved[block] = signal
 
-    slots = {block: index for index, block in enumerate(order)}
-    plan = tuple((nodes[block][0], resolved.get(block, ()) +
+    # In topologischer Reihenfolge auswerten, Werte aber in Graphreihenfolge ablegen.
+    slots = {block: index for index, block in enumerate(nodes)}
+    plan = tuple((slots[block], nodes[block][0], resolved.get(block, ()) +
                   tuple(slots[source] for source, _ in drivers[block])) for block in order)
     snapshot = (tuple((block, *node) for block, node in nodes.items()), tuple(wires))
     return snapshot, plan
@@ -156,16 +157,17 @@ def graph_state(snapshot):
 
 
 def scan_plan(plan, inputs, outputs):
-    """Wertet mit frischen Slots aus und schreibt nur in das lokale Ausgangsabbild."""
+    """Erzeugt das lokale Ausgangsabbild und liefert die Blockwerte desselben Scans."""
     slots = [False] * len(plan)
-    for slot, (kind, args) in enumerate(plan):
+    for slot, kind, args in plan:
         if kind == "IN":
             address, mask = args
             slots[slot] = bool(inputs[address] & mask)
         elif kind == "OUT":
             address, mask, source = args
+            slots[slot] = slots[source]
             # Alle Ziele sind eindeutig und das Abbild ist zu Scanbeginn null.
-            if slots[source]:
+            if slots[slot]:
                 outputs[address] |= mask
         elif kind == "NOT":
             slots[slot] = not slots[args[0]]
@@ -173,3 +175,9 @@ def scan_plan(plan, inputs, outputs):
             slots[slot] = slots[args[0]] and slots[args[1]]
         else:  # OR
             slots[slot] = slots[args[0]] or slots[args[1]]
+    return tuple(slots)
+
+
+def observation_state(snapshot, slots):
+    """Kopiert die Scanprobe in ursprünglicher Blockreihenfolge (auch OUT)."""
+    return [{"id": node[0], "value": value} for node, value in zip(snapshot[0], slots)]

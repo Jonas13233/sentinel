@@ -247,6 +247,7 @@ async function fixture(state = stateOf(), { kop = false, fup = false, sfc = fals
         }
       }
     },
+    setClock(ms) { now = ms; },
     startStatePoll(next) {
       state = next;
       intervals[0]();
@@ -3969,4 +3970,716 @@ test("SFC: window offline entwertet Anzeige und laufenden GET; ein neuer Simulat
   assertSfcStatus(f, "RUN", 2, 2);
   assert.deepEqual(await exportedProject(f), v5());
   assert.deepEqual(f.posts(), []);
+});
+
+// Fest vorgegebene Scanproben: bewusst nicht aus den E/A-Wörtern oder dem Editor berechnet.
+const contactScan = (value, flow) => ({ value, flow });
+const KOP_FLOW_PROJECT = {
+  addresses: [5, 6], program: "", symbols: [LAMP], graph: { language: "KOP", rungs: [
+    { coil: "lAmP", sections: [
+      { branches: [[{ operand: "S5.I0", negated: false }, { operand: "S5.I4", negated: false }]] },
+      KOP.graph.rungs[0].sections[1], KOP.graph.rungs[0].sections[2],
+    ] },
+    { coil: "S5.Q1", sections: [
+      { branches: [[{ operand: "S5.I1", negated: false }, { operand: "S5.I0", negated: false }]] },
+      { branches: [[{ operand: "S5.I4", negated: false }]] },
+    ] },
+  ] },
+};
+const KOP_SCAN = { language: "KOP", scan_seq: 1, age_ms: 0, rungs: [
+  { sections: [
+    { branches: [[contactScan(true, true), contactScan(true, true)]], flow: true },
+    { branches: [[contactScan(false, false)], [contactScan(true, true)]], flow: true },
+    { branches: [[contactScan(false, true)]], flow: true },
+  ], coil: true },
+  { sections: [
+    { branches: [[contactScan(false, false), contactScan(true, false)]], flow: false },
+    { branches: [[contactScan(true, false)]], flow: false },
+  ], coil: false },
+] };
+const FUP_FLOW_PROJECT = {
+  addresses: [5], program: "", symbols: [], graph: {
+    language: "FUP",
+    nodes: [
+      [8, "OUT", 4, 1, "S5.Q0"], [3, "IN", 0, 3, "S5.I2"], [1, "IN", 0, 1, "S5.I0"], [7, "OR", 3, 1],
+      [2, "IN", 0, 0, "S5.I1"], [6, "AND", 2, 3], [4, "NOT", 1, 2], [5, "AND", 2, 0],
+    ].map(([id, type, x, y, operand]) => ({ id, type, x, y, ...(operand === undefined ? {} : { operand }) })),
+    wires: [[1, 4, 0], [1, 5, 0], [2, 5, 1], [4, 6, 0], [3, 6, 1], [5, 7, 0], [6, 7, 1], [7, 8, 0]]
+      .map(([from, to, pin]) => ({ from, to, pin })),
+  },
+};
+const FUP_SCAN = { language: "FUP", scan_seq: 1, age_ms: 0, nodes: [
+  [8, true], [3, true], [1, true], [7, true], [2, true], [6, false], [4, false], [5, true],
+].map(([id, value]) => ({ id, value })) };
+
+function kopFlowState(observation = KOP_SCAN, io = { 5: { inputs: 0 }, 6: { outputs: 0x8000 } }) {
+  return { ...kopState(KOP_FLOW_PROJECT, { mode: "RUN", io }), observation };
+}
+function fupFlowState(scan_seq = 1, age_ms = 0, opts = {}, project = FUP) {
+  return {
+    ...fupState(project, { mode: "RUN", io: { 5: { inputs: 0, outputs: 1 } }, ...opts }),
+    observation: { language: "FUP", scan_seq, age_ms, nodes: [{ id: 1, value: true }, { id: 2, value: true }] },
+  };
+}
+function flowRoot(f, language) { return f.$(`${language.toLowerCase()}-editor`); }
+function flowStatus(f, language) {
+  const node = flowRoot(f, language).querySelector(".scan-flow-status");
+  assert.ok(node, `${language}-Stromflusshinweis fehlt`);
+  return node.textContent;
+}
+function assertFlowScan(f, language, seq) {
+  assert.match(flowStatus(f, language), new RegExp(`\\bScan #${seq}\\b`));
+}
+function assertNeutralFlow(f, language, run = false) {
+  const root = flowRoot(f, language);
+  if (run) assert.match(flowStatus(f, language), /Kein aktueller Stromfluss/);
+  assert.doesNotMatch(root.textContent, /Scan #\d+/);
+  const stale = findDescendant(root, (node) => node.dataset.flow !== undefined || node.dataset.flowIn !== undefined
+    || node.getAttribute("data-flow") !== null || node.getAttribute("data-flow-in") !== null
+    || /\b(?:TRUE|FALSE)\b/.test(node.getAttribute("aria-label") ?? "")
+    || (node.classList.contains("scan-flow-value") && (node.textContent !== "" || !node.hidden)));
+  assert.equal(stale, null, `${language}: Veraltete Markierung, BOOL-Plakette oder ARIA-Wert`);
+}
+function assertFlowBadge(node, value) {
+  const badge = findDescendant(node, (el) => el.classList.contains("scan-flow-value"));
+  assert.ok(badge, "BOOL-Plakette fehlt");
+  assert.equal(badge.hidden, false);
+  assert.equal(badge.textContent, value ? "TRUE" : "FALSE");
+}
+
+test("KOP-Stromfluss: Reihenkontakte, Parallelzweige, Öffner, Sammelpunkt und Spulen aus derselben GET-Probe", async () => {
+  const f = await kopFixture(kopFlowState());
+  const part = (key) => kopControl(f, `part-${key}`);
+  const section = (i) => findDescendant(flowRoot(f, "KOP"), (node) => node.classList.contains("kop-section")
+    && node.getAttribute("aria-label").startsWith(`Abschnitt ${i} ·`));
+  assertFlowScan(f, "KOP", 1); // Bereits der initiale GET darf bestätigen.
+  const selected = part("0.0.0.0");
+  selected.focus();
+  await f.poll(structuredClone(kopFlowState({ ...KOP_SCAN, age_ms: 50 }, { 5: { inputs: 0xffff }, 6: { outputs: 0x8000 } })));
+  assert.equal(part("0.0.0.0"), selected, "Poll hat den Editor neu aufgebaut");
+  assert.equal(f.document.activeElement, selected);
+  assert.equal(part("0.0.0.1").dataset.flowIn, "true");
+  assert.equal(part("0.0.0.1").dataset.flow, "true");
+  assert.deepEqual(section(2).children.map((row) => row.dataset.flow), ["false", "true"]);
+  assert.equal(section(2).dataset.flow, "true");
+  const opener = part("0.2.0.0");
+  assert.equal(opener.dataset.flow, "true");
+  assert.match(opener.getAttribute("aria-label"), /Öffner.*Eingangswert FALSE, Durchgang TRUE/);
+  assertFlowBadge(opener, false);
+  assert.equal(part("0").dataset.flow, "true");
+  clickKop(f, "part-0.1.0.0");
+  assert.equal(part("0.1.0.0").getAttribute("aria-pressed"), "true");
+  assert.equal(part("0.1.0.0").dataset.flow, "false");
+  assert.equal(part("0.1.1.0").getAttribute("aria-pressed"), "false");
+  assert.equal(part("0.1.1.0").dataset.flow, "true");
+
+  const requests = f.calls.length;
+  edit(kopControl(f, "network"), "1");
+  assertFlowScan(f, "KOP", 1);
+  assert.equal(section(1).dataset.flowIn, "true"); // Jedes Netzwerk wird separat eingespeist.
+  assert.equal(part("1.0.0.1").dataset.flowIn, "false"); // Reihenleitung hinter dem ersten Schließer.
+  assert.match(part("1.0.0.1").getAttribute("aria-label"), /Eingangswert TRUE, Durchgang FALSE/);
+  assert.equal(section(2).dataset.flowIn, "false");
+  assert.match(part("1.1.0.0").getAttribute("aria-label"), /Eingangswert TRUE, Durchgang FALSE/);
+  assert.equal(part("1").dataset.flow, "false");
+  edit(kopControl(f, "network"), "0");
+  assert.equal(part("0").dataset.flow, "true");
+  assert.deepEqual(await exportedProject(f), v3(KOP_FLOW_PROJECT));
+  assert.equal(f.calls.length, requests, "Lokale Navigation/Export darf keinen Request auslösen");
+});
+
+test("FUP-Stromfluss: Blockreihenfolge, OUT, Fan-out, Pins und Leitungen bleiben bei Auswahl und Poll korrekt", async () => {
+  const running = { ...fupState(FUP_FLOW_PROJECT, { mode: "RUN", io: { 5: { inputs: 0, outputs: 1 } } }), observation: FUP_SCAN };
+  const f = await fupFixture(running);
+  const node = (id) => fupControl(f, `node-${id}`);
+  for (const [id, value] of [[8, true], [6, false], [4, false], [3, true]]) {
+    assert.equal(node(id).dataset.flow, String(value));
+    assert.match(node(id).getAttribute("aria-label"), new RegExp(`Wert ${value ? "TRUE" : "FALSE"}`));
+    assertFlowBadge(node(id), value);
+  }
+  for (const pin of ["out-1", "in-4-0", "in-5-0", "in-8-0"]) assert.equal(fupControl(f, pin).dataset.flow, "true", pin);
+  assert.equal(fupControl(f, "in-7-1").dataset.flow, "false");
+  const root = flowRoot(f, "FUP");
+  assert.ok(findDescendant(root, (el) => el.tag === "circle" && el.getAttribute("class") === "fup-junction"
+    && el.getAttribute("data-flow") === "true"));
+  const requests = f.calls.length;
+  clickFup(f, "node-6");
+  assertFlowScan(f, "FUP", 1);
+  assert.equal(node(6).getAttribute("aria-pressed"), "true");
+  assert.equal(node(6).dataset.flow, "false");
+  const wire = (flow, highlight) => findDescendant(root, (el) => el.tag === "path"
+    && el.getAttribute("class")?.split(" ").includes("fup-wire")
+    && el.getAttribute("data-flow") === flow && el.getAttribute("data-net-highlight") === highlight);
+  assert.ok(wire("false", "true"), "Ausgewählter Leiter bleibt FALSE");
+  assert.ok(wire("true", "false"), "Nicht ausgewählter Leiter bleibt TRUE");
+  assert.equal(f.calls.length, requests);
+  const out = node(8);
+  out.focus();
+  await f.poll(structuredClone({ ...running, stations: [{ address: 5, inputs: 0xffff, outputs: 1 }] }));
+  assert.equal(node(8), out);
+  assert.equal(f.document.activeElement, out);
+  assertFlowScan(f, "FUP", 1);
+  await f.poll(fupState(FUP_FLOW_PROJECT, { mode: "RUN" }));
+  assertNeutralFlow(f, "FUP", true);
+  assert.equal(node(6).getAttribute("aria-pressed"), "true");
+  assert.deepEqual(await exportedProject(f), v4(FUP_FLOW_PROJECT));
+});
+
+test("Grafik-Stromfluss: falsche Slots, Pfade, Kennungen und Ausgangswörter entwerten nur die Anzeige", async () => {
+  const k = await kopFixture(kopFlowState());
+  for (const [i, corrupt] of [
+    (probe) => { probe.rungs[0].sections[0].branches[0].pop(); },
+    (probe) => { probe.rungs[0].sections[2].branches[0][0].value = true; }, // Öffner offen, behauptet aber Durchgang.
+    (probe) => { probe.rungs[1].sections[1].branches[0][0].flow = true; }, // Eingang TRUE, Zweig ungespeist.
+    (probe) => { probe.rungs[0].sections[1].flow = false; },
+    (probe) => { probe.rungs[0].coil = false; },
+  ].entries()) {
+    const sample = structuredClone({ ...KOP_SCAN, scan_seq: 2 + i * 2 });
+    corrupt(sample);
+    await k.poll(kopFlowState(sample));
+    assertNeutralFlow(k, "KOP", true);
+    await k.poll(kopFlowState({ ...KOP_SCAN, scan_seq: 3 + i * 2 }));
+    assertFlowScan(k, "KOP", 3 + i * 2);
+  }
+  await k.poll(kopFlowState({ ...KOP_SCAN, scan_seq: 12 }, { 5: { outputs: 1 }, 6: { outputs: 0x8000 } }));
+  assertNeutralFlow(k, "KOP", true); // Unerwartetes Sollbit einer anderen Station.
+  assert.equal(k.$("stop").disabled, false);
+
+  const running = { ...fupState(FUP_FLOW_PROJECT, { mode: "RUN", io: { 5: { outputs: 1 } } }), observation: FUP_SCAN };
+  const f = await fupFixture(running);
+  for (const [i, corrupt] of [
+    (sample) => { sample.nodes.shift(); }, // OUT fehlt.
+    (sample) => { sample.nodes.reverse(); },
+    (sample) => { sample.nodes[1].id = 8; },
+    (sample) => { sample.nodes[6].value = true; }, // NOT behauptet TRUE trotz TRUE-Pin.
+    (sample) => { sample.nodes[0].value = false; }, // OUT stimmt nicht mit seinem Pin überein.
+    (sample) => { sample.nodes[1].value = 1; },
+    (sample) => { sample.language = "KOP"; },
+    (sample) => { sample.scan_seq = 0; },
+    (sample) => { sample.age_ms = -1; },
+    (sample) => { sample.age_ms = 0.5; },
+  ].entries()) {
+    const sample = structuredClone({ ...FUP_SCAN, scan_seq: 2 + i * 2 });
+    corrupt(sample);
+    await f.poll({ ...running, observation: sample });
+    assertNeutralFlow(f, "FUP", true);
+    const seq = 3 + i * 2;
+    await f.poll({ ...running, observation: { ...FUP_SCAN, scan_seq: seq } });
+    assertFlowScan(f, "FUP", seq);
+  }
+  await f.poll({ ...running, observation: { ...FUP_SCAN, scan_seq: 22 }, stations: [{ address: 5, inputs: 7, outputs: 0 }] });
+  assertNeutralFlow(f, "FUP", true); // Fehlendes Sollbit trotz passender Live-Eingänge.
+  assert.equal(f.$("connection").textContent, "Simulator verbunden");
+  f.reply("mode", () => fupState(FUP_FLOW_PROJECT));
+  f.$("stop").click();
+  await flush();
+  assert.deepEqual(f.posts(), [stopPost]);
+});
+
+test("Grafik-Stromfluss: 1499/1500 ms zählen ab GET-Start inklusive Serveralter; gleicher Scan verlängert nichts", async () => {
+  const f = await fupFixture();
+  f.advance(100);
+  const pending = deferred();
+  f.startStatePoll(pending.promise);
+  f.advance(1299);
+  pending.resolve(fupFlowState(1, 200));
+  await flush();
+  assertFlowScan(f, "FUP", 1); // Anfrage 1299 ms + Alter 200 ms.
+  await f.poll(fupFlowState(1)); // Geringeres gemeldetes Alter macht daraus keinen neuen Scan.
+  assertFlowScan(f, "FUP", 1);
+  f.advance(1);
+  assertNeutralFlow(f, "FUP", true);
+  await f.poll(fupFlowState(1));
+  assertNeutralFlow(f, "FUP", true);
+
+  const tooLate = deferred();
+  f.startStatePoll(tooLate.promise);
+  f.advance(1, false);
+  tooLate.resolve(fupFlowState(2, 1499));
+  await flush();
+  assertNeutralFlow(f, "FUP", true);
+  await f.poll(fupFlowState(3, 1500));
+  assertNeutralFlow(f, "FUP", true);
+  await f.poll(fupFlowState(4));
+  assertFlowScan(f, "FUP", 4);
+});
+
+test("Grafik-Stromfluss: lokales Neuzeichnen prüft die Frist auch ohne Timer-Callback", async (t) => {
+  await t.test("KOP-Netzwerkwechsel", async () => {
+    const f = await kopFixture(kopFlowState());
+    const requests = f.calls.length;
+    f.advance(1499, false);
+    edit(kopControl(f, "network"), "1");
+    assertFlowScan(f, "KOP", 1);
+    const contact = kopControl(f, "part-1.0.0.1");
+    assert.equal(contact.dataset.flowIn, "false");
+    assertFlowBadge(contact, true);
+
+    f.advance(1, false);
+    edit(kopControl(f, "network"), "0");
+    assert.equal(kopControl(f, "network").value, "0");
+    assert.ok(kopControl(f, "part-0.0.0.0"));
+    assertNeutralFlow(f, "KOP", true);
+    assert.equal(f.calls.length, requests);
+  });
+
+  await t.test("FUP-Blockauswahl", async () => {
+    const f = await fupFixture(fupFlowState());
+    const requests = f.calls.length;
+    f.advance(1499, false);
+    clickFup(f, "node-1");
+    assertFlowScan(f, "FUP", 1);
+    assertFlowBadge(fupControl(f, "node-1"), true);
+
+    f.advance(1, false);
+    clickFup(f, "node-2");
+    assert.equal(fupControl(f, "node-2").getAttribute("aria-pressed"), "true");
+    assertNeutralFlow(f, "FUP", true);
+    assert.equal(f.calls.length, requests);
+  });
+});
+
+test("Grafik-Stromfluss: Rückwärts- und Fehluhr erlauben keine GET-Bestätigung", async (t) => {
+  for (const [name, start, end] of [
+    ["Antwort vor GET-Start", 200, 199],
+    ["NaN bei GET-Start", NaN, 250],
+    ["NaN bei Antwort", 200, NaN],
+    ["unendlicher Antwortzeitpunkt", 200, Infinity],
+  ]) {
+    await t.test(name, async () => {
+      const f = await fupFixture();
+      f.setClock(100);
+      await f.poll(fupFlowState(1));
+      assertFlowScan(f, "FUP", 1);
+      f.setClock(start);
+      const pending = deferred();
+      f.startStatePoll(pending.promise);
+      f.setClock(end);
+      pending.resolve(fupFlowState(2));
+      await flush();
+      assertNeutralFlow(f, "FUP", true);
+      f.setClock(300);
+      await f.poll(fupFlowState(3));
+      assertFlowScan(f, "FUP", 3);
+    });
+  }
+});
+
+test("Grafik-Stromfluss: Rückschritt und Widerspruch bleiben selbst nach Entwertung gesperrt; neue Sequenz/Epoche erholt sich", async () => {
+  const running = { ...fupState(FUP_FLOW_PROJECT, { mode: "RUN", io: { 5: { outputs: 1 } } }), observation: { ...FUP_SCAN, scan_seq: 7 } };
+  const f = await fupFixture(running);
+  assertFlowScan(f, "FUP", 7);
+  await f.poll({ ...running, observation: { ...running.observation, scan_seq: 6 } });
+  assertNeutralFlow(f, "FUP", true);
+  await f.poll(running);
+  assertFlowScan(f, "FUP", 7);
+  f.document.hidden = true;
+  f.document.dispatchEvent(new Event("visibilitychange"));
+  assertNeutralFlow(f, "FUP", true);
+  const contradictory = structuredClone(running);
+  contradictory.observation.age_ms = 50;
+  contradictory.observation.nodes[1].value = false; // I2 ändert sich, NOT-Zweig und Sollausgang bleiben gleich.
+  await f.poll(contradictory); // Widerspruch kommt aus einem GET im verborgenen Tab.
+  assertNeutralFlow(f, "FUP", true);
+  f.document.hidden = false;
+  f.document.dispatchEvent(new Event("visibilitychange"));
+  await f.poll(running);
+  assertNeutralFlow(f, "FUP", true); // Auch die zuerst bestätigte Variante ist jetzt nicht mehr eindeutig.
+  for (let i = 0; i < 2; i++) {
+    await f.poll(contradictory);
+    assertNeutralFlow(f, "FUP", true); // Wiederholung macht die widersprüchliche Sequenz nicht eindeutig.
+  }
+  await f.poll({ ...contradictory, observation: { ...contradictory.observation, scan_seq: 8 } });
+  assertFlowScan(f, "FUP", 8);
+  const restarted = { ...running, run_epoch: NEXT_RUN_EPOCH, observation: FUP_SCAN };
+  await f.poll(restarted);
+  assertNeutralFlow(f, "FUP", true);
+  await f.poll(restarted);
+  assertFlowScan(f, "FUP", 1);
+});
+
+test("FUP-Stromfluss: nach 48 Epochen bleibt die zuletzt abgelöste Epoche gesperrt", async () => {
+  const epoch = (n) => `0123456789ab4def81234567${n.toString(16).padStart(8, "0")}`;
+  const running = (n, seq) => fupFlowState(seq, 0, { runEpoch: epoch(n) });
+  const f = await fupFixture(running(1, 7));
+  assertFlowScan(f, "FUP", 7);
+
+  for (let n = 2; n <= 48; n++) {
+    const next = running(n, 7);
+    await f.poll(next);
+    assertNeutralFlow(f, "FUP", true);
+    await f.poll(next);
+    assertFlowScan(f, "FUP", 7);
+    assertFlowBadge(fupControl(f, "node-2"), true);
+  }
+
+  // Strukturell gültige Proben der zuletzt abgelösten Epoche, darunter eine
+  // wiederholte Sequenz unterhalb ihrer zuvor bestätigten 7.
+  for (const seq of [6, 6, 7, 8]) {
+    await f.poll(running(47, seq));
+    assertNeutralFlow(f, "FUP", true);
+  }
+
+  const fresh = running(49, 1);
+  await f.poll(fresh);
+  assertNeutralFlow(f, "FUP", true);
+  await f.poll(fresh);
+  assertFlowScan(f, "FUP", 1);
+  assertFlowBadge(fupControl(f, "node-2"), true);
+  assert.deepEqual(f.posts(), []);
+});
+
+test("FUP-Stromfluss: bestätigtes STOP ohne Probe sperrt die alte Epoche sofort", async (t) => {
+  for (const source of ["externer GET", "STOP-POST"]) {
+    await t.test(source, async () => {
+      const old = (seq) => fupFlowState(seq, 0, { runEpoch: RUN_EPOCH });
+      const f = await fupFixture(old(7));
+      assertFlowScan(f, "FUP", 7);
+      assertFlowBadge(fupControl(f, "node-2"), true);
+
+      const stopped = fupState(FUP, { mode: "STOP", runEpoch: NEXT_RUN_EPOCH });
+      if (source === "STOP-POST") {
+        f.reply("mode", () => stopped);
+        f.$("stop").click();
+        await flush();
+        assert.match(f.$("feedback").textContent, /STOP bestätigt/);
+      } else {
+        await f.poll(stopped);
+      }
+      assert.deepEqual(f.posts(), source === "STOP-POST" ? [stopPost] : []);
+      assert.equal(f.$("mode").dataset.mode, "STOP");
+      assertNeutralFlow(f, "FUP");
+
+      // Frische, gültige Proben vor dem ersten Sample einer neuen Epoche.
+      for (const seq of [8, 8, 9]) {
+        await f.poll(old(seq));
+        assertNeutralFlow(f, "FUP");
+      }
+
+      const restarted = fupFlowState(1, 0, { runEpoch: THIRD_RUN_EPOCH });
+      await f.poll(restarted);
+      assertNeutralFlow(f, "FUP", true);
+      await f.poll(restarted);
+      assertFlowScan(f, "FUP", 1);
+      assertFlowBadge(fupControl(f, "node-2"), true);
+
+      // Erneute Altantworten dürfen auch die inzwischen bestätigte Epoche nicht ausmustern.
+      for (const seq of [10, 10]) {
+        await f.poll(old(seq));
+        assertNeutralFlow(f, "FUP");
+      }
+      const next = fupFlowState(2, 0, { runEpoch: THIRD_RUN_EPOCH });
+      await f.poll(next);
+      await f.poll(next);
+      assertFlowScan(f, "FUP", 2);
+    });
+  }
+});
+
+test("Grafik-Stromfluss: Seitenwechsel, Tab und Offline sperren alte GETs ohne Verlängerung der ersten Frist", async (t) => {
+  for (const [name, lose, restore] of [
+    ["pagehide", (f) => f.window.dispatchEvent(new Event("pagehide")), (f) => f.window.dispatchEvent(new Event("pageshow"))],
+    ["hidden", (f) => { f.document.hidden = true; f.document.dispatchEvent(new Event("visibilitychange")); },
+      (f) => { f.document.hidden = false; f.document.dispatchEvent(new Event("visibilitychange")); }],
+    ["offline", (f) => { f.window.navigator.onLine = false; f.window.dispatchEvent(new Event("offline")); }, () => {}],
+  ]) {
+    await t.test(name, async () => {
+      const running = fupFlowState();
+      const f = await fupFixture(running);
+      f.advance(500);
+      const pending = deferred();
+      f.startStatePoll(pending.promise);
+      lose(f);
+      assertNeutralFlow(f, "FUP", true);
+      restore(f);
+      pending.resolve(running);
+      await flush();
+      assertNeutralFlow(f, "FUP", true);
+      await f.poll(running); // Bei Offline genügt ein erfolgreicher lokaler GET ohne Browser-online-Event.
+      assertFlowScan(f, "FUP", 1);
+      f.advance(999);
+      assertFlowScan(f, "FUP", 1);
+      f.advance(1);
+      assertNeutralFlow(f, "FUP", true);
+      await f.poll(running);
+      assertNeutralFlow(f, "FUP", true);
+    });
+  }
+});
+
+test("Grafik-Stromfluss: entwertete GETs setzen Sequenzuntergrenze und Frist, ohne anzuzeigen", async (t) => {
+  const setHidden = (f, hidden) => {
+    f.document.hidden = hidden;
+    f.document.dispatchEvent(new Event("visibilitychange"));
+  };
+  for (const [name, initial, invalidate, restore, restoreBeforeResponse] of [
+    ["Tabwechsel", fupFlowState(9), (f) => setHidden(f, true), (f) => setHidden(f, false), false],
+    ["Offline", fupFlowState(9), (f) => {
+      f.window.navigator.onLine = false;
+      f.window.dispatchEvent(new Event("offline"));
+    }, () => {}, false],
+    ["Kontextwechsel mit Entwurfs-Rückkehr", fupState(), (f) => edit(f.$("addresses"), "5, 6"),
+      (f) => edit(f.$("addresses"), "5"), true],
+  ]) {
+    await t.test(name, async () => {
+      const f = await fupFixture(initial);
+      if (initial.mode === "RUN") assertFlowScan(f, "FUP", 9);
+      const pending = deferred();
+      f.startStatePoll(pending.promise); // GET-Start bei 0 ms.
+      invalidate(f);
+      f.advance(750, false);
+      if (restoreBeforeResponse) restore(f);
+      pending.resolve(fupFlowState(11, 400)); // Diese Probe ist höchstens bis 1100 ms frisch.
+      await flush();
+      assertNeutralFlow(f, "FUP", true);
+      if (!restoreBeforeResponse) restore(f);
+      assertNeutralFlow(f, "FUP", true);
+
+      await f.poll(fupFlowState(10));
+      assertNeutralFlow(f, "FUP", true); // Unsichtbare 11 sperrt rückläufige 10.
+      await f.poll(fupFlowState(11, 750)); // Allein ergäbe dieser GET Frist 1500 ms.
+      assertFlowScan(f, "FUP", 11);
+      f.advance(349);
+      assertFlowScan(f, "FUP", 11);
+      f.advance(1);
+      assertNeutralFlow(f, "FUP", true);
+      await f.poll(fupFlowState(11));
+      assertNeutralFlow(f, "FUP", true);
+      await f.poll(fupFlowState(12));
+      assertFlowScan(f, "FUP", 12);
+    });
+  }
+});
+
+test("Grafik-Stromfluss: späterer GET im verborgenen Tab kann die Frist gleicher Sequenz verkürzen", async () => {
+  const f = await fupFixture(fupFlowState(11)); // Zunächst Frist 1500 ms.
+  assertFlowScan(f, "FUP", 11);
+  f.advance(500);
+  f.document.hidden = true;
+  f.document.dispatchEvent(new Event("visibilitychange"));
+  await f.poll(fupFlowState(11, 1100)); // Neue, frühere Frist 900 ms.
+  assertNeutralFlow(f, "FUP", true);
+  f.document.hidden = false;
+  f.document.dispatchEvent(new Event("visibilitychange"));
+  assertNeutralFlow(f, "FUP", true);
+  await f.poll(fupFlowState(11));
+  assertFlowScan(f, "FUP", 11);
+  f.advance(399);
+  assertFlowScan(f, "FUP", 11);
+  f.advance(1);
+  assertNeutralFlow(f, "FUP", true);
+});
+
+test("Grafik-Stromfluss: Input-WRITE und STOP-Vormerkung neutralisieren sofort; POST allein bestätigt nie", async () => {
+  const running = fupFlowState();
+  const f = await fupFixture(running);
+  const { $ } = f;
+  const input = findDescendant($("station-cards"), (node) => node.getAttribute("aria-label") === "Station 5, Eingang I0");
+  assert.ok(input);
+  f.advance(500);
+  const old = deferred(), writing = deferred();
+  f.startStatePoll(old.promise);
+  f.reply("input", () => writing.promise);
+  input.click();
+  assertNeutralFlow(f, "FUP", true);
+  assert.deepEqual(f.posts(), []);
+  const changedInput = fupFlowState(2, 0, { io: { 5: { inputs: 1, outputs: 1 } } });
+  old.resolve(fupFlowState(2, 500)); // GET während der WRITE-Vormerkung; Frist 1500 ms.
+  await flush();
+  assertNeutralFlow(f, "FUP", true);
+  assert.deepEqual(f.posts(), [{ path: "/api/input", payload: { address: 5, bit: 0, value: true } }]);
+  writing.resolve(changedInput);
+  await flush();
+  assertNeutralFlow(f, "FUP", true);
+  await f.poll(fupFlowState(1, 0, { io: { 5: { inputs: 1, outputs: 1 } } }));
+  assertNeutralFlow(f, "FUP", true); // Der alte GET darf nicht anzeigen, setzt aber die Untergrenze.
+  await f.poll(changedInput);
+  assertFlowScan(f, "FUP", 2);
+  f.advance(999);
+  assertFlowScan(f, "FUP", 2);
+  f.advance(1);
+  assertNeutralFlow(f, "FUP", true); // Die ursprüngliche Frist läuft trotz WRITE und erneuter Bestätigung.
+
+  await f.poll(fupFlowState(3));
+  assertFlowScan(f, "FUP", 3);
+  const second = deferred(), stopping = deferred();
+  f.reply("input", () => second.promise);
+  f.reply("mode", () => stopping.promise);
+  input.click();
+  $("stop").click();
+  assert.match($("feedback").textContent, /STOP vorgemerkt/);
+  assertNeutralFlow(f, "FUP", true);
+  second.resolve(fupFlowState(4));
+  await flush();
+  assert.deepEqual(f.posts().at(-1), stopPost);
+  assertNeutralFlow(f, "FUP", true);
+  stopping.resolve(fupFlowState(4, 0, { mode: "STOP", runEpoch: NEXT_RUN_EPOCH }));
+  await flush();
+  assert.equal($("mode").dataset.mode, "STOP");
+  assertNeutralFlow(f, "FUP");
+  f.reply("mode", () => fupFlowState(1, 0, { runEpoch: THIRD_RUN_EPOCH }));
+  $("run").click();
+  await flush();
+  assert.deepEqual(f.posts().at(-1), runPost(FUP, NEXT_RUN_EPOCH)); // Kein Sample in expected.
+  assertNeutralFlow(f, "FUP", true);
+  await f.poll(fupFlowState(1, 0, { runEpoch: THIRD_RUN_EPOCH }));
+  assertFlowScan(f, "FUP", 1);
+});
+
+test("KOP-Stromfluss: inhaltsgleicher externer Projektersatz braucht trotz gleicher Grafik einen Folge-GET", async () => {
+  const running = kopFlowState({ ...KOP_SCAN, scan_seq: 10 });
+  const f = await kopFixture(running);
+  assertFlowScan(f, "KOP", 10); // Erstes Laden darf bestätigen.
+  const pending = deferred();
+  f.startStatePoll(pending.promise);
+  const replacement = structuredClone({ ...running, run_epoch: NEXT_RUN_EPOCH, observation: KOP_SCAN });
+  pending.resolve(replacement);
+  await flush();
+  assertNeutralFlow(f, "KOP", true);
+  assert.deepEqual(await exportedProject(f), v3(KOP_FLOW_PROJECT));
+  await f.poll(replacement);
+  assertFlowScan(f, "KOP", 1);
+  assert.deepEqual(f.posts(), []);
+});
+
+test("Grafik-Stromfluss: neuer Serverstand erfordert neuen GET, Scanfehler/Netzfehler/fehlende Epoche zeigen nichts", async () => {
+  const f = await fupFixture(fupFlowState());
+  const replacement = fupWithLayout(2);
+  const running = fupFlowState(1, 0, { runEpoch: NEXT_RUN_EPOCH }, replacement);
+  await f.poll(running);
+  assertNeutralFlow(f, "FUP", true);
+  assert.deepEqual(await exportedProject(f), v4(replacement));
+  await f.poll(running);
+  assertFlowScan(f, "FUP", 1);
+  await f.poll({ ...running, mode: "STOP", scan_error: "Scan nach vorbereiteten Ausgängen abgebrochen" });
+  assertNeutralFlow(f, "FUP");
+  assert.match(f.$("scan-error").textContent, /vorbereiteten Ausgängen/);
+  await f.poll({ ...running, scan_error: "Defekte RUN-Antwort" });
+  assertNeutralFlow(f, "FUP", true);
+  const legacy = { ...running };
+  delete legacy.run_epoch;
+  await f.poll(legacy);
+  assertNeutralFlow(f, "FUP", true);
+  await f.poll(running);
+  assertNeutralFlow(f, "FUP", true); // GET begann noch ohne bekannte Epoche.
+  await f.poll(running);
+  assertFlowScan(f, "FUP", 1);
+  await f.poll(new Error("Simulator nicht erreichbar"));
+  assertNeutralFlow(f, "FUP");
+  assert.equal(f.$("stop").disabled, false);
+});
+
+test("Grafik-Stromfluss: offener Operand, Entwurfs-Rückkehr und Import lassen keinen alten GET durch", async () => {
+  const f = await fupFixture();
+  const { $ } = f;
+  const stale = deferred();
+  f.startStatePoll(stale.promise);
+  edit(fupControl(f, "operand"), "S5.I2");
+  assert.equal(warnOnUnload(f), true);
+  clickFup(f, "operand-revert");
+  assert.equal(warnOnUnload(f), false);
+  stale.resolve(fupFlowState());
+  await flush();
+  assertNeutralFlow(f, "FUP", true);
+  await f.poll(fupFlowState());
+  assertFlowScan(f, "FUP", 1);
+
+  await f.poll(fupState());
+  edit($("addresses"), "5, 6");
+  const whileDirty = deferred();
+  f.startStatePoll(whileDirty.promise);
+  edit($("addresses"), "5");
+  whileDirty.resolve(fupFlowState(2));
+  await flush();
+  assertNeutralFlow(f, "FUP", true);
+  await f.poll(fupFlowState(2));
+  assertFlowScan(f, "FUP", 2);
+
+  await f.poll(fupState());
+  await f.importProject({ ...v4(FUP), observation: fupFlowState().observation });
+  assert.match($("feedback").textContent, /Import fehlgeschlagen/);
+  assertNeutralFlow(f, "FUP");
+  const file = deferred(), duringImport = deferred();
+  $("project-file").files = [{ text: () => file.promise }];
+  $("project-file").dispatchEvent(new Event("change"));
+  f.startStatePoll(duringImport.promise);
+  file.resolve(JSON.stringify(v4(FUP)));
+  await flush();
+  duringImport.resolve(fupFlowState(3));
+  await flush();
+  assertNeutralFlow(f, "FUP", true);
+  assert.deepEqual(await exportedProject(f), v4(FUP));
+  await f.poll(fupFlowState(3));
+  assertFlowScan(f, "FUP", 3);
+  assert.deepEqual(f.posts(), []);
+});
+
+test("Grafik-Stromfluss: Konflikt zeigt keinen Fremdgraphen; auch nach Übernahme muss ein neuer GET bestätigen", async () => {
+  const f = await fupFixture();
+  edit(f.$("addresses"), "5, 6");
+  const latest = kopFlowState();
+  await f.poll(latest);
+  assert.match(f.$("draft").textContent, /Serverprojekt geändert.*Serverprojekt: KOP, Entwurf: FUP/);
+  assertNeutralFlow(f, "FUP", true);
+  assertNeutralFlow(f, "KOP");
+  assert.deepEqual(await exportedProject(f), v4({ ...FUP, addresses: [5, 6] }));
+
+  const pending = deferred();
+  f.startStatePoll(pending.promise);
+  f.$("discard").click();
+  assert.equal(f.$("kop-panel").hidden, false);
+  assertNeutralFlow(f, "KOP", true);
+  pending.resolve(latest);
+  await flush();
+  assertNeutralFlow(f, "KOP", true);
+  await f.poll(latest);
+  assertFlowScan(f, "KOP", 1);
+  assert.deepEqual(await exportedProject(f), v3(KOP_FLOW_PROJECT));
+  assert.deepEqual(f.posts(), []);
+});
+
+test("Grafik-Stromfluss: STOP-Klick entwertet schon vor POST und vor einem noch laufenden GET", async () => {
+  const f = await kopFixture(kopFlowState());
+  assertFlowScan(f, "KOP", 1);
+  const pending = deferred(), stopped = deferred();
+  f.startStatePoll(pending.promise);
+  f.reply("mode", () => stopped.promise);
+  f.$("stop").click();
+  assertNeutralFlow(f, "KOP", true);
+  assert.deepEqual(f.posts(), []);
+  pending.resolve(kopFlowState({ ...KOP_SCAN, scan_seq: 2 }));
+  await flush();
+  assertNeutralFlow(f, "KOP", true);
+  assert.deepEqual(f.posts(), [stopPost]);
+  const stop = { ...kopState(KOP_FLOW_PROJECT, { mode: "STOP", runEpoch: NEXT_RUN_EPOCH }), observation: KOP_SCAN };
+  stopped.resolve(stop);
+  await flush();
+  assertNeutralFlow(f, "KOP");
+  await f.poll(stop);
+  assertNeutralFlow(f, "KOP");
+});
+
+test("Grafik-Stromfluss bleibt von ST-E/A, SFC-Laufstatus und Hardwareabfrage getrennt", async () => {
+  const st = {
+    ...stateOf(LOCAL_PROJECT, { mode: "RUN", locals: { M: true }, io: { 5: { inputs: 1 } }, runEpoch: RUN_EPOCH }),
+    observation: FUP_SCAN,
+  };
+  const f = await sfcFixture(st);
+  assert.deepEqual(f.localRows(), [["M", "TRUE"]]);
+  assert.equal(f.snapshot.get().mode, "RUN");
+  assert.equal(f.snapshot.get().stations[0].inputs, 1);
+  const running = {
+    ...sfcState(SFC, { mode: "RUN", status: { active: 2, executed: 2 }, io: { 5: { outputs: 1 } } }),
+    observation: KOP_SCAN,
+  };
+  await f.poll(running);
+  f.$("discard").click();
+  await f.poll(running);
+  assertSfcStatus(f, "RUN", 2, 2);
+  assert.deepEqual(f.localRows(), []);
+  assertNeutralFlow(f, "KOP");
+  assertNeutralFlow(f, "FUP");
+  assert.ok(f.calls.some(({ path }) => path === "/api/hardware"));
+  assert.ok(f.calls.every(({ method, path }) => method === "GET" && ["/api/state", "/api/hardware"].includes(path)));
+  assert.deepEqual(await exportedProject(f), v5());
 });

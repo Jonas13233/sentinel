@@ -8,8 +8,10 @@ from dataclasses import dataclass
 from time import monotonic_ns, perf_counter
 from types import MappingProxyType
 
-from fup import compile_graph as compile_fup, graph_state as fup_state, scan_plan as scan_fup
-from kop import GraphError, compile_graph as compile_kop, graph_state as kop_state
+from fup import (compile_graph as compile_fup, graph_state as fup_state,
+                 observation_state as fup_observation, scan_plan as scan_fup)
+from kop import (GraphError, compile_graph as compile_kop, graph_state as kop_state,
+                 observation_state as kop_observation, scan_plan as scan_kop)
 from sfc import compile_graph as compile_sfc, graph_state as sfc_state, scan_plan as scan_sfc
 from st_blocks import PINS, BlockState, advance
 from st_pou import (MAX_DEFINITIONS, MAX_FRAME_SLOTS, Budget, Definition, FrameRef,
@@ -866,6 +868,9 @@ class Runtime:
         self._stop_generation = 0
         self._clock_ns = clock_ns
         self._last_scan_ns = None
+        self._scan_seq = 0
+        self._observation = None
+        self._observation_clock_ns = None  # Letzte gültige Altersmessung im selben RUN.
         self._scan_error = None
         self._cycle_ms = 0.0
         self._inputs = dict.fromkeys(self._addresses, 0)
@@ -898,7 +903,10 @@ class Runtime:
         return inputs
 
     def scan(self, input_words: Mapping[int, int], *, now_ns: int | None = None) -> dict[int, int]:
-        """Übernimmt ein vollständiges E/A-Abbild oder stoppt mit ScanError."""
+        """Übernimmt ein vollständiges E/A-Abbild oder stoppt mit ScanError.
+
+        Explizites now_ns muss für das Probenalter dieselbe Zeitbasis wie clock_ns nutzen.
+        """
         mode, stop_generation = self._mode, self._stop_generation
         running = mode == "RUN"
         sfc_cursor = self._sfc_cursor
@@ -913,12 +921,15 @@ class Runtime:
             inputs = self._copy_inputs(input_words)
             outputs = dict.fromkeys(self._addresses, 0)
             pending = self._locals
+            observation = None
             if running:
                 if sfc_plan is not None:
                     active, _ = sfc_cursor
                     sfc_cursor = scan_sfc(sfc_plan, active, inputs, outputs), active
-                elif self._graph is not None and self._graph[0] == "FUP":
-                    scan_fup(self._instructions, inputs, outputs)
+                elif self._graph is not None:
+                    language = self._graph[0]
+                    scan_graph = scan_fup if language == "FUP" else scan_kop
+                    observation = language, scan_graph(self._instructions, inputs, outputs)
                 elif pending is None:
                     for target, mask, steps in self._instructions:
                         if _evaluate(steps, inputs):
@@ -940,11 +951,14 @@ class Runtime:
                 detail = ""
             self._scan_error = f"Scan fehlgeschlagen: {detail or type(exc).__name__}"
             raise ScanError(self._scan_error) from exc
+        # Erst hier gehören Probe und E/A-Abbild zum übernommenen Scan.
         self._cycle_ms = cycle_ms
         self._inputs, self._outputs = inputs, outputs
         if running:
             self._locals = pending
             self._sfc_cursor = sfc_cursor
+            self._scan_seq += 1
+        self._observation = (self._scan_seq, now, *observation) if observation is not None else None
         self._last_scan_ns = now if running else None
         return result
 
@@ -956,8 +970,33 @@ class Runtime:
             # Der Simulatortakt bleibt aktiv; nur ein ausdrückliches RUN startet neu.
             pass
 
+    def _observation_state(self):
+        sample = self._observation
+        if sample is None or self._mode != "RUN" or self._scan_error is not None:
+            return None
+        scan_seq, stamp, language, data = sample
+        try:
+            now = self._clock_ns()
+        except Exception:
+            # Ein Fehler der Anzeigeuhr darf den RUN-Zustand nicht verändern.
+            return None
+        # Auch eine injizierte Uhr darf keine inzwischen verworfene Probe ausgeben.
+        if self._observation is not sample or type(now) is not int or now < stamp:
+            return None
+        if self._observation_clock_ns is not None and now < self._observation_clock_ns:
+            return None
+        self._observation_clock_ns = now
+        observation = {"language": language, "scan_seq": scan_seq,
+                       "age_ms": (now - stamp + 999_999) // 1_000_000}
+        if language == "FUP":
+            observation["nodes"] = fup_observation(self._graph[1], data)
+        else:
+            observation["rungs"] = kop_observation(data)
+        return observation
+
     def state(self):
         """Liefert eine vom Simulator unabhängige Momentaufnahme."""
+        observation = self._observation_state()
         state = {
             "mode": self._mode,
             "cycle_ms": self._cycle_ms,
@@ -997,6 +1036,8 @@ class Runtime:
             state["locals"] = visible
         if self._scan_error is not None:
             state["scan_error"] = self._scan_error
+        if observation is not None:
+            state["observation"] = observation
         return state
 
     def retained_values(self) -> dict[str, bool]:
@@ -1056,6 +1097,8 @@ class Runtime:
             self._locals = (self._local_initial | self.retained_values()
                             if self._retained_names else self._local_initial)
             self._last_scan_ns = None
+            self._observation = None
+            self._observation_clock_ns = None
         else:
             self._scan_error = None
 

@@ -28,7 +28,7 @@ Projektversion 3 (V3) ist das erste ausführbare KOP-Profil von SENTINEL. Es ist
 
 ### Referenzsignalfolge
 
-Im **E/A-Monitor** an **Station 5** vor RUN die vier Eingänge auf 0 setzen. **RUN (Start)** wählen und die Eingänge gemäß Tabelle einzeln umschalten; nach jedem Schritt den nächsten Simulatorzyklus abwarten. Beobachtet wird `Q0` unter **Sollausgänge**, keine Rückmeldung einer echten Lampe.
+Im **E/A-Monitor** an **Station 5** vor RUN die vier Eingänge auf 0 setzen. **RUN (Start)** wählen und die Eingänge gemäß Tabelle einzeln umschalten; nach jedem Schritt den nächsten Simulatorzyklus abwarten. Beobachtet wird `Q0` unter **Sollausgänge**, keine Rückmeldung einer echten Lampe. Im **Projekteditor** zeigt **Online-Stromfluss · Scan #…** den bestätigten Pfad über Kontakte, Zweige, Sammelpunkt und Spule. Ein Kontakt zeigt seinen Rohwert auch ohne ankommende Versorgung; beim Öffner ist `FALSE` daher nicht automatisch Durchgang. Die [Stromfluss-Referenzfolge mit den Eingangswörtern 0, 3, 5 und 13](STROMFLUSS.md#kontaktplan-öffner-mit-und-ohne-einspeisung) trennt diese Fälle.
 
 | Schritt | Start I0 | Freigabe I1 | Hand I2 | Sperre I3 | Lampe Q0 |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -67,7 +67,7 @@ Leere Gruppen und zusätzliche Felder sind ungültig. Ein Kontakt bezeichnet gen
 
 ## Simulator-API
 
-Ein V3-API-Projekt enthält kein `version`-Feld, sondern genau `addresses`, `symbols`, `program` (leer) und `graph`. `Runtime.state()` und damit `/api/state` liefern für V3 zusätzlich `graph` und `symbols` (auch wenn die Liste leer ist); `program` bleibt leer. Die Stationen stehen wie bisher im Zustandsfeld `stations`. Das Zustandsobjekt ist nicht das API-Projektobjekt.
+Ein V3-API-Projekt enthält kein `version`-Feld, sondern genau `addresses`, `symbols`, `program` (leer) und `graph`. `Runtime.state()` und damit `/api/state` liefern für V3 zusätzlich `graph` und `symbols` (auch wenn die Liste leer ist); `program` bleibt leer. Die Stationen stehen wie bisher im Zustandsfeld `stations`. Das Zustandsobjekt ist nicht das API-Projektobjekt. Nach erfolgreicher RUN-Auswertung kann oben `observation` mit dem KOP-Feld `rungs` erscheinen. `value` am Kontakt ist das Rohbit; `flow` ist der Durchgang hinter dem Kontakt bzw. am Abschnittsausgang. Siehe [Probenformat, Zeitbasis und GET-Frist](STROMFLUSS.md#zustands-api-und-zeitbasis). Die Anzeige wird nicht im Graphen oder im Export gespeichert.
 
 - `POST /api/validate` prüft das API-Projekt schreibgeschützt in STOP und RUN. Graphfehler stehen in `diagnostics` unter `field: "graph"` mit deutscher `message` und 1-basiertem Netzwerk, Abschnitt, Zweig und Kontakt, soweit der Fehler einem Element zugeordnet werden kann. Spulenfehler nennen Netzwerk und Spule. Andere Fehler behalten ihr Feld (z. B. `symbols`, `addresses` oder `project` bei Überschreiten der Dateigröße). Die Prüfung kann beim ersten Fehler enden.
 - `POST /api/project` nimmt zum vollständigen neuen API-Projekt zusätzlich `expected` entgegen und speichert nur in STOP, ohne Teilübernahme. `expected` beschreibt den bisherigen Serverstand, nicht den neuen Entwurf. ST → V3 erfordert alle V3-Felder und den bisherigen ST-Stand in `expected`. V3 → ST erfordert ein vollständiges ST-Projekt mit expliziter Symbolliste (ggf. leer), ohne `graph`, und das vollständige bisherige V3-Projekt in `expected`. `/api/program` ist für ein gespeichertes V3-Projekt gesperrt.
