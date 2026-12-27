@@ -124,6 +124,16 @@ T1(IN := M, PT := T#100ms);
 C1(CU := M, R := FALSE, PV := 3);
 DB1.Lampe := T1.Q;
 S5.Q0 := DB1.Lampe;` };
+const SCALE_PROJECT = { ...BASE, addresses: [5, 6, 9], program: `VAR
+    Messung : STD.SCALE_U16;
+END_VAR
+Messung(IN := S5.IW, RAW_MIN := 1000, RAW_MAX := 5000, OUT_MIN := 0, OUT_MAX := 10000);
+S6.QW := Messung.VALUE;
+S9.Q0 := Messung.VALID;
+` };
+const scaleLocals = (raw = 0, value = 0, valid = false) => ({
+  "MESSUNG.RAW": raw, "MESSUNG.VALUE": value, "MESSUNG.VALID": valid,
+});
 const stateOf = (project = BASE, { mode = "STOP", io = {}, scanError, locals, runEpoch } = {}) => ({
   mode, cycle_ms: 0.125, program: project.program,
   ...(runEpoch === undefined ? {} : { run_epoch: runEpoch }),
@@ -198,7 +208,7 @@ async function fixture(state = stateOf(), {
     a: "open-live", textarea: "editor", input: "addresses project-file bench-confirm library-file",
     tbody: "symbol-rows local-rows bench-truth", section: "local-observation bench-result library library-result kop-panel io-map",
     details: "bench-transfer", ul: "bench-channels library-exports library-diagnostics", pre: "bench-program library-source",
-    p: "bench-status bench-warning library-filename library-status library-identity",
+    p: "bench-status bench-warning library-filename library-status library-identity station-observation-status",
     button: "add-symbol validate run stop save discard export import bench-inspect bench-preview bench-download " +
       "library-choose library-check library-insert kop-new kop-st",
     div: "diagnostics draft mode cycle connection feedback scan-error station-cards station-links station-summary " +
@@ -2042,6 +2052,82 @@ for (const [action, control, feedback] of [
   });
 }
 
+const stationCard = (f, address) => f.$("station-cards").querySelector(`#station-${address}`);
+const stationWords = (f, address) => stationCard(f, address).querySelector(".station-words").children
+  .map(({ children: [, value] }) => value.textContent);
+
+test("Stationsmonitor zeigt uint16-Wörter und erhält die bestehenden Bits", async () => {
+  const running = (io) => stateOf(SCALE_PROJECT, { mode: "RUN", io });
+  const f = await fixture(running({ 5: { inputs: 65535, outputs: 32768 }, 6: { outputs: 65535 } }));
+  const card = stationCard(f, 5);
+  assert.deepEqual(card.querySelector(".station-words").children.map(({ children: [label] }) => label.textContent),
+    ["Simuliertes Eingangswort (IW)", "Simuliertes Sollausgangswort (QW)"]);
+  assert.deepEqual(stationWords(f, 5), ["65535", "32768"]);
+  assert.deepEqual(stationWords(f, 6), ["0", "65535"]);
+  const [, , , inputs, , outputs] = card.children;
+  assert.equal(inputs.children.length, 16);
+  assert.equal(outputs.children.length, 16);
+  for (const [list, low, high] of [[inputs, "I0: 1", "I15: 1"], [outputs, "Q0: 0", "Q15: 1"]]) {
+    assert.equal(list.children[0].textContent, low);
+    assert.equal(list.children[15].textContent, high);
+  }
+  await f.poll(running({ 5: { inputs: -1, outputs: 65536 }, 6: { inputs: 32768, outputs: -1 } }));
+  assert.deepEqual(stationWords(f, 5), ["—", "—"]);
+  assert.deepEqual(stationWords(f, 6), ["32768", "—"]);
+  await f.poll(running({ 5: { inputs: 1.5 } }));
+  assert.match(f.$("connection").textContent, /Ungültige Zustandsantwort/);
+  assert.deepEqual(stationWords(f, 6), ["—", "—"]);
+  await f.poll(running({ 5: { inputs: 1000 }, 6: { outputs: 10000 } }));
+  assert.deepEqual(stationWords(f, 5), ["1000", "0"]);
+  assert.deepEqual(stationWords(f, 6), ["0", "10000"]);
+  await f.poll(new Error("Offline-Fixture"));
+  assert.deepEqual(stationWords(f, 5), ["—", "—"]);
+  assert.deepEqual(stationWords(f, 6), ["—", "—"]);
+  assert.deepEqual(f.posts(), []);
+});
+
+test("Rezeptmonitor sperrt Stationswörter und Skalierwerte bis zum bestätigenden GET", async () => {
+  const stopped = (inputs, runEpoch, recipe_token) => ({
+    ...stateOf(SCALE_PROJECT, { runEpoch, io: { 5: { inputs } }, locals: scaleLocals() }), recipe_token,
+  });
+  const before = stopped(32768, RUN_EPOCH, "a".repeat(32));
+  const f = await fixture(before);
+  const status = f.$("station-observation-status");
+  const input = stationCard(f, 5).querySelector("button");
+  assert.deepEqual(stationWords(f, 5), ["32768", "0"]);
+  assert.equal(f.$("local-observation").hidden, false);
+  const answer = deferred();
+  f.reply("recipe", () => answer.promise);
+  const payload = { expected: SCALE_PROJECT, run_epoch: RUN_EPOCH, recipe_token: before.recipe_token,
+    inputs: before.stations.map(({ address, inputs }) => ({ address, inputs })), values: [{ name: "Start", value: true }] };
+  const completion = f.window.SentinelRecipeBridge.apply(payload);
+  await flush();
+  const checkBlocked = () => {
+    for (const address of SCALE_PROJECT.addresses) assert.deepEqual(stationWords(f, address), ["—", "—"]);
+    assert.equal(f.$("local-observation").hidden, true);
+    assert.deepEqual(f.localRows(), []);
+    assert.equal(input.disabled, true);
+  };
+  assert.match(status.textContent, /Rezeptübernahme angefragt/);
+  checkBlocked();
+  const applied = stopped(32769, NEXT_RUN_EPOCH, "b".repeat(32));
+  answer.resolve(applied);
+  assert.equal(await completion, true);
+  assert.match(status.textContent, /Serverantwort zur Rezeptübernahme/);
+  checkBlocked();
+  assert.equal(f.calls.filter(({ path }) => path === "/api/state").length, 1);
+  await f.poll(before);
+  checkBlocked();
+  await f.poll(stopped(65535, NEXT_RUN_EPOCH, "c".repeat(32)));
+  assert.equal(status.textContent, "");
+  assert.deepEqual(stationWords(f, 5), ["65535", "0"]);
+  assert.equal(input.disabled, false);
+  assert.deepEqual(f.localRows(), [
+    ["MESSUNG.RAW", "0 · Simulator-Rohwert"], ["MESSUNG.VALID", "FALSE"], ["MESSUNG.VALUE", "0 · Simulator-Skalenwert"],
+  ]);
+  assert.deepEqual(f.posts(), [{ path: "/api/recipe", payload }]);
+});
+
 test("Scanfehler in STOP: Live-Meldung, keine alten E/A bei Timeout, Neustart nur per RUN", async () => {
   const html = readFileSync(join(__dirname, "web", "index.html"), "utf8");
   assert.match(html, /<p\b[^>]*id="scan-error"[^>]*role="alert"/);
@@ -2228,6 +2314,30 @@ test("Lokale Beobachtung zeigt BOOL, .ET in ms und .CV nur aus aktuellem Simulat
   await f.poll(live({ "<img src=x onerror=alert(1)>": true, M: "<b>kein BOOL</b>" }));
   assert.deepEqual(f.localRows(), [["<img src=x onerror=alert(1)>", "TRUE"]]);
   assert.equal(f.$("local-rows").querySelector("img"), null);
+});
+
+test("Lokaler ST-Monitor unterscheidet Simulator-Rohwert, Skalenwert und BOOL", async () => {
+  const running = (locals) => stateOf(SCALE_PROJECT, { mode: "RUN", locals });
+  const f = await fixture(running(scaleLocals(0, 0, false)));
+  const expectScale = (raw, value, valid) => assert.deepEqual(f.localRows(), [
+    ["MESSUNG.RAW", `${raw} · Simulator-Rohwert`], ["MESSUNG.VALID", valid ? "TRUE" : "FALSE"],
+    ["MESSUNG.VALUE", `${value} · Simulator-Skalenwert`],
+  ]);
+  expectScale(0, 0, false);
+  await f.poll(running(scaleLocals(1001, 3, true)));
+  expectScale(1001, 3, true);
+  await f.poll(running(scaleLocals(65535, 0, false)));
+  expectScale(65535, 0, false);
+  await f.poll(running(scaleLocals(-1, 65536, false)));
+  assert.deepEqual(f.localRows(), [["MESSUNG.RAW", "—"], ["MESSUNG.VALID", "FALSE"], ["MESSUNG.VALUE", "—"]]);
+  await f.poll(stateOf(SCALE_PROJECT, { locals: scaleLocals() }));
+  expectScale(0, 0, false);
+  const boolProject = { ...BASE, program: "VAR\nDB1 : STRUCT RAW : BOOL; VALUE : BOOL; END_STRUCT;\nEND_VAR\nDB1.VALUE := TRUE;" };
+  await f.poll(stateOf(boolProject, { locals: { "DB1.RAW": false, "DB1.VALUE": true } }));
+  assert.deepEqual(f.localRows(), [["DB1.RAW", "FALSE"], ["DB1.VALUE", "TRUE"]]);
+  await f.poll(new Error("Offline-Fixture"));
+  assert.deepEqual(f.localRows(), []);
+  assert.deepEqual(f.posts(), []);
 });
 
 test("Änderungen lokaler Laufwerte ändern weder Entwurf noch Projektkonflikt oder Export", async () => {

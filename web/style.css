@@ -1063,7 +1063,7 @@ button:disabled { opacity: .6; }
 .simulator #local-observation thead th { position: sticky; inset-block-start: 0; background: #eaf1f8; color: #2e4a66; }
 .simulator #local-observation tbody :is(th, td) { border-top: 1px solid #d6e1ec; font-family: var(--mono); }
 .simulator #local-observation tbody th { width: 65%; font-weight: 400; overflow-wrap: anywhere; }
-.simulator #local-observation td { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.simulator #local-observation td { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 
 .simulator #gsd-catalog { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
 .simulator .gsd-scope summary { color: var(--ink-blue); font-weight: 650; }
@@ -1311,6 +1311,16 @@ button:disabled { opacity: .6; }
 .simulator .station > h3 { color: #193d60; }
 .simulator .station > h4 { font-size: .82rem; color: #405b74; }
 .simulator .station-status { font-size: .8rem; }
+.simulator .station-words {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .15rem 1rem;
+  margin: 0;
+  color: #405b74;
+  font-size: .82rem;
+}
+.simulator .station-words > div { display: flex; flex-wrap: wrap; gap: .05rem .4rem; }
+.simulator .station-words dd { margin: 0; font-family: var(--mono); font-variant-numeric: tabular-nums; }
 .simulator .bits { grid-template-columns: repeat(auto-fit, minmax(3.35rem, 1fr)); gap: .25rem; }
 .simulator .bits .bit {
   border-color: #bbcbd9;

@@ -849,7 +849,16 @@ function createStation(address) {
       list.append(cell);
     }
   }
-  return { card, item, status, inputs, outputs };
+  const words = element("dl", "", "station-words");
+  const [inputWord, outputWord] = ["Simuliertes Eingangswort (IW)", "Simuliertes Sollausgangswort (QW)"].map((label) => {
+    const group = element("div");
+    const value = element("dd");
+    group.append(element("dt", label), value);
+    words.append(group);
+    return value;
+  });
+  card.append(words);
+  return { card, item, status, inputs, outputs, inputWord, outputWord };
 }
 
 function renderStations(stations) {
@@ -889,6 +898,8 @@ function renderStations(stations) {
       links.append(view.item);
     }
     setText(view.status, stationStatus);
+    setText(view.inputWord, valuesAvailable && isWord(station.inputs) ? String(station.inputs) : "—");
+    setText(view.outputWord, valuesAvailable && isWord(station.outputs) ? String(station.outputs) : "—");
     for (let bit = 0; bit < bits; bit++) {
       const input = view.inputs[bit];
       const output = view.outputs[bit];
@@ -932,8 +943,12 @@ function renderLocals() {
     }));
   }
   for (const [name, value] of entries) {
-    const text = typeof value === "boolean" ? (value ? "TRUE" : "FALSE")
-      : name.endsWith(".ET") ? `${value} ms` : String(value);
+    // A user-defined BOOL field can also be named RAW or VALUE.
+    let text;
+    if (typeof value === "boolean") text = value ? "TRUE" : "FALSE";
+    else if (name.endsWith(".RAW")) text = isWord(value) ? `${value} · Simulator-Rohwert` : "—";
+    else if (name.endsWith(".VALUE")) text = isWord(value) ? `${value} · Simulator-Skalenwert` : "—";
+    else text = name.endsWith(".ET") ? `${value} ms` : String(value);
     setText(localViews.get(name), text);
   }
 }

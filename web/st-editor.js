@@ -9,6 +9,11 @@
   if (!container || !gutter || !highlight || !cursor) return;
 
   const blockTypes = new Set(["R_TRIG", "F_TRIG", "TON", "TOF", "TP", "CTU", "CTD"]);
+  const scale = {
+    pins: new Set(["IN", "RAW_MIN", "RAW_MAX", "OUT_MIN", "OUT_MAX"]),
+    outputs: new Set(["VALUE", "VALID"]),
+  };
+  const stationName = /^S[0-9]{1,3}$/;
   const definitionEnds = new Map([["FUNCTION", "END_FUNCTION"], ["FUNCTION_BLOCK", "END_FUNCTION_BLOCK"]]);
   const definitionSections = new Set(["VAR_INPUT", "VAR_OUTPUT", "VAR"]);
 
@@ -49,7 +54,7 @@
     // Whitespace and comments can separate the three tokens of an address.
     for (let i = 0; i + 2 < significant.length; i++) {
       const [station, dot, port] = [significant[i], significant[i + 1], significant[i + 2]];
-      if (/^S[0-9]{1,3}$/.test(station.word) && dot.word === "." && /^[IQ][0-9]{1,2}$/.test(port.word)) {
+      if (stationName.test(station.word) && dot.word === "." && /^[IQ][0-9]{1,2}$/.test(port.word)) {
         station.kind = dot.kind = port.kind = "address";
         i += 2;
       }
@@ -107,7 +112,8 @@
 
     function highlightSection(start, end, main, outputs) {
       tokens[start++].kind = "keyword";
-      if (main && tokens[start]?.word === "RETAIN") tokens[start++].kind = "keyword";
+      const retained = main && tokens[start]?.word === "RETAIN";
+      if (retained) tokens[start++].kind = "keyword";
       let struct = false;
       for (let j = start; j < end; j++) {
         const token = tokens[j];
@@ -131,10 +137,16 @@
           } else if (main && !struct && token.word === "STRUCT") {
             token.kind = "keyword";
             struct = true;
-          } else if (main && !struct && token.kind === "symbol" &&
+          } else if (main && !retained && !struct && name?.kind === "symbol" &&
+              token.kind === "symbol" && token.word === "STD" && tokens[j + 1]?.word === "." &&
+              tokens[j + 2]?.kind === "symbol" && tokens[j + 2].word === "SCALE_U16") {
+            token.kind = tokens[j + 2].kind = "keyword";
+            instances.set(name.word, scale);
+            j += 2;
+          } else if (main && !struct && token.kind === "symbol" && tokens[j + 1]?.word !== "." &&
               (blockTypes.has(token.word) || blocks.has(token.word))) {
             token.kind = "keyword";
-            if (name?.kind === "symbol") instances.set(name.word, blocks.get(token.word));
+            if (name?.kind === "symbol") instances.set(name.word, { outputs: blocks.get(token.word) });
           }
         }
       }
@@ -148,28 +160,45 @@
         const previous = tokens[j - 1];
         const next = tokens[j + 1];
         const atStatement = j === start || previous?.word === ";";
+        const instance = main && atStatement ? instances.get(token.word) : undefined;
         if (token.kind === "symbol" && next?.word === "(" && previous?.word !== "." &&
-            (functions.has(token.word) || (main && atStatement && instances.has(token.word)))) {
+            (instance || functions.has(token.word))) {
           token.kind = "keyword";
-          calls.push(true);
-          highlightPin(j + 2, end);
+          const call = instance ?? {};
+          calls.push(call);
+          highlightPin(j + 2, end, call);
           j++; // Opening parenthesis already counted for this call.
         } else if (token.word === "(") {
-          calls.push(false);
+          calls.push(null);
         } else if (token.word === ")") {
           calls.pop();
         } else if (token.word === ",") {
           token.kind = "operator";
-          if (calls[calls.length - 1]) highlightPin(j + 1, end);
-        } else if (main && token.word === "." && instances.get(previous?.word)?.has(next?.word)) {
+          highlightPin(j + 1, end, calls[calls.length - 1]);
+        } else if (main && token.word === "." && previous?.kind === "symbol" && next?.kind === "symbol" &&
+            instances.get(previous.word)?.outputs?.has(next.word)) {
           next.kind = "keyword";
+        } else if (main && atStatement && j + 3 < end && tokens[j + 3].word === ":=") {
+          highlightWordAddress(j, end, "QW");
         }
       }
     }
 
-    function highlightPin(index, end) {
-      if (index + 1 < end && tokens[index].kind === "symbol" && tokens[index + 1].word === ":=") {
+    function highlightPin(index, end, call) {
+      if (call && index + 1 < end && tokens[index].kind === "symbol" && tokens[index + 1].word === ":=" &&
+          (!call.pins || call.pins.has(tokens[index].word))) {
         tokens[index].kind = "keyword";
+        if (call === scale && tokens[index].word === "IN") highlightWordAddress(index + 2, end, "IW");
+      }
+    }
+
+    function highlightWordAddress(index, end, port) {
+      if (index + 2 >= end) return;
+      const station = tokens[index];
+      const dot = tokens[index + 1];
+      const word = tokens[index + 2];
+      if (stationName.test(station.word) && dot.word === "." && word.word === port) {
+        station.kind = dot.kind = word.kind = "address";
       }
     }
   }

@@ -57,6 +57,18 @@ Der grafische Logik-Assistent verknüpft zwei Eingänge mit einem Gatter,
 zeigt die Vorschau und fügt die daraus erzeugte Anweisung ausschließlich
 dem Entwurf hinzu. Er startet keine Steuerung.
 
+## Ganzzahlige Analogwerte im ST-Simulator ausprobieren
+
+In **STOP** [`examples/analogwert.json`](examples/analogwert.json) als
+JSON-Entwurf importieren, **ST prüfen**, **Projekt speichern** und **RUN**
+wählen. Im E/A-Monitor an Station 5 nur `I10` einschalten: Das gehaltene
+Eingangswort `1024` ergibt nach dem nächsten bestätigten Scan den Skalenwert
+`60` als Sollausgangswort an Station 6 und setzt `Q0` an Station 9.
+`STD.SCALE_U16` arbeitet ganzzahlig; hier bedeutet `60` beispielsweise
+`0,60 %`. Nur für das erweiterte ST-Simulatorprofil, keine Messhardware,
+physische Rückmeldung oder DP-/Live-/Prüfstandsfreigabe. Siehe
+[Bitfolge, Syntaxgrenzen und Offline-Referenzprobe](ANALOGWERTE.md).
+
 ## Simulator-Signalaufzeichnung ausprobieren
 
 Im Simulator **Signalaufzeichnung** öffnen, eine bestätigte Station wählen
@@ -416,10 +428,12 @@ S5.Q0 := DB1.Lampe;
 - Jede deklarierte FB-Instanz muss genau einmal im Programm aufgerufen werden
   und läuft damit genau einmal pro RUN-Scan. Alle Pins sind Pflicht und werden
   mit `:=` benannt, in beliebiger Reihenfolge, ohne doppelte oder unbekannte
-  Pins. `.Q` ist als BOOL lesbar, aber nicht schreibbar. Anweisungen laufen in
-  Quellreihenfolge: Vor einem FB-Aufruf liest man an `.Q` den bisherigen
-  Wert, danach den neu berechneten. Mehrfaches Lesen führt den FB nicht erneut
-  aus. Auch lokale Zuweisungen wirken für alle folgenden Anweisungen sofort.
+  Pins. Bei den Bausteinen in der folgenden Tabelle ist `.Q` als BOOL lesbar,
+  aber nicht schreibbar. Anweisungen laufen in Quellreihenfolge: Vor einem
+  Aufruf liest man an `.Q` den bisherigen Wert, danach den neu berechneten.
+  Mehrfaches Lesen führt den FB nicht erneut aus. Auch lokale Zuweisungen
+  wirken für alle folgenden Anweisungen sofort. Für `STD.SCALE_U16` gelten
+  [eigene Regeln für `.VALUE` und `.VALID`](ANALOGWERTE.md).
 
 | Typ | Aufrufbeispiel (Instanz zuvor deklarieren) | Verhalten pro Scan |
 | --- | --- | --- |

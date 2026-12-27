@@ -13,6 +13,7 @@ from fup import (compile_graph as compile_fup, graph_state as fup_state,
 from kop import (GraphError, compile_graph as compile_kop, graph_state as kop_state,
                  observation_state as kop_observation, scan_plan as scan_kop)
 from sfc import compile_graph as compile_sfc, graph_state as sfc_state, scan_plan as scan_sfc
+from st_analog import SCALE_PINS, SCALE_U16, ScaleState, scale_u16
 from st_blocks import PINS, BlockState, advance
 from st_pou import (MAX_DEFINITIONS, MAX_FRAME_SLOTS, Budget, Definition, FrameRef,
                     FunctionCall)
@@ -180,25 +181,33 @@ class _Parser:
     def symbol_token(self):
         return self.symbols and self.identifier_token()
 
-    def reference(self, port):
-        if self.symbol_token() and self.token in self.symbols:
-            actual_port, address, mask = self.symbols[self.token]
-            if actual_port != port:
-                self.error("Eingangssymbol kann nur gelesen werden" if port == "Q"
-                           else "Ausgangssymbol kann nur geschrieben werden")
-            self.advance()
-            return address, mask
-
+    def station_reference(self):
         station = re.fullmatch(r"S([0-9]{1,3})", self.token or "")
         if station is None:
-            if self.symbol_token() and self.token not in _ST_KEYWORDS and not _STATION_NAME.fullmatch(self.token):
-                self.error("Unbekanntes Symbol")
             self.error("Station im Format S<Adresse> erwartet")
         address = int(station[1])
         if address not in self.addresses:
             self.error(f"Station S{address} ist nicht konfiguriert")
         self.advance()
         self.expect(".")
+        return address
+
+    def reference(self, port, *, allow_qw=False):
+        if self.symbol_token():
+            if self.token in self.symbols:
+                actual_port, address, mask = self.symbols[self.token]
+                if actual_port != port:
+                    self.error("Eingangssymbol kann nur gelesen werden" if port == "Q"
+                               else "Ausgangssymbol kann nur geschrieben werden")
+                self.advance()
+                return address, mask
+            if self.token not in _ST_KEYWORDS and not _STATION_NAME.fullmatch(self.token):
+                self.error("Unbekanntes Symbol")
+
+        address = self.station_reference()
+        if allow_qw and self.token == "QW" and self.identifier_token():
+            self.advance()
+            return address, None
         match = re.fullmatch(rf"{port}([0-9]{{1,2}})", self.token or "")
         if match is None or int(match[1]) >= _BITS:
             self.error(f"{port}0 bis {port}15 erwartet")
@@ -274,7 +283,7 @@ class _Parser:
 @dataclass(frozen=True)
 class _LocalRef:
     name: str
-    block_q: bool = False
+    block_attr: str | None = None
     block_slot: int | None = None
 
 
@@ -283,6 +292,12 @@ class _BlockCall:
     name: str
     kind: str
     pins: tuple[tuple[str | int, tuple | int], ...]
+
+
+@dataclass(frozen=True)
+class _WordAssignment:
+    address: int
+    instance: str
 
 
 class _LocalParser(_Parser):
@@ -294,6 +309,7 @@ class _LocalParser(_Parser):
         self.initial = {}
         self.retained_names = []
         self.block_declarations = {}
+        self.called_blocks = set()
         self.pou_headers = {}
         self.bool_slots = 0
 
@@ -326,6 +342,29 @@ class _LocalParser(_Parser):
         if retained:
             self.retained_names.append(name)
 
+    def block_type(self):
+        kind = self.token
+        at = self.offset, kind
+        ascii_name = self.identifier_token()
+        std_prefix = kind == "STD" and ascii_name
+        if std_prefix:
+            # Ohne Punkt kann STD weiterhin ein eigener FB-Typ sein.
+            self.advance()
+            if self.accept("."):
+                if self.token != "SCALE_U16" or not self.identifier_token():
+                    self.error("'SCALE_U16' als Standard-FB-Typ erwartet")
+                self.advance()
+                return SCALE_U16
+        pou = self.pou_headers.get(kind)
+        if kind in PINS or (pou is not None and pou.block and ascii_name):
+            if not std_prefix:
+                self.advance()
+            return kind
+        if self.pou_headers and ascii_name and kind not in _ST_KEYWORDS:
+            self.error("Unbekannter FB-Typ" if pou is None else "Funktion ist kein FB-Typ", at=at)
+        self.error("BOOL, STRUCT oder FB-Typ erwartet" if self.pou_headers
+                   else "BOOL, STRUCT oder Standard-FB-Typ erwartet", at=at)
+
     def declarations(self, retained):
         if self.token == "END_VAR":
             self.error("VAR benötigt mindestens eine Deklaration")
@@ -338,7 +377,6 @@ class _LocalParser(_Parser):
                 self.error("Bezeichner verdeckt einen globalen Bausteinnamen", at=at)
             self.expect(":")
             kind = self.token
-            pou = self.pou_headers.get(kind)
             if self.accept("BOOL"):
                 self.bool_declaration(name, at, retained)
             elif self.accept("STRUCT"):
@@ -357,20 +395,37 @@ class _LocalParser(_Parser):
                     fields.add(field)
             elif retained:
                 self.error("Nur BOOL und flache BOOL-STRUCTs sind in VAR RETAIN erlaubt")
-            elif kind in PINS or (pou is not None and pou.block and self.identifier_token()):
+            else:
+                kind = self.block_type()
                 if len(self.block_declarations) >= _MAX_BLOCKS:
                     self.error(f"Höchstens {_MAX_BLOCKS} FB-Instanzen erlaubt", at=at)
                 self.block_declarations[name] = at
-                # CTD ist bei initialem CV=0 bereits am unteren Grenzwert.
-                self.initial[name] = pou.initial if pou else BlockState(q=kind == "CTD")
-                self.advance()
-            else:
-                if self.pou_headers and self.identifier_token() and kind not in _ST_KEYWORDS:
-                    self.error("Unbekannter FB-Typ" if pou is None else "Funktion ist kein FB-Typ")
-                self.error("BOOL, STRUCT oder FB-Typ erwartet" if self.pou_headers
-                           else "BOOL, STRUCT oder Standard-FB-Typ erwartet")
+                if kind == SCALE_U16:
+                    self.initial[name] = ScaleState()
+                elif kind in self.pou_headers:
+                    self.initial[name] = self.pou_headers[kind].initial
+                else:
+                    # CTD ist bei initialem CV=0 bereits am unteren Grenzwert.
+                    self.initial[name] = BlockState(q=kind == "CTD")
             self.expect(";")
             self.names[name] = kind
+
+    def scale_output(self, name, pin):
+        if self.token != pin or not self.identifier_token():
+            self.error(f"Nur {pin} ist hier als Ausgang von {SCALE_U16} lesbar")
+        if name not in self.called_blocks:
+            self.error(f"{name}.{pin} ist erst nach dem Aufruf von {name} lesbar")
+        self.advance()
+
+    def word_assignment(self, address):
+        self.expect(":=")
+        name = self.token
+        if self.names.get(name) != SCALE_U16 or not self.identifier_token():
+            self.error(f"QW benötigt direkt <Instanz>.VALUE eines {SCALE_U16}")
+        self.advance()
+        self.expect(".")
+        self.scale_output(name, "VALUE")
+        return _WordAssignment(address, name)
 
     def local_reference(self):
         name = self.token
@@ -379,6 +434,9 @@ class _LocalParser(_Parser):
         if kind == "BOOL":
             return _LocalRef(name)
         self.expect(".")
+        if kind == SCALE_U16:
+            self.scale_output(name, "VALID")
+            return _LocalRef(name, block_attr="valid")
         if kind == "STRUCT":
             field = f"{name}.{self.token}"
             if not self.identifier_token() or field not in self.initial:
@@ -392,7 +450,7 @@ class _LocalParser(_Parser):
         else:
             if self.token != "Q" or not self.identifier_token():
                 self.error("Nur Q ist als BOOL-FB-Ausgang lesbar")
-            ref = _LocalRef(name, block_q=True)
+            ref = _LocalRef(name, block_attr="q")
         self.advance()
         return ref
 
@@ -401,7 +459,7 @@ class _LocalParser(_Parser):
             return self.local_reference()
         return super().input_reference()
 
-    def literal(self, pin_type):
+    def literal(self, pin_type, pin):
         if pin_type == "TIME":
             msg = "Zeitliteral T#<Ganzzahl>ms oder T#<Ganzzahl>s erwartet"
             if self.token != "T":
@@ -421,9 +479,9 @@ class _LocalParser(_Parser):
         else:
             digits = self.token or ""
             if not re.fullmatch(r"[0-9]+", digits):
-                self.error("Ganzzahliges PV-Literal erwartet")
+                self.error(f"Ganzzahliges {pin}-Literal erwartet")
             scale, limit = 1, 65535
-            range_message = f"PV muss zwischen 0 und {limit} liegen"
+            range_message = f"{pin} muss zwischen 0 und {limit} liegen"
         # Auch sehr lange Literale bleiben reguläre Validierungsfehler.
         digits = digits.lstrip("0") or "0"
         if len(digits) > len(str(limit)) or (value := int(digits) * scale) > limit:
@@ -432,8 +490,9 @@ class _LocalParser(_Parser):
         return value
 
     def block_pins(self, kind):
-        types = PINS[kind]
+        types = SCALE_PINS if kind == SCALE_U16 else PINS[kind]
         pins = {}
+        raw_max_at = None
         cost = _BLOCK_CALL_STEPS
         self.expect("(")
         if self.token != ")":
@@ -445,19 +504,30 @@ class _LocalParser(_Parser):
                     self.error(f"Pin {pin} ist doppelt angegeben")
                 self.advance()
                 self.expect(":=")
-                if types[pin] == "BOOL":
+                pin_type = types[pin]
+                if pin_type == "BOOL":
                     steps = []
                     self.expression(steps)
                     pins[pin] = tuple(steps)
                     cost += self.expression_cost(steps)
+                elif pin_type == "IW":
+                    pins[pin] = self.station_reference()
+                    if self.token != "IW" or not self.identifier_token():
+                        self.error("Direkter Eingang S<Adresse>.IW erwartet")
+                    self.advance()
+                    cost += 1
                 else:
-                    pins[pin] = self.literal(types[pin])
+                    if pin == "RAW_MAX":
+                        raw_max_at = self.offset, self.token
+                    pins[pin] = self.literal(pin_type, pin)
                     cost += 1
                 if not self.accept(","):
                     break
         if self.token == ")" and (missing := [pin for pin in types if pin not in pins]):
             self.error(f"Pflichtpins fehlen: {', '.join(missing)}")
         self.expect(")")
+        if kind == SCALE_U16 and pins["RAW_MIN"] >= pins["RAW_MAX"]:
+            self.error("RAW_MAX muss größer als RAW_MIN sein", at=raw_max_at)
         return tuple(pins.items()), cost
 
     def expression_cost(self, steps):
@@ -478,32 +548,41 @@ class _LocalParser(_Parser):
             seen.add(retained)
             self.declarations(retained)
         instructions = []
-        called = set()
+        output_writers = {}  # Stationsadresse → enthält eine Ganzwortzuweisung
         total = self.initial_scan_cost()
         while self.token is not None:
+            at = self.offset, self.token
             name = self.token if self.identifier_token() else None
             if name in self.block_declarations:
-                at = self.offset, name
                 self.advance()
                 if self.accept("."):
                     self.error("FB-Ausgänge können nicht geschrieben werden")
-                if name in called:
+                if name in self.called_blocks:
                     self.error(f"FB-Instanz {name} wird mehrfach aufgerufen", at=at)
                 kind = self.names[name]
                 pins, cost = self.block_pins(kind)
                 instruction = _BlockCall(name, kind, pins)
-                called.add(name)
-            else:
-                if name in self.names:
-                    instruction = self.assignment(self.local_reference().name, None)
-                else:
-                    instruction = self.assignment(*self.reference("Q"))
+                self.called_blocks.add(name)
+            elif name in self.names:
+                instruction = self.assignment(self.local_reference().name, None)
                 cost = 1 + self.expression_cost(instruction[2])
+            else:
+                address, mask = self.reference("Q", allow_qw=True)
+                word = mask is None
+                if address in output_writers and (word or output_writers[address]):
+                    self.error(f"QW und ein weiterer Ausgangsschreiber für S{address} sind unzulässig", at=at)
+                output_writers[address] = word
+                if word:
+                    instruction = self.word_assignment(address)
+                    cost = 2  # Ganzwortzuweisung und Lesen von VALUE
+                else:
+                    instruction = self.assignment(address, mask)
+                    cost = 1 + self.expression_cost(instruction[2])
             total = self.charge(total, cost)
             self.expect(";")
             instructions.append(instruction)
         for name, at in self.block_declarations.items():
-            if name not in called:
+            if name not in self.called_blocks:
                 self.error(f"FB-Instanz {name} benötigt genau einen Aufruf", at=at)
         block_types = {name: self.names[name] for name in self.block_declarations}
         return tuple(instructions), self.initial, block_types, tuple(self.retained_names)
@@ -657,7 +736,7 @@ class _PouParser(_LocalParser):
         self.emit(steps, FunctionCall(name, tuple(slot for slot, _ in args), at))
 
     def block_pins(self, kind):
-        if kind in PINS:
+        if kind in PINS or kind == SCALE_U16:
             return super().block_pins(kind)
 
         def read_value():
@@ -742,7 +821,7 @@ def _evaluate(steps, inputs, locals_=None, *, definitions=_NO_POUS, frame=None):
         elif locals_ is not None and isinstance(step, _LocalRef):
             value = locals_[step.name]
             stack.append(value[step.block_slot] if step.block_slot is not None
-                         else value.q if step.block_q else value)
+                         else getattr(value, step.block_attr) if step.block_attr else value)
         elif isinstance(step, FrameRef):
             stack.append(frame[step.slot])
         elif isinstance(step, FunctionCall):
@@ -771,8 +850,8 @@ def _execute_pou_body(definition, frame, definitions):
 
 
 def _scan_locals(instructions, inputs, outputs, locals_, now_ns, definitions=_NO_POUS):
-    # BlockState und eigene FB-Frames sind unveränderlich. Jede Anweisung sieht
-    # frühere Aktualisierungen dieses Scans; vor dem Aufruf ist der FB-Wert alt.
+    # FB-Zustände sind unveränderlich. Jede Anweisung sieht frühere Aktualisierungen
+    # dieses Scans; nur die übrigen FBs erlauben das Lesen vor dem Aufruf.
     pending = locals_.copy()
     for instruction in instructions:
         if isinstance(instruction, _BlockCall):
@@ -783,10 +862,16 @@ def _scan_locals(instructions, inputs, outputs, locals_, now_ns, definitions=_NO
                     frame[slot] = _evaluate(steps, inputs, pending, definitions=definitions)
                 _execute_pou_body(definitions[kind], frame, definitions)
                 pending[name] = tuple(frame)
+            elif kind == SCALE_U16:
+                pins = dict(instruction.pins)
+                pending[name] = scale_u16(inputs[pins["IN"]], pins["RAW_MIN"], pins["RAW_MAX"],
+                                          pins["OUT_MIN"], pins["OUT_MAX"])
             else:
                 pins = {pin: _evaluate(value, inputs, pending, definitions=definitions)
                         if isinstance(value, tuple) else value for pin, value in instruction.pins}
                 pending[name] = advance(kind, pending[name], pins, now_ns)
+        elif isinstance(instruction, _WordAssignment):
+            outputs[instruction.address] = pending[instruction.instance].value
         else:
             target, mask, steps = instruction
             value = _evaluate(steps, inputs, pending, definitions=definitions)
@@ -854,7 +939,8 @@ class Runtime:
     ST-Schlüsselwörter sind unabhängig von der Groß-/Kleinschreibung.
     Bindungsstärke: NOT vor AND vor XOR vor OR. Klammern gehen vor.
     Kommentare der Form (* ... *) sind nicht verschachtelt.
-    Bei mehreren Zuweisungen an denselben Ausgang gewinnt die letzte.
+    Bei mehreren Bitzuweisungen an denselben Ausgang gewinnt die letzte.
+    Eine Ganzwortzuweisung schließt weitere Schreiber derselben Station aus.
     """
 
     def __init__(self, addresses=_ADDRESSES, *, clock_ns=monotonic_ns):
@@ -1070,6 +1156,10 @@ class Runtime:
                 elif kind in self._definitions:
                     for pin, slot in self._definitions[kind].outputs:
                         visible[f"{name}.{pin}"] = value[slot]
+                elif kind == SCALE_U16:
+                    visible[f"{name}.RAW"] = value.raw
+                    visible[f"{name}.VALUE"] = value.value
+                    visible[f"{name}.VALID"] = value.valid
                 else:
                     visible[f"{name}.Q"] = value.q
                     if kind in ("TON", "TOF", "TP"):

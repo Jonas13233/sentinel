@@ -239,6 +239,76 @@ test("custom FB type references must be ASCII symbol tokens before case folding"
   ]);
 });
 
+test("qualified scale types, pins, word addresses and outputs are colored in context", () => {
+  const program = [
+    "VAR Messung : sTd (* Typ *) . scale_u16; END_VAR",
+    "messung(oUt_Max := 10000, RAW_MAX := 5000, in := s05 (* Wort *) . iw, RAW_MIN := 1000, OUT_MIN := 0);",
+    "s6.qw := Messung.vAlUe; S9.Q0 := NOT Messung.vaLid;",
+  ].join("\n");
+  const { highlight } = fixture(program);
+  assert.equal(highlight.textContent, program);
+  const spans = highlighted(highlight);
+  assert.deepEqual(spans.filter(([kind]) => kind === "st-keyword").map(([, text]) => text), [
+    "VAR", "sTd", "scale_u16", "END_VAR", "messung", "oUt_Max", "RAW_MAX", "in", "RAW_MIN", "OUT_MIN",
+    "vAlUe", "vaLid",
+  ]);
+  assert.deepEqual(spans.filter(([kind]) => kind === "st-address").map(([, text]) => text),
+    ["s05", ".", "iw", "s6.qw", "S9.Q0"]);
+  assert.deepEqual(spans.filter(([kind]) => kind === "st-number").map(([, text]) => text),
+    ["10000", "5000", "1000", "0"]);
+  assert.deepEqual(spans.filter(([kind]) => kind === "st-comment").map(([, text]) => text),
+    ["(* Typ *)", "(* Wort *)"]);
+});
+
+test("a scale instance coexists with a custom SCALE_U16 and ordinary identifiers", () => {
+  const program = [
+    "FUNCTION_BLOCK SCALE_U16",
+    "  VAR_INPUT RAW_MIN : BOOL; END_VAR VAR_OUTPUT VALUE : BOOL; END_VAR",
+    "  VALUE := RAW_MIN;",
+    "END_FUNCTION_BLOCK",
+    "VAR STD : SCALE_U16; Messung : STD.SCALE_U16; VALID : BOOL;",
+    "  DB : STRUCT IW : BOOL; QW : BOOL; END_STRUCT; END_VAR",
+    "STD(RAW_MIN := DB.IW);",
+    "Messung(IN := S5.IW, RAW_MIN := 1000, RAW_MAX := 5000, OUT_MIN := 0, OUT_MAX := 10000);",
+    "VALID := Messung.VALID AND STD.VALUE; S6.QW := Messung.VALUE; S9.Q0 := VALID AND DB.QW;",
+  ].join("\n");
+  const { highlight } = fixture(program);
+  assert.equal(highlight.textContent, program);
+  const spans = highlighted(highlight);
+  assert.deepEqual(spans.filter(([, text]) => ["STD", "SCALE_U16", "VALUE", "VALID", "IW", "QW"].includes(text)), [
+    ["st-keyword", "SCALE_U16"], ["st-keyword", "VALUE"], ["st-symbol", "VALUE"],
+    ["st-symbol", "STD"], ["st-keyword", "SCALE_U16"], ["st-keyword", "STD"], ["st-keyword", "SCALE_U16"],
+    ["st-symbol", "VALID"], ["st-symbol", "IW"], ["st-symbol", "QW"], ["st-keyword", "STD"], ["st-symbol", "IW"],
+    ["st-symbol", "VALID"], ["st-keyword", "VALID"], ["st-symbol", "STD"], ["st-keyword", "VALUE"],
+    ["st-keyword", "VALUE"], ["st-symbol", "VALID"], ["st-symbol", "QW"],
+  ]);
+  assert.deepEqual(spans.filter(([kind]) => kind === "st-address").map(([, text]) => text),
+    ["S5.IW", "S6.QW", "S9.Q0"]);
+  const legacy = fixture("VALUE := STD OR SCALE_U16 AND VALID; S5.Q0 := VALUE;");
+  assert.deepEqual(highlighted(legacy.highlight).filter(([kind]) => kind === "st-symbol").map(([, text]) => text),
+    ["VALUE", "STD", "SCALE_U16", "VALID", "VALUE"]);
+});
+
+test("scale syntax stays out of retained and POU declarations and does not reserve unrelated names", () => {
+  const program = [
+    "FUNCTION F : BOOL VAR Local : STD.SCALE_U16; END_VAR",
+    "  S4.QW := Local.VALUE; F := Local.VALID; END_FUNCTION",
+    "VAR RETAIN Sticky : STD.SCALE_U16; END_VAR",
+    "VAR A : STD.SCALE_U16; Wrong : ſTD.SCALE_U16; END_VAR",
+    "Local(IN := S4.IW); Sticky(IN := S5.IW); Wrong(IN := S6.IW);",
+    "A(OTHER := S7.IW, IN := S8.IW); S9.Q0 := A.VALID AND A.RAW AND Sticky.VALID;",
+  ].join("\n");
+  const { highlight } = fixture(program);
+  assert.equal(highlight.textContent, program);
+  const spans = highlighted(highlight);
+  assert.deepEqual(spans.filter(([kind]) => kind === "st-keyword").map(([, text]) => text), [
+    "FUNCTION", "F", "BOOL", "VAR", "END_VAR", "END_FUNCTION", "VAR", "RETAIN", "END_VAR",
+    "VAR", "STD", "SCALE_U16", "END_VAR", "A", "IN", "VALID",
+  ]);
+  assert.deepEqual(spans.filter(([kind]) => kind === "st-address").map(([, text]) => text), ["S8.IW", "S9.Q0"]);
+  assert.ok(spans.some(([kind, text]) => kind === "st-symbol" && text === "RAW"));
+});
+
 test("scanner skips Python re whitespace but keeps FEFF significant", () => {
   for (const space of ["\u0085", "\u001c", "\u001d", "\u001e", "\u001f"]) {
     const program = `${space}VAR${space}T1 :${space}TON; END_VAR T1(IN := S5${space}.${space}I0, PT := T#1s);`;

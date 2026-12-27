@@ -1,0 +1,5 @@
+{
+  "version": 1,
+  "addresses": [5, 6, 9],
+  "program": "VAR\n    Messung : STD.SCALE_U16;\nEND_VAR\nMessung(IN := S5.IW, RAW_MIN := 1000, RAW_MAX := 5000, OUT_MIN := 0, OUT_MAX := 10000);\nS6.QW := Messung.VALUE;\nS9.Q0 := Messung.VALID;\n"
+}
