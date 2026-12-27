@@ -9,7 +9,9 @@ from runtime import Runtime, ValidationError
 MAX_FILE_BYTES = 65536
 _V1_FIELDS = {"program", "addresses"}
 _V2_FIELDS = _V1_FIELDS | {"symbols"}
-_V3_FIELDS = _V2_FIELDS | {"graph"}
+_GRAPH_FIELDS = _V2_FIELDS | {"graph"}
+_GRAPH_LANGUAGES = {3: "KOP", 4: "FUP"}
+_GRAPH_VERSIONS = {language: version for version, language in _GRAPH_LANGUAGES.items()}
 
 
 class _DuplicateJSONKey(ValueError):
@@ -46,8 +48,34 @@ def _duplicate_keys(value, path=()):
             yield from _duplicate_keys(child, (*path, index))
 
 
-def _graph_duplicate_error(path, key):
+def _pair_values(obj, key):
+    if isinstance(obj, _ObjectPairs):
+        return [value for field, value in obj if field == key]
+    return []
+
+
+def _fup_duplicate_error(graphs, rest, key):
+    where = "FUP-Graph"
+    if len(rest) >= 2 and type(rest[1]) is int:
+        group, index = rest[:2]
+        if group == "nodes":
+            where = f"Block an Position {index + 1}"
+            entries = _pair_values(graphs[0], group) if len(graphs) == 1 else []
+            if len(entries) == 1 and type(entries[0]) is list and index < len(entries[0]):
+                ids = _pair_values(entries[0][index], "id")
+                if ids and all(type(value) is int and 1 <= value <= 65535 and value == ids[0] for value in ids):
+                    where = f"Block {ids[0]}"
+        elif group == "wires":
+            where = f"Leitung {index + 1}"
+    field = f" ({key})" if key in {"language", "nodes", "wires", "id", "type", "x", "y", "operand", "from", "to", "pin"} else ""
+    return ValidationError(f"{where}: Doppelter JSON-Schlüssel{field}.", "graph")
+
+
+def _graph_duplicate_error(pairs, path, key):
     rest = path[1:]
+    graphs = _pair_values(pairs, "graph")
+    if rest[:1] in (("nodes",), ("wires",)) or any("FUP" in _pair_values(graph, "language") for graph in graphs):
+        return _fup_duplicate_error(graphs, rest, key)
     location = []
     for group, label in (("rungs", "Netzwerk"), ("sections", "Abschnitt"),
                          ("branches", "Zweig"), (None, "Kontakt")):
@@ -83,7 +111,7 @@ def parse_project_json(raw, *, graph_diagnostics=False):
             if graph_duplicate is None:
                 graph_duplicate = path, key
         if graph_duplicate is not None:
-            raise _graph_duplicate_error(*graph_duplicate) from exc
+            raise _graph_duplicate_error(pairs, *graph_duplicate) from exc
         raise
 
 
@@ -97,13 +125,19 @@ def project_of(runtime):
     return project
 
 
+def _graph_language(project):
+    graph = project.get("graph")
+    return graph.get("language") if isinstance(graph, dict) else None
+
+
 def build_runtime(project):
-    kop = isinstance(project, dict) and "graph" in project
-    if kop:
-        if set(project) != _V3_FIELDS:
-            raise ValidationError("KOP-Projekt benötigt genau addresses, symbols, program und graph.", "graph")
+    has_graph = isinstance(project, dict) and "graph" in project
+    if has_graph:
+        language = "FUP" if _graph_language(project) == "FUP" else "KOP"
+        if set(project) != _GRAPH_FIELDS:
+            raise ValidationError(f"{language}-Projekt benötigt genau addresses, symbols, program und graph.", "graph")
         if project["program"] != "":
-            raise ValidationError("KOP-Projekt benötigt einen leeren program-Text, ohne ST-Quelltext.", "graph")
+            raise ValidationError(f"{language}-Projekt benötigt einen leeren program-Text, ohne ST-Quelltext.", "graph")
     elif not isinstance(project, dict) or set(project) not in (_V1_FIELDS, _V2_FIELDS):
         raise ValidationError("Projekt benötigt addresses und program.", "project")
     if not isinstance(project["addresses"], list):
@@ -111,7 +145,7 @@ def build_runtime(project):
     if not isinstance(project["program"], str):
         raise ValidationError("Ungültige Stationsliste oder Programm.", "program")
     runtime = Runtime(addresses=tuple(project["addresses"]))
-    if kop:
+    if has_graph:
         runtime.set_graph(project["graph"], symbols=project["symbols"])
     else:
         text = project["program"].replace("\r\n", "\n").replace("\r", "\n")
@@ -128,16 +162,20 @@ def load_project(path):
         raw = file.read(MAX_FILE_BYTES + 1)
     if len(raw) > MAX_FILE_BYTES:
         raise ValueError("Projektdatei zu groß.")
-    data = parse_project_json(raw.decode("utf-8"))
-    if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] not in (1, 2, 3):
+    data = parse_project_json(raw.decode("utf-8"), graph_diagnostics=True)
+    if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] not in (1, 2, 3, 4):
         raise ValueError("Unbekannte Projektversion.")
     version = data.pop("version")
     if version == 1 and set(data) != _V1_FIELDS:
         raise ValueError("Projekt benötigt addresses und program.")
     if version == 2 and (set(data) != _V2_FIELDS or data["symbols"] == []):
         raise ValueError("Projektversion 2 benötigt addresses, program und nichtleere symbols.")
-    if version == 3 and set(data) != _V3_FIELDS:
-        raise ValidationError("Projektversion 3 benötigt genau addresses, symbols, program und graph.", "graph")
+    if version in _GRAPH_LANGUAGES:
+        if set(data) != _GRAPH_FIELDS:
+            raise ValidationError(f"Projektversion {version} benötigt genau addresses, symbols, program und graph.", "graph")
+        language = _GRAPH_LANGUAGES[version]
+        if _graph_language(data) != language:
+            raise ValidationError(f"Projektversion {version} benötigt graph.language {language}.", "graph")
     return build_runtime(data)
 
 
@@ -145,7 +183,7 @@ def _encode_project(runtime):
     project = project_of(runtime)
     if "graph" in project:
         # Reserve the full byte limit for compact JSON, including at the boundary.
-        version, layout, suffix = 3, {"separators": (",", ":")}, ""
+        version, layout, suffix = _GRAPH_VERSIONS[project["graph"]["language"]], {"separators": (",", ":")}, ""
     else:
         version, layout, suffix = (2 if "symbols" in project else 1), {"indent": 2}, "\n"
     try:

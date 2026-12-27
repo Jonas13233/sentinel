@@ -14,7 +14,7 @@ _ALIAS = re.compile(r"[A-Z_][A-Z0-9_]*")
 
 
 class GraphError(ValueError):
-    """Ungültiges KOP-Element mit seiner Position im Graphen."""
+    """Ungültiges Element mit seiner Position im Graphen."""
 
 
 def _require_fields(value, fields, location, message):
@@ -28,7 +28,8 @@ def _require_group(value, limit, location, members):
         raise GraphError(f"{location}: 1 bis {limit} {members} als Liste erforderlich.")
 
 
-def _resolve(operand, port, addresses, aliases, location):
+def resolve_operand(operand, port, addresses, aliases, location):
+    """Löst einen KOP-/FUP-Operanden als Paar (Station, Bitmaske) auf."""
     if (type(operand) is not str or not 1 <= len(operand) <= MAX_OPERAND_LENGTH
             or not operand.isascii()):
         raise GraphError(f"{location}: Operand muss aus 1 bis {MAX_OPERAND_LENGTH} ASCII-Zeichen bestehen.")
@@ -67,7 +68,7 @@ def compile_graph(graph, addresses, symbols):
         location = f"Netzwerk {number}"
         _require_fields(rung, {"coil", "sections"}, location, "Genau coil und sections erforderlich.")
         coil = rung["coil"]
-        target = _resolve(coil, "Q", addresses, aliases, f"{location}, Spule")
+        target = resolve_operand(coil, "Q", addresses, aliases, f"{location}, Spule")
         if target in coils:
             raise GraphError(f"{location}, Spule: Ausgang ist bereits in Netzwerk {coils[target]} als Spule belegt.")
         coils[target] = number
@@ -93,7 +94,7 @@ def compile_graph(graph, addresses, symbols):
                     operand, negated = contact["operand"], contact["negated"]
                     if type(negated) is not bool:
                         raise GraphError(f"{at_contact}: negated muss ein boolescher Wert sein (true oder false).")
-                    steps.append(_resolve(operand, "I", addresses, aliases, at_contact))
+                    steps.append(resolve_operand(operand, "I", addresses, aliases, at_contact))
                     if negated:
                         steps.append("NOT")
                     if contact_index > 1:

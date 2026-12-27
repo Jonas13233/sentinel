@@ -671,6 +671,181 @@ button:disabled { opacity: .6; }
   .simulator button.kop-part[aria-pressed="true"], .simulator .kop-add-contact.kop-drop-ready .kop-add-mark { border: 2px dashed Highlight; }
 }
 
+/* Funktionsplan: feste Blockgrößen, mitwachsende Leitungsgassen und lokaler Scrollbereich. */
+.simulator :is(#fup-panel, #fup-editor) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .45rem;
+  min-inline-size: 0;
+}
+.simulator #fup-panel[hidden], .simulator #fup-new[hidden] { display: none; }
+.simulator .fup-toolbar strong, .simulator .fup-position strong { font-size: .85rem; }
+.simulator .fup-position, .simulator .fup-operand, .simulator .fup-compact-fields {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .35rem .45rem;
+}
+.simulator .fup-position {
+  padding: .38rem .55rem;
+  border: 1px solid var(--edge);
+  border-radius: .3rem;
+  background: var(--wash);
+}
+.simulator :is(.fup-position, .fup-operand, .fup-compact-fields) label { font-weight: 650; }
+.simulator #fup-editor :is(input, select) {
+  min-inline-size: 0;
+  max-inline-size: min(100%, 22rem);
+  min-block-size: 2rem;
+  border: 1px solid #acbfd1;
+  border-radius: .25rem;
+  padding: .28rem .4rem;
+  background: #fff;
+  color: inherit;
+  font: .9rem/1.35 var(--mono);
+}
+.simulator #fup-editor input[aria-invalid="true"] { border-color: #a63e30; }
+.simulator .fup-scroll {
+  --fup-paper: #fff;
+  --fup-gridline: #e2ebf3;
+  --fup-wire: #315774;
+  --fup-highlight: #107052;
+  min-inline-size: 0;
+  max-block-size: min(60vh, 29rem);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid #acbfd1;
+  border-radius: .3rem;
+  background: var(--fup-paper);
+  direction: ltr;
+}
+.simulator .fup-grid {
+  position: relative;
+  isolation: isolate;
+}
+.simulator :is(.fup-wires, .fup-cell, .fup-cell-content) { position: absolute; }
+.simulator .fup-wires { inset: 0; pointer-events: none; }
+.simulator .fup-gridlines { fill: none; stroke: var(--fup-gridline); }
+.simulator .fup-wire { fill: none; stroke: var(--fup-wire); stroke-width: 1.8px; stroke-linecap: round; }
+.simulator .fup-wire-vertical { stroke-linecap: butt; }
+.simulator .fup-junction { fill: var(--fup-wire); }
+.simulator .fup-wire[data-net-highlight="true"] { stroke: var(--fup-highlight); stroke-width: 2.6px; }
+.simulator .fup-junction[data-net-highlight="true"] { fill: var(--fup-highlight); }
+.simulator .fup-wire-preview {
+  fill: none;
+  stroke: var(--fup-highlight);
+  stroke-width: 2px;
+  stroke-dasharray: 4 3;
+}
+.simulator button.fup-block {
+  position: absolute;
+  inset: 32px 28px auto;
+  block-size: 64px;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 1px;
+  padding: 2px 6px;
+  border: 1.5px solid #466985;
+  border-radius: 2px;
+  background: #f7fbff;
+}
+.simulator .fup-block-title, .simulator .fup-block-operand {
+  max-inline-size: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 680 .72rem/1.2 var(--mono);
+}
+.simulator .fup-block-title { color: #35556f; }
+.simulator .fup-glyph { font: 730 1.3rem/1.1 var(--mono); }
+.simulator button.fup-block[aria-pressed="true"] { background: #e6f4ee; border-color: #34775e; }
+.simulator button.fup-block[data-issue="true"] { border-style: dashed; border-color: #a15032; }
+.simulator button.fup-pin, .simulator button.fup-pin:not(:disabled):hover {
+  position: absolute;
+  z-index: 1;
+  inline-size: 42px;
+  block-size: 32px;
+  min-block-size: 0;
+  transform: translate(-50%, -50%);
+  display: grid;
+  place-items: center;
+  padding: 0;
+  background: transparent;
+  border: 0;
+}
+.simulator button.fup-pin:focus-visible { outline: none; }
+.simulator .fup-pin-face {
+  display: grid;
+  place-items: center;
+  inline-size: 17px;
+  block-size: 17px;
+  border: 1px solid #547792;
+  border-radius: 50%;
+  background: #fff;
+  color: #193d60;
+  font: 720 .72rem/1 var(--mono);
+}
+.simulator .fup-pin-out .fup-pin-face { background: #dceaf6; }
+.simulator .fup-pin[data-pin-state="open"] .fup-pin-face { border-style: dashed; border-color: #a15032; color: #782e21; }
+.simulator .fup-pin:is([aria-pressed="true"], [data-drop="ready"], :hover, :focus-visible) .fup-pin-face {
+  box-shadow: 0 0 0 2px #34775e;
+  background: var(--active-bg);
+}
+.simulator button.fup-empty {
+  position: absolute;
+  inset: 32px 28px auto;
+  block-size: 64px;
+  visibility: hidden;
+  padding: 0;
+  background: transparent;
+  border: 1px dashed #91a8ba;
+  font-size: 1.15rem;
+}
+.simulator .fup-grid:is([data-placing="true"], [data-drag="new"], [data-drag="move"]) .fup-empty:not(:disabled) { visibility: visible; }
+.simulator .fup-cell[data-drop="ready"] .fup-empty { background: var(--active-bg); border: 2px solid #34775e; }
+.simulator .fup-cell[data-drop="busy"] .fup-block, .simulator .fup-pin[data-drop="busy"] .fup-pin-face {
+  outline: 2px dashed #a15032;
+  outline-offset: 2px;
+}
+.simulator .fup-inspector {
+  display: grid;
+  gap: .36rem;
+  padding: .5rem .65rem;
+  border: 1px solid var(--edge);
+  border-radius: .3rem;
+  background: var(--wash);
+  overflow-wrap: anywhere;
+}
+.simulator .fup-diagnostics { overflow-wrap: anywhere; }
+.simulator .fup-diagnostics summary { color: #782e21; font-weight: 670; }
+.simulator .fup-diagnostics ul, .simulator .fup-connections {
+  max-block-size: 8rem;
+  overflow: auto;
+  margin: .15rem 0;
+  padding: .25rem .4rem .25rem 1.4rem;
+}
+.simulator .fup-connections { border-block-start: 1px solid var(--edge); }
+.simulator :is(.fup-diagnostics, .fup-connections) li { margin-block: .13rem; }
+.simulator .fup-connections li button { margin-inline-start: .45rem; }
+.simulator .fup-diagnostics li button { text-align: start; }
+.simulator .fup-status { font-weight: 640; overflow-wrap: anywhere; }
+.simulator :is(.fup-schema-error, .fup-status[data-error="true"]) { color: #861b2a; }
+@media (pointer: coarse) {
+  .simulator #fup-editor :is(input, select) { min-block-size: 2.75rem; font-size: 1rem; }
+}
+@media (forced-colors: active) {
+  .simulator .fup-scroll {
+    --fup-paper: Canvas;
+    --fup-gridline: GrayText;
+    --fup-wire: CanvasText;
+    --fup-highlight: Highlight;
+  }
+  .simulator .fup-wires { forced-color-adjust: none; }
+  .simulator button.fup-block[aria-pressed="true"],
+  .simulator .fup-pin:is([aria-pressed="true"], :focus-visible) .fup-pin-face { outline: 2px solid Highlight; }
+}
+
 .simulator #library { min-inline-size: 0; overflow-wrap: anywhere; }
 .simulator #library > * + *, .simulator #library-result > * + * { margin-block-start: .4rem; }
 .simulator #library-status { font-size: .84rem; }

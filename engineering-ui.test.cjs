@@ -14,6 +14,7 @@ class Element extends EventTarget {
   #value;
   dataset = {};
   attributes = new Map();
+  style = {};
   disabled = false;
 
   constructor(tag, document) {
@@ -42,6 +43,7 @@ class Element extends EventTarget {
     return this.#value ?? (this.tag === "select" ? this.children[0]?.value ?? "" : "");
   }
   set value(value) {
+    value = String(value);
     this.#value = this.tag !== "select" || this.children.some((option) => option.value === value)
       ? value : "";
   }
@@ -121,7 +123,7 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-async function fixture(state = stateOf(), { kop = false } = {}) {
+async function fixture(state = stateOf(), { kop = false, fup = false } = {}) {
   const nodes = new Map();
   const downloads = [];
   const document = Object.assign(new EventTarget(), {
@@ -148,6 +150,21 @@ async function fixture(state = stateOf(), { kop = false } = {}) {
     for (const id of ids.split(" ")) nodes.set(id, document.createElement(tag));
   }
   const $ = document.getElementById;
+  if (fup) {
+    for (const [id, tag] of [["fup-new", "button"], ["fup-panel", "section"], ["fup-editor", "div"]]) {
+      nodes.set(id, document.createElement(tag));
+    }
+    $("fup-panel").append($("fup-editor"));
+    for (const [id, wrapped] of [["st-editor", "editor"], ["builder-panel", "logic-builder"]]) {
+      const wrapper = document.createElement("div");
+      wrapper.hidden = false;
+      wrapper.append($(wrapped));
+      nodes.set(id, wrapper);
+    }
+    for (const id of ["st-editor", "builder-panel", "bench-transfer", "library", "io-map"]) $(id).classList.add("st-only");
+    document.querySelectorAll = (selector) => [...nodes.values()]
+      .filter((node) => selector === ".st-only" && node.classList.contains("st-only"));
+  }
   for (const id of ["local-observation", "bench-mapping", "bench-result", "bench-warning", "library-result", "library-diagnostics"]) {
     $(id).hidden = true;
   }
@@ -196,6 +213,7 @@ async function fixture(state = stateOf(), { kop = false } = {}) {
     },
   };
   if (kop) runInNewContext(readFileSync(join(__dirname, "web", "kop.js"), "utf8"), context, { filename: "web/kop.js" });
+  if (fup) runInNewContext(readFileSync(join(__dirname, "web", "fup.js"), "utf8"), context, { filename: "web/fup.js" });
   runInNewContext(source, context, { filename: "web/app.js" });
   await flush();
   assert.equal($("connection").textContent, "Simulator verbunden");
@@ -2450,3 +2468,644 @@ for (const [action, api, mode] of [["save", "project", "STOP"], ["run", "mode", 
     }
   });
 }
+
+const FUP = {
+  addresses: [5], program: "", symbols: [], graph: { language: "FUP", nodes: [
+    { id: 1, type: "IN", x: 0, y: 0, operand: "S5.I0" },
+    { id: 2, type: "OUT", x: 1, y: 0, operand: "S5.Q0" },
+  ], wires: [{ from: 1, to: 2, pin: 0 }] },
+};
+const v4 = (project = FUP) => ({ version: 4, ...project });
+const fupState = (project = FUP, options) => ({
+  ...stateOf(project, { runEpoch: RUN_EPOCH, ...options }), graph: project.graph,
+});
+const fupFixture = (state = fupState()) => fixture(state, { kop: true, fup: true });
+const fupControl = (f, key, root = f.$("fup-editor")) => findDescendant(root, (node) => node.dataset.fupFocus === key);
+
+function clickFup(f, key) {
+  const control = fupControl(f, key);
+  assert.ok(control, `FUP-Bedienelement ${key} fehlt`);
+  assert.equal(control.disabled, false, key);
+  control.click();
+}
+
+function submitFup(f, key) {
+  const control = fupControl(f, key);
+  assert.ok(control, `FUP-Formularaktion ${key} fehlt`);
+  assert.equal(control.disabled, false, key);
+  control.parent.dispatchEvent(new Event("submit", { cancelable: true }));
+}
+
+function moveFupInput(f, x) {
+  clickFup(f, "node-1");
+  clickFup(f, "move");
+  edit(fupControl(f, "column"), String(x));
+  submitFup(f, "position-submit");
+}
+
+function fupWithLayout(x) {
+  const project = structuredClone(FUP);
+  project.graph.nodes[0].x = x;
+  return project;
+}
+
+function assertFupView(f) {
+  const { $ } = f;
+  assert.equal($("fup-panel").hidden, false);
+  assert.equal($("fup-new").hidden, true);
+  assert.equal($("kop-panel").hidden, true);
+  assert.equal($("kop-new").hidden, false);
+  assert.equal($("kop-st").hidden, false);
+  assert.equal($("validate").textContent, "FUP prüfen");
+  assert.equal($("editor").value, "");
+  assert.equal($("editor").disabled, true);
+  for (const id of ["st-editor", "bench-transfer", "library", "builder-panel", "io-map"]) {
+    assert.equal($(id).hidden, true, `${id} soll im Funktionsplan verborgen sein`);
+  }
+  for (const id of ["bench-inspect", "bench-preview", "bench-download", "library-choose", "library-check", "library-insert"]) {
+    assert.equal($(id).disabled, true, `${id} soll im Funktionsplan gesperrt sein`);
+  }
+  const { project, error, stations, mode } = f.snapshot.get();
+  assert.deepEqual({ project, stations, mode }, { project: null, stations: null, mode: null });
+  assert.match(error, /Funktionspläne.*nicht für die ST-E\/A-Zuordnung/);
+}
+
+test("FUP: ausgeliefertes HTML bindet KOP und FUP vor app.js ein", () => {
+  const html = readFileSync(join(__dirname, "web", "index.html"), "utf8");
+  const scripts = [...html.matchAll(/<script\b[^>]*\bsrc="([^"]+)"[^>]*\bdefer\b[^>]*>/g)].map(([, src]) => src);
+  for (const file of ["kop.js", "fup.js"]) assert.ok(scripts.includes(file) && scripts.indexOf(file) < scripts.indexOf("app.js"), file);
+  assert.match(html, /<button\b[^>]*id="fup-new"[^>]*>Neuer Funktionsplan<\/button>/);
+  assert.match(html, /<section\b[^>]*id="fup-panel"[^>]*>[\s\S]*?<div\b[^>]*id="fup-editor"/);
+});
+
+test("FUP: echtes V4-Beispiel importieren, zeichnen, prüfen, speichern, starten und stoppen", async () => {
+  const f = await fupFixture(stateOf());
+  const { $ } = f;
+  const text = readFileSync(join(__dirname, "examples", "funktionsplan.json"), "utf8");
+  const { version, ...project } = JSON.parse(text);
+  assert.equal(version, 4);
+  assert.deepEqual(project, {
+    addresses: [5], program: "", symbols: ["Wahl", "Links", "Rechts", "Lampe"].map((name, i) => ({
+      name, address: 5, port: i === 3 ? "Q" : "I", bit: i === 3 ? 0 : i,
+    })),
+    graph: { language: "FUP", nodes: [
+      [1, "IN", 0, 1, "Wahl"], [2, "IN", 0, 0, "Links"], [3, "IN", 0, 3, "Rechts"],
+      [4, "NOT", 1, 2], [5, "AND", 2, 0], [6, "AND", 2, 3], [7, "OR", 3, 1], [8, "OUT", 4, 1, "Lampe"],
+    ].map(([id, type, x, y, operand]) => ({ id, type, x, y, ...(operand === undefined ? {} : { operand }) })),
+    wires: [[1, 4, 0], [1, 5, 0], [2, 5, 1], [4, 6, 0], [3, 6, 1], [5, 7, 0], [6, 7, 1], [7, 8, 0]]
+      .map(([from, to, pin]) => ({ from, to, pin })) },
+  });
+
+  const declined = recordConfirm(f, false);
+  await f.importProject(new Blob([text]));
+  assert.equal(declined.length, 1);
+  assert.match(declined[0], /ST-Quelltext verwerfen.*FUP/);
+  assert.equal($("editor").value, BASE.program);
+  assert.equal($("fup-panel").hidden, true);
+  const accepted = recordConfirm(f, true);
+  await f.importProject(new Blob([text]));
+  assert.deepEqual(accepted, declined);
+  assertFupView(f);
+  assert.equal($("symbol-rows").children.length, 4);
+  assert.match(fupControl(f, "node-8").getAttribute("aria-label"), /Block #8.*OUT.*Lampe/);
+  assert.match(fupControl(f, "in-7-1").getAttribute("aria-label"), /Eingangspin 1 von Block #6/);
+  assert.match(fupControl(f, "out-1").getAttribute("aria-label"), /2 Leitungen/);
+  assert.ok(findDescendant($("fup-editor"), (node) => node.tag === "circle" && node.getAttribute("class") === "fup-junction"));
+  await selectLibrary(f);
+  $("bench-inspect").click();
+  assertNoLibraryPreview(f);
+  assert.deepEqual(f.posts(), []);
+  assert.equal($("run").disabled, true);
+  assert.deepEqual(await exportedProject(f), v4(project));
+  assert.equal(await f.exports.at(-1).text(), JSON.stringify(v4(project)));
+
+  f.reply("validate", () => ({ valid: false, diagnostics: [{ field: "graph", message: "Block 8, Pin 0: Testmeldung." }] }));
+  $("validate").click();
+  await flush();
+  assert.match($("diagnostics").textContent, /Entwurf ist ungültig.*Funktionsplan: Block 8, Pin 0/);
+  assert.equal($("diagnostics").querySelector("button"), null);
+  f.reply("validate", () => ({ valid: true, diagnostics: [] }));
+  $("validate").click();
+  await flush();
+  assert.match($("diagnostics").textContent, /Entwurf ist gültig/);
+
+  assert.equal($("save").disabled, false);
+  f.reply("project", () => fupState(project, { runEpoch: NEXT_RUN_EPOCH }));
+  $("save").click();
+  await flush();
+  assert.match($("feedback").textContent, /Projekt gespeichert/);
+  assert.equal($("save").disabled, true);
+  assert.equal($("run").disabled, false);
+
+  f.reply("mode", ({ mode }) => fupState(project, mode === "RUN"
+    ? { mode, runEpoch: NEXT_RUN_EPOCH, io: { 5: { inputs: 3, outputs: 1 } } }
+    : { mode, runEpoch: THIRD_RUN_EPOCH, io: { 5: { inputs: 3, outputs: 0 } } }));
+  $("run").click();
+  await flush();
+  assert.equal($("mode").dataset.mode, "RUN");
+  assert.match($("fup-editor").textContent, /Nur Anzeige/);
+  assert.equal(fupControl(f, "palette-IN"), null);
+  assert.equal(fupControl(f, "operand").readOnly, true);
+  for (const id of ["addresses", "add-symbol", "kop-new", "kop-st", "save", "import"]) assert.equal($(id).disabled, true, id);
+  await f.importProject(v3(KOP)); // Auch direkt ausgelöste Dateiwechsel sind in RUN gesperrt.
+  assert.match($("feedback").textContent, /nur in STOP importiert/);
+  assertFupView(f);
+  $("stop").click();
+  await flush();
+  assert.equal($("mode").dataset.mode, "STOP");
+  assert.match($("feedback").textContent, /STOP bestätigt/);
+  assert.ok(fupControl(f, "palette-IN"));
+  assert.deepEqual(await exportedProject(f), v4(project));
+  assert.deepEqual(f.posts(), [
+    { path: "/api/validate", payload: project },
+    { path: "/api/validate", payload: project },
+    { path: "/api/project", payload: { ...project, expected: BASE } },
+    runPost(project, NEXT_RUN_EPOCH),
+    stopPost,
+  ]);
+});
+
+test("FUP: V4-Import ersetzt Symbole aus sauberem V2-ST ohne Quelltext erst nach Bestätigung", async () => {
+  const st = { addresses: [5], program: "", symbols: [START] };
+  const f = await fupFixture(stateOf(st));
+  const before = { version: 2, ...st };
+  const incoming = v4({ ...FUP, symbols: [{ ...START, name: "Ersatz" }] });
+  assert.deepEqual(await exportedProject(f), before);
+  assert.equal(warnOnUnload(f), false);
+
+  const declined = recordConfirm(f, false);
+  await f.importProject(incoming);
+  assert.equal(declined.length, 1);
+  assert.equal(f.$("fup-panel").hidden, true);
+  assert.equal(warnOnUnload(f), false);
+  assert.deepEqual(await exportedProject(f), before);
+
+  const accepted = recordConfirm(f, true);
+  await f.importProject(incoming);
+  assert.deepEqual(accepted, declined);
+  assertFupView(f);
+  assert.deepEqual(await exportedProject(f), incoming);
+  assert.deepEqual(f.posts(), []);
+});
+
+test("FUP: Versionsbindung, doppelte Schlüssel und Zahlenschreibweise werden vor Ersetzung geprüft", async () => {
+  const f = await fupFixture();
+  moveFupInput(f, 2);
+  const local = v4(fupWithLayout(2));
+  const plain = JSON.stringify(v4());
+  const questions = recordConfirm(f, true);
+  const cases = [
+    [v4(KOP), /Version 4.*Funktionsplan/],
+    [v3(FUP), /Version 3.*Kontaktplan/],
+    [{ ...v4(), version: 1 }, /Unbekannte Felder/],
+    [{ ...v4(), version: 2, symbols: [START] }, /Unbekannte Felder/],
+    [{ ...v4(), program: " " }, /leeren Programmtext/],
+    [{ ...v4(), run_epoch: RUN_EPOCH }, /Unbekannte Felder/],
+  ].map(([file, message]) => [JSON.stringify(file), message]);
+  for (const [member, replacement, message] of [
+    ['"version":4', String.raw`"version":3,"vers\u0069on":4`, /Doppelter JSON-Schlüssel/],
+    ['"id":1', String.raw`"id":99,"\u0069d":1`, /Doppelter JSON-Schlüssel/],
+    ['"pin":0', '"pin":1,"pin":0', /Doppelter JSON-Schlüssel/],
+    ['"version":4', String.raw`"vers\u0069on":4.0`, /Version 4.*Ganzzahlen/],
+    ['"id":1', '"id":1e0', /Version 4.*Ganzzahlen/],
+    ['"x":0', '"x":0.0', /Version 4.*Ganzzahlen/],
+    ['"pin":0', '"pin":0e+0', /Version 4.*Ganzzahlen/],
+    ['[5]', '[5.0]', /Version 4.*Ganzzahlen/],
+  ]) {
+    const text = plain.replace(member, replacement);
+    assert.notEqual(text, plain);
+    assert.deepEqual(JSON.parse(text), v4()); // Der native Parser würde keinen Unterschied erkennen.
+    cases.push([text, message]);
+  }
+  for (const [text, message] of cases) {
+    await f.importProject(new Blob([text]));
+    assert.match(f.$("feedback").textContent, /Import fehlgeschlagen/);
+    assert.match(f.$("feedback").textContent, message);
+    assert.deepEqual(await exportedProject(f), local);
+  }
+  assert.deepEqual(questions, []);
+
+  const alias = "wahl1e0";
+  const valid = structuredClone(FUP);
+  valid.symbols = [{ ...START, name: alias }];
+  valid.graph.nodes[0].operand = alias;
+  const validText = JSON.stringify(v4(valid));
+  const boundary = validText.padEnd(65536, " ");
+  assert.equal(Buffer.byteLength(boundary), 65536);
+  await f.importProject(new Blob([boundary, "\n"]));
+  assert.match(f.$("feedback").textContent, /Import fehlgeschlagen.*64 KiB/);
+  assert.deepEqual(await exportedProject(f), local);
+  await f.importProject(new Blob([boundary]));
+  assert.match(f.$("feedback").textContent, /als Entwurf importiert/);
+  assert.equal(questions.length, 1);
+  assert.deepEqual(await exportedProject(f), v4(valid));
+  assert.equal(await f.exports.at(-1).text(), validText);
+  assert.deepEqual(f.posts(), []);
+});
+
+test("FUP: doppeltes pin und Exponentschreibweise nennen die zweite Leitung beim V4-Import", async () => {
+  const f = await fupFixture();
+  moveFupInput(f, 2);
+  const local = v4(fupWithLayout(2));
+  const incoming = structuredClone(v4());
+  incoming.graph.nodes.push({ id: 3, type: "OUT", x: 1, y: 1, operand: "S5.Q1" });
+  incoming.graph.wires.push({ from: 1, to: 3, pin: 0 });
+  const questions = recordConfirm(f, true);
+  const plain = JSON.stringify(incoming);
+  const secondWire = '"from":1,"to":3,"pin":';
+  for (const [invalidPin, message] of [
+    ['1,"pin":0', /Doppelter JSON-Schlüssel/i],
+    ["0e0", /Ganzzahl|Exponent/i],
+  ]) {
+    const text = plain.replace(secondWire + "0", secondWire + invalidPin);
+    assert.notEqual(text, plain);
+    assert.deepEqual(JSON.parse(text), incoming);
+    await f.importProject(new Blob([text]));
+    const feedback = f.$("feedback").textContent;
+    assert.match(feedback, /Import fehlgeschlagen/);
+    assert.match(feedback, /\bLeitung(?: an Position)?\s+2\b/i);
+    assert.match(feedback, message);
+    assert.deepEqual(await exportedProject(f), local);
+  }
+  assert.deepEqual(questions, []);
+  assert.deepEqual(f.posts(), []);
+});
+
+test("FUP: strukturell ungültige Pläne ersetzen keinen laufenden Entwurf", async () => {
+  const f = await fupFixture();
+  moveFupInput(f, 2);
+  const questions = recordConfirm(f, true);
+  const gate = (id, x, type = "NOT") => ({ id, type, x, y: 1 });
+  const wire = (from, to, pin = 0) => ({ from, to, pin });
+  for (const [mutate, message] of [
+    [(g) => { g.extra = 0; }, /Funktionsplan.*Felder/],
+    [(g) => { g.nodes = []; }, /Blöcke.*1 bis 64/],
+    [(g) => { g.nodes.length = 65; }, /Blöcke.*1 bis 64/],
+    [(g) => { g.wires.length = 129; }, /Leitungen.*0 bis 128/],
+    [(g) => { g.nodes[0].type = "ST"; }, /Block #1.*Blocktyp/],
+    [(g) => { g.nodes[1].id = 1; }, /Block #1.*mehrfach/],
+    [(g) => { g.nodes[1].id = "2"; }, /Block an Position 2.*Ganzzahl/],
+    [(g) => { g.nodes[1].id = 65536; }, /Block an Position 2.*65535/],
+    [(g) => { g.nodes[1].x = 0; }, /Block #2.*Rasterzelle.*belegt/],
+    [(g) => { g.nodes[1].y = 16; }, /Block #2.*0 bis 15/],
+    [(g) => { delete g.nodes[0].operand; }, /Block #1.*Felder/],
+    [(g) => { g.nodes[0].operand = "S5.Q0"; }, /Block #1.*Eingang/],
+    [(g) => { g.nodes[0].operand = "S05.I0"; }, /Block #1.*führende Nullen/],
+    [(g) => { g.nodes[1].operand = "S5.I0"; }, /Block #2.*Ausgang/],
+    [(g) => { g.nodes[1].operand = "ä"; }, /Block #2.*ASCII/],
+    [(g) => { g.nodes[1].operand = "Z".repeat(65); }, /Block #2.*64 Zeichen/],
+    [(g) => { g.nodes.push({ ...gate(3, 0), operand: "S5.I0" }); }, /Block #3.*Felder/],
+    [(g) => { g.wires[0].extra = false; }, /Leitung 1.*Felder/],
+    [(g) => { g.wires[0].to = 0; }, /Leitung 1.*Ganzzahl/],
+    [(g) => { g.wires[0].from = 99; }, /Leitung 1.*Block #99.*nicht/],
+    [(g) => { g.wires[0].pin = true; }, /Leitung 1.*Block #2.*Eingangspin/],
+    [(g) => { g.wires[0].pin = 1; }, /Leitung 1.*Block #2.*Eingangspin/],
+    [(g) => { g.nodes.push(gate(3, 0)); g.wires.push(wire(3, 1)); }, /Leitung 2.*Block #1.*keine Eingangspins/],
+    [(g) => { g.nodes.push(gate(3, 0)); g.wires.push(wire(2, 3)); }, /Leitung 2.*Pin 0.*Senke/],
+    [(g) => { g.nodes.push(gate(3, 0)); g.wires.push(wire(3, 3)); }, /Leitung 2.*Pin 0.*Selbstverbindungen/],
+    [(g) => { g.nodes.push(gate(3, 0)); g.wires.push(wire(3, 2)); }, /Leitung 2.*Block #2.*Pin 0.*Treiber/],
+    [(g) => {
+      g.nodes.push(gate(3, 0), gate(4, 1, "AND"));
+      g.wires.push(wire(3, 4), wire(4, 3));
+    }, /Leitung 3.*Block #3.*Pin 0.*Zyklus/],
+  ]) {
+    const file = structuredClone(v4());
+    mutate(file.graph);
+    await f.importProject(file);
+    assert.match(f.$("feedback").textContent, /Import fehlgeschlagen/);
+    assert.match(f.$("feedback").textContent, message);
+    assert.deepEqual(await exportedProject(f), v4(fupWithLayout(2)));
+  }
+  assert.deepEqual(questions, []);
+  assert.deepEqual(f.posts(), []);
+});
+
+test("FUP: azyklische Entwürfe mit fachlichen Lücken bleiben sichtbar und als V4 austauschbar", async () => {
+  const f = await fupFixture();
+  const second = await fupFixture();
+  const { $ } = f;
+  for (const [mutate, ui, diagnostic] of [
+    [({ graph }) => { graph.nodes.pop(); graph.wires.pop(); }, /Mindestens ein OUT-Block fehlt/, /Mindestens ein OUT-Block/],
+    [({ graph }) => { graph.wires.pop(); }, /Block #2, Pin 0.*nicht verbunden/, /Block 2, Pin 0.*nicht verbunden/],
+    [({ graph }) => { graph.nodes.push({ id: 3, type: "IN", x: 2, y: 0, operand: "S5.I1" }); }, /Block #3.*keinem OUT/, /Block 3.*keinem OUT/],
+    [({ graph }) => { graph.nodes[0].operand = "Unbekannt"; }, /Block #1.*Symbol fehlt/, /Block 1.*Unbekannter Alias/],
+    [({ graph }) => { graph.nodes[0].operand = "s6.i0"; }, /Block #1.*Station 6.*nicht konfiguriert/, /Block 1.*Station S6.*nicht konfiguriert/],
+    [(draft) => { draft.symbols = [START]; draft.graph.nodes[1].operand = "start"; }, /Block #2.*keinen Ausgang/, /Block 2.*Ausgang/],
+    [(draft) => {
+      draft.symbols = [{ name: "Lampe", address: 5, port: "Q", bit: 0 }];
+      draft.graph.nodes.push({ id: 3, type: "OUT", x: 1, y: 1, operand: "lampe" });
+      draft.graph.wires.push({ from: 1, to: 3, pin: 0 });
+    }, /Block #3.*Ausgang S5\.Q0.*mehrfach/, /Block 3.*Ausgang S5\.Q0.*bereits/],
+  ]) {
+    const draft = structuredClone(FUP);
+    mutate(draft);
+    await f.importProject(v4(draft));
+    assert.match($("feedback").textContent, /als Entwurf importiert/);
+    assertFupView(f);
+    assert.match($("fup-editor").textContent, /Unfertiger Entwurf/);
+    assert.match($("fup-editor").textContent, ui);
+    for (const id of ["run", "save"]) {
+      assert.equal($(id).disabled, true, id);
+      $(id).click();
+    }
+    $("validate").click();
+    await flush();
+    assert.match($("diagnostics").textContent, /Entwurf ist ungültig.*Funktionsplan:/);
+    assert.match($("diagnostics").textContent, diagnostic);
+    assert.deepEqual(await exportedProject(f), v4(draft));
+    await second.importProject(f.exports.at(-1));
+    assert.match(second.$("fup-editor").textContent, ui);
+    assert.deepEqual(await exportedProject(second), v4(draft));
+  }
+  assert.deepEqual(f.posts(), []);
+  assert.deepEqual(second.posts(), []);
+});
+
+test("FUP: Stationswechsel auf S6 erhält S5-Symbole und Operanden im austauschbaren V4-Entwurf", async () => {
+  const original = structuredClone(FUP);
+  original.symbols = [START];
+  original.graph.nodes[0].operand = START.name;
+  const f = await fupFixture(fupState(original));
+  assert.equal(f.$("run").disabled, false);
+  const draft = v4({ ...original, addresses: [6] });
+  const assertBlocked = async (target) => {
+    assertFupView(target);
+    assert.equal(target.$("addresses").value, "6");
+    assert.equal(target.row(0).address.value, "5");
+    for (const id of ["save", "run"]) {
+      assert.equal(target.$(id).disabled, true, id);
+      target.$(id).click();
+    }
+    await flush();
+    assert.deepEqual(target.posts(), []);
+  };
+
+  edit(f.$("addresses"), "6");
+  await assertBlocked(f);
+  assert.deepEqual(await exportedProject(f), draft);
+
+  const reimport = await fupFixture();
+  await reimport.importProject(f.exports.at(-1));
+  assert.match(reimport.$("feedback").textContent, /als Entwurf importiert/);
+  await assertBlocked(reimport);
+  assert.deepEqual(await exportedProject(reimport), draft);
+});
+
+test("FUP: echtes Verdrahten erlaubt dasselbe Quellsignal an beiden Pins eines Gatters", async () => {
+  const f = await fupFixture();
+  const { $ } = f;
+  clickFup(f, "node-2");
+  clickFup(f, "unlink-2-0");
+  clickFup(f, "palette-AND");
+  edit(fupControl(f, "column"), "2");
+  submitFup(f, "position-submit");
+  assert.match($("fup-editor").textContent, /Unfertiger Entwurf/);
+  const connect = (from, target) => {
+    clickFup(f, `out-${from}`);
+    edit(fupControl(f, "wire-target"), target);
+    submitFup(f, "connect");
+  };
+  connect(1, "3:0");
+  assert.equal($("save").disabled, true);
+  connect(1, "3:1");
+  connect(3, "2:0");
+  assert.equal($("save").disabled, false);
+  assert.equal($("run").disabled, true);
+  assert.match(fupControl(f, "in-3-0").getAttribute("aria-label"), /Pin 0 von Block #1/i);
+  assert.match(fupControl(f, "in-3-1").getAttribute("aria-label"), /Pin 1 von Block #1/i);
+  const graph = {
+    language: "FUP", nodes: [...FUP.graph.nodes, { id: 3, type: "AND", x: 2, y: 0 }],
+    wires: [{ from: 1, to: 3, pin: 0 }, { from: 1, to: 3, pin: 1 }, { from: 3, to: 2, pin: 0 }],
+  };
+  assert.deepEqual(await exportedProject(f), v4({ ...FUP, graph }));
+  assert.deepEqual(f.posts(), []);
+});
+
+test("FUP: Normalisierung und Mount-Callbacks geben unabhängige Graphen ohne Sync-Schleife weiter", async () => {
+  const f = await fupFixture();
+  const { normalize, mount } = f.window.SentinelFUP;
+  const original = structuredClone(FUP.graph);
+  original.nodes.reverse();
+  const canonical = normalize(original);
+  assert.deepEqual(structuredClone(canonical), original);
+  canonical.nodes[0].x = 15;
+  canonical.wires[0].pin = 1;
+  assert.deepEqual(original.nodes.map(({ id, x }) => [id, x]), [[2, 1], [1, 0]]);
+  assert.deepEqual(original.wires, FUP.graph.wires);
+  assert.throws(() => normalize(canonical), (error) => error.field === "graph" && /Leitung 1.*Block #2.*Eingangspin/.test(error.message));
+
+  const root = f.document.createElement("div");
+  const input = () => fupControl(f, "operand", root);
+  const changes = [], flags = [];
+  let view = { ...FUP, editable: true };
+  const mounted = mount(root, (graph) => {
+    assert.equal(changes.length, 0, "onChange darf nicht erneut durch sync ausgelöst werden");
+    changes.push(structuredClone(graph));
+    mounted.sync(view = { ...view, graph: structuredClone(graph) });
+    graph.nodes[0].operand = "S5.I15";
+  }, (dirty) => {
+    flags.push(dirty);
+    mounted.sync(view);
+  });
+  mounted.sync(view);
+  edit(input(), "S5.I7");
+  assert.deepEqual(flags, [true]);
+  submitOperand(input());
+  const expected = structuredClone(FUP.graph);
+  expected.nodes[0].operand = "S5.I7";
+  assert.deepEqual(changes, [expected]);
+  assert.deepEqual(flags, [true, false]);
+  assert.equal(input().value, "S5.I7");
+  assert.equal(FUP.graph.nodes[0].operand, "S5.I0");
+  edit(input(), "S5.I6");
+  mounted.discardOperand();
+  mounted.discardOperand();
+  assert.deepEqual(changes, [expected]);
+  assert.deepEqual(flags, [true, false, true, false]);
+  assert.equal(input().value, "S5.I7");
+  assert.deepEqual(f.posts(), []);
+});
+
+test("FUP: Rohoperand überlebt unveränderte Polls, fremden KOP in RUN, STOP und abgelehntes Laden", async () => {
+  const f = await fupFixture();
+  const { $ } = f;
+  const raw = " S5.I7 ";
+  const operand = fupControl(f, "operand");
+  assert.equal(warnOnUnload(f), false);
+  edit(operand, raw);
+  submitFup(f, "operand-apply");
+  assert.equal(operand.getAttribute("aria-invalid"), "true");
+  operand.setSelectionRange(1, 4, "forward");
+  const schematic = fupControl(f, "schematic");
+  await f.poll(fupState(structuredClone(FUP), { io: { 5: { inputs: 1 } } }));
+  assert.equal(fupControl(f, "schematic"), schematic, "Reiner E/A-Poll darf nicht neu aufbauen");
+  assert.equal(fupControl(f, "operand"), operand);
+  assert.equal(f.document.activeElement, operand);
+  assert.deepEqual([operand.selectionStart, operand.selectionEnd], [1, 4]);
+  assert.equal(warnOnUnload(f), true);
+  for (const id of ["run", "save", "validate", "export"]) assert.equal($(id).disabled, true, id);
+  clickFup(f, "palette-NOT");
+  assert.equal(fupControl(f, "position-submit"), null);
+  const declined = recordConfirm(f, false);
+  $("kop-new").click();
+  await f.importProject(v3(KOP));
+  assert.equal(declined.length, 2);
+  for (const question of declined) assert.match(question, /Funktionsplan verwerfen.*KOP[\s\S]*Operandentext verwerfen/);
+  assert.equal(fupControl(f, "operand").value, raw);
+  assert.deepEqual(f.posts(), []);
+
+  await f.poll(kopState(KOP, { mode: "RUN", runEpoch: NEXT_RUN_EPOCH }));
+  assertFupView(f);
+  assert.match($("draft").textContent, /Serverprojekt: KOP, Entwurf: FUP/);
+  assert.equal(fupControl(f, "operand").value, raw);
+  assert.equal(fupControl(f, "operand").readOnly, true);
+  assert.equal(fupControl(f, "palette-NOT"), null);
+  assert.equal($("stop").disabled, false);
+  f.reply("mode", () => kopState(KOP, { runEpoch: THIRD_RUN_EPOCH }));
+  $("stop").click();
+  await flush();
+  assert.equal($("mode").dataset.mode, "STOP");
+  assert.equal(fupControl(f, "operand").value, raw);
+  $("discard").click();
+  assert.equal(declined.length, 3);
+  assert.match(declined.at(-1), /Funktionsplan verwerfen.*KOP[\s\S]*Operandentext verwerfen/);
+  assert.equal(fupControl(f, "operand").value, raw);
+  const accepted = recordConfirm(f, true);
+  $("discard").click();
+  assert.deepEqual(accepted, [declined.at(-1)]);
+  assert.equal(fupControl(f, "operand"), null);
+  assert.equal(warnOnUnload(f), false);
+  assert.equal($("fup-new").hidden, false);
+  assert.equal($("fup-panel").hidden, true);
+  assert.equal($("fup-editor").children.length, 0);
+  assert.equal($("kop-panel").hidden, false);
+  assert.match(kopControl(f, "part-0").getAttribute("aria-label"), /Endspule: S5\.Q0/);
+  assert.deepEqual(await exportedProject(f), v3(KOP));
+  assert.deepEqual(f.posts(), [stopPost]);
+});
+
+test("FUP: Profilknöpfe verlangen Zustimmung und erzeugen den Minimalgraph an der ersten Station", async () => {
+  const kop = { ...KOP, addresses: [6, 5] };
+  const f = await fupFixture(kopState(kop));
+  const { $ } = f;
+  const declined = recordConfirm(f, false);
+  $("fup-new").click();
+  assert.equal(declined.length, 1);
+  assert.match(declined[0], /Kontaktplan verwerfen.*FUP/);
+  assert.deepEqual(await exportedProject(f), v3(kop));
+  const accepted = recordConfirm(f, true);
+  $("fup-new").click();
+  assert.deepEqual(accepted, declined);
+  assertFupView(f);
+  assert.equal($("kop-editor").children.length, 0);
+  const created = structuredClone(FUP);
+  created.addresses = [6, 5];
+  created.graph.nodes[0].operand = "S6.I0";
+  created.graph.nodes[1].operand = "S6.Q0";
+  assert.deepEqual(await exportedProject(f), v4(created));
+
+  const keepFup = recordConfirm(f, false);
+  $("kop-st").click();
+  assert.equal(keepFup.length, 1);
+  assert.match(keepFup[0], /Funktionsplan verwerfen.*ST/);
+  assert.deepEqual(await exportedProject(f), v4(created));
+  const leaveFup = recordConfirm(f, true);
+  $("kop-st").click();
+  assert.deepEqual(leaveFup, keepFup);
+  assert.equal($("fup-panel").hidden, true);
+  assert.equal($("kop-st").hidden, true);
+  assert.equal($("st-editor").hidden, false);
+  assert.equal($("editor").disabled, false);
+  assert.equal($("validate").textContent, "ST prüfen");
+  assert.deepEqual(await exportedProject(f), { version: 1, addresses: [6, 5], program: "" });
+  assert.deepEqual(f.posts(), []);
+});
+
+test("FUP: reine Layoutdifferenz schützt SAVE vor spätem GET; erwarteter Graph bleibt vollständig", async () => {
+  const f = await fupFixture();
+  const { $ } = f;
+  moveFupInput(f, 2);
+  const local = fupWithLayout(2);
+  assert.equal($("save").disabled, false);
+  assert.equal($("run").disabled, true);
+  assert.deepEqual(await exportedProject(f), v4(local));
+  const pending = deferred();
+  f.startStatePoll(pending.promise);
+  $("save").click();
+  await flush();
+  assert.deepEqual(f.posts(), []);
+  const remote = fupWithLayout(3);
+  pending.resolve(fupState(remote, { runEpoch: NEXT_RUN_EPOCH }));
+  await flush();
+  assert.match($("feedback").textContent, /Speichern abgebrochen/);
+  assert.match($("draft").textContent, /Serverprojekt geändert/);
+  assert.deepEqual(f.posts(), []);
+  assert.deepEqual(await exportedProject(f), v4(local));
+
+  $("discard").click();
+  assert.deepEqual(await exportedProject(f), v4(remote));
+  moveFupInput(f, 2);
+  f.reply("project", () => fupState(local, { runEpoch: THIRD_RUN_EPOCH }));
+  $("save").click();
+  await flush();
+  assert.equal($("run").disabled, false);
+  assert.deepEqual(f.posts(), [{ path: "/api/project", payload: { ...local, expected: remote } }]);
+});
+
+test("FUP: RUN nach spätem GET mit reiner Layoutänderung braucht einen neuen Klick", async () => {
+  const f = await fupFixture();
+  const { $ } = f;
+  const pending = deferred();
+  f.startStatePoll(pending.promise);
+  $("run").click();
+  await flush();
+  assert.deepEqual(f.posts(), []);
+  const moved = fupWithLayout(2);
+  pending.resolve(fupState(moved)); // Gleiche Epoche: Nur der vollständige expected-Vergleich erkennt die Änderung.
+  await flush();
+  assert.deepEqual(f.posts(), []);
+  assert.match($("feedback").textContent, /Start abgebrochen.*aktuellen Projektstand/);
+  assert.equal($("run").disabled, false);
+  assert.deepEqual(await exportedProject(f), v4(moved));
+  f.reply("mode", () => fupState(moved, { mode: "RUN" }));
+  $("run").click();
+  await flush();
+  assert.equal($("mode").dataset.mode, "RUN");
+  assert.deepEqual(f.posts(), [runPost(moved, RUN_EPOCH)]);
+});
+
+test("FUP: RUN übernimmt keine geänderte Epoche aus spätem GET; vorgemerktes STOP verhindert Start", async () => {
+  const f = await fupFixture(fupState(FUP, { runEpoch: undefined }));
+  const { $ } = f;
+  assert.equal($("run").disabled, true);
+  $("run").click();
+  assert.deepEqual(f.posts(), []);
+  await f.poll(fupState());
+  const pending = deferred();
+  f.startStatePoll(pending.promise);
+  assert.equal($("run").disabled, false);
+  $("run").click();
+  assert.equal($("addresses").disabled, true);
+  assert.equal(fupControl(f, "palette-IN"), null);
+  const stopped = fupState(FUP, { runEpoch: NEXT_RUN_EPOCH });
+  pending.resolve(stopped);
+  await flush();
+  assert.match($("feedback").textContent, /Start abgebrochen.*Startfreigabe hat sich geändert/);
+  assert.deepEqual(f.posts(), []);
+  assert.equal($("run").disabled, false);
+
+  const later = deferred();
+  f.startStatePoll(later.promise);
+  f.reply("mode", ({ mode }) => fupState(FUP, { mode, runEpoch: THIRD_RUN_EPOCH }));
+  $("run").click();
+  assert.equal($("stop").disabled, false);
+  $("stop").click();
+  assert.match($("feedback").textContent, /STOP vorgemerkt/);
+  assert.deepEqual(f.posts(), []);
+  later.resolve(stopped);
+  await flush();
+  assert.deepEqual(f.posts(), [stopPost]);
+  assert.equal($("mode").dataset.mode, "STOP");
+  assert.equal($("run").disabled, false);
+  assert.deepEqual(await exportedProject(f), v4());
+});

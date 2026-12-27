@@ -9,11 +9,12 @@ const symbolRows = byId("symbol-rows");
 const addSymbol = byId("add-symbol");
 const validateButton = byId("validate");
 const diagnostics = byId("diagnostics");
-const kopNew = byId("kop-new");
-const kopToST = byId("kop-st");
-const kopPanel = byId("kop-panel");
-const kopRoot = byId("kop-editor");
-const kopAPI = window.SentinelKOP;
+const graphToST = byId("kop-st");
+const graphEditors = {
+  KOP: { label: "Kontaktplan", version: 3, button: byId("kop-new"), panel: byId("kop-panel"), root: byId("kop-editor"), api: window.SentinelKOP, view: null },
+  FUP: { label: "Funktionsplan", version: 4, button: byId("fup-new"), panel: byId("fup-panel"), root: byId("fup-editor"), api: window.SentinelFUP, view: null },
+};
+const graphKinds = Object.entries(graphEditors);
 const bits = 16;
 const maxProjectBytes = 65536;
 // Keep the offline symbol checks in sync with runtime.py's _ST_KEYWORDS.
@@ -74,20 +75,21 @@ function sameGraph(a, b) {
   return keys.length === Object.keys(b).length && keys.every((key) => Object.hasOwn(b, key) && sameGraph(a[key], b[key]));
 }
 
-const isKOP = (project) => !!project && Object.hasOwn(project, "graph");
+const projectKind = (project) => project?.graph?.language ?? "ST";
 const sameProject = (a, b) => a === b || (!!a && !!b && a.program === b.program && sameAddresses(a.addresses, b.addresses)
   && sameSymbols(a.symbols, b.symbols) && sameGraph(a.graph, b.graph));
 const projectOf = (snapshot) => ({
   addresses: snapshot.stations.map((station) => station.address),
   program: snapshot.program,
   symbols: (snapshot.symbols ?? []).map(({ name, address, port, bit }) => ({ name, address, port, bit })),
-  ...(isKOP(snapshot) ? { graph: snapshot.graph } : {}),
+  ...(Object.hasOwn(snapshot, "graph") ? { graph: snapshot.graph } : {}),
 });
 const addressMessage = "Ungültige Adressliste: nur eindeutige ganze Zahlen von 0 bis 125, außer 2.";
 
+const validStationAddress = (address) => Number.isInteger(address) && address >= 0 && address <= 125 && address !== 2;
+
 function validAddresses(addresses) {
-  return Array.isArray(addresses) && addresses.length > 0 && addresses.every((address) =>
-    Number.isInteger(address) && address >= 0 && address <= 125 && address !== 2)
+  return Array.isArray(addresses) && addresses.length > 0 && addresses.every(validStationAddress)
     && new Set(addresses).size === addresses.length;
 }
 
@@ -100,7 +102,7 @@ function readAddresses() {
   return validAddresses(addresses) ? addresses : null;
 }
 
-function symbolProblem(symbols, addresses) {
+function symbolProblem(symbols, addresses, { allowOrphans = false } = {}) {
   if (!Array.isArray(symbols)) return { message: "Die Symbolliste muss ein Array sein." };
   const names = new Set();
   const signals = new Set();
@@ -120,7 +122,8 @@ function symbolProblem(symbols, addresses) {
     }
     if (names.has(folded)) return problem("name", "Der Name ist bereits vergeben (Groß-/Kleinschreibung egal).");
     names.add(folded);
-    if (!Number.isInteger(symbol.address) || (addresses && !addresses.includes(symbol.address))) {
+    if (!Number.isInteger(symbol.address) || (allowOrphans ? !validStationAddress(symbol.address)
+      : addresses && !addresses.includes(symbol.address))) {
       return problem("address", "Eine Station aus der Adressliste wählen.");
     }
     if (symbol.port !== "I" && symbol.port !== "Q") return problem("port", "Port muss I oder Q sein.");
@@ -149,11 +152,15 @@ function readDraft() {
   return project;
 }
 
-const stToolsAvailable = () => draftGraph === undefined && !isKOP(state);
+const stToolsAvailable = () => draftGraph === undefined && projectKind(state) === "ST";
 
 function getSimulatorSnapshot() {
   if (!stToolsAvailable()) return {
-    project: null, error: "Kontaktpläne sind nicht für die ST-E/A-Zuordnung verfügbar.", stations: null, mode: null,
+    project: null,
+    error: (draftGraph?.language ?? projectKind(state)) === "FUP"
+      ? "Funktionspläne sind nicht für die ST-E/A-Zuordnung verfügbar."
+      : "Kontaktpläne sind nicht für die ST-E/A-Zuordnung verfügbar.",
+    stations: null, mode: null,
   };
   if (importing) return {
     project: null, error: "ST-Projektdatei wird importiert. Warten Sie, bis der Import abgeschlossen ist.",
@@ -257,9 +264,9 @@ function element(tag, label, className) {
   return node;
 }
 
-function showProjectKind(kop) {
+function showProjectKind(kind) {
   // Preserve the elements' previous visibility when returning to ST.
-  if (kop) {
+  if (kind !== "ST") {
     for (const node of stOnly) {
       if (!hiddenST.has(node)) {
         const display = legacySTHooks && node.style ? node.style.display ?? "" : undefined;
@@ -276,57 +283,69 @@ function showProjectKind(kop) {
     }
     hiddenST.clear();
   }
-  if (kopPanel) kopPanel.hidden = !kop;
-  if (kopNew) kopNew.hidden = kop;
-  if (kopToST) kopToST.hidden = !kop;
-  setText(validateButton, kop ? "KOP prüfen" : "ST prüfen");
+  for (const [language, { panel, button }] of graphKinds) {
+    if (panel) panel.hidden = kind !== language;
+    if (button) button.hidden = kind === language;
+  }
+  if (graphToST) graphToST.hidden = kind === "ST";
+  setText(validateButton, `${kind} prüfen`);
 }
 
-const kopLocked = () => !online || state?.mode !== "STOP" || writing === "RUN";
-const usesKOP = () => draftGraph !== undefined || isKOP(state);
-const canSwitchDraft = () => !kopLocked() && !writing && !importing;
-const canEditKOP = () => !!kopView && draftGraph !== undefined && !kopLocked() && !importing;
-const kopRunBlocked = () => isKOP(state) && state.run_epoch === undefined;
+const graphLocked = () => !online || state?.mode !== "STOP" || writing === "RUN";
+const usesGraph = () => draftGraph !== undefined || projectKind(state) !== "ST";
+const canSwitchDraft = () => !graphLocked() && !writing && !importing;
+const canEditGraph = (kind) => !!graphEditors[kind].view && draftGraph?.language === kind && !graphLocked() && !importing;
+const graphRunBlocked = () => projectKind(state) !== "ST" && state.run_epoch === undefined;
 // In STOP, a new STOP can still invalidate a pending RUN from another client.
 const canStop = () => !!state && !stopQueued && writing !== "STOP"
-  && (!online || state.mode === "RUN" || writing === "RUN" || state.run_epoch !== undefined || isKOP(state));
+  && (!online || state.mode === "RUN" || writing === "RUN" || state.run_epoch !== undefined || projectKind(state) !== "ST");
 
-function updateControls({ syncKOP = true } = {}) {
+function updateControls({ syncGraphs = true } = {}) {
   const enabled = online && !writing;
   const draft = readDraft();
-  const kop = isKOP(draft);
-  const readOnlyKOP = kop && !kopView;
+  const kind = projectKind(draft);
+  const stateKind = projectKind(state);
+  const graphEditor = graphEditors[kind];
+  const readOnlyGraph = graphEditor && !graphEditor.view;
   // Reverting an edit must not revive values from a GET started before the revert.
   if (simulatorDraft && !sameProject(simulatorDraft, draft)) invalidateSimulatorConfirmation();
   simulatorDraft = draft;
   const { addresses } = draft;
   const problem = symbolProblem(draft.symbols, addresses);
   const invalid = (addresses === null ? addressMessage : problem?.message) ?? "";
+  // V4 file exchange permits orphaned station mappings, unlike validation and SAVE.
+  const exportProblem = kind === "FUP" && problem ? symbolProblem(draft.symbols, addresses, { allowOrphans: true }) : problem;
+  const exportInvalid = (addresses === null ? addressMessage : exportProblem?.message) ?? "";
+  const incomplete = invalid ? null : fupDraftProblem(draft);
   const changed = dirty(draft);
   const conflict = state && !sameProject(baseline, projectOf(state));
-  editor.disabled = state === null || kop;
-  showProjectKind(kop);
-  if (kopNew) kopNew.disabled = kop || !canSwitchDraft() || !kopView || typeof kopAPI.create !== "function" || !addresses;
-  if (kopToST) kopToST.disabled = !kop || !canSwitchDraft();
-  const symbolsLocked = readOnlyKOP || (usesKOP() && (kopLocked() || importing || operandDirty));
+  editor.disabled = state === null || kind !== "ST";
+  showProjectKind(kind);
+  for (const [language, { button, view, api }] of graphKinds) {
+    if (button) button.disabled = kind === language || !canSwitchDraft() || !view || typeof api.create !== "function" || !addresses;
+  }
+  if (graphToST) graphToST.disabled = kind === "ST" || !canSwitchDraft();
+  const symbolsLocked = !!readOnlyGraph || (usesGraph() && (graphLocked() || importing || operandDirty));
   addressesField.disabled = state?.mode !== "STOP" || symbolsLocked;
   addressesField.setAttribute("aria-invalid", String(addresses === null));
-  byId("run").disabled = !enabled || importing || operandDirty || state.mode === "RUN" || changed || conflict || kopRunBlocked();
+  byId("run").disabled = !enabled || importing || operandDirty || state.mode === "RUN" || changed || conflict || graphRunBlocked()
+    || !!incomplete || (kind === "FUP" && !!invalid);
   byId("stop").disabled = !canStop();
-  byId("save").disabled = !enabled || importing || operandDirty || state.mode !== "STOP" || !changed || conflict || !!invalid || readOnlyKOP;
+  byId("save").disabled = !enabled || importing || operandDirty || state.mode !== "STOP" || !changed || conflict || !!invalid || !!readOnlyGraph || !!incomplete;
   byId("discard").disabled = !enabled || importing || (!operandDirty && !changed && !conflict);
-  byId("export").disabled = !state || operandDirty || !!invalid;
-  byId("import").disabled = !state || importing || (usesKOP() && kopLocked());
+  byId("export").disabled = !state || operandDirty || !!exportInvalid;
+  byId("import").disabled = !state || importing || (usesGraph() && graphLocked());
   validateButton.disabled = !online || importing || operandDirty;
   addSymbol.disabled = !state || symbolsLocked;
   const draftStatus = !state ? "" : conflict
     ? "Serverprojekt geändert. Der Entwurf bleibt erhalten. Sichern Sie ihn vor dem Laden des Serverstands."
-      + (isKOP(state) !== kop ? ` Serverprojekt: ${kop ? "ST" : "KOP"}, Entwurf: ${kop ? "KOP" : "ST"}.` : "")
-      + (invalid ? ` Für den JSON-Export korrigieren: ${invalid}` : "")
+      + (stateKind !== kind ? ` Serverprojekt: ${stateKind}, Entwurf: ${kind}.` : "")
+      + (exportInvalid ? ` Für den JSON-Export korrigieren: ${exportInvalid}` : invalid ? ` ${invalid}` : "")
     : invalid || (changed ? "Ungespeicherte Änderungen" : "Entspricht dem zuletzt gelesenen Simulatorprojekt");
   const operandStatus = operandDirty ? " Operand noch nicht übernommen. Eingabe übernehmen oder verwerfen." : "";
-  const runStatus = online && kopRunBlocked() ? " RUN nicht verfügbar: Der Simulator meldet keine Startfreigabe für KOP." : "";
-  setText(byId("draft"), draftStatus + operandStatus + runStatus + (readOnlyKOP ? " Kontaktplan-Editor nicht verfügbar (nur lesbar)." : ""));
+  const runStatus = online && graphRunBlocked() ? ` RUN nicht verfügbar: Der Simulator meldet keine Startfreigabe für ${stateKind}.` : "";
+  const editorStatus = readOnlyGraph ? ` ${graphEditor.label}-Editor nicht verfügbar (nur lesbar).` : "";
+  setText(byId("draft"), draftStatus + (incomplete ? ` FUP-Entwurf: ${incomplete.message}` : "") + operandStatus + runStatus + editorStatus);
   if (changed || operandDirty) window.addEventListener("beforeunload", warnBeforeUnload);
   else window.removeEventListener("beforeunload", warnBeforeUnload);
   for (const view of stationViews.values()) {
@@ -335,10 +354,14 @@ function updateControls({ syncKOP = true } = {}) {
   }
   updateSymbolRows(draft, problem, symbolsLocked);
   if (validationDraft && (!online || !validationIsCurrent(validationDraft, draft))) clearValidation();
-  if (syncKOP) kopView?.sync({ graph: draft.graph ?? null, addresses, symbols: draft.symbols, editable: canEditKOP() });
+  if (syncGraphs) {
+    for (const [language, { view }] of graphKinds) {
+      view?.sync({ graph: kind === language ? draft.graph : null, addresses, symbols: draft.symbols, editable: canEditGraph(language) });
+    }
+  }
   bench?.sync(draft);
   library?.sync(draft);
-  if (syncKOP) notifySimulatorSnapshot();
+  if (syncGraphs) notifySimulatorSnapshot();
 }
 
 function setInputValue(field, value) {
@@ -545,7 +568,7 @@ function renderStations(stations) {
 }
 
 function renderLocals() {
-  const values = online && !isKOP(state) ? state?.locals : null;
+  const values = online && projectKind(state) === "ST" ? state?.locals : null;
   const entries = values && typeof values === "object" && !Array.isArray(values)
     ? Object.entries(values).filter(([, value]) => typeof value === "boolean" || Number.isSafeInteger(value))
     : [];
@@ -605,7 +628,7 @@ function applyState(next, { discard = false, savedDraft = null, simulatorRead = 
     }
     baseline = project;
   } else if (discard || (!operandDirty && writing !== "project" && (!baseline
-      || (isKOP(baseline) === isKOP(project) && !sameProject(baseline, project) && !dirty())))) {
+      || (projectKind(baseline) === projectKind(project) && !sameProject(baseline, project) && !dirty())))) {
     baseline = project;
     showDraft(project);
     // Adopting this GET's own project is not a local draft change.
@@ -671,14 +694,17 @@ async function requestState(path, payload) {
       || (Object.hasOwn(data, "symbols") && symbolProblem(data.symbols, data.stations.map((station) => station.address)))) {
     throw new Error("Ungültige Zustandsantwort");
   }
-  if (isKOP(data)) {
-    if (data.program !== "" || !Object.hasOwn(data, "symbols") || !data.graph
-        || data.graph.language !== "KOP" || !Array.isArray(data.graph.rungs)) {
-      throw new Error("Ungültige KOP-Zustandsantwort");
+  if (Object.hasOwn(data, "graph")) {
+    const kind = projectKind(data);
+    if (kind !== "KOP" && kind !== "FUP") throw new Error("Ungültige grafische Zustandsantwort");
+    const expectedLists = kind === "KOP" ? ["rungs"] : ["nodes", "wires"];
+    if (data.program !== "" || !Object.hasOwn(data, "symbols") || !expectedLists.every((key) => Array.isArray(data.graph[key]))) {
+      throw new Error(`Ungültige ${kind}-Zustandsantwort`);
     }
     // Validate without replacing the graph used to compare against the submitted project.
-    // Without the optional editor, retain it as read-only KOP, not ST.
-    if (typeof kopAPI?.normalize === "function") kopAPI.normalize(data.graph);
+    // Without the optional editor, retain the graph as read-only, not ST.
+    const { api } = graphEditors[kind];
+    if (typeof api?.normalize === "function") api.normalize(data.graph);
   }
   return data;
 }
@@ -754,11 +780,11 @@ async function write(path, payload, savedDraft = null, runNotice = "") {
     clearSimulatorConfirmation();
     const next = await requestState(path, payload);
     const failedStart = starting && next.mode === "STOP" && next.scan_error;
-    const kopInvolved = isKOP(next) || isKOP(payload) || isKOP(payload.expected);
-    if (operation === "project" && kopInvolved && (next.mode !== "STOP" || !sameProject(payload, projectOf(next)))) {
+    const graphInvolved = [next, payload, payload.expected].some((project) => projectKind(project) !== "ST");
+    if (operation === "project" && graphInvolved && (next.mode !== "STOP" || !sameProject(payload, projectOf(next)))) {
       throw new Error("Speicherantwort stimmt nicht mit dem gesendeten Projekt in STOP überein.");
     }
-    if (starting && kopInvolved && ((!failedStart && next.mode !== "RUN") || !sameProject(payload.expected, projectOf(next)))) {
+    if (starting && graphInvolved && ((!failedStart && next.mode !== "RUN") || !sameProject(payload.expected, projectOf(next)))) {
       throw new Error("RUN-Antwort stimmt nicht mit dem erwarteten Projekt und Modus überein.");
     }
     if (stopping && next.mode !== "STOP") throw new Error("STOP wurde nicht bestätigt.");
@@ -786,7 +812,7 @@ async function write(path, payload, savedDraft = null, runNotice = "") {
 }
 
 function validationIsCurrent(snapshot, draft = readDraft()) {
-  return !operandDirty && validationDraft === snapshot && snapshot.addressText === addressesField.value && sameProject(snapshot, draft);
+  return !importing && !operandDirty && validationDraft === snapshot && snapshot.addressText === addressesField.value && sameProject(snapshot, draft);
 }
 
 function clearValidation() {
@@ -802,7 +828,8 @@ function showDiagnostics(valid, entries, problem = null) {
   for (const entry of entries) {
     const item = element("li");
     const position = entry.line === undefined ? "" : ` · Zeile ${entry.line}, Spalte ${entry.column ?? 1}`;
-    item.append(element("span", `${diagnosticFields[entry.field]}${position}: ${entry.message}`));
+    const label = entry.field === "graph" ? graphEditors[projectKind(validationDraft)]?.label ?? diagnosticFields.graph : diagnosticFields[entry.field];
+    item.append(element("span", `${label}${position}: ${entry.message}`));
     let go;
     if (entry.field === "program" && entry.line !== undefined) {
       go = () => window.STEditor?.locate(entry.line, entry.column ?? 1);
@@ -840,9 +867,14 @@ async function validateDraft() {
     return;
   }
   const problem = symbolProblem(draft.symbols, draft.addresses);
-  if (draft.symbols.some(({ address }) => address === null)) {
+  if (draft.symbols.some(({ address }) => address === null) || (projectKind(draft) === "FUP" && problem)) {
     // An unselected station cannot be represented as a numeric API address.
     showDiagnostics(false, [{ field: "symbols", message: problem.message }], problem);
+    return;
+  }
+  const incomplete = fupDraftProblem(draft);
+  if (incomplete) {
+    showDiagnostics(false, [incomplete]);
     return;
   }
   setText(diagnostics, "Prüfe Entwurf …");
@@ -1263,17 +1295,18 @@ function mountLibrary() {
   return { sync, invalidateDraft };
 }
 
-function switchPrompt(draft, toKOP) {
-  if (isKOP(draft) === toKOP) return null;
-  return isKOP(draft) ? "Kontaktplan verwerfen und zu ST wechseln?"
-    : draft.program ? "ST-Quelltext verwerfen und zu KOP wechseln?" : null;
+function switchPrompt(draft, targetKind) {
+  const kind = projectKind(draft);
+  if (kind === targetKind) return null;
+  const source = graphEditors[kind]?.label ?? (draft.program ? "ST-Quelltext" : null);
+  return source ? `${source} verwerfen und zu ${targetKind} wechseln?` : null;
 }
 
 function confirmDraftReplacement(prompt) {
   if (!operandDirty) return !prompt || window.confirm(prompt);
   const warning = "Nicht übernommenen Operandentext verwerfen?";
   if (!window.confirm(prompt ? `${prompt}\n${warning}` : warning)) return false;
-  kopView?.discardOperand?.();
+  graphEditors[draftGraph?.language]?.view?.discardOperand?.();
   // The editor reports the new dirty state synchronously. Do not lose the text
   // if an incomplete host implementation did not actually discard it.
   return !operandDirty;
@@ -1282,26 +1315,27 @@ function confirmDraftReplacement(prompt) {
 editor.addEventListener("input", updateControls);
 addressesField.addEventListener("input", updateControls);
 validateButton.addEventListener("click", () => void validateDraft());
-kopNew?.addEventListener("click", () => {
-  if (kopNew.disabled || !canSwitchDraft() || !kopView) return;
-  const draft = readDraft();
-  if (isKOP(draft) || !draft.addresses) return;
-  const prompt = switchPrompt(draft, true);
-  if (prompt && !window.confirm(prompt)) return;
-  let graph;
-  try {
-    graph = kopAPI.normalize(kopAPI.create(draft.addresses));
-  } catch (error) {
-    setText(byId("feedback"), "Kontaktplan konnte nicht angelegt werden: " + errorText(error));
-    return;
-  }
-  setDraftLogic({ program: "", graph });
-  setText(byId("feedback"), "Kontaktplan als Entwurf angelegt. Zum Übernehmen in STOP speichern.");
-  updateControls();
-});
-kopToST?.addEventListener("click", () => {
-  if (kopToST.disabled || !canSwitchDraft()) return;
-  const prompt = switchPrompt(readDraft(), false);
+for (const [language, { button, api, label }] of graphKinds) {
+  button?.addEventListener("click", () => {
+    if (button.disabled || !canSwitchDraft() || !graphEditors[language].view) return;
+    const draft = readDraft();
+    if (projectKind(draft) === language || !draft.addresses) return;
+    let graph;
+    try {
+      graph = api.normalize(api.create(draft.addresses));
+    } catch (error) {
+      setText(byId("feedback"), `${label} konnte nicht angelegt werden: ${errorText(error)}`);
+      return;
+    }
+    if (!confirmDraftReplacement(switchPrompt(draft, language))) return;
+    setDraftLogic({ program: "", graph });
+    setText(byId("feedback"), `${label} als Entwurf angelegt. Zum Übernehmen in STOP speichern.`);
+    updateControls();
+  });
+}
+graphToST?.addEventListener("click", () => {
+  if (graphToST.disabled || !canSwitchDraft()) return;
+  const prompt = switchPrompt(readDraft(), "ST");
   if (!prompt || !confirmDraftReplacement(prompt)) return;
   setDraftLogic({ program: "" });
   setText(byId("feedback"), "Zu einem leeren ST-Entwurf gewechselt. Zum Übernehmen in STOP speichern.");
@@ -1318,7 +1352,7 @@ addSymbol.addEventListener("click", () => {
 byId("save").addEventListener("click", () => {
   if (byId("save").disabled) return;
   const draft = readDraft();
-  if (!draft.addresses || symbolProblem(draft.symbols, draft.addresses)) return;
+  if (!draft.addresses || symbolProblem(draft.symbols, draft.addresses) || fupDraftProblem(draft)) return;
   void write("project", { ...draft, expected: baseline }, {
     ...draft, addressText: addressesField.value, replacement: draftReplacement,
   });
@@ -1326,7 +1360,7 @@ byId("save").addEventListener("click", () => {
 byId("discard").addEventListener("click", () => {
   if (byId("discard").disabled || !state) return;
   const draft = readDraft();
-  const prompt = switchPrompt(draft, isKOP(state)) ?? ((operandDirty || dirty(draft)) ? "Entwurf verwerfen und Serverstand laden?" : null);
+  const prompt = switchPrompt(draft, projectKind(state)) ?? ((operandDirty || dirty(draft)) ? "Entwurf verwerfen und Serverstand laden?" : null);
   if (!confirmDraftReplacement(prompt)) return;
   applyState(state, { discard: true });
   setText(byId("feedback"), "Serverstand geladen.");
@@ -1341,11 +1375,11 @@ byId("stop").addEventListener("click", () => {
 });
 
 function downloadJSON(project, filename) {
-  const kop = project.version === 3;
-  // Match the server's compact V3 encoding; nesting must not inflate valid graphs past 64 KiB.
-  const text = kop ? JSON.stringify(project) : JSON.stringify(project, null, 2) + "\n";
+  const graphical = project.version === 3 || project.version === 4;
+  // Match the server's compact encoding; nesting must not inflate valid graphs past 64 KiB.
+  const text = graphical ? JSON.stringify(project) : JSON.stringify(project, null, 2) + "\n";
   const file = new Blob([text], { type: "application/json" });
-  if (kop && file.size > maxProjectBytes) {
+  if (graphical && file.size > maxProjectBytes) {
     setText(byId("feedback"), "Export nicht möglich: Projektdatei überschreitet 64 KiB.");
     return;
   }
@@ -1361,38 +1395,79 @@ byId("export").addEventListener("click", () => {
   if (operandDirty) return;
   const draft = readDraft();
   const { addresses, program, symbols, graph } = draft;
-  if (!addresses || symbolProblem(symbols, addresses)) return;
-  const project = isKOP(draft) ? { version: 3, addresses, symbols, program, graph }
+  const kind = projectKind(draft);
+  if (!addresses || symbolProblem(symbols, addresses, { allowOrphans: kind === "FUP" })) return;
+  const version = graphEditors[kind]?.version;
+  const project = version === 3 ? { version, addresses, symbols, program, graph }
+    : version === 4 ? { version, addresses, program, symbols, graph }
     : symbols.length ? { version: 2, addresses, program, symbols } : { version: 1, addresses, program };
   downloadJSON(project, "sentinel-projekt.json");
 });
 
-// JSON.parse validates syntax first, but loses duplicate keys and number spelling.
-// A colon must immediately follow a member name; strings mask punctuation in values.
-function checkProjectJSON(text, strictIntegers) {
+// Check number spelling before parsing the project. JSON.parse will validate the
+// grammar, but would lose the distinction between e.g. 1, 1.0 and 1e0.
+function checkProjectJSON(text) {
+  const scopes = [];
   const objects = [];
-  const tokens = /"(?:\\[\s\S]|[^"\\])*"|[{}:]|-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?/g;
-  let previous;
-  for (const [token, fraction, exponent] of text.matchAll(tokens)) {
-    if (token === "{") objects.push(new Set());
-    else if (token === "}") objects.pop();
-    else if (token === ":") {
-      const key = JSON.parse(previous);
-      const keys = objects.at(-1);
-      if (keys.has(key)) throw new Error("Doppelter JSON-Schlüssel in der Projektdatei.");
-      keys.add(key);
-    } else if (strictIntegers && (fraction || exponent)) {
-      throw new Error("Version 3 benötigt JSON-Ganzzahlen ohne Nachkomma oder Exponent.");
+  const tokens = /"(?:\\[\s\S]|[^"\\])*"|[{}\[\]:,]|-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?/g;
+  const versionValue = /[\t\n\r ]*(-?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)[\t\n\r ]*(?=[,}])/y;
+  const asciiKey = (raw) => raw?.replace(/\\(?:u([0-9a-fA-F]{4})|[\s\S])/g,
+    (escape, hex) => hex ? String.fromCharCode(parseInt(hex, 16)) : escape);
+  // Only the path through graph → group → entry is needed, even for an invalid nested value.
+  const childPath = (scope) => !scope ? [] : scope.path.length >= 3 ? scope.path
+    : [...scope.path, scope.members ? asciiKey(scope.members.at(-1)) : scope.index];
+  const graphLocation = ([root, group, index]) => {
+    if (root !== '"graph"') return "";
+    if (Number.isInteger(index)) {
+      if (group === '"nodes"') return `Block an Position ${index + 1}: `;
+      if (group === '"wires"') return `Leitung ${index + 1}: `;
     }
+    return "FUP-Graph: ";
+  };
+  let previous;
+  let version;
+  let nonIntegerPath;
+  for (const match of text.matchAll(tokens)) {
+    const [token, fraction, exponent] = match;
+    const scope = scopes.at(-1);
+    if (token === "{") {
+      const object = { members: [], path: childPath(scope) };
+      objects.push(object);
+      scopes.push(object);
+    } else if (token === "[") scopes.push({ index: 0, path: childPath(scope) });
+    else if (token === "}" || token === "]") scopes.pop();
+    else if (token === "," && scope?.index !== undefined) scope.index++;
+    else if (token === ":" && previous?.startsWith('"') && scope?.members) {
+      scope.members.push(previous);
+      // Only a root member named version sets the format, including escaped ASCII.
+      if (scopes.length === 1 && asciiKey(previous) === '"version"') {
+        versionValue.lastIndex = match.index + 1;
+        version = Number(versionValue.exec(text)?.[1]);
+      }
+    } else if ((fraction || exponent) && !nonIntegerPath) nonIntegerPath = childPath(scope);
     previous = token;
+  }
+  if ((version === 3 || version === 4) && nonIntegerPath) {
+    const location = version === 4 ? graphLocation(nonIntegerPath) : "";
+    throw new Error(`${location}Version ${version} benötigt JSON-Ganzzahlen ohne Nachkomma oder Exponent.`);
+  }
+  for (const { members, path } of objects) {
+    const keys = new Set();
+    for (const member of members) {
+      const key = JSON.parse(member);
+      if (keys.has(key)) {
+        const location = version === 4 ? graphLocation(!path.length && key === "graph" ? ['"graph"'] : path) : "";
+        throw new Error(`${location}Doppelter JSON-Schlüssel in der Projektdatei.`);
+      }
+      keys.add(key);
+    }
   }
 }
 
-function checkKOPReferences({ graph, addresses, symbols }) {
+function signalResolver(addresses, symbols) {
   const stations = new Set(addresses);
   const aliases = new Map(symbols.map((symbol) => [symbol.name.toUpperCase(), symbol]));
-  const coils = new Set();
-  function resolve(operand, port, where) {
+  return (operand, port, where) => {
     const name = operand.toUpperCase();
     const direct = /^S([0-9]+)\.([IQ])([0-9]+)$/.exec(name); // Syntax was checked by normalize.
     const signal = direct ? { address: Number(direct[1]), port: direct[2], bit: Number(direct[3]) } : aliases.get(name);
@@ -1400,7 +1475,12 @@ function checkKOPReferences({ graph, addresses, symbols }) {
     if (!stations.has(signal.address)) throw new Error(`${where}: Station S${signal.address} ist nicht konfiguriert.`);
     if (signal.port !== port) throw new Error(`${where}: Operand muss ${port === "I" ? "einen Eingang (I)" : "einen Ausgang (Q)"} bezeichnen.`);
     return `S${signal.address}.${port}${signal.bit}`;
-  }
+  };
+}
+
+function checkKOPReferences({ graph, addresses, symbols }) {
+  const resolve = signalResolver(addresses, symbols);
+  const coils = new Set();
   graph.rungs.forEach(({ coil, sections }, r) => {
     const where = `Netzwerk ${r + 1}`;
     const target = resolve(coil, "Q", `${where}, Endspule`);
@@ -1412,37 +1492,85 @@ function checkKOPReferences({ graph, addresses, symbols }) {
   });
 }
 
+// Structural failures are rejected by normalize. These errors describe a plan that
+// can remain open, be corrected or exported, but is not yet a server project.
+function fupDraftProblem({ graph, addresses, symbols }) {
+  if (graph?.language !== "FUP" || typeof graphEditors.FUP.api?.normalize !== "function") return null;
+  const problem = (message) => ({ field: "graph", message });
+  const { nodes, wires } = graph;
+  const outputs = nodes.filter(({ type }) => type === "OUT");
+  if (!outputs.length) return problem("Mindestens ein OUT-Block ist erforderlich.");
+  const drivers = new Map(nodes.map(({ id }) => [id, []]));
+  for (const { from, to, pin } of wires) drivers.get(to)[pin] = from;
+  const pinCount = { IN: 0, NOT: 1, OUT: 1, AND: 2, OR: 2 };
+  for (const { id, type } of nodes) {
+    for (let pin = 0; pin < pinCount[type]; pin++) {
+      if (drivers.get(id)[pin] === undefined) return problem(`Block ${id}, Pin ${pin}: Eingang ist nicht verbunden.`);
+    }
+  }
+  const contributing = new Set();
+  const upstream = outputs.map(({ id }) => id);
+  while (upstream.length) {
+    const id = upstream.pop();
+    if (contributing.has(id)) continue;
+    contributing.add(id);
+    upstream.push(...drivers.get(id));
+  }
+  const unused = nodes.find(({ id }) => !contributing.has(id));
+  if (unused) return problem(`Block ${unused.id}: Trägt zu keinem OUT-Block bei.`);
+  const resolve = signalResolver(addresses, symbols);
+  const coils = new Set();
+  try {
+    for (const { id, type, operand } of nodes) {
+      if (type !== "IN" && type !== "OUT") continue;
+      const where = `Block ${id}`;
+      const signal = resolve(operand, type === "IN" ? "I" : "Q", where);
+      if (type === "OUT") {
+        if (coils.has(signal)) return problem(`${where}: Ausgang ${signal} ist bereits als Spule belegt.`);
+        coils.add(signal);
+      }
+    }
+  } catch (error) {
+    return problem(error.message);
+  }
+  return null;
+}
+
 function parseProjectFile(text) {
-  // The legacy browser import ignored a UTF-8 BOM; the V3 server format does not.
+  // Only legacy ST imports allow a UTF-8 BOM.
   const bom = text.startsWith("\ufeff");
   const json = bom ? text.slice(1) : text;
+  checkProjectJSON(json);
   const project = JSON.parse(json);
-  checkProjectJSON(json, project?.version === 3);
-  if (bom && project?.version === 3) throw new Error("Version 3 erwartet UTF-8-JSON ohne BOM.");
-  if (![1, 2, 3].includes(project?.version) || !validAddresses(project.addresses) || typeof project.program !== "string") {
-    throw new Error("Erwartet: Projektversion 1 oder 2 (ST) oder Version 3 (KOP) und gültige Stationsadressen.");
+  if (![1, 2, 3, 4].includes(project?.version) || !validAddresses(project.addresses) || typeof project.program !== "string") {
+    throw new Error("Erwartet: Projektversion 1 oder 2 (ST), Version 3 (KOP) oder Version 4 (FUP) und gültige Stationsadressen.");
   }
   const { version, addresses, program } = project;
+  const kind = version === 3 ? "KOP" : version === 4 ? "FUP" : "ST";
+  const graphical = kind !== "ST";
+  if (graphical && bom) throw new Error(`Version ${version} erwartet UTF-8-JSON ohne BOM.`);
   const fields = ["version", "addresses", "program"];
   if (version >= 2) fields.push("symbols");
-  if (version === 3) fields.push("graph");
+  if (graphical) fields.push("graph");
   if (Object.keys(project).some((key) => !fields.includes(key))) {
     throw new Error("Unbekannte Felder in der Projektdatei.");
   }
   if (version === 2 && (!Array.isArray(project.symbols) || !project.symbols.length)) {
     throw new Error("Version 2 benötigt eine nicht leere Symbolliste.");
   }
-  if (version === 3 && (program !== "" || !Array.isArray(project.symbols) || !Object.hasOwn(project, "graph"))) {
-    throw new Error("Version 3 benötigt einen Kontaktplan, eine Symbolliste und einen leeren Programmtext.");
+  if (graphical && (program !== "" || !Array.isArray(project.symbols) || project.graph?.language !== kind)) {
+    const name = kind === "KOP" ? "einen Kontaktplan" : "einen Funktionsplan";
+    throw new Error(`Version ${version} benötigt ${name}, eine Symbolliste und einen leeren Programmtext.`);
   }
   const symbols = project.symbols ?? [];
-  const problem = symbolProblem(symbols, addresses);
+  const problem = symbolProblem(symbols, addresses, { allowOrphans: kind === "FUP" });
   if (problem) throw new Error(problem.message);
   const draft = { addresses, program, symbols };
-  if (version === 3) {
-    if (!kopView) throw new Error("Kontaktplan-Editor für den Import nicht verfügbar.");
-    draft.graph = kopAPI.normalize(project.graph);
-    checkKOPReferences(draft);
+  if (graphical) {
+    const { api, view, label } = graphEditors[kind];
+    if (!view) throw new Error(`${label}-Editor für den Import nicht verfügbar.`);
+    draft.graph = api.normalize(project.graph);
+    if (kind === "KOP") checkKOPReferences(draft);
   }
   return draft;
 }
@@ -1477,12 +1605,22 @@ projectFile.addEventListener("change", async () => {
   updateControls();
   try {
     const project = parseProjectFile(await readProjectFile(file));
-    if ((usesKOP() || isKOP(project)) && kopLocked()) throw new Error("KOP-Projekte können nur in STOP importiert oder ersetzt werden.");
     const draft = readDraft();
-    const prompt = switchPrompt(draft, isKOP(project)) ?? (dirty(draft) ? "Ungespeicherten Entwurf durch die importierte Datei ersetzen?" : null);
+    const kind = projectKind(project);
+    if ((usesGraph() || kind !== "ST") && graphLocked()) {
+      const language = [kind, projectKind(draft), projectKind(state)].find((entry) => entry !== "ST");
+      throw new Error(`${language}-Projekte können nur in STOP importiert oder ersetzt werden.`);
+    }
+    let prompt = switchPrompt(draft, kind) ?? (dirty(draft) ? "Ungespeicherten Entwurf durch die importierte Datei ersetzen?" : null);
+    if (!prompt && kind !== "ST" && projectKind(draft) === "ST"
+        && draft.symbols.some((symbol) => !project.symbols.some((imported) => sameSymbol(symbol, imported)))) {
+      prompt = `Nicht übernommene ST-Symbole verwerfen und ${kind}-Projekt importieren?`;
+    }
     if (!confirmDraftReplacement(prompt)) return;
     showDraft(project);
-    setText(byId("feedback"), "Nur als Entwurf importiert. Zum Übernehmen in STOP speichern.");
+    const orphan = kind === "FUP" && symbolProblem(project.symbols, project.addresses);
+    setText(byId("feedback"), orphan ? `Nur als Entwurf importiert. Vor dem Speichern korrigieren: ${orphan.message}`
+      : "Nur als Entwurf importiert. Zum Übernehmen in STOP speichern.");
   } catch (error) {
     setText(byId("feedback"), "Import fehlgeschlagen: " + errorText(error));
   } finally {
@@ -1528,22 +1666,27 @@ if (legacySTHooks) {
     if (node) stOnly.add(node);
   }
 }
-const kopView = kopPanel && kopRoot && typeof kopAPI?.mount === "function" && typeof kopAPI.normalize === "function"
-  ? kopAPI.mount(kopRoot, (nextGraph) => {
-    if (!canEditKOP()) return;
+for (const [language, graphEditor] of graphKinds) {
+  const { panel, root, api, label } = graphEditor;
+  if (!panel || !root || typeof api?.mount !== "function" || typeof api.normalize !== "function") continue;
+  graphEditor.view = api.mount(root, (nextGraph) => {
+    if (!canEditGraph(language)) return;
     try {
-      draftGraph = kopAPI.normalize(nextGraph);
+      const graph = api.normalize(nextGraph);
+      if (sameGraph(draftGraph, graph)) return;
+      draftGraph = graph;
     } catch (error) {
-      setText(byId("feedback"), "Kontaktplanänderung nicht übernommen: " + errorText(error));
+      setText(byId("feedback"), `${label}änderung nicht übernommen: ${errorText(error)}`);
       return;
     }
     updateControls();
   }, (unconfirmed) => {
-    if (operandDirty === unconfirmed) return;
+    if (draftGraph?.language !== language || operandDirty === unconfirmed) return;
     operandDirty = unconfirmed;
     // sync() may be accepting an applied operand right now. Only update host controls.
-    updateControls({ syncKOP: false });
-  }) : null;
+    updateControls({ syncGraphs: false });
+  });
+}
 window.addEventListener("pagehide", () => {
   simulatorPageActive = false;
   invalidateSimulatorPage();

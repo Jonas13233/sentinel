@@ -30,6 +30,7 @@ ASSETS = {
     "/st-editor.js": ("st-editor.js", "text/javascript"),
     "/logic-builder.js": ("logic-builder.js", "text/javascript"),
     "/kop.js": ("kop.js", "text/javascript"),
+    "/fup.js": ("fup.js", "text/javascript"),
     "/gsd.js": ("gsd.js", "text/javascript"),
     "/gsd-panel.js": ("gsd-panel.js", "text/javascript"),
     "/bus-plan.js": ("bus-plan.js", "text/javascript"),
@@ -76,7 +77,7 @@ def _library_preview_request(body):
         raise ValueError("Bibliotheksvorschau benötigt genau source (Text) und project (Objekt).")
     project = data["project"]
     if "graph" in project:
-        raise ValueError("Die ST-Bibliotheksvorschau unterstützt keine KOP-Projekte.")
+        raise ValueError("Die ST-Bibliotheksvorschau unterstützt keine grafischen Projekte (KOP/FUP).")
     if set(project) not in ({"addresses", "program"}, {"addresses", "program", "symbols"}):
         raise ValueError("project benötigt genau addresses und program, optional symbols.")
     # Entwurfswerte liefert die Vorschau als feldbezogene Diagnosen zurück.
@@ -91,7 +92,7 @@ def _matches_project(expected, current):
     if not isinstance(expected, dict):
         return False
     if "graph" in current:
-        # For KOP every field, including an empty symbols list, is required.
+        # For graphical projects every field, including an empty symbols list, is required.
         if expected.keys() != current.keys():
             return False
     else:
@@ -357,8 +358,8 @@ class Handler(BaseHTTPRequestHandler):
                 except ValidationError as exc:
                     return self.send(200, {"valid": False, "diagnostics": [exc.diagnostic]})
                 return self.send(200, {"valid": True, "diagnostics": []})
-            data = parse_project_json(body)
             method, keys = routes[self.path]
+            data = parse_project_json(body, graph_diagnostics=(method == "set_project"))
             optional = {"set_project": {"symbols", "graph"},
                         "set_mode": {"expected", "run_epoch"}}.get(method, set())
             if not isinstance(data, dict) or set(data) - optional != set(keys):
@@ -388,24 +389,25 @@ class Handler(BaseHTTPRequestHandler):
                     if getattr(self.server, "project_read_only", False):
                         return self.send(503, {"error": "Projekt ist schreibgeschützt; Speichern ist deaktiviert."})
                     current = project_of(runtime)
-                    kop = "graph" in current
+                    has_graph = "graph" in current
                     if method == "set_project":
                         matches = _matches_project(data["expected"], current)
-                        # Replacing a symbolic ST or KOP project with ST requires
-                        # an explicit symbol list (possibly empty).
+                        # Replacing a symbolic ST or graphical project with ST
+                        # requires an explicit symbol list (possibly empty).
                         matches = matches and ("graph" in data or "symbols" in data or "symbols" not in current)
                         draft = {key: value for key, value in data.items() if key != "expected"}
                     else:
                         symbols = current.get("symbols", [])
                         expected = data["expected"]
                         matches = (_matches_project(expected, current) if isinstance(expected, dict)
-                                   else (not kop and not symbols and isinstance(expected, str)
+                                   else (not has_graph and not symbols and isinstance(expected, str)
                                          and _normalize_line_endings(expected) == current["program"]))
                         draft = {"addresses": current["addresses"], "program": data["program"], "symbols": symbols}
                     if not matches:
                         return self.send(409, {"error": "Serverprojekt wurde inzwischen geändert."})
-                    if method == "set_program" and kop:
-                        raise ValueError("KOP-Projekte können nur über /api/project bearbeitet werden.")
+                    if method == "set_program" and has_graph:
+                        language = current["graph"]["language"]
+                        raise ValueError(f"{language}-Projekte können nur über /api/project bearbeitet werden.")
                     if runtime.state()["mode"] != "STOP":
                         raise ValueError("Projektänderungen sind nur in STOP erlaubt.")
                     replacement = build_runtime(draft)
@@ -433,7 +435,10 @@ class Handler(BaseHTTPRequestHandler):
         except _SimulatorStopping:
             return self.send(503, {"error": "Simulator wird beendet."})
         except (ValueError, TypeError, RecursionError) as exc:
-            return self.send(400, {"error": str(exc)})
+            error = {"error": str(exc)}
+            if isinstance(exc, ValidationError) and exc.diagnostic["field"] == "graph":
+                error["field"] = "graph"
+            return self.send(400, error)
         self.send(status, state)
 
 
