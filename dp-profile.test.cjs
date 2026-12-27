@@ -6,6 +6,8 @@ const fs = require("node:fs");
 const { webcrypto, createHash } = require("node:crypto");
 const profile = require("./web/dp-profile.js");
 const history = require("./web/profile-history.js");
+const diagnosis = require("./web/dp-diagnosis.js");
+const typeLine = fs.readFileSync(__dirname + "/examples/mischprofil.typabgleich.txt", "utf8").trimEnd();
 const past = fs.readFileSync(__dirname + "/examples/mischprofil.verlauf.txt", "utf8");
 const bus = require("./web/bus-plan.js");
 const { htmlDocument } = require("./test-support/offline-dom.cjs");
@@ -29,6 +31,7 @@ function fixture() {
   const win = Object.assign(new EventTarget(), {
     confirm(message) { dialogs.push(message); return win.yes; },
     yes: true, Blob, AbortSignal, crypto: webcrypto, SentinelProfileHistory: history,
+    SentinelDPDiagnosis: diagnosis,
     URL: { createObjectURL(blob) { win.saved = blob; return "blob:test"; }, revokeObjectURL() {} },
     setTimeout() {},
     fetch(url, options) {
@@ -477,6 +480,128 @@ test("Laufvergleich: falsche Version, Form, Rundenzahl, widersprüchliche Hashes
 });
 
 const stopLine = "SENTINEL-MISCHSTAND 1 " + stand + " " + original + " " + plan;
+
+const checkTypes = (text, draft = doc) => profile.compareDiagnosis(text, draft, webcrypto.subtle);
+
+test("Typabgleich: vollständige Diagnosefenster, Solltyp, abweichende und fehlende Antworten", async () => {
+  const report = await checkTypes(typeLine + "\r\n");
+  assert.equal(report.samePlan, true);
+  assert.equal(report.sameBytes, false);
+  assert.deepEqual(report.stations.map(s => [s.address, s.ident, s.matches, s.verdict]), [
+    [5, 23, true, "Identnummer in beiden Antwortfenstern passend"],
+    [6, 23, false, "Abweichende Identnummer"],
+    [7, 21, false, "Nur eine passende Beobachtung"],
+  ]);
+  assert.deepEqual(report.stations[0].seen[0], {ident: 23, master: 255, status: [4, 4, 0]});
+  assert.equal(report.stations[2].seen[0], null);
+  const other = await checkTypes(typeLine.replace(original, exported)
+    .replace("S6=000400FF0015", "S6=00040000FFFE").replace("S7=-/000400FF0015", "S7=-/-"));
+  assert.equal(other.sameBytes, true);
+  assert.equal(other.stations[1].verdict, "Wechselnde Identnummer");
+  assert.equal(other.stations[1].seen[0].master, 0);
+  assert.equal(other.stations[2].verdict, "Keine Antwort");
+});
+
+test("Typabgleich: maximaler Plan, hohe Adressen und beide Masterdarstellungen", async () => {
+  const stations = Array.from({length: 32}, (_, i) => ({address: 125 - i, ident: 23}));
+  const draft = {...doc, master: 93, stations, program: "S125.Q15 := S94.I0;"};
+  const canonical = JSON.stringify(draft, ["format", "master", "program", "stations", "address", "ident", "version"]);
+  const fields = stations.map(s => "S" + s.address + "=0004005D0017/000400FF0017");
+  const text = ["SENTINEL-MISCHDIAG", 1, sha(profile.encode(draft)), sha(canonical), ...fields].join(" ");
+  const report = await checkTypes(text, draft);
+  assert.equal(report.stations.length, 32);
+  assert.ok(report.stations.every(row => row.matches));
+  assert.deepEqual(report.stations[31].seen.map(s => s.master), [93, 255]);
+});
+
+test("Typabgleich: keine Teilzuordnung bei Planänderung, ungültigen Rahmen oder Fremdmaster", async () => {
+  for (const change of [{master: 1}, {program: doc.program + " "}, {stations: [...doc.stations].reverse()}]) {
+    await assert.rejects(checkTypes(typeLine, {...doc, ...change}), /Keine Stationszuordnung/);
+  }
+  for (const text of [null, line, stopLine, typeLine + "\n\n", typeLine + " S8=-/-", typeLine.repeat(6),
+    typeLine.replace(" 1 ", " 2 "), typeLine.replace("S7=", "S6="), typeLine.replace("S5=", "S05="),
+    typeLine.slice(0, -1), typeLine.split(" S7")[0], typeLine.replace("-/", ""), typeLine + "/-",
+    ...["000400FF0000", "000400FFFFFF", "000400010017", "000000FF0017", "800400FF0017",
+      "000400ff0017", "000400FF001X"].map(value => typeLine.replace("040400FF0017", value))]) {
+    await assert.rejects(checkTypes(text), /Vergleichszeile/);
+  }
+  await assert.rejects(profile.compareDiagnosis(typeLine, doc, null), /Browserkontext/);
+  await assert.rejects(profile.compareStand(typeLine, doc, webcrypto.subtle), /Vergleichszeile/);
+  await assert.rejects(profile.compareReceipt(typeLine, doc, webcrypto.subtle), /Vergleichszeile/);
+});
+
+test("Typabgleich: Status getrennt vom Typ, Entwurfsbindung, keine Geräte- oder Serveraktion", async () => {
+  const f = fixture();
+  f.sample();
+  const result = f.get("comparison"), list = f.get("findings"), input = f.get("receipt");
+  f.win.crypto = {subtle: {digest: async (_, data) => Buffer.from(sha(data), "hex")}};
+  f.edit(input, typeLine);
+  f.click("compare");
+  await flush();
+  assert.equal(f.document.activeElement, result);
+  assert.match(result.textContent, /kein Online-Status/);
+  assert.match(result.textContent, /1 von 3/);
+  assert.equal(result.dataset.error, "true");
+  assert.equal(list.children.length, 3);
+  assert.match(list.children[0].textContent, /Konfigurationsfehler/);
+  assert.match(list.children[1].textContent, /Soll 0x0017.*Abweichende Identnummer/);
+  assert.match(list.children[2].textContent, /Timeout/);
+  assert.deepEqual(f.rows().map(r => r.input.value), inputs);
+  f.edit(f.get("program"), doc.program + " ");
+  assert.equal(list.children.length, 0);
+  f.click("compare");
+  await flush();
+  assert.match(result.textContent, /Keine Stationszuordnung/);
+  f.edit(f.get("program"), doc.program);
+  f.click("compare");
+  await flush();
+  assert.equal(list.children.length, 3);
+  f.edit(input, stopLine);
+  assert.equal(list.children.length, 0);
+  f.edit(input, typeLine);
+  delete f.win.SentinelDPDiagnosis;
+  f.click("compare");
+  await flush();
+  assert.match(result.textContent, /Statusauswertung nicht verfügbar/);
+  assert.equal(list.children.length, 0);
+  assert.equal(f.calls.length, 0);
+});
+
+test("Typabgleich: geänderte ST-Zeilenenden beim Import melden, keine Zuordnung zum Original", async () => {
+  for (const ending of ["\r", "\r\n"]) {
+    const f = fixture();
+    const draft = {...doc, program: doc.program.replace("\n", ending)};
+    const source = profile.encode(draft);
+    const target = JSON.stringify(draft, ["format", "master", "program", "stations", "address", "ident", "version"]);
+    f.load(file(source));
+    await flush();
+    assert.equal(f.get("program").value, doc.program);
+    assert.match(f.get("status").textContent, /ST-Zeilenenden auf LF geändert.*Planhash weicht/);
+    f.win.crypto = {subtle: {digest: async (_, data) => Buffer.from(sha(data), "hex")}};
+    f.edit(f.get("receipt"), typeLine.replace(original, sha(source)).replace(plan, sha(target)));
+    f.click("compare");
+    await flush();
+    assert.match(f.get("comparison").textContent, /Keine Stationszuordnung/);
+    assert.equal(f.get("findings").children.length, 0);
+  }
+});
+
+test("Typabgleich: verspätete Antwort nach stiller ST- oder Zeilenänderung verwerfen", async () => {
+  for (const field of ["program", "receipt"]) {
+    const f = fixture(), pending = [];
+    f.sample();
+    f.win.crypto = {subtle: {digest: () => new Promise(resolve => pending.push(resolve))}};
+    f.edit(f.get("receipt"), typeLine);
+    f.click("compare");
+    f.get(field).value += " ";
+    pending[0](Buffer.from(exported, "hex"));
+    pending[1](Buffer.from(plan, "hex"));
+    await flush();
+    assert.equal(f.get("comparison").textContent, "Kein Vergleich durchgeführt.");
+    assert.equal(f.get("findings").children.length, 0);
+    assert.equal(f.get("compare").disabled, false);
+  }
+});
 
 test("STOP-Stand: Stand-ID und beide Hashes, kein Ersatz für abgeschlossene Läufe", async () => {
   const check = (text, draft = doc) => profile.compareStand(text, draft, webcrypto.subtle);

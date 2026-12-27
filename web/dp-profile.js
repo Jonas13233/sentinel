@@ -80,6 +80,43 @@
     return { installation, ...await compareHashes(doc, source, target, subtle) };
   }
 
+  async function compareDiagnosis(text, doc, subtle) {
+    const invalid = () => { throw Error("Vollständige Vergleichszeile des Typabgleichs erforderlich."); };
+    if (typeof text !== "string" || text.length > 1200) invalid();
+    const [format, version, source, target, ...fields] = text.replace(/\r?\n$/, "").split(" ");
+    const digest = value => /^[0-9a-f]{64}$/.test(value);
+    if (format !== "SENTINEL-MISCHDIAG" || version !== "1" || !digest(source) || !digest(target)) invalid();
+    const result = await compareHashes(doc, source, target, subtle);
+    if (!result.samePlan) throw Error("Plan oder ST weichen vom Typabgleich ab. Keine Stationszuordnung.");
+    if (fields.length !== doc.stations.length) invalid();
+
+    function reading(value) {
+      if (value === "-") return null;
+      if (!/^[0-9A-F]{12}$/.test(value)) invalid();
+      const [a, b, c, master, hi, lo] = value.match(/../g).map(s => parseInt(s, 16));
+      const ident = hi * 256 + lo;
+      // Wie _DiagnosticLink._diag und _ProfileLink.identify: kein Teilbefund bei Fremdbindung.
+      if (!(b & 4) || (a & 128) || (master !== 255 && master !== doc.master)
+          || !ident || ident === 65535) invalid();
+      return {ident, master, status: [a, b, c]};
+    }
+
+    const stations = doc.stations.map(({address, ident}, i) => {
+      const prefix = "S" + address + "=";
+      if (!fields[i].startsWith(prefix)) invalid();
+      const windows = fields[i].slice(prefix.length).split("/");
+      if (windows.length !== 2) invalid();
+      const seen = windows.map(reading);
+      const ids = new Set(seen.filter(Boolean).map(r => r.ident));
+      const matches = !seen.includes(null) && ids.size === 1 && ids.has(ident);
+      const verdict = !ids.size ? "Keine Antwort" : ids.size > 1 ? "Wechselnde Identnummer"
+        : !ids.has(ident) ? "Abweichende Identnummer" : !matches ? "Nur eine passende Beobachtung"
+        : "Identnummer in beiden Antwortfenstern passend";
+      return {address, ident, seen, matches, verdict};
+    });
+    return { ...result, stations };
+  }
+
   async function compareHashes(doc, source, target, subtle) {
     if (!subtle?.digest) throw Error("Kein lokales SHA-256 verfügbar. Vergleich benötigt einen sicheren Browserkontext.");
     const profile = encode(doc);
@@ -160,6 +197,7 @@
     const status = get("status"), result = get("result"), file = get("file");
     const add = get("add"), save = get("save"), check = get("check");
     const receipt = get("receipt"), compare = get("compare"), comparison = get("comparison");
+    const findings = get("findings");
     const usage = get("usage"), usageStatus = get("usage-status"), usageList = get("usage-list");
     const allocation = get("allocation");
     let usageId = 0, occupancy = null;
@@ -170,6 +208,7 @@
 
     function clearComparison() {
       comparisonId++;
+      findings.replaceChildren();
       comparison.dataset.error = "false";
       comparison.textContent = "Kein Vergleich durchgeführt.";
       compare.disabled = !rows.length || !receipt.value;
@@ -265,7 +304,9 @@
       planKey = null;
       dirty = false;
       clear();
-      say("Profil geladen · ST noch nicht geprüft. Alle Prüfbytes sind 0.");
+      const changed = program.value !== doc.program;
+      say("Profil geladen · ST noch nicht geprüft. Alle Prüfbytes sind 0."
+        + (changed ? " ST-Zeilenenden auf LF geändert. Der Planhash weicht von der Importdatei ab." : ""));
       master.focus();
     }
     const from = get("from"), to = get("to"), line = get("line"), linkStatus = get("link-status");
@@ -489,11 +530,37 @@
         program.focus();
       } catch (error) { resetLink(); }
     });
+    function showDiagnosis(result) {
+      const hex = (n, width) => n.toString(16).toUpperCase().padStart(width, "0");
+      const cards = result.stations.map(row => {
+        const card = el("div");
+        card.append(el("strong", "S" + row.address + " · Soll 0x" + hex(row.ident, 4) + " · " + row.verdict));
+        card.dataset.error = String(!row.matches);
+        row.seen.forEach((value, i) => {
+          const label = "Fenster " + (i + 1) + ": ";
+          if (!value) return card.append(el("p", label + "Timeout"));
+          const {ident, master, status} = value;
+          card.append(el("p", label + "0x" + hex(ident, 4) + " · Master "
+            + (master === 255 ? "nicht zugeordnet" : master)
+            + " · Status " + status.map(n => hex(n, 2)).join(" ")));
+          for (const note of browser.SentinelDPDiagnosis.statusNotes(status)) card.append(el("p", note));
+        });
+        return card;
+      });
+      const matches = result.stations.filter(row => row.matches).length;
+      comparison.dataset.error = String(matches !== cards.length);
+      comparison.textContent = "Kopie des Typabgleichs · kein Online-Status\nPlan und ST: gleich"
+        + "\nAktueller Download gegenüber Prüfdatei: " + (result.sameBytes ? "bytegleich" : "abweichend")
+        + "\nIdentnummer in beiden Fenstern passend: " + matches + " von " + cards.length
+        + ". Status gesondert prüfen. Nur Standardbytes, kein Modulbefund und keine Freigabe.";
+      findings.replaceChildren(...cards);
+    }
     receipt.disabled = false;
     receipt.addEventListener("input", clearComparison);
     compare.addEventListener("click", async () => {
       if (compare.disabled || confirming) return;
       const id = ++comparisonId, text = receipt.value;
+      findings.replaceChildren();
       comparison.dataset.error = "false";
       comparison.textContent = "Vergleich läuft …";
       comparison.focus();
@@ -501,10 +568,15 @@
       try {
         const {doc, profile} = snapshot();
         const stopped = text.startsWith("SENTINEL-MISCHSTAND");
-        const compareLine = stopped ? compareStand : compareReceipt;
+        const diagnosis = text.startsWith("SENTINEL-MISCHDIAG");
+        const compareLine = diagnosis ? compareDiagnosis : stopped ? compareStand : compareReceipt;
         const result = await compareLine(text, doc, browser.crypto?.subtle);
         if (id !== comparisonId) return;
         if (text !== receipt.value || profile !== snapshot().profile) return clearComparison();
+        if (diagnosis) {
+          if (!browser.SentinelDPDiagnosis?.statusNotes) throw Error("Statusauswertung nicht verfügbar.");
+          return showDiagnosis(result);
+        }
         const stand = result.installation === "-" ? "Dateiaufruf" : "RAM-Stand " + result.installation;
         comparison.dataset.error = String(!result.samePlan);
         const title = stopped ? "Kopie aus der STOP-Konsole · kein Online-Status\n" + stand
@@ -612,7 +684,7 @@
     say("Leerer Entwurf. Beispiel laden oder Master und Stationen eintragen.");
   }
 
-  const api = Object.freeze({ encode, decode, results, compareReceipt, compareStand, directLink, mount });
+  const api = Object.freeze({ encode, decode, results, compareReceipt, compareStand, compareDiagnosis, directLink, mount });
   if (typeof module === "object" && module.exports) module.exports = api;
   else {
     const root = document.getElementById("dp-profile");

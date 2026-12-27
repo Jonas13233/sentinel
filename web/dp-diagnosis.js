@@ -220,7 +220,8 @@
     return result;
   }
 
-  function statusNotes([status1, status2, status3], extended, notes) {
+  function statusNotes([status1, status2, status3], extended = false) {
+    const notes = [];
     if (status1 & 0x02) notes.push("Gerätestörung: Station nicht bereit.");
     if (status1 & 0x04) notes.push("Gerätestörung: Konfigurationsfehler.");
     if (status1 & 0x10) notes.push("Angeforderte Funktion nicht unterstützt.");
@@ -243,6 +244,7 @@
     } else if (extended) {
       notes.push("Erweiterte Diagnosedaten aufgezeichnet, obwohl das ExtDiag-Bit nicht gesetzt ist.");
     }
+    return notes;
   }
 
   const DIRECTIONS = ["herstellerspezifisch", "Eingang", "Ausgang", "kombiniert"];
@@ -331,7 +333,7 @@
     if (row.master === NO_MASTER) notes.push("Keine Masterzuordnung aufgezeichnet (0xFF).");
     else if (row.master !== master) notes.push(`Fremdmaster aufgezeichnet: Adresse ${row.master} statt Offline-Soll ${master}.`);
 
-    statusNotes(row.status, bytes.length > 6, notes);
+    notes.push(...statusNotes(row.status, bytes.length > 6));
     yield* decodeBlocks(bytes, line, row.ident === row.expected ? mapping : null, notes, row.faults, faultBudget);
     if (row.ident === row.expected && row.master === master && bytes.length === 6 &&
         row.status[0] === 0 && (row.status[1] & ~0x08) === 0x04 && row.status[2] === 0) {
@@ -434,7 +436,7 @@
     return step.value;
   }
 
-  const api = Object.freeze({ MAX_BYTES, analyze, analyzeSteps });
+  const api = Object.freeze({ MAX_BYTES, analyze, analyzeSteps, statusNotes });
   if (commonJS) module.exports = api;
   if (typeof window !== "undefined") window.SentinelDPDiagnosis = api;
 })();

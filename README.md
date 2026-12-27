@@ -424,6 +424,9 @@ Keine Busöffnung und keine Änderung am folgenden Festplan.
 `python3 -B dp_identify.py examples/mischprofil.shadow.json` zeigt nur die
 erwarteten Typen. Der getrennte [aktive Typabgleich](PROFIBUS.md#stationstypen-mit-dem-mischprofil-vergleichen)
 mit Portoption sendet Diagnoseanfragen und erfordert eine eigene Freigabe.
+Im Editor lassen sich [kopierte Stationsbefunde](PROFIBUS.md#stationsbefund-vor-der-übernahme-im-editor-prüfen)
+lokal mit dem Entwurf vergleichen. Das synthetische Beispiel zeigt eine
+falsche Bauart, einen Timeout und einen Statusfehler trotz passender Typnummer.
 
 `python3 -B dp_shadow.py examples/mischprofil.shadow.json` zeigt offline
 den Plan, den Datei-Hash und das Rechenergebnis für Eingänge null.

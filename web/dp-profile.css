@@ -52,6 +52,16 @@
   font: .95rem/1.45 var(--mono);
 }
 .simulator #dp-profile #mp-comparison { white-space: pre-line; }
+.simulator #mp-findings:empty { display: none; }
+.simulator #mp-findings > div {
+  margin-bottom: .6rem;
+  padding: .6rem;
+  background: #eef5fb;
+  color: #162f47;
+  border-left: .25rem solid #647c93;
+}
+.simulator #mp-findings p { margin: .25rem 0 0; }
+.simulator #mp-findings [data-error="true"] { border-color: #7d2235; }
 .simulator #dp-profile :is(#mp-status, #mp-comparison, #mp-usage-status, #mp-allocation)[data-error="true"] {
   padding: .45rem; background: #fff3f4; color: #7d2235;
 }

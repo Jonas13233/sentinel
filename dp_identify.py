@@ -1,6 +1,7 @@
 """Lokaler Typabgleich am isolierten DP-Bus. Ohne --port ausschließlich Plananzeige."""
 
 import argparse
+from hashlib import sha256
 from pathlib import Path
 import secrets
 import signal
@@ -9,7 +10,9 @@ from typing import NamedTuple
 
 from dp_profile import MAX_BYTES, ProfileScan
 from live_wire import _DiagnosticLink, _Stop, WireError
+from project_store import parse_project_json
 from project_versions import read_regular_file
+from runner_service import canonical_json
 
 
 class Observation(NamedTuple):
@@ -75,12 +78,27 @@ def _describe(value):
     return f"0x{ident:04X} Master={master:02X} Status={b0:02X} {b1:02X} {b2:02X}"
 
 
-def _report(rows):
+def _standard(value):
+    if value is None:
+        return "-"
+    ident, master, b0, b1, b2 = value
+    return bytes((b0, b1, b2, master, ident >> 8, ident & 255)).hex().upper()
+
+
+def _comparison_line(raw, rows):
+    """Nur die sechs Standardbytes je Beobachtung, nach Abschluss beider Runden."""
+    plan = canonical_json(parse_project_json(raw.decode("utf-8")))
+    fields = [f"S{row.address}=" + "/".join(map(_standard, row.seen)) for row in rows]
+    return " ".join(["SENTINEL-MISCHDIAG", "1", sha256(raw).hexdigest(), sha256(plan).hexdigest(), *fields])
+
+
+def _report(raw, rows):
     for row in rows:
         readings = " / ".join(map(_describe, row.seen))
         print(f"S{row.address} erwartet 0x{row.expected:04X}: {readings} · {row.result()}")
     print("Nur Typabgleich. Kein Nachweis für Betriebsbereitschaft, eindeutige Belegung oder sichere Ausgänge.")
     print("Verspätete doppelte Antworten sind nicht sicher unterscheidbar.")
+    print(_comparison_line(raw, rows))
 
 
 def _probe(port, plan):
@@ -112,7 +130,8 @@ def main(argv=None):
     parser.add_argument("--port", type=Path, action="append", help="Aktive Diagnose nach Bestätigung am Terminal")
     args = parser.parse_args(argv)
     try:
-        plan = ProfileScan(read_regular_file(args.profile, MAX_BYTES)).plan
+        raw = read_regular_file(args.profile, MAX_BYTES)
+        plan = ProfileScan(raw).plan
         print(f"Sollplan · Master {plan.master} · 19200 Baud 8E1")
         for a, layout in plan.stations:
             print(f"S{a} erwartet 0x{layout.ident:04X}")
@@ -143,7 +162,7 @@ def main(argv=None):
     except (ImportError, OSError, ValueError, WireError) as exc:
         print(f"Diagnose nicht möglich: {exc}", file=sys.stderr)
         return 1
-    _report(rows)
+    _report(raw, rows)
     return 0 if all(row.matches() for row in rows) else 1
 
 

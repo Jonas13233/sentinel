@@ -249,6 +249,45 @@ Die separaten Werkzeuge für [aufgezeichnete Diagnosen](DIAGNOSE.md)
 bleiben rein offline. Der neue Transportpfad ist bislang nur mit
 synthetischen Codec- und seriellen Testdoubles geprüft.
 
+### Stationsbefund vor der Übernahme im Editor prüfen
+
+Der Vergleich funktioniert ohne Bus. Für das **synthetische Beispiel** im
+Editor unter **ET 200L · Mischprofil** auf **Beispiel laden** klicken.
+Die eine Zeile aus [mischprofil.typabgleich.txt](examples/mischprofil.typabgleich.txt)
+unter **Entwurf mit Typabgleich, RAM-Stand oder Prüflauf vergleichen**
+einfügen und **Entwurf lokal vergleichen** wählen. Im Browser wird
+WebCrypto benötigt. Weder der Entwurf noch die Diagnose werden gesendet.
+
+- **S5**: beide Identnummern passen. Im ersten Fenster meldet die Station
+  trotzdem einen Konfigurationsfehler (Status `04 04 00`).
+- **S6**: zweimal `0x0015` statt `0x0017`. Keine automatische Änderung der
+  geplanten Bauart oder der E/A-Zuordnung.
+- **S7**: erst Timeout, dann `0x0015`. Eine passende Antwort reicht nicht.
+  Ein Timeout beweist nicht, dass die Station fehlt.
+
+Nur ein vollständig abgeschlossener Typabgleich mit `dp_identify.py`
+liefert die zusätzliche Schlusszeile, auch bei Abweichungen mit Exitcode 1.
+Die reine Plananzeige und abgebrochene Versuche liefern keine Zeile.
+
+```text
+SENTINEL-MISCHDIAG 1 DATEIHASH PLANHASH S5=040400FF0017/000400FF0017 S6=000400FF0015/000400FF0015 S7=-/000400FF0015
+```
+
+In Planreihenfolge steht pro Adresse genau ein Paar aus zwei Antwortfenstern.
+Jedes enthält `-` für Timeout oder sechs Standardbytes in Hex: drei Statusbytes,
+Masteradresse, Identnummer High/Low. Erweiterte Diagnosedaten sind **nicht**
+enthalten, auch wenn ExtDiag gesetzt war. Keine Modul- oder Kanaldiagnose.
+Die Statusmeldungen folgen der [Auswertung der Standardbytes](DIAGNOSE.md#standardbytes).
+
+Die beiden Hashes beziehen sich wie beim [Laufvergleich](#entwurf-mit-abgeschlossenem-lauf-vergleichen)
+auf die verwendete Datei und den vollständigen Plan samt ST, **nicht auf die
+Antworten**. Abweichende JSON-Formatierung ist zulässig. Geänderte Reihenfolge,
+Masteradresse oder ST verhindern die Anzeige aller Stationsbefunde. Das gilt
+auch nach der im Editor gemeldeten Umwandlung von CR oder CRLF **im ST** in LF.
+Für einen späteren Vergleich den aus dem Editor exportierten Entwurf verwenden.
+Änderungen löschen das Ergebnis. Die Kopie ist nicht authentifiziert, kann
+veraltet sein und gibt weder Übernahme noch Start frei.
+
 Eine Profildatei lässt sich [getrennt versionieren und wiederherstellen](PROJEKTVERSIONEN.md#eigenes-archiv-für-mischprofile).
 Das Archivieren startet weder den Scanner noch einen Dienst.
 
@@ -302,8 +341,8 @@ Nur bei vorhandenem RAM-Stand erscheint am Ende der Vorschau:
 SENTINEL-MISCHSTAND 1 STAND DATEIHASH PLANHASH
 ```
 
-Diese **eine** Zeile im Mischprofil-Editor unter **Mit RAM-Stand oder
-abgeschlossenem Prüflauf vergleichen** einfügen und **Entwurf lokal
+Diese **eine** Zeile im Mischprofil-Editor unter **Entwurf mit Typabgleich,
+RAM-Stand oder Prüflauf vergleichen** einfügen und **Entwurf lokal
 vergleichen** wählen. Wie beim [Laufvergleich](#entwurf-mit-abgeschlossenem-lauf-vergleichen)
 werden die beiden Hashes im Browser berechnet, ohne die Kopie oder den
 Entwurf zu senden. Erforderlich ist ein sicherer Browserkontext mit WebCrypto.
@@ -479,7 +518,7 @@ SENTINEL-MISCHLAUF 1 LAUF STAND RUNDEN DATEIHASH PLANHASH
 
 1. Im Simulator unter **ET 200L · Mischprofil** den gewünschten Entwurf
    laden oder bearbeiten. Die gesamte Zeile aus dem Terminal unter
-   **Mit RAM-Stand oder abgeschlossenem Prüflauf vergleichen** einfügen. Nicht die
+   **Entwurf mit Typabgleich, RAM-Stand oder Prüflauf vergleichen** einfügen. Nicht die
    Bestätigungszeile für den Start verwenden.
 2. **Entwurf lokal vergleichen** wählen. Der Browser verwendet WebCrypto
    (sicherer Browserkontext erforderlich). Weder die Zeile noch der

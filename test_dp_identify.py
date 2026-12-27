@@ -1,7 +1,9 @@
 """Nur Speichertransport, künstliche Codec-API und temporäre Pläne."""
 
 from contextlib import redirect_stdout, redirect_stderr
+from hashlib import sha256
 import io
+import json
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -207,6 +209,7 @@ class IdentifyTests(unittest.TestCase):
             status, text, _, checks, handlers = self.invoke(args, **options)
             self.assertEqual(status == 0, not args)
             self.assertNotIn("beiden Antwortfenstern", text)
+            self.assertNotIn("SENTINEL-MISCHDIAG", text)
             self.assertEqual((checks, handlers), (0, 0))
             self.assertEqual(self.medium.sent, [])
 
@@ -223,6 +226,43 @@ class IdentifyTests(unittest.TestCase):
             self.assertIn("Status=00 04 00", out)
             self.assertIn("Kein Nachweis", out)
             self.assertEqual(len(self.medium.sent), 6)
+            seen = "000400FF0015/000400FF0015" if ok else "-/-"
+            self.assertTrue(out.endswith(f" S3={seen}\n"))
+            self.assertEqual(out.count("SENTINEL-MISCHDIAG"), 1)
+
+    def test_example_line_from_complete_two_window_transport_with_mismatches(self):
+        examples = Path(__file__).with_name("examples")
+        raw = (examples / "mischprofil.shadow.json").read_bytes()
+        self.medium.ident = {5: 23, 6: 21, 7: [None, 21]}
+        write = self.medium.write
+
+        def first_config_fault(data):
+            size = write(data)
+            if len(self.medium.sent) == 1:
+                self.medium.rx = self.medium.rx[:2] + b"\x04" + self.medium.rx[3:]
+            return size
+
+        self.medium.write = first_config_fault
+        code, out, err, _, _ = self.invoke(["--port", "/fake"], tty=True, raw=raw,
+                                           answer="DIAGNOSE M0 S5 S6 S7 11223344")
+        self.assertEqual((code, err), (1, ""))
+        self.assertEqual(self.medium.sent, [(5, 0), (6, 0), (7, 0)] * 2)
+        self.assertIn("Abweichende Identnummer", out)
+        self.assertIn("Nur eine passende Beobachtung", out)
+        self.assertEqual(out.splitlines()[-1] + "\n",
+                         (examples / "mischprofil.typabgleich.txt").read_text(encoding="utf-8"))
+
+    def test_comparison_uses_original_profile_after_path_changes(self):
+        raw = encode(program="S1.Q0 := S3.I31; (* Größe *)")
+        canonical = json.dumps(json.loads(raw), sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+        with patch.object(cli, "read_regular_file", side_effect=[raw, encode()]) as read:
+            code, out, err, _, _ = self.invoke(["--port", "/fake"], tty=True,
+                                               answer="DIAGNOSE M0 S1 S2 S3 11223344")
+        self.assertEqual(code, 0, err)
+        read.assert_called_once()
+        self.assertEqual(out.splitlines()[-1].split()[:4],
+                         ["SENTINEL-MISCHDIAG", "1", sha256(raw).hexdigest(),
+                          sha256(canonical.encode()).hexdigest()])
 
     def test_old_confirmation_line_cannot_authorize_another_probe(self):
         for answer in ("DIAGNOSE M0 S1 S2 S3", "DIAGNOSE M0 S1 S2 S3 55667788"):
@@ -237,4 +277,5 @@ class IdentifyTests(unittest.TestCase):
         self.assertEqual((status, checks, handlers), (1, 1, 4))
         self.assertEqual(len(self.medium.sent), 6)
         self.assertNotIn("Status=", out)
+        self.assertNotIn("SENTINEL-MISCHDIAG", out)
         self.assertIn("ungültige Identnummer", err)
