@@ -1,4 +1,4 @@
-"""Lokale Versionen von SENTINEL-Simulatorprojekten, ohne Server oder RUN."""
+"""Lokale Versionen von Simulatorprojekten oder DP-Mischprofilen, ohne Server oder RUN."""
 
 import argparse
 import errno
@@ -13,6 +13,7 @@ import unicodedata
 from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Callable, NamedTuple
 
 from project_store import MAX_FILE_BYTES, decode_project
 
@@ -191,9 +192,30 @@ def _project_version(raw):
     try:
         decode_project(raw)
         # Die Versionsangabe aus dem geprüften Original übernehmen, nicht aus Runtime ableiten.
-        return json.loads(raw.decode("utf-8"))["version"]
+        return "V" + str(json.loads(raw.decode("utf-8"))["version"])
     except (ValueError, RecursionError, OverflowError):
         raise _Error("Kein gültiges UTF-8-Simulatorprojekt V1 bis V5.") from None
+
+
+def _mixed_version(raw):
+    from dp_profile import ProfileScan
+    try:
+        # Der strikte V1-Parser prüft das ST im STOP mit den tatsächlichen
+        # Portbreiten des Entwurfs. Keinen Scan, keine Adapteröffnung.
+        ProfileScan(raw)
+    except (ValueError, RecursionError, OverflowError):
+        raise _Error("Kein gültiges UTF-8-Mischprofil sentinel-dp-shadow V1.") from None
+    return "Mischprofil V1"
+
+
+class _Kind(NamedTuple):
+    format: str
+    filename: str
+    validate: Callable[[bytes], str]
+
+
+_SIMULATOR = _Kind(_FORMAT, "projekt.json", _project_version)
+_MIXED = _Kind("sentinel-dp-shadow-revision", "mischprofil.shadow.json", _mixed_version)
 
 
 def _canonical(value):
@@ -234,7 +256,7 @@ def _filename(number):
     return f"{number:04d}.sentinel-rev"
 
 
-def _read_revision(directory, number):
+def _read_revision(directory, number, kind):
     try:
         raw = read_regular_file(_filename(number), _MAX_CONTAINER, directory=directory)
         try:
@@ -243,7 +265,7 @@ def _read_revision(directory, number):
                                 parse_constant=_invalid_number)
         except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
             raise _Error("Ungültiges UTF-8-JSON im Container.") from None
-        if (type(record) is not dict or record.keys() != _FIELDS or record["format"] != _FORMAT
+        if (type(record) is not dict or record.keys() != _FIELDS or record["format"] != kind.format
                 or type(record["version"]) is not int or record["version"] != 1
                 or type(record["number"]) is not int or record["number"] != number):
             raise _Error("Ungültiges Containerformat, falsche Version oder Nummer.")
@@ -263,13 +285,13 @@ def _read_revision(directory, number):
             raise _Error("Container-Prüfsumme stimmt nicht.")
         if _sha(source) != record["sha256"]:
             raise _Error("SHA-256 des Quellprojekts stimmt nicht.")
-        return record, source, _project_version(source)
+        return record, source, kind.validate(source)
     except (OSError, _Error) as exc:
         detail = _io_hint(exc) if isinstance(exc, OSError) else str(exc)
         raise _Error(f"Revision {number:04d}: {detail}") from None
 
 
-def _archive_metadata(directory):
+def _archive_metadata(directory, kind):
     numbers = set()
     with os.scandir(directory) as entries:
         for entry in entries:
@@ -286,9 +308,9 @@ def _archive_metadata(directory):
     for number in range(1, max(numbers, default=0) + 1):
         if number not in numbers:
             raise _Error(f"Revision {number:04d} fehlt: Archiv ist lückenhaft.")
-        record, _, version = _read_revision(directory, number)
+        record, _, version = _read_revision(directory, number, kind)
         metadata.append((f"{number:04d}", record["created_utc"], record["label"],
-                         f"V{version}", record["sha256"]))
+                         version, record["sha256"]))
     return metadata
 
 
@@ -356,7 +378,7 @@ def _publish(directory, parent, name, data, result):
         raise _Published(f"{name} angelegt; {'; '.join(warnings)}. Ziel vor erneutem Versuch prüfen.")
 
 
-def _save(archive, source_path, label, result):
+def _save(archive, source_path, label, result, kind):
     label = _label(label, trim=True)
     with _directory(archive.parent, parent=True) as parent, ExitStack() as opened:
         try:
@@ -371,10 +393,10 @@ def _save(archive, source_path, label, result):
             if (_within_directory(source_parent, directory)
                     or _same_entry(source_parent, source_path.name, os.fstat(directory))):
                 raise _Error("Quelle muss außerhalb des Archivs liegen.")
-            metadata = _archive_metadata(directory)
+            metadata = _archive_metadata(directory, kind)
         try:
             source = read_regular_file(source_path.name, MAX_FILE_BYTES, directory=source_parent)
-            version = _project_version(source)
+            version = kind.validate(source)
         except (OSError, _Error) as exc:
             detail = _io_hint(exc) if isinstance(exc, OSError) else str(exc)
             raise _Error(f"Quelle: {detail}") from None
@@ -382,11 +404,11 @@ def _save(archive, source_path, label, result):
             directory = opened.enter_context(_created_directory(parent, archive.name, result, archive=True))
             if _within_directory(source_parent, directory):
                 raise _Error("Quelle muss außerhalb des Archivs liegen.")
-            metadata = _archive_metadata(directory)
+            metadata = _archive_metadata(directory, kind)
         number = len(metadata) + 1
         if number > _MAX_REVISIONS:
             raise _Error("Archiv ist voll (256 Revisionen).")
-        record = dict(format=_FORMAT, version=1, number=number, label=label,
+        record = dict(format=kind.format, version=1, number=number, label=label,
                       created_utc=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
                       source=source.decode("utf-8"), sha256=_sha(source))
         record["checksum"] = _sha(_canonical(record))
@@ -394,16 +416,16 @@ def _save(archive, source_path, label, result):
         if len(data) > _MAX_CONTAINER:
             raise _Error("Container überschreitet 512 KiB.")
         _publish(directory, parent, _filename(number), data, result)
-    return f"Revision {number:04d} gespeichert (V{version})."
+    return f"Revision {number:04d} gespeichert ({version})."
 
 
-def _restore(archive, number, new_dir, source, result):
+def _restore(archive, number, new_dir, source, result, kind):
     with _directory(new_dir.parent, parent=True) as parent:
         if _within_directory(parent, archive) or _same_entry(parent, new_dir.name, os.fstat(archive)):
             raise _Error("Restore-Ziel muss außerhalb des Archivs liegen.")
         with _created_directory(parent, new_dir.name, result) as directory:
-            _publish(directory, parent, "projekt.json", source, result)
-    return f"Revision {number:04d} als projekt.json wiederhergestellt."
+            _publish(directory, parent, kind.filename, source, result)
+    return f"Revision {number:04d} als {kind.filename} wiederhergestellt."
 
 
 def _print_success(message):
@@ -414,7 +436,9 @@ def _print_success(message):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--mischprofil", action="store_true",
+                        help="Separates Archiv für ET-200L-Mischprofile statt Simulatorprojekte")
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("save", "list", "check", "restore"):
         command = commands.add_parser(name)
@@ -431,17 +455,18 @@ def main(argv=None):
     except SystemExit as exc:
         return exc.code
 
+    kind = _MIXED if args.mischprofil else _SIMULATOR
     result = _Publication()
     message = None
     try:
         archive = _endpoint(args.archive)
         if args.command == "save":
-            message = _save(archive, _endpoint(args.source), args.label, result)
+            message = _save(archive, _endpoint(args.source), args.label, result, kind)
         else:
             with _directory(archive.parent, parent=True) as parent:
                 with _directory(archive.name, dir_fd=parent) as directory:
                     if args.command == "list":
-                        rows = _archive_metadata(directory)
+                        rows = _archive_metadata(directory, kind)
                         for row in rows:
                             print("\t".join(row))
                         if not rows:
@@ -449,11 +474,14 @@ def main(argv=None):
                     else:
                         if not 1 <= args.number <= _MAX_REVISIONS:
                             raise _Error("Revisionsnummer muss zwischen 1 und 256 liegen.")
-                        _, source, version = _read_revision(directory, args.number)
+                        record, source, version = _read_revision(directory, args.number, kind)
                         if args.command == "check":
-                            print(f"Revision {args.number:04d}: Container, Prüfsummen und Simulatorprojekt V{version} gültig.")
+                            label = version if args.mischprofil else "Simulatorprojekt " + version
+                            print(f"Revision {args.number:04d}: Container, Prüfsummen und {label} gültig.")
+                            if args.mischprofil:
+                                print("Datei SHA-256:", record["sha256"])
                         else:
-                            message = _restore(directory, args.number, _endpoint(args.new_dir), source, result)
+                            message = _restore(directory, args.number, _endpoint(args.new_dir), source, result, kind)
         if message is not None:
             _print_success(message)
         return 0

@@ -83,6 +83,9 @@ speichern, auflisten, prüfen und eine ausdrücklich gewählte Revision byteglei
 in einen neuen Ordner wiederherstellen. Kein Server, kein RUN, kein Zugriff auf
 Master 2 oder PROFIBUS-DP. Archive und wiederhergestellte Projektdateien sind
 Klartext: nicht hochladen. Siehe [Befehle, Offline-Beispiel und Grenzen](PROJEKTVERSIONEN.md).
+ET-200L-Mischprofile lassen sich mit `--mischprofil` in einem
+[eigenen Archiv](PROJEKTVERSIONEN.md#eigenes-archiv-für-mischprofile)
+versionieren und bytegleich zurückholen. Keine automatische Übernahme.
 
 ## Ein ST-Programm ausprobieren
 

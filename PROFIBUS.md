@@ -192,6 +192,9 @@ Die separaten Werkzeuge für [aufgezeichnete Diagnosen](DIAGNOSE.md)
 bleiben rein offline. Der neue Transportpfad ist bislang nur mit
 synthetischen Codec- und seriellen Testdoubles geprüft.
 
+Eine Profildatei lässt sich [getrennt versionieren und wiederherstellen](PROJEKTVERSIONEN.md#eigenes-archiv-für-mischprofile).
+Das Archivieren startet weder den Scanner noch einen Dienst.
+
 ## Mischprofil in den RAM übernehmen
 
 Mit `python3 -B dp_shadow.py --console` startet eine eigene lokale
