@@ -1,7 +1,7 @@
 """Optionale native BOOL-Auswertung; nie aus dem Projekt oder per HTTP laden."""
 
 import ctypes
-from operator import itemgetter
+from operator import gt, itemgetter
 from pathlib import Path
 from struct import Struct
 import warnings
@@ -90,6 +90,43 @@ def _flow_code(language, plan, addresses):
     return code, slot
 
 
+class _ProfileProgram:
+    """Ein Plan, private Puffer pro Aufruf, Eingangs- und Sollwörter getrennt."""
+
+    def __init__(self, execute, code, addresses, widths):
+        self._execute = execute
+        self._code = (_WORD * len(code))(*code)
+        self._addresses = tuple(addresses)
+        self._widths = bytes(widths)
+        if len(self._addresses) != len(self._widths):
+            raise ValueError("Unvollständiges DP-Prüfprofil.")
+        self._limits = tuple(65535 if width == 2 else 0 for width in self._widths)
+        self._image = _WORD * (2 * len(self._widths))
+        self._unpack = Struct(f"={2 * len(self._widths)}I").unpack
+
+    def decode_scan(self, data):
+        if type(data) is not bytes:
+            raise ValueError("DP-Eingangsbytes erwartet.")
+        image = self._image()
+        n = len(self._widths)
+        if self._execute(self._code, len(self._code), self._widths, n,
+                         data, len(data), image, len(image)) != 0:
+            raise ValueError("Rust-Scankern hat das DP-Abbild oder Programm abgewiesen.")
+        words = self._unpack(image)
+        outputs = words[n:]
+        if any(map(gt, outputs, self._limits)):
+            raise ValueError("Rust-Sollabbild passt nicht zum DP-Prüfprofil.")
+        return dict(zip(self._addresses, words)), dict(zip(self._addresses, outputs))
+
+    def __call__(self, inputs):
+        data = b"".join(inputs[a].to_bytes(size, "little")
+                        for a, size in zip(self._addresses, self._widths))
+        decoded, outputs = self.decode_scan(data)
+        if decoded != inputs:
+            raise ValueError("DP-Eingangsbild von Rust und Python weicht ab.")
+        return outputs
+
+
 class RustScan:
     """Einmal beim ausdrücklich gewählten Start aus dem geschützten Codeverzeichnis laden."""
 
@@ -104,6 +141,7 @@ class RustScan:
             self._execute_blocks = self._lib.sentinel_blocks_scan_v1
             self._execute_analog = self._lib.sentinel_analog_scan_v1
             self._execute_mixed = getattr(self._lib, "sentinel_mixed_scan_v1", None)
+            self._execute_dp = getattr(self._lib, "sentinel_dp_scan_v1", None)
         except (OSError, AttributeError) as exc:
             raise ValueError("Rust-Scankern nicht verfügbar. libsentinel_scan.so neu bauen.") from exc
         self._execute.argtypes = [_BUFFER, ctypes.c_size_t, _BUFFER, _BUFFER, ctypes.c_size_t]
@@ -124,6 +162,10 @@ class RustScan:
         else:
             self._execute_mixed.argtypes = self._execute_blocks.argtypes
             self._execute_mixed.restype = ctypes.c_int
+        if self._execute_dp is not None:
+            self._execute_dp.argtypes = [_BUFFER, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
+                                         ctypes.c_char_p, ctypes.c_size_t, _BUFFER, ctypes.c_size_t]
+            self._execute_dp.restype = ctypes.c_int
 
     def compile_graph(self, language, plan, addresses):
         if language not in ("KOP", "FUP"):
@@ -134,7 +176,7 @@ class RustScan:
             return None
         return self._bind(code, addresses, flow_slots=slots)
 
-    def compile(self, instructions, addresses, names=()):
+    def compile(self, instructions, addresses, names=(), *, profile_widths=None):
         count = len(addresses)
         slots = len(names)
         if slots > 256:
@@ -144,7 +186,15 @@ class RustScan:
         if not self._force and sum(1 + len(steps) for _, _, steps in instructions) < threshold:
             return None
         code = _encode(instructions, addresses, names)
+        if profile_widths is not None and self._execute_dp is not None:
+            if (slots or not 1 <= count <= 32 or len(profile_widths) != count
+                    or any(type(w) is not int or w not in (2, 4) for w in profile_widths)):
+                raise ValueError("Ungültige Eingangsbreiten im DP-Prüfprofil.")
+            return _ProfileProgram(self._execute_dp, code, addresses, profile_widths)
         return self._bind(code, addresses, names=names)
+
+    def compile_profile(self, instructions, addresses, widths):
+        return self.compile(instructions, addresses, profile_widths=widths)
 
     def compile_pous(self, instructions, addresses, initial, definitions):
         try:

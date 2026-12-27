@@ -18,7 +18,9 @@ Für zustandslose BOOL-Programme vergleicht die Runtime bei der Auswahl
 des nativen Kerns in STOP dessen vollständiges Ergebnis für Eingänge null
 mit Python. Eine Abweichung verhindert die Übernahme dieses Kerns;
 beim Mischprofil erfolgt die Prüfung vor dem Startdialog und Portzugriff.
-Der Vergleich eines einzigen Bildes belegt keine allgemeine Gleichheit.
+Bei nativer DP-Dekodierung prüft der Kern außerdem ein stationsabhängiges
+Muster mit gesetztem höchstem Eingangsbit gegen Python. Die Vorprüfung
+belegt keine allgemeine Gleichheit.
 
 ## Bauen und prüfen
 
@@ -35,7 +37,7 @@ Standard- und Analogbausteinen kommt `sentinel_mixed_scan_v1` hinzu.
 Fehlt nur dieser siebte Einstiegspunkt, meldet Python beim Laden eine
 Warnung. Die bisherigen sechs Pfade bleiben nutzbar; solche Mischprogramme
 laufen dann wie zuvor vollständig in Python. Für die neuen Tests neu bauen.
-`scan_kernel.rs` bindet `scan_blocks.rs`, `scan_analog.rs`, `modbus_codec.rs`,
+`scan_kernel.rs` bindet `scan_blocks.rs`, `scan_analog.rs`, `scan_dp.rs`, `modbus_codec.rs`,
 `mqtt_codec.rs` und `station_image.rs` aus demselben Verzeichnis ein.
 Nur der [Modbus-Codec](MODBUS.md#optionaler-rust-codec) benötigt zusätzlich
 `sentinel_modbus_reply_v1`, nur der [MQTT-Encoder](MQTT.md#optionaler-rust-encoder)
@@ -63,6 +65,61 @@ Ohne Option bleibt Python aktiv. Bei fehlender Bibliothek oder fehlendem
 Pflicht-Einstiegspunkt bricht der angeforderte Start vor dem Listener ab.
 Die Startmeldung bestätigt nur das Laden. Mit der Option verlangt jeder RUN
 den passenden Projektstand und die aktuelle RUN-Epoche. STOP bleibt unabhängig.
+
+## DP-Eingangsabbild und BOOL in einem Aufruf
+
+Im [Mischprofil](PROFIBUS.md#32-eingänge-offline-nachrechnen) prüft
+`Plan` zuerst, dass es zu jeder geplanten Adresse genau eine Antwort
+mit der richtigen Bytezahl gibt. Nur die Nutzdaten gelangen in
+Stationsreihenfolge zum Kern. Typ 23 hat zwei Eingangsbytes und ein
+16-Bit-Sollwort, Typ 21 vier Eingangsbytes und **keine Ausgänge**.
+`scan_dp.rs` liest Little Endian, prüft die Operandenbreiten und
+Schreiber und wertet die Anweisungen mit demselben BOOL-Kern aus.
+Erst bei Erfolg übergibt Rust die beiden Wortabbilder zusammen.
+Die Python-Brücke verwirft Sollwerte außerhalb der zulässigen Breite;
+`Runtime.scan()` prüft die Eingänge und vor der Übernahme die
+STOP-Generation. Der Verlauf erhält eine Kopie der übernommenen
+Eingänge statt einer zweiten Dekodierung. Kein Zugriff auf den Adapter.
+
+Die automatische Schwelle bleibt `32 + 3 × Stationszahl` Schritte.
+Fehlt bei einer sonst kompatiblen Bibliothek `sentinel_dp_scan_v1`,
+bildet Python wie zuvor die Eingangswörter und Rust kann den
+BOOL-Teil übernehmen. Bei einer fehlerhaften Auswertung erfolgt **kein**
+zweiter Versuch. Auch nach STOP während der Eingangsübernahme ist für
+einen neuen Lauf eine neue Profilprüfung nötig.
+
+### Lokaler Vergleich mit demselben Prozessabbild
+
+Nach dem Bauen in einer separaten Arbeitskopie ohne laufende Dienste:
+
+```sh
+python3 -B -m unittest test_rust_dp test_dp_profile test_dp_shadow test_profile_console
+MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B bench_rust_dp.py
+```
+
+Der zweite Befehl setzt einen verfügbaren logischen CPU-Kern 3 voraus.
+Messung auf x86-64, Python 3.14.10 und rustc 1.100.1, optimierter Build mit
+`-C codegen-units=1`. Median in µs pro `ProfileScan.evaluate()` einschließlich
+vollständigem `Runtime.scan()`, Übergabe und Eingangs-/Sollwörtern für den
+Verlauf. Vorher 256 Eingangsbilder abgeglichen, dann acht Blöcke zu je
+2.048 Aufrufen je Variante in wechselnder Reihenfolge. Die zweite Spalte
+mit Rust-Kern und doppelter Dekodierung stellt den früheren Ablauf mit
+dem heutigen Code nach, nicht die Laufzeit eines alten Binärstands.
+
+| Stationen / Zuweisungen | Python | Rust, Python dekodiert zweimal | Rust, Python dekodiert einmal | Rust, gemeinsame Dekodierung und Rechnung |
+|---|---:|---:|---:|---:|
+| 3 / 1 | 4,06 | 7,01 | 5,86 | 6,13 |
+| 3 / 32 | 11,65 | 7,58 | 6,24 | 6,49 |
+| 16 / 128 | 39,79 | 16,98 | 13,69 | 13,77 |
+| 32 / 256 | 74,65 | 27,92 | 21,26 | 21,35 |
+
+Der Gewinn gegenüber dem früheren Rust-Ablauf liegt hier im Wegfall
+der zweiten Dekodierung. Gegenüber **einmaliger** Python-Dekodierung
+war der kombinierte Rust-Pfad mit seinen zusätzlichen Prüfungen in
+diesem Lauf leicht langsamer. Für eine Zuweisung ist Python schneller;
+nur der Vergleich erzwingt dafür Rust. Mehr als drei Stationen sind
+ausschließlich Offline-Fälle. Ohne Wartezeiten, Bus, Aufzeichnungsspeicher
+oder Bedienoberfläche; kein Beleg für Pi-, Bus- oder Echtzeitleistung.
 
 ## Was pro Scan passiert
 

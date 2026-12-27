@@ -494,6 +494,8 @@ Mit `python3 -B dp_shadow.py --console` lässt sich ein
 [Mischprofil im RAM](PROFIBUS.md#mischprofil-in-den-ram-übernehmen)
 prüfen, ausdrücklich übernehmen, vergleichen und mit manuellen Eingängen
 testen. Der Stand gilt nur für die Sitzung und startet keinen Buszugriff.
+Die [32-Bit-Probe](PROFIBUS.md#32-eingänge-offline-nachrechnen) zeigt die
+Bytefolge und die berechneten Wörter mit und ohne Rust-Dekodierung.
 Die Zeile `SENTINEL-MISCHSTAND` aus `stand` lässt sich im Editor
 [vor dem Start mit dem Entwurf vergleichen](PROFIBUS.md#entwurf-vor-dem-start-mit-dem-ram-stand-vergleichen).
 Der getrennte [Mischprofil-Prüflauf](PROFIBUS.md#begrenzter-mischprofil-prüflauf)
@@ -1375,7 +1377,7 @@ Inbetriebnahme. Für die Beispiele hier den Hardware-Prüfstand nicht öffnen.
 - `python3 -B -m unittest test_runner_shadow`: prüft am Bus-Doppel den
   [Prüfbetrieb mit Nullausgängen](PROFIBUS.md#prüfbetrieb-mit-nullausgängen).
   Der echte CLI-Schalter `--shadow` startet dagegen aktive Buskommunikation.
-- `python3 -B -m unittest test_dp_profile`: Offline-Mischprofil, Masterkonflikte,
+- `python3 -B -m unittest test_dp_profile test_rust_dp`: Offline-Mischprofil, Masterkonflikte,
   Signalfolge und alle 32 Eingangsbits ohne Bus oder Adapter.
 - `python3 -B -m unittest test_profile_replay`: lokale Nachrechnung, Zeitgrenzen,
   Wortbreiten, Abweichungen und Abbruch ohne Bus.

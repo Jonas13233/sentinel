@@ -1,0 +1,11 @@
+{
+  "format": "sentinel-dp-shadow",
+  "version": 1,
+  "master": 0,
+  "stations": [
+    {"address": 5, "ident": 23},
+    {"address": 6, "ident": 23},
+    {"address": 7, "ident": 21}
+  ],
+  "program": "S5.Q0 := S7.I0;\nS5.Q1 := S7.I1;\nS5.Q2 := S7.I2;\nS5.Q3 := S7.I3;\nS5.Q4 := S7.I4;\nS5.Q5 := S7.I5;\nS5.Q6 := S7.I6;\nS5.Q7 := S7.I7;\nS5.Q8 := S7.I8;\nS5.Q9 := S7.I9;\nS5.Q10 := S7.I10;\nS5.Q11 := S7.I11;\nS5.Q12 := S7.I12;\nS5.Q13 := S7.I13;\nS5.Q14 := S7.I14;\nS5.Q15 := S7.I15;\nS6.Q0 := S7.I16;\nS6.Q1 := S7.I17;\nS6.Q2 := S7.I18;\nS6.Q3 := S7.I19;\nS6.Q4 := S7.I20;\nS6.Q5 := S7.I21;\nS6.Q6 := S7.I22;\nS6.Q7 := S7.I23;\nS6.Q8 := S7.I24;\nS6.Q9 := S7.I25;\nS6.Q10 := S7.I26;\nS6.Q11 := S7.I27;\nS6.Q12 := S7.I28;\nS6.Q13 := S7.I29;\nS6.Q14 := S7.I30;\nS6.Q15 := S7.I31;\n"
+}

@@ -2,6 +2,7 @@
 
 import re
 import sys
+from threading import RLock
 from typing import NamedTuple
 
 from project_store import parse_project_json
@@ -43,16 +44,22 @@ class Plan(NamedTuple):
         return {address: bytes(layout.output_bytes) for address, layout in self.stations}
 
     def words(self, replies):
+        return self._image(replies, packed=False)
+
+    def _image(self, replies, *, packed):
         if (type(replies) is not dict or len(replies) != len(self.stations)
                 or any(type(a) is not int for a in replies)):
             raise ValueError("Eine eindeutige Eingangsantwort pro Station erforderlich.")
-        words = {}
+        image = [] if packed else {}
         for address, layout in self.stations:
             data = replies.get(address)
             if type(data) is not bytes or len(data) != layout.input_bytes:
                 raise ValueError(f"S{address}: genau {layout.input_bytes} Eingangsbytes erwartet.")
-            words[address] = int.from_bytes(data, "little")
-        return words
+            if packed:
+                image.append(data)
+            else:
+                image[address] = int.from_bytes(data, "little")
+        return b"".join(image) if packed else image
 
 
 def _plan(master, stations):
@@ -100,6 +107,8 @@ class ProfileScan:
         self._program = doc["program"]
         self._core = _profile_runtime(self._program, bits)
         self.native = rust_backend is not None and self._core.enable_rust_scan(rust_backend)
+        self.native_inputs = self.native and hasattr(self._core._native_scan[2], "decode_scan")
+        self._start_stop = RLock()
         self._ended = False
 
     @property
@@ -125,22 +134,39 @@ class ProfileScan:
     def stop_generation(self):
         return self._core.stop_generation
 
-    def evaluate(self, replies, *, now_ns):
+    def evaluate(self, replies, *, now_ns, with_inputs=False):
+        """Nur die Eingänge des übernommenen Scans für den privaten Verlauf kopieren."""
         if self._ended:
             raise ValueError("Prüflauf beendet. Für einen neuen Lauf das Profil erneut prüfen.")
+        generation = self.stop_generation
         try:
-            words = self.plan.words(replies)
+            if self.native_inputs and type(now_ns) is int and 0 <= now_ns < 1 << 64:
+                words = self.plan._image(replies, packed=True)
+            else:
+                words = self.plan.words(replies)
             if self.mode == "STOP":
-                self._core.set_mode("RUN")
+                # Nur den ersten Übergang mit stop() serialisieren. Der
+                # Rechenkern selbst darf STOP nicht hinter dem FFI-Aufruf sperren.
+                with self._start_stop:
+                    if self._ended or self.stop_generation != generation:
+                        raise ValueError("STOP während der Eingangsübernahme.")
+                    self._core.set_mode("RUN")
+            if self._ended or self.stop_generation != generation:
+                raise ValueError("STOP während der Eingangsübernahme.")
             result = self._core.scan(words, now_ns=now_ns)
-            return {a: result[a] for a, layout in self.plan.stations if layout.output_bytes}
+            calculated = {a: result[a] for a, layout in self.plan.stations if layout.output_bytes}
+            sample = (self._core._inputs.copy(), calculated) if with_inputs else calculated
+            if self._ended or self.stop_generation != generation or self.mode != "RUN":
+                raise ValueError("STOP während der Profilauswertung.")
+            return sample
         except BaseException:
             self.stop()
             raise
 
     def stop(self):
-        self._ended = True
-        self._core.set_mode("STOP")
+        with self._start_stop:
+            self._ended = True
+            self._core.set_mode("STOP")
 
 
 def channel_usage(raw):
@@ -207,6 +233,7 @@ def check(raw, args, *, rust_backend=None):
                  "Manuelle Beispieldaten" if args else "Alle Eingänge 0"]
         if rust_backend is not None:
             lines.append("Scankern: " + ("Rust" if scan.native else "Python"))
+            lines.append("Eingangsdekodierung: " + ("Rust" if scan.native_inputs else "Python"))
         for a, layout in scan.plan.stations:
             value = f"berechnet={result[a]}" if a in result else "keine Ausgänge"
             lines.append(f"S{a} · 0x{layout.ident:04X} · E/A {layout.input_bytes}/{layout.output_bytes} Byte"

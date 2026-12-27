@@ -138,6 +138,7 @@ class ProfileConsoleTests(unittest.TestCase):
         self.path.write_bytes(encode(program=program))
         output = self.offline(f"probe {JOB} S1:0000 S2:0000 S3:01000080\n", backend=RustScan())
         self.assertIn("Scankern: Rust", output)
+        self.assertIn("Eingangsdekodierung: Rust", output)
         self.assertIn("Eingang=00 00 · berechnet=32768", output)
 
     def test_bad_probe_cannot_use_implicit_zero_or_stale_id(self):
@@ -254,15 +255,33 @@ class ProfileConsoleTests(unittest.TestCase):
             def compile(self, instructions, addresses):
                 return lambda words: dict.fromkeys(addresses, 65535)
 
+        self._reject_before_start(Wrong(), "Nullbild")
+
+    @unittest.skipUnless(LIBRARY.is_file(), "Optionalen Rust-Kern zuerst lokal bauen.")
+    def test_native_high_bit_mismatch_rejected_before_start_prompt(self):
+        backend = RustScan(force=True)
+        execute = backend._execute_dp
+
+        def corrupt(*args):
+            status = execute(*args)
+            if any(args[4]):
+                args[-2][0] ^= 1
+            return status
+
+        with patch.object(backend, "_execute_dp", side_effect=corrupt) as calls:
+            self._reject_before_start(backend, "DP-Eingangsbild")
+            self.assertEqual(calls.call_count, 2)
+
+    def _reject_before_start(self, backend, message):
         with (redirect_stderr(StringIO()) as errors, redirect_stdout(StringIO()) as output,
               patch.object(dp_shadow.sys, "stdin", SimpleNamespace(isatty=lambda: True)),
-              patch("rust_scan.RustScan", return_value=Wrong()),
+              patch("rust_scan.RustScan", return_value=backend),
               patch("builtins.input", side_effect=AssertionError),
               patch.object(dp_shadow, "_pinned_port", side_effect=AssertionError)):
             output.isatty = lambda: True
             code = dp_shadow.main([str(self.path), "--rust-scan", "--port", "/synthetic", "--rounds", "1"])
         self.assertEqual(code, 1)
-        self.assertIn("Nullbild", errors.getvalue())
+        self.assertIn(message, errors.getvalue())
 
     def test_real_input_reader_handoff_success_eof_and_interrupt_without_device(self):
         digest = sha256(self.raw).hexdigest()

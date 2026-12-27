@@ -13,6 +13,7 @@ from unittest.mock import patch
 import dp_shadow as cli
 from dp_profile import ProfileScan
 from runner_service import canonical_json
+from runtime import ScanError
 import live_wire
 import shadow_events
 from rust_scan import LIBRARY, RustScan
@@ -180,7 +181,38 @@ class ShadowTests(unittest.TestCase):
         source = " ".join(f"S{1 + i//16}.Q{i%16} := S3.I{i};" for i in range(32))
         trace = self.drive(raw=encode(program=source), backend=RustScan())
         self.assertTrue(self.scan.native)
+        self.assertTrue(self.scan.native_inputs)
         self.assertEqual([row[2] for row in trace.samples[0][1]], [1, 32768, None])
+
+    @unittest.skipUnless(LIBRARY.is_file(), "Optionalen Rust-Kern zuerst lokal bauen.")
+    def test_native_stop_or_error_discards_trace_and_finishes_only_with_zeros(self):
+        for issue in ("stop", "error", "timeout"):
+            self.bus = Bus()
+
+            def hook(scan):
+                program = scan._core._native_scan[2]
+                execute = program._execute
+
+                def interrupted(*args):
+                    code = execute(*args)
+                    if issue == "stop":
+                        scan.stop()
+                    elif issue == "timeout":
+                        self.bus.now += .301
+                    else:
+                        return 2
+                    return code
+
+                program._execute = interrupted
+
+            error = cli.WireError if issue == "timeout" else ScanError
+            with self.subTest(issue=issue), patch.object(cli.ShadowTrace, "record") as record:
+                with self.assertRaises(error):
+                    self.drive(backend=RustScan(force=True), hook=hook)
+                record.assert_not_called()
+                self.assertEqual(self.bus.dx, 9 + 6)
+                self.assertEqual([req.da for req in self.bus.requests[-6:]], [1, 2, 3] * 2)
+                self.assertTrue(self.bus.closed)
 
     def test_unstable_identity_binding_or_foreign_data_prevents_configuration(self):
         for fault in ("identity", "binding", "activity", "lock"):

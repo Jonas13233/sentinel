@@ -1021,6 +1021,7 @@ class Runtime:
         self._graph = None
         self._instructions = ()
         self._native_scan = None
+        self._profile_widths = None  # Nur der interne Mischprofil-Kern erhält Empfangsbytes.
         self._sfc_cursor = None  # (Schritt für nächsten Scan, zuletzt ausgeführter Schritt)
         self._local_initial = self._locals = None
         self._definitions = _NO_POUS
@@ -1045,9 +1046,11 @@ class Runtime:
             raise invalid("INPUT", addresses_error)
         return inputs
 
-    def scan(self, input_words: Mapping[int, int], *, now_ns: int | None = None) -> dict[int, int]:
+    def scan(self, input_words: Mapping[int, int] | bytes, *, now_ns: int | None = None) -> dict[int, int]:
         """Übernimmt ein vollständiges E/A-Abbild oder stoppt mit ScanError.
 
+        Nur der interne Mischprofil-Kern mit gebundenem DP-Decoder erhält
+        bereits nach Station und Länge geprüfte Bytes statt einer Worttabelle.
         Explizites now_ns muss für das Probenalter dieselbe Zeitbasis wie clock_ns nutzen.
         """
         # Ein beobachteter Tick gibt den Slot nur an genau diesen Scan weiter.
@@ -1073,10 +1076,11 @@ class Runtime:
                 raise invalid("TIME", "Scanzeit muss eine nichtnegative ganze Zahl sein (int).")
             if running and self._last_scan_ns is not None and now < self._last_scan_ns:
                 raise invalid("TIME", "Scanzeit ist in RUN rückläufig.")
-            inputs = self._copy_inputs(input_words, invalid)
             # Synthetische Python-Uhren dürfen auch größer als u64 sein.
             # Vor der Übergabe entscheiden, niemals einen fehlgeschlagenen Scan wiederholen.
             native = self._native_scan if running and now < 1 << 64 else None
+            packed = native is not None and self._profile_widths is not None and type(input_words) is bytes
+            inputs = None if packed else self._copy_inputs(input_words, invalid)
             outputs = None if native is not None else dict.fromkeys(self._addresses, 0)
             pending = self._locals
             observation = None
@@ -1085,7 +1089,10 @@ class Runtime:
                     instructions, initial, evaluate = native
                     if instructions is not self._instructions or initial is not self._local_initial:
                         raise invalid("MODE", "Scankern passt nicht zum Programm.")
-                    if self._graph is not None:
+                    if packed:
+                        decoded, outputs = evaluate.decode_scan(input_words)
+                        inputs = self._copy_inputs(decoded, invalid)
+                    elif self._graph is not None:
                         outputs, sample = evaluate(inputs)
                         observation = self._graph[0], sample
                     elif initial is None:
@@ -1318,7 +1325,11 @@ class Runtime:
         elif self._definitions:
             evaluate = backend.compile_pous(instructions, self.addresses, initial, self._definitions)
         elif initial is None:
-            evaluate = backend.compile(instructions, self.addresses)
+            bind = getattr(backend, "compile_profile", None) if self._profile_widths is not None else None
+            if bind is not None:
+                evaluate = bind(instructions, self.addresses, self._profile_widths)
+            else:
+                evaluate = backend.compile(instructions, self.addresses)
             if evaluate is not None:
                 # Genau den später verwendeten zustandslosen Kern prüfen, ohne
                 # RUN, Zeitstempel, E/A-Übernahme oder zweiten Übersetzungslauf.
@@ -1327,6 +1338,15 @@ class Runtime:
                 _scan_stateless(instructions, zeros, expected)
                 if evaluate(zeros) != expected:
                     raise ValueError("Nullbild von Rust und Python weicht ab.")
+                if self._profile_widths is not None and hasattr(evaluate, "decode_scan"):
+                    # Eindeutige Stationsmuster mit gesetztem oberstem Bit prüfen
+                    # zusätzlich die Reihenfolge und Little Endian vor einem RUN.
+                    probe = {a: (1 << (size * 8 - 1)) | (a + 1)
+                             for a, size in zip(self._addresses, self._profile_widths)}
+                    expected = zeros.copy()
+                    _scan_stateless(instructions, probe, expected)
+                    if evaluate(probe) != expected:
+                        raise ValueError("DP-Prüfmuster von Rust und Python weicht ab.")
         elif initial and all(type(value) is bool for value in initial.values()):
             evaluate = backend.compile(instructions, self.addresses, tuple(initial))
         else:
@@ -1524,6 +1544,7 @@ def _profile_runtime(source, port_bits):
     core._addresses = addresses
     core._init_state(monotonic_ns)
     core._input_limits = {a: (1 << port_bits[a, "I"]) - 1 for a in addresses}
+    core._profile_widths = tuple(port_bits[a, "I"] // 8 for a in addresses)
     core._program = source
     core._instructions = instructions
     return core

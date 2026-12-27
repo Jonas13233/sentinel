@@ -206,11 +206,10 @@ class _ShadowLink(_DiagnosticLink):
                         continue  # zwei vollständige Nullrunden vor RUN, keine Altwerte übernehmen
                     self._guard()
                     stamp = self._last
-                    calculated = self._scan.evaluate(replies, now_ns=stamp)
+                    inputs, calculated = self._scan.evaluate(replies, now_ns=stamp, with_inputs=True)
                     self._guard()
                     if self._scan.mode != "RUN":
                         raise WireError("Kein bestätigter RUN-Scan.")
-                    inputs = self._scan.plan.words(replies)
                     trace.record(stamp, inputs, {a: calculated[a] if layout.output_bytes else None
                                                 for a, layout in self._stations})
                     self._guard()
@@ -326,6 +325,8 @@ def main(argv=None):
         digest = sha256(raw).hexdigest()
         print(check(raw, []))
         print(f"Profil SHA-256: {digest} · Scankern: {'Rust' if scan.native else 'Python'}")
+        if backend is not None:
+            print("Eingangsdekodierung: " + ("Rust" if scan.native_inputs else "Python"))
         if not active:
             print("Nur Plananzeige. Kein Adapter geöffnet.")
             return 0

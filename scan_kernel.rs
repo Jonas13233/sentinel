@@ -5,6 +5,7 @@ mod modbus_codec;
 mod mqtt_codec;
 mod scan_analog;
 mod scan_blocks;
+mod scan_dp;
 mod station_image;
 
 const MAX_STATIONS: usize = 125;

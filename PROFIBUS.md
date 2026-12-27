@@ -391,7 +391,7 @@ JSON, keine Zuordnungsdatei des Festplans. Ein Beispiel für den Dialog:
    einsetzen. Erwartet: S5 = 32768, S6 = 1, S7 ohne Ausgänge. Die Probe
    verlangt alle Eingänge und liest nur den RAM-Stand, nicht die Datei.
    Mit der optionalen Startoption `--rust-scan` zeigt sie den gewählten
-   Kern an. Vorschau und Zweitprüfung bleiben in Python.
+   Kern und die Eingangsdekodierung an. Vorschau und Zweitprüfung bleiben in Python.
 5. `stop` verwirft nur eine offene Übernahme. `ende`, EOF oder
    Prozessende löschen den flüchtigen Stand. Kein Dienst, keine
    Wiederaufnahme und kein Upload auf einen anderen Rechner.
@@ -436,6 +436,36 @@ Sie ist nicht authentifiziert. Die angezeigte Stand-ID mit der Konsole
 abgleichen: Auch eine bytegleiche Neuübernahme ersetzt sie. Keine
 Startfreigabe, keine Änderung des Projekts. Für das Zeitdiagramm und
 die Nachrechnung ist weiterhin ein abgeschlossener Lauf erforderlich.
+
+## 32 Eingänge offline nachrechnen
+
+Mit einer [neu gebauten Rust-Bibliothek](RUST.md#bauen-und-prüfen)
+und **ohne Port oder Rundenangabe**:
+
+```sh
+python3 -B dp_shadow.py --rust-scan examples/mischprofil.bits.shadow.json
+python3 -B dp_shadow.py --console --rust-scan
+```
+
+Der erste Befehl zeigt `Scankern: Rust` und `Eingangsdekodierung: Rust`.
+In der zweiten Sitzung `pruefen examples/mischprofil.bits.shadow.json`
+eingeben, den Plan und alle 32 Zuweisungen prüfen und nur für diesen
+Test mit `uebernehmen CODE` ausdrücklich in den RAM übernehmen.
+`CODE` und danach `ID` durch die jeweils angezeigten Werte ersetzen.
+
+| Eingabe in der STOP-Konsole | S5 berechnet | S6 berechnet |
+|---|---:|---:|
+| `probe ID S5:0000 S6:0000 S7:00000000` | 0 | 0 |
+| `probe ID S5:0000 S6:0000 S7:01000080` | 1 | 32768 |
+| `probe ID S5:0000 S6:0000 S7:3412cdab` | 4660 | 43981 |
+| `probe ID S5:0000 S6:0000 S7:00000000` | 0 | 0 |
+
+Mit `stop` und `ende` schließen. S7 hat keine Ausgänge. Die ersten
+zwei Bytes von S7 werden als Little-Endian-Wort nach S5 gerechnet,
+die letzten zwei nach S6. Die Stationen sind synthetisch; diese Probe
+sendet **nichts**. Ohne `--rust-scan` muss Python dieselbe Folge liefern.
+Bei einer älteren Bibliothek kann der Scankern Rust verwenden und die
+Eingangsdekodierung in Python bleiben. Siehe [Messvergleich und Grenzen](RUST.md#dp-eingangsabbild-und-bool-in-einem-aufruf).
 
 ## Begrenzter Mischprofil-Prüflauf
 
