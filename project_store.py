@@ -10,7 +10,7 @@ MAX_FILE_BYTES = 65536
 _V1_FIELDS = {"program", "addresses"}
 _V2_FIELDS = _V1_FIELDS | {"symbols"}
 _GRAPH_FIELDS = _V2_FIELDS | {"graph"}
-_GRAPH_LANGUAGES = {3: "KOP", 4: "FUP"}
+_GRAPH_LANGUAGES = {3: "KOP", 4: "FUP", 5: "SFC"}
 _GRAPH_VERSIONS = {language: version for version, language in _GRAPH_LANGUAGES.items()}
 
 
@@ -54,26 +54,50 @@ def _pair_values(obj, key):
     return []
 
 
+def _graph_entry_id(graphs, group, index):
+    entries = _pair_values(graphs[0], group) if len(graphs) == 1 else []
+    if len(entries) == 1 and type(entries[0]) is list and index < len(entries[0]):
+        ids = _pair_values(entries[0][index], "id")
+        if ids and all(type(value) is int and 1 <= value <= 65535 and value == ids[0] for value in ids):
+            return ids[0]
+    return None
+
+
 def _fup_duplicate_error(graphs, rest, key):
     where = "FUP-Graph"
     if len(rest) >= 2 and type(rest[1]) is int:
         group, index = rest[:2]
         if group == "nodes":
-            where = f"Block an Position {index + 1}"
-            entries = _pair_values(graphs[0], group) if len(graphs) == 1 else []
-            if len(entries) == 1 and type(entries[0]) is list and index < len(entries[0]):
-                ids = _pair_values(entries[0][index], "id")
-                if ids and all(type(value) is int and 1 <= value <= 65535 and value == ids[0] for value in ids):
-                    where = f"Block {ids[0]}"
+            node_id = _graph_entry_id(graphs, group, index)
+            where = f"Block {node_id}" if node_id is not None else f"Block an Position {index + 1}"
         elif group == "wires":
             where = f"Leitung {index + 1}"
     field = f" ({key})" if key in {"language", "nodes", "wires", "id", "type", "x", "y", "operand", "from", "to", "pin"} else ""
     return ValidationError(f"{where}: Doppelter JSON-Schlüssel{field}.", "graph")
 
 
+def _sfc_duplicate_error(graphs, rest, key):
+    where = "SFC-Graph"
+    if len(rest) >= 2 and type(rest[1]) is int:
+        group, index = rest[:2]
+        if group == "steps":
+            step_id = _graph_entry_id(graphs, group, index)
+            where = f"Schritt {step_id}" if step_id is not None else f"Schritt an Position {index + 1}"
+        elif group == "transitions":
+            where = f"Transition {index + 1}"
+    fields = {"language", "steps", "transitions", "id", "name", "x", "y", "initial",
+              "action", "from", "to", "operand", "negated"}
+    field = f" ({key})" if key in fields else ""
+    return ValidationError(f"{where}: Doppelter JSON-Schlüssel{field}.", "graph")
+
+
 def _graph_duplicate_error(pairs, path, key):
     rest = path[1:]
     graphs = _pair_values(pairs, "graph")
+    if (rest[:1] in (("steps",), ("transitions",))
+            or any("SFC" in _pair_values(graph, "language") for graph in graphs)
+            or any(type(version) is int and version == 5 for version in _pair_values(pairs, "version"))):
+        return _sfc_duplicate_error(graphs, rest, key)
     if rest[:1] in (("nodes",), ("wires",)) or any("FUP" in _pair_values(graph, "language") for graph in graphs):
         return _fup_duplicate_error(graphs, rest, key)
     location = []
@@ -133,7 +157,9 @@ def _graph_language(project):
 def build_runtime(project):
     has_graph = isinstance(project, dict) and "graph" in project
     if has_graph:
-        language = "FUP" if _graph_language(project) == "FUP" else "KOP"
+        language = _graph_language(project)
+        if language not in _GRAPH_LANGUAGES.values():
+            language = "KOP"
         if set(project) != _GRAPH_FIELDS:
             raise ValidationError(f"{language}-Projekt benötigt genau addresses, symbols, program und graph.", "graph")
         if project["program"] != "":
@@ -163,7 +189,7 @@ def load_project(path):
     if len(raw) > MAX_FILE_BYTES:
         raise ValueError("Projektdatei zu groß.")
     data = parse_project_json(raw.decode("utf-8"), graph_diagnostics=True)
-    if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] not in (1, 2, 3, 4):
+    if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] not in (1, 2, *_GRAPH_LANGUAGES):
         raise ValueError("Unbekannte Projektversion.")
     version = data.pop("version")
     if version == 1 and set(data) != _V1_FIELDS:

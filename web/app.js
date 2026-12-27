@@ -13,10 +13,13 @@ const graphToST = byId("kop-st");
 const graphEditors = {
   KOP: { label: "Kontaktplan", version: 3, button: byId("kop-new"), panel: byId("kop-panel"), root: byId("kop-editor"), api: window.SentinelKOP, view: null },
   FUP: { label: "Funktionsplan", version: 4, button: byId("fup-new"), panel: byId("fup-panel"), root: byId("fup-editor"), api: window.SentinelFUP, view: null },
+  SFC: { label: "Schrittkette", version: 5, button: byId("sfc-new"), panel: byId("sfc-panel"), root: byId("sfc-editor"), api: window.SentinelSFC, view: null },
 };
 const graphKinds = Object.entries(graphEditors);
+const allowsOrphanSymbols = (kind) => kind === "FUP" || kind === "SFC";
 const bits = 16;
 const maxProjectBytes = 65536;
+const projectTooLargeMessage = "Projektdatei überschreitet 64 KiB.";
 // Keep the offline symbol checks in sync with runtime.py's _ST_KEYWORDS.
 const stKeywords = new Set(`
   ABSTRACT ACTION AND ANY ANY_BIT ANY_DATE ANY_DERIVED ANY_ELEMENTARY ANY_INT
@@ -60,6 +63,10 @@ let simulatorExpiryTimer = null;
 let simulatorPageActive = true;
 let simulatorEpoch = 0;
 let simulatorDraft = null;
+let simulatorAddressText;
+let sfcConfirmation = null;
+let sfcStatusShown = false;
+let sfcOfflineEpoch = 0;
 
 const bitSet = (mask, bit) => (mask & (1 << bit)) !== 0;
 const normalizeProgram = (program) => program.replace(/\r\n?/g, "\n");
@@ -157,9 +164,8 @@ const stToolsAvailable = () => draftGraph === undefined && projectKind(state) ==
 function getSimulatorSnapshot() {
   if (!stToolsAvailable()) return {
     project: null,
-    error: (draftGraph?.language ?? projectKind(state)) === "FUP"
-      ? "Funktionspläne sind nicht für die ST-E/A-Zuordnung verfügbar."
-      : "Kontaktpläne sind nicht für die ST-E/A-Zuordnung verfügbar.",
+    error: ({ KOP: "Kontaktpläne", FUP: "Funktionspläne", SFC: "Schrittketten" })[draftGraph?.language ?? projectKind(state)]
+      + " sind nicht für die ST-E/A-Zuordnung verfügbar.",
     stations: null, mode: null,
   };
   if (importing) return {
@@ -209,6 +215,7 @@ function notifySimulatorSnapshot() {
 
 function clearSimulatorConfirmation() {
   simulatorDeadline = null;
+  sfcConfirmation = null;
   if (simulatorExpiryTimer !== null) clearTimeout(simulatorExpiryTimer);
   simulatorExpiryTimer = null;
 }
@@ -217,10 +224,48 @@ function simulatorPageVisible() {
   return simulatorPageActive && !document.hidden;
 }
 
-function confirmSimulatorRead({ started, epoch }) {
+function sfcMatchesSimulator(draft) {
+  if (projectKind(draft) !== "SFC" || projectKind(state) !== "SFC" || !online || writing
+      || importing || operandDirty || state.scan_error || !simulatorPageVisible()) return false;
+  const confirmed = projectOf(state);
+  return sameProject(confirmed, baseline) && sameProject(confirmed, draft);
+}
+
+function readSFCStatus({ graph, mode, sfc, stations, symbols }) {
+  if (!sfc || typeof sfc !== "object" || Object.keys(sfc).length !== 2
+      || !Object.hasOwn(sfc, "active") || !Object.hasOwn(sfc, "executed")) return null;
+  // Check consistency only; the inputs in a GET need not be the last scan's input image.
+  const { active, executed } = sfc;
+  const initial = graph.steps.filter((step) => step.initial === true);
+  if (initial.length !== 1 || !graph.steps.some(({ id }) => id === active)) return null;
+  let target = null;
+  if (mode === "STOP" || executed === null) {
+    if (active !== initial[0].id || executed !== null) return null;
+  } else {
+    const step = graph.steps.find(({ id }) => id === executed);
+    if (!step) return null;
+    const outgoing = graph.transitions.filter(({ from }) => from === executed);
+    // The graph validity check requires two outgoing transitions to be complementary.
+    if (active === executed ? outgoing.length === 2 : !outgoing.some(({ to }) => to === active)) return null;
+    if (step.action !== null) {
+      const operand = step.action.toUpperCase();
+      target = directSignal(operand) ?? symbols.find(({ name }) => name.toUpperCase() === operand);
+      if (target?.port !== "Q" || !stations.some(({ address }) => address === target.address)) return null;
+    }
+  }
+  if (!stations.every(({ address, outputs }) => outputs === (address === target?.address ? 1 << target.bit : 0))) return null;
+  return { active, executed, mode };
+}
+
+function confirmSimulatorRead({ started, epoch, sfcEpoch }) {
   clearSimulatorConfirmation();
   const deadline = started + simulatorFreshnessMs;
-  if (!simulatorPageVisible() || !stToolsAvailable() || importing || epoch !== simulatorEpoch || performance.now() >= deadline) return;
+  if (!simulatorPageVisible() || importing || epoch !== simulatorEpoch || performance.now() >= deadline) return;
+  if (!stToolsAvailable()) {
+    if (sfcEpoch !== sfcOfflineEpoch || !graphEditors.SFC.view || !sfcMatchesSimulator(readDraft())) return;
+    sfcConfirmation = readSFCStatus(state);
+    if (!sfcConfirmation) return;
+  }
   simulatorDeadline = deadline;
   function expire() {
     const remaining = deadline - performance.now();
@@ -229,6 +274,7 @@ function confirmSimulatorRead({ started, epoch }) {
       return;
     }
     clearSimulatorConfirmation();
+    clearSFCStatusView();
     notifySimulatorSnapshot();
   }
   simulatorExpiryTimer = setTimeout(expire, Math.ceil(deadline - performance.now()));
@@ -241,6 +287,7 @@ function invalidateSimulatorConfirmation() {
 
 function invalidateSimulatorPage() {
   invalidateSimulatorConfirmation();
+  clearSFCStatusView();
   notifySimulatorSnapshot();
 }
 
@@ -300,6 +347,20 @@ const graphRunBlocked = () => projectKind(state) !== "ST" && state.run_epoch ===
 const canStop = () => !!state && !stopQueued && writing !== "STOP"
   && (!online || state.mode === "RUN" || writing === "RUN" || state.run_epoch !== undefined || projectKind(state) !== "ST");
 
+function syncGraphEditor(language, view, draft, status = null) {
+  const options = { graph: draft.graph?.language === language ? draft.graph : null,
+    addresses: draft.addresses, symbols: draft.symbols, editable: canEditGraph(language) };
+  if (language === "SFC") {
+    options.status = status;
+    sfcStatusShown = status !== null;
+  }
+  view.sync(options);
+}
+
+function clearSFCStatusView() {
+  if (sfcStatusShown) syncGraphEditor("SFC", graphEditors.SFC.view, readDraft());
+}
+
 function updateControls({ syncGraphs = true } = {}) {
   const enabled = online && !writing;
   const draft = readDraft();
@@ -308,15 +369,18 @@ function updateControls({ syncGraphs = true } = {}) {
   const graphEditor = graphEditors[kind];
   const readOnlyGraph = graphEditor && !graphEditor.view;
   // Reverting an edit must not revive values from a GET started before the revert.
-  if (simulatorDraft && !sameProject(simulatorDraft, draft)) invalidateSimulatorConfirmation();
+  if (simulatorDraft && (!sameProject(simulatorDraft, draft)
+      || (kind === "SFC" && simulatorAddressText !== addressesField.value))) invalidateSimulatorConfirmation();
   simulatorDraft = draft;
+  simulatorAddressText = addressesField.value;
   const { addresses } = draft;
   const problem = symbolProblem(draft.symbols, addresses);
   const invalid = (addresses === null ? addressMessage : problem?.message) ?? "";
-  // V4 file exchange permits orphaned station mappings, unlike validation and SAVE.
-  const exportProblem = kind === "FUP" && problem ? symbolProblem(draft.symbols, addresses, { allowOrphans: true }) : problem;
+  // V4/V5 file exchange permits orphaned station mappings, unlike validation and SAVE.
+  const exportProblem = allowsOrphanSymbols(kind) && problem ? symbolProblem(draft.symbols, addresses, { allowOrphans: true }) : problem;
   const exportInvalid = (addresses === null ? addressMessage : exportProblem?.message) ?? "";
-  const incomplete = invalid ? null : fupDraftProblem(draft);
+  const tooLarge = !exportInvalid && kind === "SFC" && sfcProjectTooLarge(draft);
+  const incomplete = invalid ? null : graphDraftProblem(draft, tooLarge);
   const changed = dirty(draft);
   const conflict = state && !sameProject(baseline, projectOf(state));
   editor.disabled = state === null || kind !== "ST";
@@ -329,11 +393,11 @@ function updateControls({ syncGraphs = true } = {}) {
   addressesField.disabled = state?.mode !== "STOP" || symbolsLocked;
   addressesField.setAttribute("aria-invalid", String(addresses === null));
   byId("run").disabled = !enabled || importing || operandDirty || state.mode === "RUN" || changed || conflict || graphRunBlocked()
-    || !!incomplete || (kind === "FUP" && !!invalid);
+    || !!incomplete || (allowsOrphanSymbols(kind) && !!invalid);
   byId("stop").disabled = !canStop();
   byId("save").disabled = !enabled || importing || operandDirty || state.mode !== "STOP" || !changed || conflict || !!invalid || !!readOnlyGraph || !!incomplete;
   byId("discard").disabled = !enabled || importing || (!operandDirty && !changed && !conflict);
-  byId("export").disabled = !state || operandDirty || !!exportInvalid;
+  byId("export").disabled = !state || operandDirty || !!exportInvalid || tooLarge;
   byId("import").disabled = !state || importing || (usesGraph() && graphLocked());
   validateButton.disabled = !online || importing || operandDirty;
   addSymbol.disabled = !state || symbolsLocked;
@@ -342,10 +406,12 @@ function updateControls({ syncGraphs = true } = {}) {
       + (stateKind !== kind ? ` Serverprojekt: ${stateKind}, Entwurf: ${kind}.` : "")
       + (exportInvalid ? ` Für den JSON-Export korrigieren: ${exportInvalid}` : invalid ? ` ${invalid}` : "")
     : invalid || (changed ? "Ungespeicherte Änderungen" : "Entspricht dem zuletzt gelesenen Simulatorprojekt");
-  const operandStatus = operandDirty ? " Operand noch nicht übernommen. Eingabe übernehmen oder verwerfen." : "";
+  const operandStatus = !operandDirty ? "" : kind === "SFC" ? " Eingabe noch nicht übernommen. Übernehmen oder verwerfen."
+    : " Operand noch nicht übernommen. Eingabe übernehmen oder verwerfen.";
   const runStatus = online && graphRunBlocked() ? ` RUN nicht verfügbar: Der Simulator meldet keine Startfreigabe für ${stateKind}.` : "";
   const editorStatus = readOnlyGraph ? ` ${graphEditor.label}-Editor nicht verfügbar (nur lesbar).` : "";
-  setText(byId("draft"), draftStatus + (incomplete ? ` FUP-Entwurf: ${incomplete.message}` : "") + operandStatus + runStatus + editorStatus);
+  setText(byId("draft"), draftStatus + (incomplete ? ` ${kind}-Entwurf: ${incomplete.message}` : "")
+    + (tooLarge && invalid ? ` ${projectTooLargeMessage}` : "") + operandStatus + runStatus + editorStatus);
   if (changed || operandDirty) window.addEventListener("beforeunload", warnBeforeUnload);
   else window.removeEventListener("beforeunload", warnBeforeUnload);
   for (const view of stationViews.values()) {
@@ -356,8 +422,13 @@ function updateControls({ syncGraphs = true } = {}) {
   if (validationDraft && (!online || !validationIsCurrent(validationDraft, draft))) clearValidation();
   if (syncGraphs) {
     for (const [language, { view }] of graphKinds) {
-      view?.sync({ graph: kind === language ? draft.graph : null, addresses, symbols: draft.symbols, editable: canEditGraph(language) });
+      if (!view) continue;
+      const status = language === "SFC" && sfcConfirmation && !invalid && !incomplete && simulatorDeadline !== null
+        && performance.now() < simulatorDeadline && sfcMatchesSimulator(draft) ? sfcConfirmation : null;
+      syncGraphEditor(language, view, draft, status);
     }
+  } else if (!sfcConfirmation) {
+    clearSFCStatusView();
   }
   bench?.sync(draft);
   library?.sync(draft);
@@ -632,7 +703,10 @@ function applyState(next, { discard = false, savedDraft = null, simulatorRead = 
     baseline = project;
     showDraft(project);
     // Adopting this GET's own project is not a local draft change.
-    if (simulatorRead) simulatorDraft = readDraft();
+    if (simulatorRead) {
+      simulatorDraft = readDraft();
+      simulatorAddressText = addressesField.value;
+    }
   }
   state = next;
   online = true;
@@ -696,8 +770,8 @@ async function requestState(path, payload) {
   }
   if (Object.hasOwn(data, "graph")) {
     const kind = projectKind(data);
-    if (kind !== "KOP" && kind !== "FUP") throw new Error("Ungültige grafische Zustandsantwort");
-    const expectedLists = kind === "KOP" ? ["rungs"] : ["nodes", "wires"];
+    if (!graphKinds.some(([language]) => language === kind)) throw new Error("Ungültige grafische Zustandsantwort");
+    const expectedLists = { KOP: ["rungs"], FUP: ["nodes", "wires"], SFC: ["steps", "transitions"] }[kind];
     if (data.program !== "" || !Object.hasOwn(data, "symbols") || !expectedLists.every((key) => Array.isArray(data.graph[key]))) {
       throw new Error(`Ungültige ${kind}-Zustandsantwort`);
     }
@@ -721,6 +795,7 @@ function poll() {
   const simulatorRead = {
     started: performance.now(),
     epoch: simulatorPageVisible() && !importing ? simulatorEpoch : null,
+    sfcEpoch: sfcOfflineEpoch,
   };
   reading = requestState("state")
     .then((next) => applyState(next, { simulatorRead }))
@@ -747,6 +822,7 @@ async function write(path, payload, savedDraft = null, runNotice = "") {
     return;
   }
   writing = operation;
+  if (draftGraph?.language === "SFC" || projectKind(state) === "SFC") invalidateSimulatorConfirmation();
   updateControls();
   report(stopping ? "Übertrage STOP …" : "Übertrage Änderung …");
   let runFailure = "";
@@ -867,12 +943,12 @@ async function validateDraft() {
     return;
   }
   const problem = symbolProblem(draft.symbols, draft.addresses);
-  if (draft.symbols.some(({ address }) => address === null) || (projectKind(draft) === "FUP" && problem)) {
+  if (draft.symbols.some(({ address }) => address === null) || (allowsOrphanSymbols(projectKind(draft)) && problem)) {
     // An unselected station cannot be represented as a numeric API address.
     showDiagnostics(false, [{ field: "symbols", message: problem.message }], problem);
     return;
   }
-  const incomplete = fupDraftProblem(draft);
+  const incomplete = graphDraftProblem(draft);
   if (incomplete) {
     showDiagnostics(false, [incomplete]);
     return;
@@ -1304,7 +1380,7 @@ function switchPrompt(draft, targetKind) {
 
 function confirmDraftReplacement(prompt) {
   if (!operandDirty) return !prompt || window.confirm(prompt);
-  const warning = "Nicht übernommenen Operandentext verwerfen?";
+  const warning = draftGraph?.language === "SFC" ? "Nicht übernommene Eingaben verwerfen?" : "Nicht übernommenen Operandentext verwerfen?";
   if (!window.confirm(prompt ? `${prompt}\n${warning}` : warning)) return false;
   graphEditors[draftGraph?.language]?.view?.discardOperand?.();
   // The editor reports the new dirty state synchronously. Do not lose the text
@@ -1352,7 +1428,7 @@ addSymbol.addEventListener("click", () => {
 byId("save").addEventListener("click", () => {
   if (byId("save").disabled) return;
   const draft = readDraft();
-  if (!draft.addresses || symbolProblem(draft.symbols, draft.addresses) || fupDraftProblem(draft)) return;
+  if (!draft.addresses || symbolProblem(draft.symbols, draft.addresses) || graphDraftProblem(draft)) return;
   void write("project", { ...draft, expected: baseline }, {
     ...draft, addressText: addressesField.value, replacement: draftReplacement,
   });
@@ -1374,13 +1450,21 @@ byId("stop").addEventListener("click", () => {
   if (canStop()) void write("mode", { mode: "STOP" });
 });
 
+function sfcProjectFile({ addresses, program, symbols, graph }) {
+  return { version: 5, addresses, program, symbols, graph };
+}
+
+function sfcProjectTooLarge(draft) {
+  return new Blob([JSON.stringify(sfcProjectFile(draft))]).size > maxProjectBytes;
+}
+
 function downloadJSON(project, filename) {
-  const graphical = project.version === 3 || project.version === 4;
+  const graphical = project.version === 3 || project.version === 4 || project.version === 5;
   // Match the server's compact encoding; nesting must not inflate valid graphs past 64 KiB.
   const text = graphical ? JSON.stringify(project) : JSON.stringify(project, null, 2) + "\n";
   const file = new Blob([text], { type: "application/json" });
   if (graphical && file.size > maxProjectBytes) {
-    setText(byId("feedback"), "Export nicht möglich: Projektdatei überschreitet 64 KiB.");
+    setText(byId("feedback"), `Export nicht möglich: ${projectTooLargeMessage}`);
     return;
   }
   const url = URL.createObjectURL(file);
@@ -1396,10 +1480,11 @@ byId("export").addEventListener("click", () => {
   const draft = readDraft();
   const { addresses, program, symbols, graph } = draft;
   const kind = projectKind(draft);
-  if (!addresses || symbolProblem(symbols, addresses, { allowOrphans: kind === "FUP" })) return;
+  if (!addresses || symbolProblem(symbols, addresses, { allowOrphans: allowsOrphanSymbols(kind) })) return;
   const version = graphEditors[kind]?.version;
   const project = version === 3 ? { version, addresses, symbols, program, graph }
     : version === 4 ? { version, addresses, program, symbols, graph }
+    : version === 5 ? sfcProjectFile(draft)
     : symbols.length ? { version: 2, addresses, program, symbols } : { version: 1, addresses, program };
   downloadJSON(project, "sentinel-projekt.json");
 });
@@ -1417,7 +1502,12 @@ function checkProjectJSON(text) {
   const childPath = (scope) => !scope ? [] : scope.path.length >= 3 ? scope.path
     : [...scope.path, scope.members ? asciiKey(scope.members.at(-1)) : scope.index];
   const graphLocation = ([root, group, index]) => {
-    if (root !== '"graph"') return "";
+    if (root !== '"graph"' || (version !== 4 && version !== 5)) return "";
+    if (version === 5) {
+      if (Number.isInteger(index) && group === '"steps"') return `Schritt an Position ${index + 1}: `;
+      if (Number.isInteger(index) && group === '"transitions"') return `Transition ${index + 1}: `;
+      return "SFC-Graph: ";
+    }
     if (Number.isInteger(index)) {
       if (group === '"nodes"') return `Block an Position ${index + 1}: `;
       if (group === '"wires"') return `Leitung ${index + 1}: `;
@@ -1447,8 +1537,8 @@ function checkProjectJSON(text) {
     } else if ((fraction || exponent) && !nonIntegerPath) nonIntegerPath = childPath(scope);
     previous = token;
   }
-  if ((version === 3 || version === 4) && nonIntegerPath) {
-    const location = version === 4 ? graphLocation(nonIntegerPath) : "";
+  if ((version === 3 || version === 4 || version === 5) && nonIntegerPath) {
+    const location = graphLocation(nonIntegerPath);
     throw new Error(`${location}Version ${version} benötigt JSON-Ganzzahlen ohne Nachkomma oder Exponent.`);
   }
   for (const { members, path } of objects) {
@@ -1456,7 +1546,7 @@ function checkProjectJSON(text) {
     for (const member of members) {
       const key = JSON.parse(member);
       if (keys.has(key)) {
-        const location = version === 4 ? graphLocation(!path.length && key === "graph" ? ['"graph"'] : path) : "";
+        const location = graphLocation(!path.length && key === "graph" ? ['"graph"'] : path);
         throw new Error(`${location}Doppelter JSON-Schlüssel in der Projektdatei.`);
       }
       keys.add(key);
@@ -1464,13 +1554,17 @@ function checkProjectJSON(text) {
   }
 }
 
+function directSignal(name) {
+  const direct = /^S([0-9]+)\.([IQ])([0-9]+)$/.exec(name); // Syntax was checked by normalize.
+  return direct ? { address: Number(direct[1]), port: direct[2], bit: Number(direct[3]) } : null;
+}
+
 function signalResolver(addresses, symbols) {
   const stations = new Set(addresses);
   const aliases = new Map(symbols.map((symbol) => [symbol.name.toUpperCase(), symbol]));
   return (operand, port, where) => {
     const name = operand.toUpperCase();
-    const direct = /^S([0-9]+)\.([IQ])([0-9]+)$/.exec(name); // Syntax was checked by normalize.
-    const signal = direct ? { address: Number(direct[1]), port: direct[2], bit: Number(direct[3]) } : aliases.get(name);
+    const signal = directSignal(name) ?? aliases.get(name);
     if (!signal) throw new Error(`${where}: Unbekannter Alias in der Symboltabelle.`);
     if (!stations.has(signal.address)) throw new Error(`${where}: Station S${signal.address} ist nicht konfiguriert.`);
     if (signal.port !== port) throw new Error(`${where}: Operand muss ${port === "I" ? "einen Eingang (I)" : "einen Ausgang (Q)"} bezeichnen.`);
@@ -1536,17 +1630,25 @@ function fupDraftProblem({ graph, addresses, symbols }) {
   return null;
 }
 
+function graphDraftProblem(draft, tooLarge) {
+  if (projectKind(draft) !== "SFC") return fupDraftProblem(draft);
+  if (tooLarge ?? sfcProjectTooLarge(draft)) return { field: "project", message: projectTooLargeMessage };
+  const { api } = graphEditors.SFC;
+  if (typeof api?.problem !== "function") return { field: "graph", message: "SFC-Prüfung nicht verfügbar." };
+  return api.problem(draft.graph, draft.addresses, draft.symbols);
+}
+
 function parseProjectFile(text) {
   // Only legacy ST imports allow a UTF-8 BOM.
   const bom = text.startsWith("\ufeff");
   const json = bom ? text.slice(1) : text;
   checkProjectJSON(json);
   const project = JSON.parse(json);
-  if (![1, 2, 3, 4].includes(project?.version) || !validAddresses(project.addresses) || typeof project.program !== "string") {
-    throw new Error("Erwartet: Projektversion 1 oder 2 (ST), Version 3 (KOP) oder Version 4 (FUP) und gültige Stationsadressen.");
+  if (![1, 2, 3, 4, 5].includes(project?.version) || !validAddresses(project.addresses) || typeof project.program !== "string") {
+    throw new Error("Erwartet: Projektversion 1 oder 2 (ST), Version 3 (KOP), Version 4 (FUP) oder Version 5 (SFC) und gültige Stationsadressen.");
   }
   const { version, addresses, program } = project;
-  const kind = version === 3 ? "KOP" : version === 4 ? "FUP" : "ST";
+  const kind = graphKinds.find(([, entry]) => entry.version === version)?.[0] ?? "ST";
   const graphical = kind !== "ST";
   if (graphical && bom) throw new Error(`Version ${version} erwartet UTF-8-JSON ohne BOM.`);
   const fields = ["version", "addresses", "program"];
@@ -1559,11 +1661,11 @@ function parseProjectFile(text) {
     throw new Error("Version 2 benötigt eine nicht leere Symbolliste.");
   }
   if (graphical && (program !== "" || !Array.isArray(project.symbols) || project.graph?.language !== kind)) {
-    const name = kind === "KOP" ? "einen Kontaktplan" : "einen Funktionsplan";
+    const name = { KOP: "einen Kontaktplan", FUP: "einen Funktionsplan", SFC: "eine Schrittkette" }[kind];
     throw new Error(`Version ${version} benötigt ${name}, eine Symbolliste und einen leeren Programmtext.`);
   }
   const symbols = project.symbols ?? [];
-  const problem = symbolProblem(symbols, addresses, { allowOrphans: kind === "FUP" });
+  const problem = symbolProblem(symbols, addresses, { allowOrphans: allowsOrphanSymbols(kind) });
   if (problem) throw new Error(problem.message);
   const draft = { addresses, program, symbols };
   if (graphical) {
@@ -1576,11 +1678,10 @@ function parseProjectFile(text) {
 }
 
 async function readProjectFile(file) {
-  const tooLarge = "Projektdatei überschreitet 64 KiB.";
-  if (file.size > maxProjectBytes) throw new Error(tooLarge);
+  if (file.size > maxProjectBytes) throw new Error(projectTooLargeMessage);
   if (typeof file.arrayBuffer === "function" && typeof TextDecoder === "function") {
     const bytes = await file.arrayBuffer();
-    if (bytes.byteLength > maxProjectBytes) throw new Error(tooLarge);
+    if (bytes.byteLength > maxProjectBytes) throw new Error(projectTooLargeMessage);
     try {
       return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
     } catch {
@@ -1588,7 +1689,7 @@ async function readProjectFile(file) {
     }
   }
   const text = await file.text(); // Legacy local file mocks expose only text().
-  if (new Blob([text]).size > maxProjectBytes) throw new Error(tooLarge);
+  if (new Blob([text]).size > maxProjectBytes) throw new Error(projectTooLargeMessage);
   return text;
 }
 
@@ -1618,8 +1719,9 @@ projectFile.addEventListener("change", async () => {
     }
     if (!confirmDraftReplacement(prompt)) return;
     showDraft(project);
-    const orphan = kind === "FUP" && symbolProblem(project.symbols, project.addresses);
-    setText(byId("feedback"), orphan ? `Nur als Entwurf importiert. Vor dem Speichern korrigieren: ${orphan.message}`
+    const problem = allowsOrphanSymbols(kind) && symbolProblem(project.symbols, project.addresses);
+    const incomplete = problem || (kind === "SFC" && graphDraftProblem(project));
+    setText(byId("feedback"), incomplete ? `Nur als Entwurf importiert. Vor dem Speichern korrigieren: ${incomplete.message}`
       : "Nur als Entwurf importiert. Zum Übernehmen in STOP speichern.");
   } catch (error) {
     setText(byId("feedback"), "Import fehlgeschlagen: " + errorText(error));
@@ -1683,7 +1785,9 @@ for (const [language, graphEditor] of graphKinds) {
   }, (unconfirmed) => {
     if (draftGraph?.language !== language || operandDirty === unconfirmed) return;
     operandDirty = unconfirmed;
-    // sync() may be accepting an applied operand right now. Only update host controls.
+    if (language === "SFC") invalidateSimulatorConfirmation();
+    // sync() may be accepting an applied operand right now. Only update host controls
+    // and remove a visible SFC mark if its confirmation was just invalidated.
     updateControls({ syncGraphs: false });
   });
 }
@@ -1692,6 +1796,12 @@ window.addEventListener("pagehide", () => {
   invalidateSimulatorPage();
 });
 window.addEventListener("pageshow", () => { simulatorPageActive = true; });
+window.addEventListener("offline", () => {
+  // A later GET can still reach the local simulator regardless of browser online status.
+  sfcOfflineEpoch++;
+  if (sfcConfirmation) clearSimulatorConfirmation();
+  clearSFCStatusView();
+});
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) invalidateSimulatorPage();
 });

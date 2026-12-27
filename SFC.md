@@ -1,0 +1,112 @@
+# Schrittkette (SFC) · Nur Simulator
+
+Projektversion 5 (V5) führt eine Schrittkette mit genau einem aktiven Schritt in RUN aus. Der Graph ist die einzige Programmquelle; `program` bleibt leer. Eine Aktion setzt genau einen simulierten Sollausgang. Eine Transition prüft den Pegel eines einzelnen Eingangs, direkt oder negiert; sie wartet nicht auf eine Flanke. Das ist ein begrenztes Simulatorprofil, kein vollständiges IEC‑61131‑3-SFC.
+
+## Beispiel laden und starten
+
+1. Im Simulator **STOP** wählen und [`examples/schrittkette.json`](examples/schrittkette.json) über **JSON als Entwurf importieren** öffnen. Einen gegebenenfalls nötigen Ersatz des bisherigen Entwurfs bewusst bestätigen. Unter **Projekteditor** erscheint **Schrittkette (SFC) · Nur Simulator**. Der Import ersetzt weder das gespeicherte Projekt noch startet er es.
+2. **SFC prüfen** prüft ohne Speichern oder Moduswechsel, auch in RUN. In STOP über **Projekt speichern** den Entwurf übernehmen. Speichern prüft nochmals; die separate Schaltfläche **SFC prüfen** ist keine Freigabe und keine Voraussetzung zum Speichern.
+3. Die Eingänge im **E/A-Monitor** an **Station 5** vorwählen und **RUN (Start)** wählen. Die Signalfolge unten erprobt beide Zweige. RUN startet den gespeicherten Stand, nicht den Entwurf. Bei abweichendem oder unfertigem Entwurf, Projektkonflikt oder fehlender RUN-Epoche bietet der Browser keinen RUN-Start an.
+
+## Beispiel grafisch nachbauen
+
+1. In **STOP** unter **Simulierte Stationsadressen** nur `5` einstellen. In der **Symboltabelle** über **Symbol hinzufügen** diese Zuordnungen anlegen oder vorhandene Zeilen anpassen: `Wahl` → `S5.I0`, `Weiter` → `S5.I1`, `Reset` → `S5.I2`, `Links` → `S5.Q0`, `Rechts` → `S5.Q1`, `Fertig` → `S5.Q2`. Andere Symbolzeilen für den exakten Nachbau entfernen.
+2. **Neue Schrittkette** wählen und bei Bedarf den Ersatz der bisherigen Entwurfslogik bestätigen. Ist bereits SFC geöffnet, den bisherigen Entwurf bei Bedarf exportieren und zunächst **Zu ST wechseln** wählen; den leeren Zwischenentwurf nicht speichern. Die neue Kette enthält bereits `#1 Start` und `#2 Aktiv` sowie die Transition `#1 → #2` mit `S5.I0`.
+3. `#2 Aktiv` anklicken. Unter **Schrittdetails** den Namen, die **Ausgangsaktion (leer: keine)** sowie **Spalte** und **Zeile** nach Tabelle ändern und **Schritt übernehmen** wählen. `#1 Start` bleibt unverändert. **Gesamtes Raster zeigen** wählen, falls eine Zielzelle nicht sichtbar ist. Die Schritte `#3` und `#4` in dieser Reihenfolge aus **Palette: Schritt einsetzen** auf freie Zellen ziehen. Ohne Ziehen: Palette anklicken, freie **+**-Zelle wählen oder Koordinaten einstellen und **Schritt hier einsetzen** wählen. Neue Schritte bekommen die kleinste freie ID. Namen und Aktionen anschließend in den Schrittdetails übernehmen. Vorhandene Schritte lassen sich durch Ziehen oder über **Spalte** und **Zeile** verschieben.
+
+   | ID | Schrittname | Spalte | Zeile | Initialschritt | Ausgangsaktion |
+   | ---: | --- | ---: | ---: | --- | --- |
+   | 1 | Start | 1 | 0 | ja | – |
+   | 2 | Linksweg | 0 | 1 | nein | Links |
+   | 3 | Rechtsweg | 2 | 1 | nein | Rechts |
+   | 4 | Ende | 1 | 2 | nein | Fertig |
+
+4. Die vorhandene Bedingung `S5.I0` im Raster anklicken, unter **Transitionsdetails** die **Eingangsbedingung** auf `Wahl` ändern und **Transition übernehmen** wählen. Die übrigen Transitionen in Tabellenreihenfolge vom **↗** am Quellschritt auf den Zielschritt ziehen. Ohne Ziehen: **↗** oder in den Schrittdetails **Transition hinzufügen** anklicken, unter **Ziel von …** den Zielschritt wählen und **Transition verbinden** wählen. Dann die jeweilige **Eingangsbedingung** und **Eingang negieren (NICHT)** nach Tabelle setzen und Änderungen mit **Transition übernehmen** bestätigen. Die zweite ausgehende Transition übernimmt zunächst den Operanden der ersten mit umgekehrter Negation; die Einstellungen trotzdem kontrollieren.
+
+   | Von | Nach | Eingangsbedingung | Negiert |
+   | ---: | ---: | --- | --- |
+   | 1 | 2 | Wahl | nein |
+   | 1 | 3 | Wahl | ja |
+   | 2 | 4 | Weiter | nein |
+   | 3 | 4 | Weiter | nein |
+   | 4 | 1 | Reset | nein |
+
+5. Ein doppelter Rand kennzeichnet den Initialschritt, `¬` eine negierte Bedingung. Die Pfeile zeigen zum Ziel; gekreuzte Linien mit Lücke sind nicht verbunden. Über **Schritt oder Transition wählen → Im Raster zeigen** lässt sich ein Element auch ohne Anklicken seiner Karte oder Bedingung finden. Offene Eingaben mit **Schritt übernehmen**, **Transition übernehmen** oder **Eingabe verwerfen** abschließen; bis dahin sind Prüfen, Speichern, Export und RUN-Start gesperrt. STOP bleibt möglich. **SFC prüfen**, dann in STOP **Projekt speichern**.
+
+## Signalfolge: beide Zweige, Warten, Reset und STOP
+
+Nach jeder Einstellung auf das stabile Bild warten. Beobachtet werden die **Sollausgänge** von Station 5, keine physischen Rückmeldungen. Alle drei Eingänge lassen sich auch in STOP vorwählen.
+
+| Bedienung | Wahl (`I0`) | Weiter (`I1`) | Reset (`I2`) | Stabiles Bild bei RUN beziehungsweise nach STOP |
+| --- | ---: | ---: | ---: | --- |
+| In STOP vorwählen, dann RUN | 1 | 0 | 0 | `Linksweg` wartet; nur `Q0` ist an. |
+| Wahl aus, Weiter bleibt aus | 0 | 0 | 0 | `Linksweg` wartet weiter; Wahl schaltet einen laufenden Zweig nicht um. |
+| Weiter ein | 0 | 1 | 0 | `Ende` wartet; nur `Q2` ist an. |
+| Erst Weiter aus, dann Reset ein | 0 | 0 | 1 | Über `Start` in den `Rechtsweg`; nur `Q1` ist an. |
+| Reset aus, Wahl ein, Weiter bleibt aus | 1 | 0 | 0 | `Rechtsweg` wartet weiter; nur `Q1` ist an. |
+| Weiter ein | 1 | 1 | 0 | Wieder `Ende`; nur `Q2` ist an. |
+| STOP bei unveränderten Eingängen | 1 | 1 | 0 | Alle Sollausgänge sofort 0; `Start` ist bereit, keine Schrittaktion aktiv. |
+
+`Reset` ist ausschließlich die Transition von `Ende` zurück zu `Start`, kein globaler Reset. Im Übergangsscan selbst wirkt noch die Aktion von `Ende`. `Start` wertet im nächsten Scan `Wahl` erneut aus; ein stabiler Aufenthalt in `Start` ist in diesem Beispiel nicht zu erwarten. **STOP** setzt dagegen die gesamte Kette aus jedem Schritt zurück. Für eine getrennte Startprobe des rechten Pfads: in STOP `Wahl = Weiter = Reset = 0` einstellen und RUN wählen. Bei STOP bleiben die simulierten Eingänge gesetzt. Es gibt keinen automatischen Wiederanlauf; ein expliziter RUN beginnt am Initialschritt. Ein erneuter RUN-Befehl bei bereits laufender Runtime setzt die Kette nicht zurück.
+
+**Scan-genau bei bereits gesetztem Weiter:** In STOP `Weiter = 1`, `Reset = 0` und eine Wahl vorgeben. Für beide Varianten ist dies die erwartete Folge ab RUN; die Browserabfrage kann die einzelnen Übergangsscans überspringen.
+
+| Scan | `executed` | `active` bei Wahl 1 / Wahl 0 | Gesetzter Ausgang bei Wahl 1 / Wahl 0 |
+| ---: | --- | --- | --- |
+| 1 | `1 Start` | `2 Linksweg` / `3 Rechtsweg` | keiner / keiner |
+| 2 | `2 Linksweg` / `3 Rechtsweg` | `4 Ende` / `4 Ende` | `Q0` / `Q1` |
+| 3 | `4 Ende` | `4 Ende` / `4 Ende` | `Q2` / `Q2` |
+
+## Scan, Laufzustand und Fristen
+
+- Ein RUN-Scan nimmt ein vollständiges Eingangsabbild. Er beginnt mit einem genullten Ausgangsabbild, wertet die Aktion des Schritts zu Scanbeginn aus und schaltet danach höchstens eine Transition. Erst beim erfolgreichen Commit nach Zeit- und STOP-Generationsprüfung werden E/A und Folgeschritt gemeinsam übernommen. Ein Schritt ohne Nachfolger bleibt aktiv. Bei einem Scanfehler wird das neue Abbild verworfen, die bisherigen Eingänge bleiben erhalten, alle Sollausgänge gehen sofort auf 0 und die Kette geht in STOP zum Initialschritt zurück. Die Meldung `scan_error` bleibt bis zu explizitem RUN oder erfolgreichem Projektersatz erhalten.
+- `active` ist die ID für den **Folgezyklus**, `executed` die ID des Schritts, dessen Aktion im letzten erfolgreichen RUN-Scan ausgewertet wurde (auch bei `action: null`). Direkt nach einer Transition können die IDs verschieden sein. In STOP und vor dem ersten RUN-Scan gilt `active = Initial-ID`, `executed = null`. Bei bestätigtem fehlerfreiem STOP zeigt der Editor **Bereit**, nicht **Ausgewertet**.
+- Die SFC-Markierungen stammen nur aus einem erfolgreichen `GET /api/state` für den unveränderten, passenden Entwurf und gespeicherten Stand. Der SFC-Status muss sowohl strukturell als auch mit dem simulierten Sollausgangsabbild konsistent sein. In STOP, bei `executed: null` oder bei `action: null` am ausgewerteten Schritt müssen alle Ausgangswörter 0 sein. Andernfalls darf über alle Stationswörter hinweg genau das eine zur Aktion von `executed` passende Bit gesetzt sein: Die direkte Q-Adresse bzw. der zu einer Q-Adresse aufgelöste Alias bestimmt Station und Bit. Eingangspegel sind kein Kriterium; sie können sich seit dem Scan geändert haben. Hat `executed` zwei komplementäre ausgehende Transitionen, muss eine davon genommen worden sein: `active === executed` ist dann ungültig und wird nicht markiert.
+- Normalerweise fragt der Browser etwa alle 750 ms ab. Die Anzeige verfällt 1.500 ms nach **Beginn** des GET, nicht nach dessen Antwort. Bei versteckter Seite, Entwurfsänderung, offenen Eingaben, Import, Schreibvorgang, Verbindungsverlust oder Scanfehler entfallen die Schrittmarkierungen. Das `offline`-Ereignis von `window` entwertet die Anzeige und noch laufende GET-Bestätigungen sofort; deren verspätete Antworten dürfen sie nicht wiederherstellen. Der Editor meldet **Kein bestätigter aktueller SFC-Laufzustand.** Erst ein neuer, erfolgreicher und passender Simulator-GET kann wieder markieren. Der lokale Simulator braucht dafür kein Internet; es gibt keine externe Netzprüfung und keinen automatischen Moduswechsel.
+- Die 5 s Browser-Timeout für Simulatoranfragen sind von der Anzeigefrist unabhängig. Ein Timeout bestätigt weder RUN noch STOP; STOP bleibt separat anforderbar. Wird STOP während einer ausstehenden Änderung gewählt, merkt der Browser ihn vor und sendet ihn nach Abschluss oder Timeout der vorherigen Anfrage. Kein automatischer RUN-Versuch.
+- Der Simulator wartet etwa 50 ms zwischen den Hintergrunddurchläufen, ohne garantierten Takt. `cycle_ms` misst Rechenzeit, nicht Zyklusabstand. Die monotone Scanzeit darf in RUN nicht rückwärts laufen; sie ist keine Ausführungsfrist. Die Anzeigefrist begrenzt nur die Gültigkeit einer Browseranzeige, nicht den laufenden Scan.
+
+## Entwürfe, Diagnose und Profilwechsel
+
+**Entwurf als JSON exportieren** lädt `sentinel-projekt.json` mit der Entwurfsquelle, ohne Laufzustand, E/A-Abbilder oder Modus. Ein strukturell gültiger, semantisch unfertiger Graph bleibt als JSON importier- und exportierbar: etwa ohne Initialschritt, mit nicht erreichbaren Schritten, mit noch nicht aufgelösten Operanden-Aliasen oder mit zwei nicht komplementären Alternativzweigen. Einen unbekannten Alias kann man durch einen passenden Eintrag in der Symboltabelle oder durch Ändern des Operanden korrigieren. **Unfertiger Entwurf** listet die lokalen Hinweise; zuordenbare Hinweise springen zum betroffenen Element. **SFC prüfen** meldet solche Fehler lokal; vollständige Entwürfe werden serverseitig geprüft. Unfertige Entwürfe sind serverseitig weder speicher- noch ausführbar.
+
+Davon zu unterscheiden sind strukturelle Fehler: Verweist `from` oder `to` auf eine nicht vorhandene Schritt-ID, wird der JSON-Import abgewiesen. Das gilt auch bei doppelten Schritt-IDs oder falschen Feldtypen. Solche Fehler werden nicht als unfertiger Entwurf übernommen.
+
+**Fehlerprobe:** Am Zweig `Start → Rechtsweg` die Negation ausschalten und **Transition übernehmen** wählen. **SFC prüfen** meldet am Schritt `Start`, dass die zwei Bedingungen auf demselben aufgelösten Eingang einmal direkt und einmal negiert sein müssen. Der Zwischenstand lässt sich als Entwurf exportieren. Negation wieder aktivieren, übernehmen und erneut prüfen. Ein einzelner ausgehender Übergang ist zulässig und wartet, wenn seine Bedingung nicht erfüllt ist; es gibt keine implizite Zweigpriorität.
+
+Entfernte Stationen können wie bei V4 ansonsten gültige Symbolzeilen im lokalen JSON verwaisen lassen. Die alte Zuordnung bleibt beim Export und Reimport erhalten; sie wird nicht automatisch umgebogen. Solange eine Symbolzeile auf eine fehlende Station verweist, ist das Projekt auch ohne Verwendung dieses Symbols nicht speicherbar. Station wieder hinzufügen oder Zuordnung und gegebenenfalls Operanden korrigieren. Bei einem Konflikt den eigenen Entwurf bei Bedarf exportieren und **Serverstand laden** wählen.
+
+V1/V2 bleiben ST, V3 [KOP](KOP.md), V4 [FUP](FUP.md), V5 SFC. **Neue Schrittkette**, **Neuer Kontaktplan**, **Neuer Funktionsplan**, **Zu ST wechseln** oder ein Import ersetzen nur den Entwurf. Verlust von Entwurfslogik oder offenen Eingaben wird ausdrücklich bestätigt. **Zu ST wechseln** öffnet einen leeren ST-Entwurf; es gibt keine automatische Übersetzung. Erst **Projekt speichern** in STOP wechselt den Serverstand mitsamt Adressen, Symbolen und Logik. Grafikprojekte werden nur in STOP bearbeitet, importiert oder ersetzt; in RUN sind sie nur lesbar.
+
+## Dateiformat und Grenzen
+
+Die V5-Datei ist UTF-8-JSON ohne BOM, höchstens 64 KiB (65.536 Bytes) einschließlich Hülle und Symbolen; auch der Graph ist auf höchstens 64 KiB begrenzt. Export und Speicherung schreiben kompaktes JSON ohne Schluss-LF. Eingerücktes JSON ist zulässig und zählt vollständig zum Limit. Doppelte Schlüssel, auch nach Auflösen von Escapes, und zusätzliche Felder sind auf keiner Ebene zulässig. Ganzzahlen ohne Nachkomma oder Exponent schreiben (`1`, nicht `1.0` oder `1e0`).
+
+**Importierbares Minimalbeispiel für Station 5:** Den folgenden JSON-Block unverändert als UTF-8-JSON speichern und in STOP über **JSON als Entwurf importieren** laden. Die Datei enthält beide Schritte und die Stationsadresse; zusätzliche Symbole oder Dateien sind nicht nötig. Nach Prüfen, Speichern und RUN wartet `Start` auf `S5.I0`; ab dem nächsten Scan nach der Transition setzt `Aktiv` nur `S5.Q0` und bleibt ohne Nachfolger aktiv.
+
+```json
+{"version":5,"addresses":[5],"program":"","symbols":[],"graph":{"language":"SFC","steps":[{"id":1,"name":"Start","x":1,"y":0,"initial":true,"action":null},{"id":2,"name":"Aktiv","x":1,"y":1,"initial":false,"action":"S5.Q0"}],"transitions":[{"from":1,"to":2,"operand":"S5.I0","negated":false}]}}
+```
+
+| Ebene | Exakte Felder und Grenzen |
+| --- | --- |
+| Projekt | `version` (Ganzzahl 5), `addresses` (konfigurierte Stationsadressen), `program` (leerer String), `symbols` (Liste, auch leer), `graph`. Symbolzeilen enthalten genau `name`, `address`, `port`, `bit`. |
+| `graph` | `language` (`"SFC"`), `steps` (1–32 Schritte), `transitions` (0–64 Transitionen). |
+| Schritt | `id` (eindeutige Ganzzahl 1–65.535), `name` (ASCII `[A-Za-z_][A-Za-z0-9_]{0,31}`, ohne Beachtung der Groß-/Kleinschreibung eindeutig), `x` (Spalte) und `y` (Zeile) als Ganzzahlen 0–15, pro Zelle höchstens ein Schritt; `initial` als Boolean, `action` als `null` oder einzelner Ausgang. |
+| Transition | `from` und `to` (Ganzzahlen 1–65.535), `operand` (einzelner Eingang) und `negated` (Boolean, `true` invertiert). Quelle und Ziel müssen vorhandene, unterschiedliche Schritte sein. |
+
+`initial` und `negated` akzeptieren nur `true` oder `false`, weder Zahlen noch Zeichenketten. Ein ausführbarer Graph hat genau einen Initialschritt und von dort sind alle Schritte über Kanten erreichbar. Kein doppeltes Kantenpaar, höchstens zwei ausgehende Transitionen je Schritt. Bei zwei Zweigen müssen beide denselben **aufgelösten** Eingang prüfen, einmal direkt und einmal negiert; Alias und Direktadresse dürfen gemischt werden. Konvergenzen und Schleifen über andere Schritte sind erlaubt, Selbstübergänge nicht. Rasterpositionen und Listenreihenfolge bestimmen keine Ausführungspriorität.
+
+Operanden verwenden die KOP-Kanalsyntax: 1–64 ASCII-Zeichen, direkter Kanal wie `S5.I0` oder Alias aus der Symboltabelle, ohne Beachtung der Groß-/Kleinschreibung. Stationsnummern 0–125 (2 reserviert), Bitnummern 0–15, keine führenden Nullen. Die Station muss konfiguriert sein. Transitionen lesen nur `I`, Aktionen schreiben nur `Q`. Verschiedene Schritte dürfen denselben physischen Ausgang verwenden; außerhalb eines hierfür ausgewerteten Schritts ist der Ausgang aus. Keine Ausdrücke, parallelen Schritte, RETAIN-Werte, Timer oder anderen ST-Bausteine. Kein Live-, PROFIBUS-, DP-CLI-, Prüfstands- oder Transfervorschaupfad. ST-Bibliothek, grafischer ST-Logik-Assistent und virtuelle E/A-Zuordnung für ST sind nicht Teil dieses Profils.
+
+## Simulator-API und STOP-Epoche
+
+V5 verwendet dieselbe Grafikhülle und denselben Ablauf für `expected`, Prüfen, Speichern und Start wie V4; es kommen keine HTTP-API-Routen hinzu. Das API-Projekt enthält genau `addresses`, `program` (leer), `symbols` (auch `[]`) und `graph`, **ohne** `version`. `Runtime.state()` und erfolgreiche HTTP-Zustandsantworten enthalten für SFC zusätzlich `graph`, `symbols` und auf oberster Ebene `sfc: {active: ID, executed: ID | null}`; Adressen stehen in `stations`. Das Zustandsobjekt ist kein API-Projekt. `sfc` gehört weder in die Projektdatei noch in `graph`, das API-Projekt oder `expected`. V1–V4 haben kein `sfc`-Zustandsfeld.
+
+- `POST /api/validate` prüft schreibgeschützt in STOP und RUN. Graphfehler stehen in `diagnostics` mit `field: "graph"` und deutscher `message`, möglichst mit Schritt-ID oder 1-basierter Position in `steps` bzw. `transitions`. Die Prüfung kann beim ersten Fehler enden. Adress-, Symbol- oder Größenfehler können andere Felder betreffen. Doppelte Schlüssel sind auch in API-Anfragen unzulässig.
+- `POST /api/project` nimmt zum vollständigen neuen Projekt `expected` mit dem vollständigen bisherigen Serverstand entgegen. Speichern nur in STOP und ohne Teilübernahme. Für SFC → ST verlangt das neue Projekt eine explizite Symbolliste (ggf. leer), aber keinen `graph`. `/api/program` ist für ein gespeichertes SFC-Projekt gesperrt.
+- `POST /api/mode` mit `mode: "RUN"` braucht den vollständigen gespeicherten Projektstand als `expected` sowie die aktuelle `run_epoch` daneben. JSON-Werttypen und Listenreihenfolge müssen bei `expected` passen, die Reihenfolge der Objektschlüssel nicht. Fehlende oder abweichende Angaben führen zu HTTP 409, ohne den Modus zu ändern. STOP benötigt keines dieser Felder und wird durch eine alte Epoche nicht blockiert.
+- `run_epoch` steht auf oberster Ebene erfolgreicher HTTP-Zustandsantworten, nicht in `Runtime.state()`, Projektdatei, `graph` oder `expected`. Unter `server.lock` ist sie an die Identität der aktuellen Runtime und deren STOP-Generation gebunden. Bei einem Wechsel erzeugt der Server vor der nächsten Zustandsantwort bzw. vor einem Epochenvergleich eine neue UUID. Damit entwerten ein Scanfehler, jedes erneute STOP und auch ein inhaltlich identischer erfolgreicher Projektersatz ältere Starts, selbst ohne dazwischenliegenden GET. Das ist keine Authentifizierung und macht kein RUN ungeschehen, das der Server bereits vor STOP ausgeführt hat. Alte ST-Clients ohne Epochenfeld bleiben nach den bisherigen Regeln ausgenommen.
+- Der Browser bindet RUN an die vor dem Klick sichtbare Epoche; ein späterer GET ersetzt sie für diesen Klick nicht. Ohne Epoche (etwa in einer Alt- oder Mock-Antwort) bietet er für SFC kein RUN an. Bei einer geänderten Startfreigabe nach Sichtung des Zustands bewusst neu starten, nicht automatisch wiederholen.
+
+Offline-Prüfroutine im Projektverzeichnis: `python3 -B -m unittest -v test_sfc` (Signalfolge, Formatgrenzen, Profilwechsel und Epochenkonflikte mit HTTP-Handlern ohne Listener oder Geräte). Die manuelle Simulatorprobe steht unter [Signalfolge](#signalfolge-beide-zweige-warten-reset-und-stop).

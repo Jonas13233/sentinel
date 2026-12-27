@@ -216,13 +216,19 @@ class EngineeringHTTPTest(unittest.TestCase):
         runtime.set_input(5, 0, True)
         self.server.project = object()
         bad = {**SYMBOLIC, "program": "(* vorher *)\r\n(* zweite Zeile *)\r(*🚦*) Lamp := ;"}
-        epoch = self.assert_state_response(self.request("/api/state"), runtime.state())
+        previous_epoch = self.assert_state_response(self.request("/api/state"), runtime.state())
         with patch("server.save_project") as save:
             for mode in ("STOP", "RUN"):
                 with self.subTest(mode=mode):
                     runtime.set_mode(mode)
                     runtime.tick()
                     before = runtime.state()
+                    epoch = self.assert_state_response(self.request("/api/state"), before)
+                    if mode == "STOP":
+                        self.assertNotEqual(epoch, previous_epoch)
+                    else:
+                        self.assertEqual(epoch, previous_epoch)
+                    previous_epoch = epoch
                     self.assertEqual(self.request("/api/validate", SYMBOLIC), (200, {"valid": True, "diagnostics": []}))
                     status, result = self.request("/api/validate", bad)
                     self.assertEqual(status, 200)

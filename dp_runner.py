@@ -63,8 +63,8 @@ def load_project(path):
     if len(raw) > MAX_PROJECT_BYTES:
         raise ValueError("Projekt ist größer als 64 KiB.")
     obj = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_keys)
-    if isinstance(obj, dict) and ("graph" in obj or obj.get("version") in (3, 4)):
-        raise ValueError("Grafische Projekte (KOP/FUP) sind nur im Simulator erlaubt, nicht im PROFIBUS-DP-Runner.")
+    if isinstance(obj, dict) and ("graph" in obj or obj.get("version") in (3, 4, 5)):
+        raise ValueError("Grafische Projekte (KOP/FUP/SFC) sind nur im Simulator erlaubt, nicht im PROFIBUS-DP-Runner.")
     if not isinstance(obj, dict) or set(obj) != {"version", "addresses", "program"}:
         raise ValueError("Projektfelder müssen version, addresses und program sein.")
     if type(obj["version"]) is not int or obj["version"] != 1:

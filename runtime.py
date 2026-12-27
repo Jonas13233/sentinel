@@ -10,6 +10,7 @@ from types import MappingProxyType
 
 from fup import compile_graph as compile_fup, graph_state as fup_state, scan_plan as scan_fup
 from kop import GraphError, compile_graph as compile_kop, graph_state as kop_state
+from sfc import compile_graph as compile_sfc, graph_state as sfc_state, scan_plan as scan_sfc
 from st_blocks import PINS, BlockState, advance
 from st_pou import (MAX_DEFINITIONS, MAX_FRAME_SLOTS, Budget, Definition, FrameRef,
                     FunctionCall)
@@ -873,6 +874,7 @@ class Runtime:
         self._program = None
         self._graph = None
         self._instructions = ()
+        self._sfc_cursor = None  # (Schritt für nächsten Scan, zuletzt ausgeführter Schritt)
         self._local_initial = self._locals = None
         self._definitions = _NO_POUS
         self._block_types = {}
@@ -899,6 +901,8 @@ class Runtime:
         """Übernimmt ein vollständiges E/A-Abbild oder stoppt mit ScanError."""
         mode, stop_generation = self._mode, self._stop_generation
         running = mode == "RUN"
+        sfc_cursor = self._sfc_cursor
+        sfc_plan = self._instructions if sfc_cursor is not None else None
         try:
             start = perf_counter()
             now = self._clock_ns() if now_ns is None else now_ns
@@ -910,7 +914,10 @@ class Runtime:
             outputs = dict.fromkeys(self._addresses, 0)
             pending = self._locals
             if running:
-                if self._graph is not None and self._graph[0] == "FUP":
+                if sfc_plan is not None:
+                    active, _ = sfc_cursor
+                    sfc_cursor = scan_sfc(sfc_plan, active, inputs, outputs), active
+                elif self._graph is not None and self._graph[0] == "FUP":
                     scan_fup(self._instructions, inputs, outputs)
                 elif pending is None:
                     for target, mask, steps in self._instructions:
@@ -937,6 +944,7 @@ class Runtime:
         self._inputs, self._outputs = inputs, outputs
         if running:
             self._locals = pending
+            self._sfc_cursor = sfc_cursor
         self._last_scan_ns = now if running else None
         return result
 
@@ -965,7 +973,12 @@ class Runtime:
                                 for name, address, port, bit in self._symbols]
         if self._graph is not None:
             language, snapshot = self._graph
-            state["graph"] = fup_state(snapshot) if language == "FUP" else kop_state(snapshot)
+            if language == "SFC":
+                active, executed = self._sfc_cursor
+                state["graph"] = sfc_state(snapshot)
+                state["sfc"] = {"active": active, "executed": executed}
+            else:
+                state["graph"] = fup_state(snapshot) if language == "FUP" else kop_state(snapshot)
         if self._locals is not None:
             visible = {}
             for name, value in self._locals.items():
@@ -1037,6 +1050,8 @@ class Runtime:
         if mode == "STOP":
             self._stop_generation += 1
             self._outputs = dict.fromkeys(self._addresses, 0)
+            if self._sfc_cursor is not None:
+                self._sfc_cursor = self._instructions.initial, None
             # _locals enthält nur übernommene Werte, nie die Arbeitskopie eines Scans.
             self._locals = (self._local_initial | self.retained_values()
                             if self._retained_names else self._local_initial)
@@ -1096,22 +1111,23 @@ class Runtime:
         self._scan_error = None
 
     def set_graph(self, graph, *, symbols):
-        """Übernimmt ein vollständig geprüftes KOP- oder FUP-Programm; nur in STOP."""
+        """Übernimmt ein vollständig geprüftes KOP-, FUP- oder SFC-Programm; nur in STOP."""
         if self._mode != "STOP":
             raise ValidationError("Programmänderungen sind nur in STOP erlaubt.", "graph")
         mapping = _validate_symbols(symbols, self._addresses, strict=True)
         language = graph.get("language") if type(graph) is dict else None
-        if type(language) is not str or language not in ("KOP", "FUP"):
-            raise ValidationError("Graph: language muss KOP oder FUP sein.", "graph")
-        compiler = compile_fup if language == "FUP" else compile_kop
+        compilers = {"KOP": compile_kop, "FUP": compile_fup, "SFC": compile_sfc}
+        if type(language) is not str or language not in compilers:
+            raise ValidationError("Graph: language muss KOP, FUP oder SFC sein.", "graph")
         try:
-            snapshot, instructions = compiler(graph, self._addresses, mapping)
+            snapshot, instructions = compilers[language](graph, self._addresses, mapping)
         except GraphError as exc:
             raise ValidationError(str(exc), "graph") from exc
         self._program = ""
         self._graph = language, snapshot
         self._symbols = mapping
         self._instructions = instructions
+        self._sfc_cursor = (instructions.initial, None) if language == "SFC" else None
         self._local_initial = self._locals = None
         self._definitions = _NO_POUS
         self._block_types = {}

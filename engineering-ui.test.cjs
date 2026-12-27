@@ -8,13 +8,13 @@ const { runInNewContext } = require("node:vm");
 const source = readFileSync(join(__dirname, "web", "app.js"), "utf8");
 const flush = () => new Promise(setImmediate);
 
-// Nur die von app.js benutzten DOM-Operationen; Eingaben laufen über echte Events.
+// Nur die von app.js und den Grafikmodulen benutzten DOM-Operationen.
 class Element extends EventTarget {
   #nodes = [];
   #value;
   dataset = {};
   attributes = new Map();
-  style = {};
+  style = { setProperty: (name, value) => { this.style[name] = String(value); } };
   disabled = false;
 
   constructor(tag, document) {
@@ -39,16 +39,24 @@ class Element extends EventTarget {
     return this.#nodes.map((node) => typeof node === "string" ? node : node.textContent).join("");
   }
   set textContent(text) { this.replaceChildren(String(text)); }
+  get options() {
+    return this.children.flatMap((child) => child.tag === "optgroup" ? child.children : child.tag === "option" ? [child] : []);
+  }
   get value() {
-    return this.#value ?? (this.tag === "select" ? this.children[0]?.value ?? "" : "");
+    return this.#value ?? (this.tag === "select" ? this.options[0]?.value ?? "" : "");
   }
   set value(value) {
     value = String(value);
-    this.#value = this.tag !== "select" || this.children.some((option) => option.value === value)
+    this.#value = this.tag !== "select" || this.options.some((option) => option.value === value)
       ? value : "";
   }
   append(...nodes) {
     for (const node of nodes) {
+      if (node?.tag === "#fragment") {
+        this.append(...node.#nodes.slice());
+        node.#nodes = [];
+        continue;
+      }
       if (typeof node !== "string") {
         node.remove();
         node.parent = this;
@@ -78,7 +86,11 @@ class Element extends EventTarget {
   }
   setAttribute(name, value) { this.attributes.set(name, String(value)); }
   getAttribute(name) { return this.attributes.get(name) ?? null; }
-  removeAttribute(name) { this.attributes.delete(name); }
+  removeAttribute(name) {
+    this.attributes.delete(name);
+    if (name === "data-drop") delete this.dataset.drop;
+  }
+  getBoundingClientRect() { return { left: 0, top: 0 }; }
   setSelectionRange(start, end, direction) {
     Object.assign(this, { selectionStart: start, selectionEnd: end, selectionDirection: direction });
   }
@@ -123,7 +135,7 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-async function fixture(state = stateOf(), { kop = false, fup = false } = {}) {
+async function fixture(state = stateOf(), { kop = false, fup = false, sfc = false } = {}) {
   const nodes = new Map();
   const downloads = [];
   const document = Object.assign(new EventTarget(), {
@@ -135,6 +147,7 @@ async function fixture(state = stateOf(), { kop = false, fup = false } = {}) {
       return node;
     },
     createElementNS(_namespace, tag) { return this.createElement(tag); },
+    createDocumentFragment() { return this.createElement("#fragment"); },
   });
   for (const [tag, ids] of Object.entries({
     a: "open-live", textarea: "editor", input: "addresses project-file bench-confirm library-file",
@@ -150,11 +163,13 @@ async function fixture(state = stateOf(), { kop = false, fup = false } = {}) {
     for (const id of ids.split(" ")) nodes.set(id, document.createElement(tag));
   }
   const $ = document.getElementById;
-  if (fup) {
-    for (const [id, tag] of [["fup-new", "button"], ["fup-panel", "section"], ["fup-editor", "div"]]) {
-      nodes.set(id, document.createElement(tag));
+  for (const prefix of [...(fup ? ["fup"] : []), ...(sfc ? ["sfc"] : [])]) {
+    for (const [suffix, tag] of [["new", "button"], ["panel", "section"], ["editor", "div"]]) {
+      nodes.set(`${prefix}-${suffix}`, document.createElement(tag));
     }
-    $("fup-panel").append($("fup-editor"));
+    $(`${prefix}-panel`).append($(`${prefix}-editor`));
+  }
+  if (fup || sfc) {
     for (const [id, wrapped] of [["st-editor", "editor"], ["builder-panel", "logic-builder"]]) {
       const wrapper = document.createElement("div");
       wrapper.hidden = false;
@@ -185,10 +200,11 @@ async function fixture(state = stateOf(), { kop = false, fup = false } = {}) {
   ]);
   const window = Object.assign(new EventTarget(), {
     confirm: () => true,
+    navigator: { onLine: true },
     STEditor: { refresh() {}, locate: (...position) => locations.push(position) },
   });
   const context = {
-    document, window, location: { hostname: "sentinel.invalid" },
+    document, window, navigator: window.navigator, location: { hostname: "sentinel.invalid" },
     performance: { now: () => now },
     setInterval: (callback) => intervals.push(callback),
     setTimeout(callback, delay) {
@@ -212,8 +228,9 @@ async function fixture(state = stateOf(), { kop = false, fup = false } = {}) {
       return { ok: status >= 200 && status < 300, status, json: async () => data };
     },
   };
-  if (kop) runInNewContext(readFileSync(join(__dirname, "web", "kop.js"), "utf8"), context, { filename: "web/kop.js" });
-  if (fup) runInNewContext(readFileSync(join(__dirname, "web", "fup.js"), "utf8"), context, { filename: "web/fup.js" });
+  for (const [name, enabled] of [["kop", kop], ["fup", fup], ["sfc", sfc]]) {
+    if (enabled) runInNewContext(readFileSync(join(__dirname, "web", `${name}.js`), "utf8"), context, { filename: `web/${name}.js` });
+  }
   runInNewContext(source, context, { filename: "web/app.js" });
   await flush();
   assert.equal($("connection").textContent, "Simulator verbunden");
@@ -3108,4 +3125,848 @@ test("FUP: RUN übernimmt keine geänderte Epoche aus spätem GET; vorgemerktes 
   assert.equal($("mode").dataset.mode, "STOP");
   assert.equal($("run").disabled, false);
   assert.deepEqual(await exportedProject(f), v4());
+});
+
+const SFC = {
+  addresses: [5], program: "", symbols: [], graph: { language: "SFC", steps: [
+    { id: 1, name: "Start", x: 1, y: 0, initial: true, action: null },
+    { id: 2, name: "Aktiv", x: 1, y: 1, initial: false, action: "S5.Q0" },
+  ], transitions: [{ from: 1, to: 2, operand: "S5.I0", negated: false }] },
+};
+const v5 = (project = SFC) => ({ version: 5, ...project });
+const READY = { active: 1, executed: null };
+const sfcState = (project = SFC, { status = READY, ...options } = {}) => ({
+  ...stateOf(project, { runEpoch: RUN_EPOCH, ...options }), graph: project.graph,
+  ...(status === null ? {} : { sfc: status }),
+});
+const sfcFixture = (state = sfcState()) => fixture(state, { kop: true, fup: true, sfc: true });
+const sfcFind = (f, key) => findDescendant(f.$("sfc-editor"), (node) => node.dataset.sfcFocus === key);
+function sfcControl(f, key) {
+  const node = sfcFind(f, key);
+  assert.ok(node, `SFC-Bedienelement ${key} fehlt`);
+  return node;
+}
+function clickSfc(f, key) {
+  const node = sfcControl(f, key);
+  assert.equal(node.disabled, false, key);
+  node.click();
+}
+
+// Node-EventTarget kennt anders als der Browser kein DOM-Bubbling.
+function dispatchSfc(target, type, properties = {}) {
+  const event = new Event(type, { cancelable: true, bubbles: true });
+  for (const [key, value] of Object.entries({ target, ...properties })) Object.defineProperty(event, key, { value });
+  for (let node = target; node && !event.cancelBubble; node = node.parent) node.dispatchEvent(event);
+  return !event.defaultPrevented;
+}
+function editSfc(f, key, value) {
+  const node = sfcControl(f, key);
+  assert.equal(node.disabled, false, key);
+  assert.notEqual(node.readOnly, true, key);
+  if (node.type === "checkbox") node.checked = value;
+  else {
+    node.value = value;
+    assert.equal(node.value, value, key);
+  }
+  dispatchSfc(node, node.tag === "select" || node.type === "checkbox" ? "change" : "input");
+  return node;
+}
+function applySfc(f) {
+  const node = sfcControl(f, "apply");
+  assert.equal(node.disabled, false);
+  assert.equal(dispatchSfc(node.closest("form"), "submit"), false);
+}
+function withSfcChange(change, original = SFC) {
+  const project = structuredClone(original);
+  change(project.graph, project);
+  return project;
+}
+function assertSfcView(f) {
+  const { $ } = f;
+  assert.equal($("validate").textContent, "SFC prüfen");
+  assert.equal($("sfc-panel").hidden, false);
+  assert.equal($("sfc-new").hidden, true);
+  for (const id of ["kop-panel", "fup-panel", "st-editor", "builder-panel", "io-map", "library", "bench-transfer"]) {
+    assert.equal($(id).hidden, true, id);
+  }
+  for (const id of ["kop-new", "fup-new", "kop-st"]) assert.equal($(id).hidden, false, id);
+  for (const id of ["editor", "bench-inspect", "bench-preview", "bench-download", "library-choose", "library-check", "library-insert"]) {
+    assert.equal($(id).disabled, true, id);
+  }
+  assert.equal($("editor").value, "");
+  const { project, stations, mode, error } = f.snapshot.get();
+  assert.deepEqual({ project, stations, mode }, { project: null, stations: null, mode: null });
+  assert.match(error, /Schrittketten.*nicht für die ST-E\/A-Zuordnung/);
+}
+function sfcStatusText(f) {
+  const node = f.$("sfc-editor").querySelector(".sfc-runtime");
+  assert.ok(node, "SFC-Laufzustandsanzeige fehlt");
+  return node.textContent;
+}
+function assertSfcStatus(f, mode = null, active, executed, project = SFC) {
+  for (const { id } of project.graph.steps) {
+    const node = sfcControl(f, `step-${id}`);
+    assert.deepEqual([node.dataset.ready, node.dataset.next, node.dataset.executed],
+      [mode === "STOP" && active === id, mode === "RUN" && active === id, mode === "RUN" && executed === id].map(String), `Schritt ${id}`);
+  }
+  const text = sfcStatusText(f);
+  if (mode === "STOP") assert.match(text, /^STOP.*bereit.*Keine Schrittaktion aktiv/);
+  else if (mode === "RUN") assert.match(text, /^RUN.*Folgezyklus.*Zuletzt für Ausgänge ausgewertet/);
+  else assert.match(text, /Kein bestätigter aktueller SFC-Laufzustand/);
+}
+
+test("SFC: HTML bindet den echten Editor mit defer vor app.js ein", () => {
+  const html = readFileSync(join(__dirname, "web", "index.html"), "utf8");
+  const scripts = [...html.matchAll(/<script\b[^>]*\bsrc="([^"]+)"[^>]*\bdefer\b[^>]*>/g)].map(([, src]) => src);
+  for (const file of ["kop.js", "fup.js", "sfc.js"]) assert.ok(scripts.includes(file) && scripts.indexOf(file) < scripts.indexOf("app.js"), file);
+  assert.match(html, /<button\b[^>]*id="sfc-new"[^>]*>Neue Schrittkette<\/button>/);
+  assert.match(html, /<section\b[^>]*id="sfc-panel"[^>]*>[^]*?<div\b[^>]*id="sfc-editor"/);
+});
+
+test("SFC: Minimalgraph und verlustgeschützte Wechsel zwischen ST, KOP, FUP und SFC", async () => {
+  const f = await sfcFixture(stateOf({ ...BASE, addresses: [5] }));
+  const { $ } = f;
+  const decline = recordConfirm(f, false);
+  $("sfc-new").click();
+  assert.deepEqual(await exportedProject(f), { version: 2, ...BASE, addresses: [5] });
+  assert.equal($("sfc-panel").hidden, true);
+  assert.match(decline[0], /ST-Quelltext verwerfen.*SFC/);
+
+  const accept = recordConfirm(f, true);
+  $("sfc-new").click();
+  assert.deepEqual(accept, decline);
+  assertSfcView(f);
+  const initial = { ...SFC, symbols: [START] };
+  assert.deepEqual(await exportedProject(f), v5(initial));
+  assert.match(sfcControl(f, "step-2").getAttribute("aria-label"), /Aktiv \(#2\).*S5\.Q0/);
+  assert.match(sfcControl(f, "edge-0").getAttribute("aria-label"), /Start → Aktiv.*S5\.I0/);
+  assertSfcStatus(f);
+
+  const keep = recordConfirm(f, false);
+  for (const id of ["kop-new", "fup-new", "kop-st"]) $(id).click();
+  assert.equal(keep.length, 3);
+  for (const [i, kind] of ["KOP", "FUP", "ST"].entries()) assert.match(keep[i], new RegExp(`Schrittkette verwerfen.*${kind}`));
+  assert.deepEqual(await exportedProject(f), v5(initial));
+
+  recordConfirm(f, true);
+  $("kop-new").click();
+  assert.equal($("sfc-editor").children.length, 0);
+  assert.equal($("kop-panel").hidden, false);
+  assert.equal($("kop-st").hidden, false);
+  assert.equal((await exportedProject(f)).version, 3);
+  $("fup-new").click();
+  assert.equal($("fup-panel").hidden, false);
+  assert.equal($("kop-st").hidden, false);
+  assert.equal((await exportedProject(f)).version, 4);
+  edit($("addresses"), "6, 5");
+  $("sfc-new").click();
+  const firstStation = withSfcChange((graph, project) => {
+    project.addresses = [6, 5];
+    graph.steps[1].action = "S6.Q0";
+    graph.transitions[0].operand = "S6.I0";
+  }, initial);
+  assertSfcView(f);
+  assert.deepEqual(await exportedProject(f), v5(firstStation));
+  $("kop-st").click();
+  assert.equal($("sfc-editor").children.length, 0);
+  assert.equal($("kop-st").hidden, true);
+  assert.equal($("st-editor").hidden, false);
+  assert.equal($("validate").textContent, "ST prüfen");
+  assert.deepEqual(await exportedProject(f), { version: 2, addresses: [6, 5], program: "", symbols: [START] });
+  assert.deepEqual(f.posts(), []);
+});
+
+test("SFC: echtes V5-Beispiel austauschen, prüfen, speichern, starten und stoppen ohne Laufstatus in Projektdaten", async () => {
+  const f = await sfcFixture(stateOf());
+  const { $ } = f;
+  const file = readFileSync(join(__dirname, "examples", "schrittkette.json"), "utf8");
+  const project = {
+    addresses: [5], program: "", symbols: ["Wahl", "Weiter", "Reset", "Links", "Rechts", "Fertig"].map((name, i) => ({
+      name, address: 5, port: i < 3 ? "I" : "Q", bit: i % 3,
+    })), graph: { language: "SFC", steps: [
+      [1, "Start", 1, 0, true, null], [2, "Linksweg", 0, 1, false, "Links"],
+      [3, "Rechtsweg", 2, 1, false, "Rechts"], [4, "Ende", 1, 2, false, "Fertig"],
+    ].map(([id, name, x, y, initial, action]) => ({ id, name, x, y, initial, action })), transitions: [
+      [1, 2, "Wahl", false], [1, 3, "Wahl", true], [2, 4, "Weiter", false], [3, 4, "Weiter", false], [4, 1, "Reset", false],
+    ].map(([from, to, operand, negated]) => ({ from, to, operand, negated })) },
+  };
+  assert.deepEqual(JSON.parse(file), v5(project));
+  await f.importProject(new Blob([file]));
+  assertSfcView(f);
+  assert.deepEqual(await exportedProject(f), v5(project));
+  assert.equal(await f.exports.at(-1).text(), JSON.stringify(v5(project)));
+  assert.match(sfcControl(f, "edge-1").getAttribute("aria-label"), /Start → Rechtsweg.*NICHT Wahl/);
+  assert.match(sfcControl(f, "edge-4").getAttribute("aria-label"), /Ende → Start.*Reset/);
+  assert.equal($("run").disabled, true);
+  await selectLibrary(f);
+  $("bench-inspect").click();
+  assertNoLibraryPreview(f);
+  assert.deepEqual(f.posts(), []);
+
+  f.reply("validate", () => ({ valid: false, diagnostics: [{ field: "graph", message: "Testdiagnose SFC" }] }));
+  $("validate").click();
+  await flush();
+  assert.match($("diagnostics").textContent, /ungültig.*Schrittkette: Testdiagnose SFC/);
+  assert.equal($("diagnostics").querySelector("button"), null);
+  const stopped = sfcState(project, { runEpoch: NEXT_RUN_EPOCH });
+  f.reply("project", () => stopped);
+  assert.equal($("save").disabled, false);
+  $("save").click();
+  await flush();
+  assert.match($("feedback").textContent, /Projekt gespeichert/);
+  assert.equal($("save").disabled, true);
+  assert.equal($("run").disabled, false);
+  assertSfcStatus(f, null, null, null, project); // POST bestätigt keinen Live-Status.
+  await f.poll(stopped);
+  assertSfcStatus(f, "STOP", 1, null, project);
+  f.reply("validate", () => ({ valid: true, diagnostics: [] }));
+  $("validate").click();
+  await flush();
+  assert.match($("diagnostics").textContent, /Entwurf ist gültig/);
+
+  const running = sfcState(project, { mode: "RUN", runEpoch: NEXT_RUN_EPOCH, status: { active: 2, executed: 1 }, io: { 5: { inputs: 3 } } });
+  const stopReply = deferred();
+  f.reply("mode", ({ mode }) => mode === "RUN" ? running : stopReply.promise);
+  $("run").click();
+  assertSfcStatus(f, null, null, null, project);
+  await flush();
+  assert.equal($("mode").dataset.mode, "RUN");
+  assertSfcStatus(f, null, null, null, project);
+  for (const id of ["addresses", "add-symbol", "kop-new", "fup-new", "kop-st", "save", "import"]) assert.equal($(id).disabled, true, id);
+  assert.equal(sfcFind(f, "palette"), null);
+  assert.equal(sfcControl(f, "name").readOnly, true);
+  await f.importProject(v4());
+  assert.match($("feedback").textContent, /nur in STOP importiert/);
+  await f.poll(running);
+  assertSfcStatus(f, "RUN", 2, 1, project); // Wahl und Weiter liegen an: nur der Serverstand gilt.
+  assert.match(sfcStatusText(f), /Folgezyklus: Linksweg.*ausgewertet: Start/);
+  const raster = sfcControl(f, "raster"), inspector = sfcControl(f, "name");
+  raster.scrollLeft = 63;
+  inspector.focus();
+  inspector.setSelectionRange(1, 4, "forward");
+  await f.poll(sfcState(project, { mode: "RUN", runEpoch: NEXT_RUN_EPOCH, status: { active: 4, executed: 2 }, io: { 5: { inputs: 7, outputs: 1 } } }));
+  assertSfcStatus(f, "RUN", 4, 2, project);
+  assert.match(sfcStatusText(f), /Folgezyklus: Ende.*ausgewertet: Linksweg/);
+  assert.equal(sfcControl(f, "raster"), raster);
+  assert.equal(raster.scrollLeft, 63);
+  assert.equal(sfcControl(f, "name"), inspector);
+  assert.equal(f.document.activeElement, inspector);
+  assert.deepEqual([inspector.selectionStart, inspector.selectionEnd], [1, 4]);
+  assert.deepEqual(await exportedProject(f), v5(project));
+
+  $("stop").click();
+  assertSfcStatus(f, null, null, null, project);
+  await flush();
+  const success = sfcState(project, { runEpoch: THIRD_RUN_EPOCH });
+  stopReply.resolve(success);
+  await flush();
+  assert.equal($("mode").dataset.mode, "STOP");
+  assert.match($("feedback").textContent, /STOP bestätigt/);
+  assertSfcStatus(f, null, null, null, project);
+  await f.poll(success);
+  assertSfcStatus(f, "STOP", 1, null, project);
+  assert.ok(sfcControl(f, "palette"));
+  assertSfcView(f);
+  assert.deepEqual(f.locations, []);
+  assert.deepEqual(f.posts(), [
+    { path: "/api/validate", payload: project },
+    { path: "/api/project", payload: { ...project, expected: BASE } },
+    { path: "/api/validate", payload: project },
+    runPost(project, NEXT_RUN_EPOCH), stopPost,
+  ]);
+  assert.deepEqual([...new Set(f.calls.filter(({ method }) => method === "GET").map(({ path }) => path))].sort(),
+    ["/api/hardware", "/api/state"]);
+});
+
+test("SFC: Dateiversion, exakte Felder, doppelte Schlüssel und Ganzzahlschreibweise schützen den Entwurf", async () => {
+  const f = await sfcFixture();
+  editSfc(f, "name", "Start_Lokal");
+  applySfc(f);
+  const local = v5(withSfcChange(({ steps }) => { steps[0].name = "Start_Lokal"; }));
+  const questions = recordConfirm(f, true);
+  const plain = JSON.stringify(v5());
+  const cases = [
+    [v3(SFC), /Version 3.*Kontaktplan/], [v4(SFC), /Version 4.*Funktionsplan/],
+    [v5(KOP), /Version 5.*Schrittkette/], [v5(FUP), /Version 5.*Schrittkette/],
+    [{ ...v5(), program: " " }, /leeren Programmtext/],
+    [{ ...v5(), sfc: READY }, /Unbekannte Felder/],
+    [v5(withSfcChange((graph) => { graph.sfc = READY; })), /Felder/],
+    [v5(withSfcChange(({ steps }) => { steps[0].retain = true; })), /Schritt.*Felder/],
+    [v5(withSfcChange(({ transitions }) => { delete transitions[0].negated; })), /Transition.*Felder/],
+  ].map(([object, message]) => [JSON.stringify(object), message]);
+  for (const [member, replacement, message] of [
+    ['"version":5', String.raw`"version":4,"vers\u0069on":5`, /Doppelter JSON-Schlüssel/],
+    ['"id":1', String.raw`"id":99,"\u0069d":1`, /Schritt.*Doppelter JSON-Schlüssel/],
+    ['"negated":false', '"negated":true,"negated":false', /Transition.*Doppelter JSON-Schlüssel/],
+    ['"version":5', '"version":5.0', /Version 5.*Ganzzahlen/],
+    ['"id":1', '"id":1e0', /Schritt.*Version 5.*Ganzzahlen/],
+    ['"y":0', '"y":0.0', /Schritt.*Version 5.*Ganzzahlen/],
+    ['"from":1', '"from":1e0', /Transition.*Version 5.*Ganzzahlen/],
+    ['"to":2', '"to":2.0', /Transition.*Version 5.*Ganzzahlen/],
+    ['[5]', '[5.0]', /Version 5.*Ganzzahlen/],
+  ]) {
+    const text = plain.replace(member, replacement);
+    assert.notEqual(text, plain);
+    assert.deepEqual(JSON.parse(text), v5());
+    cases.push([text, message]);
+  }
+  const boundary = plain.padEnd(65536, " ");
+  cases.push([boundary + "\n", /64 KiB/]);
+  for (const [text, message] of cases) {
+    await f.importProject(new Blob([text]));
+    assert.match(f.$("feedback").textContent, /Import fehlgeschlagen/);
+    assert.match(f.$("feedback").textContent, message);
+    assert.deepEqual(await exportedProject(f), local);
+  }
+  assert.deepEqual(questions, []);
+  assert.equal(Buffer.byteLength(boundary), 65536);
+  await f.importProject(new Blob([boundary]));
+  assert.equal(questions.length, 1);
+  assert.deepEqual(await exportedProject(f), v5());
+  assert.equal(await f.exports.at(-1).text(), plain);
+  assert.deepEqual(f.posts(), []);
+});
+
+test("SFC: strukturell ungültige Schritte und Kanten ersetzen keine V5-Datei", async () => {
+  const f = await sfcFixture();
+  const questions = recordConfirm(f, true);
+  const edge = (to) => ({ from: 1, to, operand: "S5.I0", negated: false });
+  const step = (id) => ({ id, name: `S_${id}`, x: id % 16, y: Math.floor(id / 16), initial: false, action: null });
+  for (const [label, change] of [
+    ["kein Schritt", (g) => { g.steps = []; }],
+    ["33 Schritte", (g) => { g.steps = Array.from({ length: 33 }, (_, i) => step(i + 1)); }],
+    ["65 Transitionen", (g) => { g.transitions = Array.from({ length: 65 }, () => edge(2)); }],
+    ["doppelte ID", (g) => { g.steps[1].id = 1; }],
+    ["ID außerhalb des Bereichs", (g) => { g.steps[1].id = 65536; }],
+    ["Name mit Nicht-ASCII", (g) => { g.steps[1].name = "Schrëtt"; }],
+    ["Name zu lang", (g) => { g.steps[1].name = "a".repeat(33); }],
+    ["Name ungeachtet der Schreibweise doppelt", (g) => { g.steps[1].name = "sTART"; }],
+    ["doppelte Zelle", (g) => { g.steps[1].y = 0; }],
+    ["Zelle außerhalb des Rasters", (g) => { g.steps[1].x = 16; }],
+    ["zwei Initialschritte", (g) => { g.steps[1].initial = true; }],
+    ["initial als Zahl", (g) => { g.steps[0].initial = 1; }],
+    ["negated als String", (g) => { g.transitions[0].negated = "false"; }],
+    ["Eingang als Aktion", (g) => { g.steps[1].action = "S5.I0"; }],
+    ["Ausgang als Übergang", (g) => { g.transitions[0].operand = "S5.Q0"; }],
+    ["mehrere Operanden", (g) => { g.transitions[0].operand = "S5.I0 OR S5.I1"; }],
+    ["Operand mit führender Null", (g) => { g.transitions[0].operand = "S05.I0"; }],
+    ["fehlender Zielschritt", (g) => { g.transitions[0].to = 3; }],
+    ["Selbstübergang", (g) => { g.transitions[0].to = 1; }],
+    ["doppeltes Kantenpaar", (g) => { g.transitions.push({ ...edge(2), negated: true }); }],
+    ["drei Ausgänge am selben Schritt", (g) => { g.steps.push(step(3), step(4)); g.transitions.push(edge(3), edge(4)); }],
+  ]) {
+    await f.importProject(v5(withSfcChange(change)));
+    assert.match(f.$("feedback").textContent, /Import fehlgeschlagen/, label);
+    assert.deepEqual(await exportedProject(f), v5(), label);
+    assert.equal(warnOnUnload(f), false, label);
+  }
+  assert.deepEqual(questions, []);
+  assert.deepEqual(f.posts(), []);
+});
+
+test("SFC: fachliche Lücken bleiben als V5 austauschbar, Diagnose stoppt Validierung, Save und RUN lokal", async () => {
+  const f = await sfcFixture();
+  const { $ } = f;
+  const fork = (g, operand, negated) => {
+    g.steps.push({ id: 3, name: "Zweig", x: 2, y: 1, initial: false, action: "S5.Q0" });
+    g.transitions.push({ from: 1, to: 3, operand, negated });
+  };
+  for (const [change, diagnosis] of [
+    [(g) => { g.steps[0].initial = false; }, /Initialschritt fehlt/],
+    [(g) => { g.transitions = []; }, /nicht erreichbar/],
+    [(g) => { g.steps[1].action = "FehlenderAusgang"; }, /FehlenderAusgang.*Symbol/],
+    [(g) => { g.transitions[0].operand = "S6.I0"; }, /Station 6.*nicht konfiguriert/],
+    [(g) => fork(g, "S5.I1", true), /Alternativzweige.*denselben.*Eingang/],
+    [(g) => fork(g, "S5.I0", false), /Alternativzweige.*negiert/],
+  ]) {
+    const draft = withSfcChange(change);
+    await f.importProject(v5(draft));
+    assertSfcView(f);
+    assert.match($("feedback").textContent, /Nur als Entwurf importiert/);
+    assert.match($("draft").textContent, diagnosis);
+    assert.match($("sfc-editor").textContent, diagnosis);
+    assert.equal(warnOnUnload(f), true);
+    assert.equal($("run").disabled, true);
+    assert.equal($("save").disabled, true);
+    assert.equal($("validate").disabled, false);
+    $("run").click();
+    $("save").click();
+    $("validate").click();
+    await flush();
+    assert.match($("diagnostics").textContent, /Entwurf ist ungültig.*Schrittkette:/);
+    assert.match($("diagnostics").textContent, diagnosis);
+    assert.deepEqual(await exportedProject(f), v5(draft));
+    assert.deepEqual(f.posts(), []);
+  }
+  const repaired = withSfcChange((g, p) => {
+    p.symbols = [START];
+    g.transitions[0].operand = "sTart";
+    fork(g, "s5.i0", true);
+  });
+  await f.importProject(v5(repaired));
+  assert.equal($("save").disabled, false); // Physisch gleicher Eingang per Alias und Direktadresse; geteilter Ausgang.
+  f.reply("validate", () => ({ valid: true, diagnostics: [] }));
+  $("validate").click();
+  await flush();
+  assert.match($("diagnostics").textContent, /Entwurf ist gültig/);
+  assert.deepEqual(await exportedProject(f), v5(repaired));
+  assert.deepEqual(f.posts(), [{ path: "/api/validate", payload: repaired }]);
+});
+
+test("SFC: Schrittpalette und Zielauswahl bearbeiten den einzigen Graphen; Verbindungen machen den Entwurf speicherbar", async () => {
+  const f = await sfcFixture();
+  const { $ } = f;
+  const submit = (key) => {
+    const control = sfcControl(f, key);
+    assert.equal(control.disabled, false);
+    assert.equal(dispatchSfc(control.closest("form"), "submit"), false);
+  };
+  clickSfc(f, "palette");
+  editSfc(f, "place-x", "2");
+  editSfc(f, "place-y", "1");
+  submit("place");
+  assert.match($("draft").textContent, /nicht erreichbar/);
+  assert.equal($("save").disabled, true);
+  clickSfc(f, "port-1");
+  editSfc(f, "wire-target", "3");
+  submit("connect");
+  assert.match(sfcControl(f, "edge-1").getAttribute("aria-label"), /Start → Schritt3.*NICHT S5\.I0/);
+  assert.equal($("save").disabled, false);
+
+  clickSfc(f, "port-2");
+  editSfc(f, "wire-target", "3");
+  submit("connect");
+  editSfc(f, "target", "1");
+  assert.equal($("save").disabled, true);
+  applySfc(f);
+  assert.equal($("save").disabled, false);
+  const project = withSfcChange((g) => {
+    g.steps.push({ id: 3, name: "Schritt3", x: 2, y: 1, initial: false, action: null });
+    g.transitions.push({ from: 1, to: 3, operand: "S5.I0", negated: true }, { from: 2, to: 1, operand: "S5.I0", negated: false });
+  });
+  assert.deepEqual(await exportedProject(f), v5(project));
+  assert.deepEqual(f.posts(), []);
+});
+
+test("SFC: normalize liefert tiefe unabhängige Kopien in Listenreihenfolge", async () => {
+  const f = await sfcFixture();
+  const { normalize } = f.window.SentinelSFC;
+  const graph = withSfcChange((g) => {
+    g.steps.reverse();
+    g.transitions.unshift({ from: 2, to: 1, operand: "S5.I1", negated: false });
+  }).graph;
+  const before = structuredClone(graph);
+  const normalized = normalize(graph);
+  assert.deepEqual(structuredClone(normalized), before);
+  normalized.steps[0].x = 15;
+  normalized.transitions[0].negated = true;
+  normalized.steps.reverse();
+  assert.deepEqual(graph, before);
+  graph.steps[0].name = "Mutiert";
+  assert.equal(normalized.steps[1].name, "Aktiv");
+  assert.throws(() => normalize({ ...before, executed: 2 }), /Felder/);
+});
+
+test("SFC: unbestätigte Schritt- und Transitionseingaben sperren Hostaktionen bis Übernahme oder Verwerfen", async () => {
+  const f = await sfcFixture();
+  const { $ } = f;
+  for (const [selection, edits] of [
+    ["step-1", [["name", "Neuer_Name"], ["action", "S5.Q1"], ["column", "2"], ["row", "2"], ["initial", false]]],
+    ["edge-0", [["operand", "S5.I1"], ["negated", true]]],
+  ]) {
+    for (const [key, value] of edits) {
+      await f.poll(sfcState());
+      assertSfcStatus(f, "STOP", 1, null);
+      clickSfc(f, selection);
+      editSfc(f, key, value);
+      assert.equal(warnOnUnload(f), true, key);
+      assertSfcStatus(f);
+      for (const id of ["run", "save", "validate", "export"]) assert.equal($(id).disabled, true, `${key}: ${id}`);
+      assert.equal(sfcControl(f, "apply").disabled, false, key);
+      clickSfc(f, "discard");
+      assert.equal(warnOnUnload(f), false, key);
+      assertSfcStatus(f); // Verwerfen darf die alte Bestätigung nicht reaktivieren.
+      assert.deepEqual(await exportedProject(f), v5());
+    }
+  }
+  clickSfc(f, "edge-0");
+  editSfc(f, "operand", "S5.I5");
+  editSfc(f, "negated", true);
+  applySfc(f);
+  assert.equal(sfcControl(f, "apply").disabled, true);
+  assert.equal($("save").disabled, false);
+  assert.deepEqual(await exportedProject(f), v5(withSfcChange(({ transitions }) => {
+    Object.assign(transitions[0], { operand: "S5.I5", negated: true });
+  })));
+  assert.deepEqual(f.posts(), []);
+});
+
+test("SFC: Poll und STOP schützen offene Rohtexte, Fokus, Auswahl und Scroll; Wechsel erst nach Zustimmung", async () => {
+  const f = await sfcFixture();
+  const { $ } = f;
+  const raw = " Offener Name ";
+  const name = editSfc(f, "name", raw);
+  name.focus();
+  name.setSelectionRange(1, 5, "backward");
+  editSfc(f, "action", "Noch_Offen");
+  applySfc(f); // Der ungültige Name bleibt Rohtext, nicht Projektbestandteil.
+  assert.match($("sfc-editor").textContent, /ASCII-Schrittname/);
+  const raster = sfcControl(f, "raster");
+  raster.scrollLeft = 111;
+  raster.scrollTop = 73;
+  for (let i = 0; i < 10; i++) {
+    f.advance(750);
+    await f.poll(sfcState(structuredClone(SFC), { io: { 5: { inputs: i } } }));
+    assert.equal(sfcControl(f, "raster"), raster);
+    assert.equal(sfcControl(f, "name"), name);
+    assert.equal(f.document.activeElement, name);
+    assert.deepEqual([name.value, name.selectionStart, name.selectionEnd, name.selectionDirection], [raw, 1, 5, "backward"]);
+    assert.deepEqual([raster.scrollLeft, raster.scrollTop], [111, 73]);
+    assertSfcStatus(f);
+  }
+  clickSfc(f, "step-2");
+  assert.equal(sfcControl(f, "name").value, raw);
+  const declined = recordConfirm(f, false);
+  $("fup-new").click();
+  $("kop-st").click();
+  await f.importProject(v3(KOP));
+  assert.equal(declined.length, 3);
+  for (const question of declined) assert.match(question, /Schrittkette verwerfen[\s\S]*Eingaben verwerfen/);
+  assert.equal(sfcControl(f, "name").value, raw);
+
+  await f.poll(kopState(KOP, { mode: "RUN", runEpoch: NEXT_RUN_EPOCH }));
+  assertSfcView(f);
+  assert.match($("draft").textContent, /Serverprojekt: KOP, Entwurf: SFC/);
+  assert.equal(sfcControl(f, "name").readOnly, true);
+  assert.equal(sfcControl(f, "name").value, raw);
+  assert.equal(sfcControl(f, "action").value, "Noch_Offen");
+  f.reply("mode", () => kopState(KOP, { runEpoch: THIRD_RUN_EPOCH }));
+  $("stop").click();
+  await flush();
+  assert.equal($("mode").dataset.mode, "STOP");
+  assert.equal(sfcControl(f, "name").value, raw);
+  $("discard").click();
+  assert.equal(declined.length, 4);
+  assert.equal(sfcControl(f, "name").value, raw);
+  assert.equal(warnOnUnload(f), true);
+  const accept = recordConfirm(f, true);
+  $("discard").click();
+  assert.deepEqual(accept, [declined.at(-1)]);
+  assert.equal($("sfc-editor").children.length, 0);
+  assert.equal($("kop-panel").hidden, false);
+  assert.equal(warnOnUnload(f), false);
+  assert.deepEqual(await exportedProject(f), v3(KOP));
+  assert.deepEqual(f.posts(), [stopPost]);
+});
+
+test("SFC: laufender Raster-Drag überlebt Polls; Layoutdifferenz schützt Save auch bei spätem GET", async () => {
+  const f = await sfcFixture();
+  const { $ } = f;
+  const moved = (x) => withSfcChange(({ steps }) => { steps[1].x = x; });
+  const raster = sfcControl(f, "raster");
+  const tile = sfcControl(f, "step-2");
+  const grid = raster.querySelector(".sfc-grid");
+  const cell = findDescendant(grid, (node) => String(node.dataset.x) === "2" && String(node.dataset.y) === "1");
+  assert.ok(cell);
+  assert.equal(tile.draggable, true);
+  raster.scrollTop = 59;
+  const dataTransfer = { setData() {} };
+  const drag = { dataTransfer, clientX: 0, clientY: 0 };
+  assert.equal(dispatchSfc(tile, "dragstart", drag), true);
+  assert.equal(dispatchSfc(cell, "dragover", drag), false);
+  assert.equal(grid.dataset.drag, "move");
+  assert.equal(cell.dataset.drop, "ready");
+  for (let i = 0; i < 4; i++) {
+    f.advance(i === 0 ? 1500 : 750);
+    await f.poll(sfcState(structuredClone(SFC)));
+    assert.equal(sfcControl(f, "raster"), raster);
+    assert.equal(raster.scrollTop, 59);
+    assert.equal(sfcControl(f, "step-2"), tile);
+    assert.equal(grid.dataset.drag, "move");
+    assert.equal(cell.dataset.drop, "ready");
+  }
+  assert.equal(dispatchSfc(cell, "drop", drag), false);
+  assert.equal(grid.dataset.drag, undefined);
+  const local = moved(2);
+  assertSfcStatus(f);
+  assert.equal($("save").disabled, false);
+  assert.equal($("run").disabled, true);
+  assert.deepEqual(await exportedProject(f), v5(local));
+  const pending = deferred();
+  f.startStatePoll(pending.promise);
+  $("save").click();
+  await flush();
+  assert.deepEqual(f.posts(), []);
+  const remote = moved(3);
+  pending.resolve(sfcState(remote));
+  await flush();
+  assert.match($("feedback").textContent, /Speichern abgebrochen/);
+  assert.match($("draft").textContent, /Serverprojekt geändert/);
+  assert.deepEqual(f.posts(), []);
+  assert.deepEqual(await exportedProject(f), v5(local));
+
+  // Auch eine GET-Antwort passend zum Draft reicht bei abweichender Baseline nicht.
+  await f.poll(sfcState(local));
+  assertSfcStatus(f);
+  $("discard").click();
+  assertSfcStatus(f);
+  await f.poll(sfcState(local));
+  assertSfcStatus(f, "STOP", 1, null);
+  clickSfc(f, "step-2");
+  editSfc(f, "column", "3");
+  applySfc(f);
+  f.reply("project", () => sfcState(remote, { runEpoch: NEXT_RUN_EPOCH }));
+  $("save").click();
+  await flush();
+  assert.deepEqual(f.posts(), [{ path: "/api/project", payload: { ...remote, expected: local } }]);
+  assert.equal($("run").disabled, false);
+  assertSfcStatus(f);
+});
+
+test("SFC: RUN braucht vollständiges expected und aktuelle Epoche; spätes GET und vorgemerktes STOP verhindern den Start", async () => {
+  const f = await sfcFixture(sfcState(SFC, { runEpoch: undefined }));
+  const { $ } = f;
+  assert.equal($("run").disabled, true);
+  $("run").click();
+  assert.deepEqual(f.posts(), []);
+  await f.poll(sfcState());
+
+  const moved = withSfcChange(({ steps }) => { steps[1].x = 2; });
+  for (const [next, message] of [
+    [sfcState(moved), /Start abgebrochen.*aktuellen Projektstand/],
+    [sfcState(moved, { runEpoch: NEXT_RUN_EPOCH }), /Start abgebrochen.*Startfreigabe hat sich geändert/],
+  ]) {
+    const pending = deferred();
+    f.startStatePoll(pending.promise);
+    assert.equal($("run").disabled, false);
+    $("run").click();
+    assertSfcStatus(f);
+    assert.equal($("addresses").disabled, true);
+    assert.equal(sfcFind(f, "palette"), null);
+    await flush();
+    assert.deepEqual(f.posts(), []);
+    pending.resolve(next);
+    await flush();
+    assert.match($("feedback").textContent, message);
+    assert.deepEqual(f.posts(), []);
+    assert.deepEqual(await exportedProject(f), v5(moved));
+    assertSfcStatus(f);
+  }
+  const pending = deferred();
+  const stopped = sfcState(moved, { runEpoch: THIRD_RUN_EPOCH });
+  f.startStatePoll(pending.promise);
+  f.reply("mode", () => stopped);
+  $("run").click();
+  $("stop").click();
+  assert.match($("feedback").textContent, /STOP vorgemerkt/);
+  await flush();
+  assert.deepEqual(f.posts(), []);
+  pending.resolve(sfcState(moved, { runEpoch: NEXT_RUN_EPOCH }));
+  await flush();
+  assert.deepEqual(f.posts(), [stopPost]);
+  assert.equal($("mode").dataset.mode, "STOP");
+  assertSfcStatus(f);
+  await f.poll(stopped);
+  assertSfcStatus(f, "STOP", 1, null);
+  f.reply("mode", () => sfcState(moved, { mode: "RUN", runEpoch: THIRD_RUN_EPOCH }));
+  $("run").click();
+  await flush();
+  assert.deepEqual(f.posts(), [stopPost, runPost(moved, THIRD_RUN_EPOCH)]);
+});
+
+test("SFC: Status läuft per Timer ab und zählt die gesamte GET-Dauer zur 1500-ms-Frist", async () => {
+  const f = await sfcFixture();
+  const running = sfcState(SFC, { mode: "RUN", status: { active: 2, executed: 1 } });
+  assertSfcStatus(f, "STOP", 1, null);
+  f.advance(750);
+  const slow = deferred();
+  f.startStatePoll(slow.promise);
+  f.advance(749);
+  assertSfcStatus(f, "STOP", 1, null);
+  f.advance(1);
+  assertSfcStatus(f);
+  f.advance(749);
+  slow.resolve(running); // Dieser GET hat noch genau 1 ms seines Frischebudgets.
+  await flush();
+  assertSfcStatus(f, "RUN", 2, 1);
+  f.advance(1);
+  assertSfcStatus(f);
+
+  const tooLate = deferred();
+  f.startStatePoll(tooLate.promise);
+  f.advance(1500, false); // Auch wenn der Timer nicht ausgeführt werden konnte.
+  tooLate.resolve(sfcState());
+  await flush();
+  assert.equal(f.$("mode").dataset.mode, "STOP");
+  assertSfcStatus(f);
+  await f.poll(sfcState());
+  assertSfcStatus(f, "STOP", 1, null);
+});
+
+test("SFC: pagehide, hidden, Import und Entwurfs-Rückwechsel verwerfen alte GET-Bestätigungen", async () => {
+  const f = await sfcFixture();
+  const { $, document, window } = f;
+  const pendingPage = deferred();
+  f.startStatePoll(pendingPage.promise);
+  window.dispatchEvent(new Event("pagehide"));
+  assertSfcStatus(f);
+  window.dispatchEvent(new Event("pageshow"));
+  pendingPage.resolve(sfcState());
+  await flush();
+  assertSfcStatus(f);
+  await f.poll(sfcState());
+  assertSfcStatus(f, "STOP", 1, null);
+  document.hidden = true;
+  document.dispatchEvent(new Event("visibilitychange"));
+  assertSfcStatus(f);
+  await f.poll(sfcState());
+  assertSfcStatus(f);
+  document.hidden = false;
+  document.dispatchEvent(new Event("visibilitychange"));
+  assertSfcStatus(f);
+  await f.poll(sfcState());
+  assertSfcStatus(f, "STOP", 1, null);
+
+  for (const startedBefore of [true, false]) {
+    const pending = deferred();
+    if (startedBefore) f.startStatePoll(pending.promise);
+    editSfc(f, "name", "Anderer_Name");
+    applySfc(f);
+    assertSfcStatus(f);
+    if (!startedBefore) f.startStatePoll(pending.promise);
+    editSfc(f, "name", "Start");
+    applySfc(f);
+    assert.equal(warnOnUnload(f), false);
+    pending.resolve(sfcState());
+    await flush();
+    assertSfcStatus(f);
+    await f.poll(sfcState());
+    assertSfcStatus(f, "STOP", 1, null);
+  }
+
+  const importFile = deferred(), duringImport = deferred();
+  $("project-file").files = [{ text: () => importFile.promise }];
+  $("project-file").dispatchEvent(new Event("change"));
+  assertSfcStatus(f);
+  f.startStatePoll(duringImport.promise);
+  importFile.resolve(JSON.stringify(v5()));
+  await flush();
+  assertSfcStatus(f);
+  duringImport.resolve(sfcState());
+  await flush();
+  assertSfcStatus(f);
+  await f.poll(sfcState());
+  assertSfcStatus(f, "STOP", 1, null);
+  assert.deepEqual(f.posts(), []);
+});
+
+test("SFC: nur konsistente serverseitige Schrittwerte; STOP zeigt Bereitschaft, Scanfehler und Offline zeigen nichts", async () => {
+  const project = withSfcChange(({ steps }) => { steps[0].action = "S5.Q1"; });
+  const f = await sfcFixture(sfcState(project));
+  const assertStatus = (mode, active, executed) => assertSfcStatus(f, mode, active, executed, project);
+  assertStatus("STOP", 1, null); // Selbst bei konfigurierter Startaktion nicht als ausgeführt markieren.
+  await f.poll(sfcState(project, { mode: "RUN" }));
+  assertStatus("RUN", 1, null);
+  assert.match(sfcStatusText(f), /noch kein Schritt/);
+  for (const [mode, status, outputs = 0] of [
+    ["RUN", null], ["RUN", {}], ["RUN", { active: 1 }],
+    ["STOP", { active: 2, executed: null }], ["STOP", { active: 1, executed: 1 }],
+    ["RUN", { active: 2, executed: null }], ["RUN", { active: 3, executed: 1 }, 2],
+    ["RUN", { active: 2, executed: 3 }], ["RUN", { active: "2", executed: 1 }, 2],
+    ["RUN", { active: 1, executed: 2 }, 1], ["RUN", { active: 2, executed: 1, retained: true }, 2],
+  ]) {
+    await f.poll(sfcState(project, { mode: "RUN", status: { active: 2, executed: 1 }, io: { 5: { outputs: 2 } } }));
+    assertStatus("RUN", 2, 1);
+    await f.poll(sfcState(project, { mode, status, io: { 5: { outputs } } }));
+    assertStatus(null);
+  }
+  await f.poll(sfcState(project, { mode: "RUN", status: { active: 2, executed: 2 }, io: { 5: { outputs: 1 } } }));
+  assertStatus("RUN", 2, 2); // Endschritt, kein künstliches Fortschalten im Browser.
+  await f.poll(sfcState(project, { scanError: "Test-Scanfehler" }));
+  assert.match(f.$("scan-error").textContent, /Test-Scanfehler.*nur mit RUN/);
+  assertStatus(null);
+  await f.poll(sfcState(project));
+  assertStatus("STOP", 1, null);
+  await f.poll(new Error("Offline"));
+  assertStatus(null);
+  assert.equal(f.$("run").disabled, true);
+  assert.deepEqual(await exportedProject(f), v5(project));
+  assert.deepEqual(f.posts(), []);
+});
+
+test("SFC: das simulierte Ausgangsabbild muss genau der ausgeführten Aktion entsprechen", async (t) => {
+  const project = withSfcChange((g, p) => {
+    p.addresses = [5, 6];
+    p.symbols = [LAMP];
+    g.steps[0].action = "lAmP";
+    g.steps.push({ id: 3, name: "Ende", x: 1, y: 2, initial: false, action: null });
+    g.transitions.push({ from: 2, to: 3, operand: "S5.I1", negated: false });
+  });
+  const f = await sfcFixture(sfcState(project));
+  const beforeScan = { mode: "RUN" };
+  const noAction = { mode: "RUN", status: { active: 3, executed: 3 } };
+  const alias = { mode: "RUN", status: { active: 2, executed: 1 }, io: { 6: { outputs: 0x8000 } } };
+  const direct = { mode: "RUN", status: { active: 3, executed: 2 }, io: { 5: { outputs: 1 } } };
+  for (const [label, valid, io] of [
+    ["Restbit bei STOP", {}, { 6: { outputs: 0x8000 } }],
+    ["Restbit vor dem ersten Scan", beforeScan, { 5: { outputs: 1 } }],
+    ["Restbit bei ausgeführtem Schritt ohne Aktion", noAction, { 5: { outputs: 1 } }],
+    ["Aliasbit fehlt", alias, {}],
+    ["Gleiches Aliasbit an falscher Station", alias, { 5: { outputs: 0x8000 } }],
+    ["Ausgang des Folgeschritts statt des ausgeführten Schritts", alias, { 5: { outputs: 1 } }],
+    ["Zusatzbit im selben Wort", alias, { 6: { outputs: 0x8001 } }],
+    ["Zusatzbit an anderer Station", alias, { 5: { outputs: 1 }, 6: { outputs: 0x8000 } }],
+    ["Falsches Bit bei direkter Q-Adresse", direct, { 5: { outputs: 2 } }],
+  ]) {
+    await t.test(label, async () => {
+      const { mode = "STOP", status = READY } = valid;
+      await f.poll(sfcState(project, valid));
+      assertSfcStatus(f, mode, status.active, status.executed, project);
+      await f.poll(sfcState(project, { ...valid, io }));
+      assertSfcStatus(f, null, null, null, project);
+    });
+  }
+  assert.deepEqual(f.posts(), []);
+});
+
+test("SFC: komplementäre Übergänge erzwingen einen Folgeschritt, unabhängig vom aktuellen Eingangspegel", async () => {
+  const project = withSfcChange((g, p) => {
+    p.symbols = [START];
+    g.steps[0].action = "S5.Q1";
+    g.steps.push({ id: 3, name: "Alternativ", x: 2, y: 1, initial: false, action: null });
+    g.transitions.push({ from: 1, to: 3, operand: "sTart", negated: true });
+  });
+  const f = await sfcFixture(sfcState(project));
+  for (const [active, inputs] of [[2, 0], [3, 1]]) {
+    // Der im GET sichtbare Pegel darf vom Pegel im bereits ausgeführten Scan abweichen.
+    const running = (next) => sfcState(project, { mode: "RUN", status: { active: next, executed: 1 }, io: { 5: { inputs, outputs: 2 } } });
+    await f.poll(running(active));
+    assertSfcStatus(f, "RUN", active, 1, project);
+    await f.poll(running(1));
+    assertSfcStatus(f, null, null, null, project);
+  }
+  assert.deepEqual(f.posts(), []);
+});
+
+test("SFC: window offline entwertet Anzeige und laufenden GET; ein neuer Simulator-GET genügt", async () => {
+  const running = sfcState(SFC, { mode: "RUN", status: { active: 2, executed: 2 }, io: { 5: { outputs: 1 } } });
+  const f = await sfcFixture(running);
+  const pending = deferred();
+  f.startStatePoll(pending.promise);
+  assertSfcStatus(f, "RUN", 2, 2);
+  f.window.navigator.onLine = false;
+  f.window.dispatchEvent(new Event("offline"));
+  assertSfcStatus(f);
+  assert.equal(f.$("mode").dataset.mode, "RUN");
+
+  pending.resolve(running);
+  await flush();
+  assertSfcStatus(f);
+  await f.poll(new Error("Simulator vorübergehend nicht erreichbar"));
+  assertSfcStatus(f);
+  // Der lokale Simulator kann antworten, bevor oder ohne dass der Browser wieder online meldet.
+  await f.poll(running);
+  assertSfcStatus(f, "RUN", 2, 2);
+  assert.deepEqual(await exportedProject(f), v5());
+  assert.deepEqual(f.posts(), []);
 });

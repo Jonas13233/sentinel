@@ -846,6 +846,150 @@ button:disabled { opacity: .6; }
   .simulator .fup-pin:is([aria-pressed="true"], :focus-visible) .fup-pin-face { outline: 2px solid Highlight; }
 }
 
+/* Schrittkette: Leitungen im Raster, editierbare Details darunter. */
+.simulator :is(#sfc-panel, #sfc-editor) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .45rem;
+  min-width: 0;
+}
+.simulator :is(#sfc-panel, #sfc-new)[hidden] { display: none; }
+.simulator .sfc-scroll {
+  --sfc-paper: #fff;
+  --sfc-gridline: #dce7f1;
+  --sfc-wire: #455e78;
+  --sfc-highlight: #14668d;
+  min-inline-size: 0;
+  max-block-size: 34rem;
+  overflow: auto;
+  border: 1px solid var(--edge);
+  border-radius: .35rem;
+  background: var(--sfc-paper);
+}
+.simulator .sfc-grid { position: relative; isolation: isolate; }
+.simulator :is(.sfc-drawing, .sfc-cell, .sfc-step, .sfc-empty, .sfc-port, .sfc-transition) { position: absolute; }
+.simulator .sfc-drawing { inset: 0; pointer-events: none; }
+.simulator .sfc-gridlines { fill: none; stroke: var(--sfc-gridline); }
+.simulator :is(.sfc-wire, .sfc-branch-line, .sfc-preview) { fill: none; stroke: var(--sfc-wire); stroke-width: 2px; }
+.simulator .sfc-arrow { fill: var(--sfc-wire); }
+.simulator .sfc-wire[data-highlight="true"] { stroke: var(--sfc-highlight); stroke-width: 2.5px; }
+.simulator .sfc-arrow[data-highlight="true"] { fill: var(--sfc-highlight); }
+.simulator .sfc-preview { stroke: var(--sfc-highlight); stroke-dasharray: 6 4; }
+.simulator .sfc-cell[data-drop="ready"] { background: #d7f0e57a; box-shadow: inset 0 0 0 2px #34775e; }
+.simulator .sfc-cell[data-drop="busy"] { box-shadow: inset 0 0 0 2px #9a4033; }
+.simulator button.sfc-step {
+  z-index: 1;
+  left: var(--body-x);
+  top: var(--body-y);
+  transform: translateX(-50%);
+  width: var(--card-w);
+  height: var(--card-h);
+  display: grid;
+  grid-template-rows: 1fr 1.15fr 1fr 1fr;
+  align-items: center;
+  gap: 1px;
+  border: 2px solid #6d8499;
+  border-radius: .25rem;
+  padding: .19rem .36rem;
+  text-align: start;
+  background: #fff;
+}
+.simulator button.sfc-step[data-initial="true"] { border: 4px double #506b88; }
+.simulator button.sfc-step[aria-pressed="true"] { background: #edf4fa; }
+.simulator button.sfc-step[data-next="true"] { border-color: #145c9c; box-shadow: 0 0 0 2px #145c9c; }
+.simulator button.sfc-step[data-ready="true"] { border-color: #93551d; background: #fff5e3; }
+.simulator button.sfc-step[data-drop="ready"] { outline: 2px dashed #147358; outline-offset: 3px; }
+.simulator button.sfc-step[data-drop="busy"] { outline: 2px dashed #9a4033; outline-offset: 3px; }
+.simulator .sfc-step > span, .simulator .sfc-transition > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.simulator .sfc-step-meta, .simulator .sfc-step-state { color: #35556f; font: 670 .69rem/1.15 system-ui, sans-serif; }
+.simulator .sfc-step-name { font: 720 .87rem/1.15 var(--mono); }
+.simulator .sfc-step-action { padding: .1rem .18rem; font: .73rem/1.1 var(--mono); }
+.simulator .sfc-step[data-executed="true"] .sfc-step-action { background: #d7f0e5; color: #0e4b38; font-weight: 720; }
+.simulator button.sfc-port {
+  z-index: 2;
+  left: calc(var(--body-x) + var(--card-w) / 2 - 3px);
+  top: calc(var(--body-y) + 22px);
+  width: 32px;
+  padding-inline: 0;
+  font-size: 1.04rem;
+}
+.simulator button.sfc-empty {
+  left: var(--body-x);
+  top: calc(var(--body-y) + 15px);
+  transform: translateX(-50%);
+  width: var(--card-w);
+  border: 1px dashed #7293af;
+  background: #f7fbff;
+}
+.simulator button.sfc-transition {
+  z-index: 2;
+  transform: translate(-50%, -50%);
+  display: grid;
+  place-items: center;
+  max-width: 196px;
+  height: 34px;
+  padding: .12rem .34rem;
+  border: 1px solid #6d8499;
+  border-block-start: 3px solid #506b88;
+  border-radius: .22rem;
+  background: var(--sfc-paper);
+  font: 690 .78rem/1.2 var(--mono);
+}
+.simulator button.sfc-transition[data-fork="true"] { max-width: 102px; }
+.simulator :is(.sfc-port, .sfc-transition)[aria-pressed="true"] { border-color: #14668d; background: #dceff9; }
+.simulator :is(.sfc-runtime, .sfc-notice, .sfc-schema-error, .sfc-inspector, .sfc-diagnostics) { overflow-wrap: anywhere; }
+.simulator .sfc-notice:empty { display: none; }
+.simulator :is(.sfc-notice[data-error="true"], .sfc-schema-error, .sfc-diagnostics summary) { color: #861b2a; font-weight: 670; }
+.simulator .sfc-runtime {
+  padding: .28rem .48rem;
+  border-inline-start: 3px solid #597c9b;
+  background: #edf4fa;
+  color: #243f59;
+  font-size: .83rem;
+}
+.simulator .sfc-inspector {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  gap: .4rem;
+  padding: .55rem .65rem;
+  border: 1px solid var(--edge);
+  border-radius: .35rem;
+  background: var(--wash);
+}
+.simulator :is(.sfc-form, .sfc-field) { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .6rem; min-width: 0; }
+.simulator .sfc-form { width: 100%; }
+.simulator .sfc-field { max-width: 100%; }
+.simulator .sfc-field label { font-size: .84rem; font-weight: 650; }
+.simulator .sfc-field :is(input[type="text"], select) {
+  min-width: 0;
+  max-width: 100%;
+  min-height: 2rem;
+  padding: .23rem .4rem;
+  border: 1px solid #acbfd1;
+  border-radius: .25rem;
+  background: #fff;
+  color: inherit;
+  font: .87rem/1.35 var(--mono);
+}
+.simulator .sfc-field input[type="text"] { width: 21ch; }
+.simulator .sfc-field input[type="checkbox"] { margin: .25rem; inline-size: 1.15rem; block-size: 1.15rem; }
+.simulator .sfc-edit-actions { flex-basis: 100%; }
+.simulator button.sfc-neighbor { text-align: start; }
+.simulator .sfc-diagnostics ul { margin: .3rem 0; padding-inline-start: 1.4rem; }
+.simulator .sfc-diagnostics li + li { margin-block-start: .2rem; }
+.simulator .sfc-diagnostics button { text-align: start; }
+@media (pointer: coarse) {
+  .simulator button.sfc-transition { height: 44px; }
+  .simulator .sfc-field :is(input[type="text"], select) { min-height: 2.75rem; font-size: 1rem; }
+  .simulator .sfc-field:has(input[type="checkbox"]) label { padding-block: .6rem; }
+}
+@media (forced-colors: active) {
+  .simulator .sfc-scroll { --sfc-paper: Canvas; --sfc-gridline: GrayText; --sfc-wire: CanvasText; --sfc-highlight: Highlight; }
+  .simulator .sfc-drawing { forced-color-adjust: none; }
+  .simulator button.sfc-step[data-next="true"] { outline: 2px solid Highlight; }
+}
+
 .simulator #library { min-inline-size: 0; overflow-wrap: anywhere; }
 .simulator #library > * + *, .simulator #library-result > * + * { margin-block-start: .4rem; }
 .simulator #library-status { font-size: .84rem; }

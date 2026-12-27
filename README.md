@@ -4,7 +4,7 @@ SENTINEL soll einen Raspberry Pi 4 zur programmierbaren Steuerung für dezentral
 
 ## Geplanter Aufbau
 
-- **Browser:** Projektbaum, ST-Arbeitsblatt, grafischer Kontakt- oder Funktionsplan, Symboltabelle, Entwurfsdiagnose und Stationsstatus für den Simulator.
+- **Browser:** Projektbaum, ST-Arbeitsblatt, grafischer Kontaktplan, Funktionsplan oder Schrittkette, Symboltabelle, Entwurfsdiagnose und Stationsstatus für den Simulator.
 - **Laufzeit auf dem Pi:** Eingänge einlesen, Steuerprogramm ausführen, Ausgänge übertragen. Der Zyklus soll unabhängig vom Browser laufen.
 - **Mehrere Stationen:** Jede Station erhält eine eindeutige Busadresse. Im Simulator benennen BOOL-Symbole ein Ein- oder Ausgangsbit einer Station.
 - **Diagnose:** RUN/STOP, Zykluszeit und Busstatus je Station anzeigen. Ein befohlener Ausgangswert ist keine physische Rückmeldung eines Aktors.
@@ -30,7 +30,7 @@ Keine Portweiterleitung am Router einrichten.
 ## Ein ST-Programm ausprobieren
 
 In STOP dieses Programm in das ST-Arbeitsblatt übernehmen und speichern. Ist ein
-Kontakt- oder Funktionsplan geöffnet, zuerst bewusst **Zu ST wechseln** wählen:
+Grafikprojekt geöffnet, zuerst bewusst **Zu ST wechseln** wählen:
 
     S5.Q0 := S5.I0;
     S6.Q1 := NOT S5.I0;
@@ -82,6 +82,23 @@ Solche verwaisten Referenzen machen den Entwurf ungültig; er lässt sich
 weder speichern noch in RUN ausführen. FUP läuft nur im Simulator. Siehe [FUP: grafischer Nachbau,
 Wahrheitstabelle, Diagnose und API](FUP.md).
 
+## Schrittkette (SFC) ausprobieren
+
+In **STOP** [`examples/schrittkette.json`](examples/schrittkette.json) über
+**JSON als Entwurf importieren** öffnen, **SFC prüfen** und **Projekt speichern**.
+Im **E/A-Monitor** an **Station 5** vor **RUN (Start)** `Weiter` (`I1`) und
+`Reset` (`I2`) ausschalten. Mit `Wahl` (`I0`) an startet die Kette über
+`Linksweg` (`Q0`), mit `Wahl` aus über `Rechtsweg` (`Q1`). Erst bei `Weiter = 1`
+folgt `Ende` (`Q2`). `Reset = 1` führt von dort zu `Start` zurück, der die
+Wahl neu auswertet. **STOP** setzt alle Sollausgänge sofort auf 0 und die
+Kette auf den Initialschritt zurück; kein automatischer Wiederanlauf.
+
+V5 führt nur den Graphen aus, höchstens einen Übergang pro Scan. Der Editor
+unterscheidet den für die Ausgänge **ausgewerteten** Schritt vom Schritt für
+den **Folgezyklus**; die Browseranzeige kann Übergangsscans überspringen.
+SFC läuft nur im Simulator. Siehe [SFC: grafischer Nachbau, Signalfolge,
+Diagnose und API](SFC.md).
+
 ## Scan-Kern offline ausprobieren
 
 `Runtime` synchronisiert Zugriffe nicht intern. Der Aufrufer muss
@@ -95,9 +112,10 @@ Typ `int` sein, nicht `bool`; Wörter liegen zwischen 0 und 65535. Bit 0 ist
 I0 bzw. Q0.
 Der Scan kopiert das Eingangsabbild und berechnet in RUN die Sollausgänge
 neu aus diesem Abbild; nicht zugewiesene Bits bleiben null. In STOP wird
-keine Programmlogik (ST, KOP oder FUP) ausgeführt. Gültige Eingänge werden
-trotzdem übernommen und alle Sollausgänge bleiben null. Erst bei Erfolg werden die neuen Abbilder
-übernommen; der Rückgabewert ist eine separate Kopie des Ausgangsabbilds.
+keine Programmlogik (ST, KOP, FUP oder SFC) ausgeführt. Gültige Eingänge werden
+trotzdem übernommen und alle Sollausgänge bleiben null. Erst bei Erfolg werden
+die neuen Abbilder und bei SFC der Folgeschritt übernommen; der Rückgabewert
+ist eine separate Kopie des Ausgangsabbilds.
 
 Ohne `now_ns` liest der Kern am Scanbeginn die monotone Uhr (`monotonic_ns`
 standardmäßig). Explizite Zeiten sind nichtnegative `int`-Nanosekunden und
@@ -281,7 +299,8 @@ ST-Fehler. `VAR RETAIN` erlaubt nur `BOOL` und flache BOOL-Strukturen, die
 jeweils als Ganze markiert sind, keine Timer, Zähler oder anderen FBs.
 Ohne `VAR` und ohne eigene Definitionen gilt die bisherige Sprache. Das
 ST-Projektformat bleibt V1 ohne bzw. V2 mit E/A-Symbolen. V3 ist dem
-[Kontaktplan](KOP.md), V4 dem [Funktionsplan](FUP.md) vorbehalten.
+[Kontaktplan](KOP.md), V4 dem [Funktionsplan](FUP.md) und V5 der
+[Schrittkette](SFC.md) vorbehalten.
 
 ```st
 VAR
@@ -657,8 +676,8 @@ Keine echten Geräte und keine externen Dienste verwenden.
 ## Projektverwaltung und Neustart
 
 Stationen haben eindeutige Adressen von 0 bis 125; die 2 ist für den Master
-reserviert. Stationsadressen, Programmlogik (ST-Quelltext, KOP- oder FUP-Graph)
-und Symbole werden gemeinsam in STOP gespeichert.
+reserviert. Stationsadressen, Programmlogik (ST-Quelltext oder KOP-, FUP- bzw.
+SFC-Graph) und Symbole werden gemeinsam in STOP gespeichert.
 Eine erfolgreiche Speicherung ersetzt atomar `data/project.json` (alternativ:
 `--project PFAD`). Export und Import verwenden dasselbe JSON-Format. Nach einem
 Serverneustart bleibt das Projekt erhalten; der Simulator startet immer in STOP
@@ -668,14 +687,14 @@ ST-Projekte ohne Symbole bleiben unverändert in Version 1 (`version`,
 `addresses`, `program`). ST-Projekte mit Symbolen verwenden `version: 2` und
 zusätzlich `symbols`, z. B. `[{"name":"Start","address":5,"port":"I","bit":0}]`.
 `port` ist `I` oder `Q`, `bit` liegt zwischen 0 und 15. [V3](KOP.md) ist
-nur KOP, [V4](FUP.md) nur FUP; beide benötigen `graph`, `symbols` (auch leer)
-und ein leeres `program`. Die Projektdateigrenze bleibt 64 KiB. V3 und V4
-werden beim Speichern und Export kompakt ohne Schluss-LF geschrieben; doppelte
-JSON-Schlüssel sind unzulässig. **Entwurf als JSON exportieren** exportiert den
+nur KOP, [V4](FUP.md) nur FUP und [V5](SFC.md) nur SFC. Alle Grafikformate benötigen
+`graph`, `symbols` (auch leer) und ein leeres `program`. Die Projektdateigrenze
+bleibt 64 KiB. V3–V5 werden beim Speichern und Export kompakt ohne Schluss-LF
+geschrieben; doppelte JSON-Schlüssel sind unzulässig. **Entwurf als JSON exportieren** exportiert den
 Browserentwurf; **JSON als Entwurf importieren** ersetzt nur den Entwurf.
 Ein Profilwechsel mit Verlust von Entwurfslogik erfordert eine Bestätigung.
 Er ändert den Serverstand erst durch Speichern des vollständigen Projekts in
-STOP und übersetzt ST, KOP und FUP nicht ineinander.
+STOP. Zwischen ST, KOP, FUP und SFC gibt es keine automatische Übersetzung.
 
 ### Lokaler Retain-Checkpoint (Linux-Simulator)
 
@@ -738,20 +757,24 @@ STOP und übersetzt ST, KOP und FUP nicht ineinander.
 
 ### Simulator-API
 
-Die folgenden ST-Projektformen gelten unverändert für V1/V2. V3 (KOP) und V4
-(FUP) nutzen dieselben Simulatorrouten. Ihr API-Projekt enthält genau
+Die folgenden ST-Projektformen gelten unverändert für V1/V2. V3 (KOP), V4
+(FUP) und V5 (SFC) nutzen dieselben Simulatorrouten. Ihr API-Projekt enthält genau
 `addresses`, `symbols`, `program` (leerer String) und `graph`, ohne `version`.
 `POST /api/validate` prüft den Entwurf; `POST /api/project` speichert ihn in
 STOP mit zusätzlichem `expected` für den bisherigen Serverstand. Beim Wechsel
-von KOP oder FUP zurück zu ST muss der neue Stand vollständig sein
+von einem Grafikprojekt zurück zu ST muss der neue Stand vollständig sein
 (`addresses`, `program`, `symbols`, ohne `graph`) und `expected` den
-vollständigen bisherigen Graphprojektstand enthalten. Bei RUN für KOP oder
-FUP muss `expected` dem vollständigen gespeicherten Projekt entsprechen.
-Die Legacy-Route `/api/program` ist für KOP und FUP gesperrt.
+vollständigen bisherigen Graphprojektstand enthalten. Bei RUN für ein
+Grafikprojekt muss `expected` dem vollständigen gespeicherten Projekt entsprechen.
+Die Legacy-Route `/api/program` ist für Grafikprojekte gesperrt.
 
 - `GET /api/state`, `Runtime.state()` und POST-Antworten, die den Zustand
-  liefern, enthalten bei KOP und FUP `program` als leeren String sowie
-  `graph` und `symbols` (auch `[]`). Bei ST ist `symbols` wie bisher bei vorhandenen
+  liefern, enthalten bei Grafikprojekten `program` als leeren String sowie
+  `graph` und `symbols` (auch `[]`). Nur SFC enthält auf oberster Ebene zusätzlich
+  `sfc: {active, executed}`: ID des Schritts für den Folgezyklus und ID des
+  zuletzt für Ausgänge ausgewerteten Schritts (oder `null`). STOP setzt das Paar
+  auf Initial-ID und `null`. `sfc` ist kein Feld im Projekt, Graphen oder in
+  `expected`. Bei ST ist `symbols` wie bisher bei vorhandenen
   Symbolen enthalten, sonst darf das Feld leer sein oder fehlen.
   Nach einem fehlgeschlagenen Simulator-Scan enthält der Zustand zusätzlich
   `scan_error` (Text). Ein gültiger STOP-Scan löscht die Meldung nicht; ein
@@ -765,17 +788,20 @@ Die Legacy-Route `/api/program` ist für KOP und FUP gesperrt.
 - Erfolgreiche Antworten von `GET /api/state` und erfolgreiche Zustandsantworten
   auf Projekt-, Eingabe- und Modusänderungen enthalten auf oberster Ebene
   `run_epoch`: einen pro Simulator-Prozess mit `uuid4().hex` erzeugten Wert aus
-  32 kleingeschriebenen Hexzeichen (`0–9`, `a–f`). Unter `server.lock` erhält er
-  bei jedem bestätigten STOP (auch in STOP) und bei jedem erfolgreichen
-  Projektersatz einen neuen Wert. Das Feld gehört weder zum Projektobjekt oder
-  zur Projektdatei noch zu `Runtime.state()`, `expected` oder zur Persistenz. Es ist
+  32 kleingeschriebenen Hexzeichen (`0–9`, `a–f`). Unter `server.lock` ist er an
+  die Identität der aktuellen Runtime und ihre STOP-Generation gebunden. Bei
+  jeder Änderung erhält er vor der nächsten Zustandsantwort oder Prüfung einen
+  neuen Wert: nach jedem STOP (auch in STOP), nach einem Scanfehler und nach
+  jedem erfolgreichen Projektersatz, selbst bei identischem Projektinhalt.
+  Das Feld gehört nicht zum Projektobjekt, zur Projektdatei, zu
+  `Runtime.state()`, zu `expected` oder zur Persistenz. Es ist
   kein Geheimnis und dient nicht der Authentifizierung.
 - `POST /api/mode` mit `mode: "RUN"` vergleicht vor dem Moduswechsel unter
   `server.lock` wie bisher `expected` mit dem gespeicherten Projektstand und
   zusätzlich ein mitgesendetes `run_epoch` mit dem aktuellen Wert. `run_epoch`
   steht neben `mode` und `expected`, nicht in `expected`. Ein veralteter Wert
-  führt zu HTTP 409, ohne den Modus zu ändern. KOP und FUP benötigen neben dem
-  vollständigen `expected` zwingend `run_epoch`; fehlt es, folgt ebenfalls HTTP 409. Für alte
+  führt zu HTTP 409, ohne den Modus zu ändern. Grafikprojekte benötigen neben
+  dem vollständigen `expected` zwingend `run_epoch`; fehlt es, folgt ebenfalls HTTP 409. Für alte
   ST-Clients (V1/V2) bleiben RUN-Anfragen ohne `run_epoch` nach den bisherigen
   Regeln zulässig; ohne `expected` weiterhin nur bei symbolfreien ST-Projekten.
   STOP braucht weder `expected` noch `run_epoch` und wird durch eine veraltete
@@ -783,11 +809,12 @@ Die Legacy-Route `/api/program` ist für KOP und FUP gesperrt.
 - Der Browser bindet RUN an den vor dem Klick sichtbaren `run_epoch`-Wert. Ein
   nachgeholtes GET ersetzt ihn für diesen Klick nicht. Nach STOP wiederholt der
   Browser kein RUN automatisch. Fehlt `run_epoch` in einer Alt- oder Mock-Antwort,
-  bleibt das Browser-Verhalten für V1/V2 unverändert; für KOP und FUP bietet
+  bleibt das Browser-Verhalten für V1/V2 unverändert; für Grafikprojekte bietet
   der Browser dann kein RUN an. STOP bleibt auch bei blockiertem RUN und nach einem Timeout
-  möglich. Die Regel verhindert, dass ein an die alte Epoch gebundenes RUN nach
-  bestätigtem STOP oder Projektersatz ausgeführt wird. Sie verhindert kein RUN,
-  das der Server bereits vor STOP ausgeführt hat, und schützt keine alten
+  möglich. Die Regel verhindert, dass ein an die alte Epoche gebundenes RUN
+  nach STOP, Scanfehler oder Projektersatz ausgeführt wird, auch ohne
+  zwischenzeitlichen GET. Sie macht kein bereits vor STOP ausgeführtes RUN
+  ungeschehen und schützt keine alten
   ST-Anfragen ohne Epoch.
 - `POST /api/program` akzeptiert in `expected` den vollständigen bisherigen
   Projektstand `{addresses, program, symbols}`. Nur bei symbolfreien V1-Projekten
@@ -801,7 +828,8 @@ Die Legacy-Route `/api/program` ist für KOP und FUP gesperrt.
   Unicode-Codepoints im LF-normalisierten Editortext). Graphfehler nennen in
   der deutschen Meldung bei KOP Netzwerk, Abschnitt, Zweig und Kontakt
   (1-basiert), bei FUP Block-ID und Pin (0 oder 1) oder die Leitungsposition
-  (1-basiert), soweit zuordenbar. Die Prüfung kann beim ersten Fehler enden; fehlerhaftes
+  (1-basiert), bei SFC Schritt-ID oder 1-basierte Schritt- bzw. Transitionsposition,
+  soweit zuordenbar. Die Prüfung kann beim ersten Fehler enden; fehlerhaftes
   Speichern übernimmt nichts.
 - `POST /api/library-preview` (`application/json`, UTF-8) erwartet genau
   `{source: string, project: {addresses, program, symbols?}}`, ohne `version`
@@ -905,6 +933,9 @@ nicht öffnen. Einzelheiten und Grenzen: [LIVE.md](LIVE.md).
 - `python3 -B -m unittest -v test_fup`: Offline-Prüfroutine für V4-Scan und
   STOP, Projektdatei und Grenzen, API und Profilwechsel (HTTP-Handler ohne
   Listener oder Geräte). Manuelle Bedienprobe: [FUP-Wahrheitstabelle](FUP.md#wahrheitstabelle).
+- `python3 -B -m unittest -v test_sfc`: V5-Scanfolge, STOP-Reset, Formatgrenzen,
+  Profilwechsel und Epochenkonflikte (HTTP-Handler ohne Listener oder Geräte).
+  Manuelle Bedienprobe: [SFC-Signalfolge](SFC.md#signalfolge-beide-zweige-warten-reset-und-stop).
 - `node --test logic-builder.test.cjs`: grafischer Assistent.
 - `node --test kop.test.cjs engineering-ui.test.cjs`: KOP-Editor, Projektverwaltung
   und Bedienabläufe mit simulierter Browser-API, ohne Server oder Geräte.

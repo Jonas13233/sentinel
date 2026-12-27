@@ -8,6 +8,7 @@
   <script src="st-editor.js" defer></script>
   <script src="kop.js" defer></script>
   <script src="fup.js" defer></script>
+  <script src="sfc.js" defer></script>
   <script src="app.js" defer></script>
   <script src="logic-builder.js" defer></script>
   <script src="gsd.js" defer></script>
@@ -103,6 +104,7 @@
         <div class="actions" role="group" aria-label="Programmiersprache des Entwurfs">
           <button id="kop-new" type="button" disabled>Neuer Kontaktplan</button>
           <button id="fup-new" type="button" disabled>Neuer Funktionsplan</button>
+          <button id="sfc-new" type="button" disabled>Neue Schrittkette</button>
           <button id="kop-st" type="button" hidden disabled>Zu ST wechseln</button>
         </div>
         <section id="kop-panel" aria-labelledby="kop-title" hidden>
@@ -112,6 +114,10 @@
         <section id="fup-panel" aria-labelledby="fup-title" hidden>
           <h3 id="fup-title">Funktionsplan (FUP) · Nur Simulator</h3>
           <div id="fup-editor"><p class="hint">Der grafische Funktionsplan-Editor ist nicht verfügbar.</p></div>
+        </section>
+        <section id="sfc-panel" aria-labelledby="sfc-title" hidden>
+          <h3 id="sfc-title">Schrittkette (SFC) · Nur Simulator</h3>
+          <div id="sfc-editor"><p class="hint">Der grafische Schrittketten-Editor ist nicht verfügbar.</p></div>
         </section>
         <div id="st-workspace" class="worksheet" tabindex="-1">
           <div class="sheet-title st-only">

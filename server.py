@@ -31,6 +31,7 @@ ASSETS = {
     "/logic-builder.js": ("logic-builder.js", "text/javascript"),
     "/kop.js": ("kop.js", "text/javascript"),
     "/fup.js": ("fup.js", "text/javascript"),
+    "/sfc.js": ("sfc.js", "text/javascript"),
     "/gsd.js": ("gsd.js", "text/javascript"),
     "/gsd-panel.js": ("gsd-panel.js", "text/javascript"),
     "/bus-plan.js": ("bus-plan.js", "text/javascript"),
@@ -77,7 +78,7 @@ def _library_preview_request(body):
         raise ValueError("Bibliotheksvorschau benötigt genau source (Text) und project (Objekt).")
     project = data["project"]
     if "graph" in project:
-        raise ValueError("Die ST-Bibliotheksvorschau unterstützt keine grafischen Projekte (KOP/FUP).")
+        raise ValueError("Die ST-Bibliotheksvorschau unterstützt keine grafischen Projekte (KOP/FUP/SFC).")
     if set(project) not in ({"addresses", "program"}, {"addresses", "program", "symbols"}):
         raise ValueError("project benötigt genau addresses und program, optional symbols.")
     # Entwurfswerte liefert die Vorschau als feldbezogene Diagnosen zurück.
@@ -273,14 +274,22 @@ class Handler(BaseHTTPRequestHandler):
         return True
 
     def _run_epoch_locked(self):
-        # Keep the epoch on the server, including in-memory handler fixtures.
-        epoch = getattr(self.server, "run_epoch", None)
-        if epoch is None:
-            self.server.run_epoch = epoch = uuid4().hex
+        # A scan can STOP without a request; bind the epoch to the same
+        # runtime and STOP generation both when issuing and when checking it.
+        server = self.server
+        runtime = server.runtime
+        generation = runtime.stop_generation
+        epoch = getattr(server, "run_epoch", None)
+        if (epoch is None or getattr(server, "_run_epoch_runtime", None) is not runtime
+                or getattr(server, "_run_epoch_stop_generation", None) != generation):
+            server.run_epoch = epoch = uuid4().hex
+            server._run_epoch_runtime = runtime
+            server._run_epoch_stop_generation = generation
         return epoch
 
     def _state_locked(self):
-        return {**self.server.runtime.state(), "run_epoch": self._run_epoch_locked()}
+        epoch = self._run_epoch_locked()
+        return {**self.server.runtime.state(), "run_epoch": epoch}
 
     def do_GET(self):
         if not self.local():
@@ -383,8 +392,6 @@ class Handler(BaseHTTPRequestHandler):
                             status, state = 409, {"error": "RUN-Epoche fehlt oder ist nicht mehr aktuell."}
                     if status == 200:
                         runtime.set_mode(mode)
-                        if mode == "STOP":
-                            self.server.run_epoch = uuid4().hex
                 elif method in ("set_program", "set_project"):
                     if getattr(self.server, "project_read_only", False):
                         return self.send(503, {"error": "Projekt ist schreibgeschützt; Speichern ist deaktiviert."})
@@ -427,7 +434,6 @@ class Handler(BaseHTTPRequestHandler):
                         status, state = 503, {"error": "Projekt konnte nicht gespeichert werden."}
                     else:
                         self.server.runtime = replacement
-                        self.server.run_epoch = uuid4().hex
                 else:
                     getattr(runtime, method)(*(data[k] for k in keys))
                 if status == 200:
