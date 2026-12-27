@@ -225,8 +225,9 @@ des [aktiven Versuchs](#begrenzter-mischprofil-prüflauf). Dann kann
 `nulllauf ID` mit der aktuellen ID und ohne offene Übernahme den
 separaten Startdialog aufrufen. Erst dessen vollständige Bestätigung
 mit Stand-ID, Hashpräfix und neuer Zufallszahl erlaubt einen einmaligen
-Versuch mit genau den übernommenen Bytes. Danach endet die Konsole;
-während des Versuchs gibt es keine Befehlseingabe, Abbruch über Ctrl+C.
+Versuch mit genau den übernommenen Bytes. Danach endet die Konsole.
+Ohne den optionalen Vordergrunddienst gibt es während des Versuchs
+keine Befehlseingabe, Abbruch über Ctrl+C.
 Das erfolgreiche Ergebnis nennt ID und Dateihash. Die ID ist kein
 Berechtigungsnachweis. Nur ein vertrauenswürdiger lokaler Bediener;
 kein Netzwerkzugang. `test_profile_console.py` prüft Dateitausch,
@@ -300,6 +301,47 @@ und vertrauenswürdig sein. Der Beispielplan ist kein realer Gerätebefund.
    Wirkung, Leitungszeiten und tatsächliche Gerätekompatibilität sind nicht
    belegt. `test_dp_shadow.py` nutzt ausschließlich künstliche Frames und
    Speichertransport, keinen realen Codec oder Bus.
+
+### Begrenzter Vordergrunddienst für Mischprofile
+
+**Aktiver Busbetrieb, keine Freigabe durch diese Anleitung.** Nur unter
+allen Bedingungen des [Prüflaufs](#begrenzter-mischprofil-prüflauf).
+Die zusätzliche Option `--service` erfordert `--console`, einen expliziten
+Port und die Rundenanzahl. Kein Start über eine Profildatei als Argument.
+Ein eigenes interaktives Linux-Terminal im Zeilenmodus verwenden, keine
+Umleitung, keinen zweiten Leser, keine gemeinsam genutzte Sitzung.
+
+1. Wie [oben](#mischprofil-in-den-ram-übernehmen) das Profil prüfen,
+   ausdrücklich übernehmen und die Stand-ID kontrollieren. Weder der
+   Prozessstart noch die Übernahme öffnet den Adapter.
+2. Erst nach `nulllauf ID` und dem separaten Bestätigungsdialog mit dem
+   Zusatz `DIENST` darf genau ein Busarbeiter starten. Bei schon anstehender
+   Terminaleingabe bricht der Dienst vor der Adapteröffnung ab. Der
+   Arbeiter führt Prüfung, Nullrunden, Berechnung und Abschluss unabhängig
+   von Browser und weiteren Befehlen aus. Die Grenzen **1–256 Runden,
+   höchstens drei Stationen und 10 s für Vor- und Rechenrunden** bleiben.
+3. Währenddessen `stand` und Enter: Momentaufnahme mit Lauf-ID,
+   RAM-Stand, Phase und Zahl vollständig berechneter Scans. Ab 300 ms
+   seit dem letzten Scanstart oder bei rückläufiger Prüfuhr ist kein
+   frischer Scan bestätigt. Die Zeile altert nach der Ausgabe; sie ist
+   weder eine laufende Anzeige noch eine elektrische Rückmeldung.
+4. `stop` und Enter, `ende`, Ctrl+C, SIGTERM oder SIGHUP fordern den
+   Abbruch an. Jede andere oder unvollständige Eingabe, EOF oder ein
+   Ausgabefehler beim Status bricht ebenfalls ab. Kein Nachladen, kein
+   zweiter Start. Ein Abbruch ergibt Exitcode 1, keine Messreihe und
+   keine Vergleichszeile. Das Ende der Abschlussversuche und das
+   Schließen des Adapters abwarten. Bei Unklarheit unabhängig abschalten.
+
+Die Bedienung prüft die Eingabe mit maximal 50 ms Wartezeit je
+`poll`-Aufruf. Für die kurzen Bedienzugriffe wird der jeweilige
+Dateideskriptor vorübergehend auf nicht blockierende E/A gestellt.
+Keine garantierte Reaktionszeit: Betriebssystem, Treiber und bereits
+begonnene Systemaufrufe können verzögern. STOP unterbindet keine
+Abschluss-Nullrunden. Weder Prozessverlust noch ein unbedienbares Terminal
+ersetzen eine unabhängige Abschaltung. Kein Hintergrundbetrieb, kein
+automatischer Wiederanlauf und keine neue Fernsteuerung oder Rollenprüfung.
+`test_shadow_service.py` verwendet Testterminals, eine lokale anonyme Pipe
+und Speichertransport – kein reales Terminal, Gerät oder PROFIBUS-Netz.
 
 ### Ereignisse des bestätigten Versuchs
 

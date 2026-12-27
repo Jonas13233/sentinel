@@ -28,9 +28,10 @@ _END_NS = 600_000_000
 class _ShadowLink(_DiagnosticLink):
     """Eigener, einmaliger Buskontext. Die E/A-Methode nimmt keinen Sollwert an."""
 
-    def __init__(self, port, scan, events=None):
+    def __init__(self, port, scan, events=None, progress=None):
         super().__init__(port)
         self._events = events
+        self._progress = progress
         self._scan = scan
         self._master = scan.plan.master
         self._stations = scan.plan.stations
@@ -39,6 +40,13 @@ class _ShadowLink(_DiagnosticLink):
     def _mark(self, phase, **details):
         if self._events is not None:
             self._events.mark(phase, **details)
+
+    def __exit__(self, *args):
+        try:
+            return super().__exit__(*args)
+        except Exception as exc:
+            self._mark("Schließen des Adapters fehlgeschlagen", error=exc)
+            raise
 
     def _exchange(self, request, *, diagnostic=False):
         frame = super()._exchange(request, diagnostic=diagnostic)
@@ -131,11 +139,15 @@ class _ShadowLink(_DiagnosticLink):
         try:
             self._scan.stop()
         finally:
-            if self._verified:
-                try:
-                    self._finish(uncertain)
-                except Exception as exc:
-                    raise WireError(f"Abschluss-Nulltransfer nicht bestätigt: {reason(exc)}") from exc
+            try:
+                if self._progress is not None:
+                    self._progress.phase("Abschluss · Nulltransfer noch nicht bestätigt")
+            finally:
+                if self._verified:
+                    try:
+                        self._finish(uncertain)
+                    except Exception as exc:
+                        raise WireError(f"Abschluss-Nulltransfer nicht bestätigt: {reason(exc)}") from exc
 
     def run(self, rounds, cancel):
         with self._exclusive():
@@ -158,6 +170,8 @@ class _ShadowLink(_DiagnosticLink):
             self._cycle_write_cancel = self._write_guard
             phase, number = "Busruhe und Typabgleich", None
             try:
+                if self._progress is not None:
+                    self._progress.phase(phase)
                 self._guard()
                 self._start(self._guard)
                 for _ in range(2):
@@ -166,6 +180,8 @@ class _ShadowLink(_DiagnosticLink):
                 for address, layout in self._stations:
                     self._guard()
                     phase = "Parametrierung und Bereitschaft"
+                    if self._progress is not None:
+                        self._progress.phase(f"{phase} · S{address}")
                     configuring = address
                     self._configure(address, layout)
                     self._verify(address, layout, ready=True)
@@ -175,6 +191,8 @@ class _ShadowLink(_DiagnosticLink):
                         self._deadline = min(self._deadline, self._now() + _FRESH_NS)
                     self._mark("Bereitschaft bestätigt", address=address)
                 self._guard()
+                if self._progress is not None:
+                    self._progress.phase("Vorrunden · nur Nullanforderungen")
                 end = self._last + _RUN_NS
                 previous = None
                 for index in range(rounds + 2):
@@ -199,6 +217,9 @@ class _ShadowLink(_DiagnosticLink):
                                                 for a, layout in self._stations})
                     self._guard()
                     previous = stamp
+                    if self._progress is not None:
+                        self._progress.scan(trace.count, stamp)
+                        self._guard()
                 complete = True
             except Exception as exc:
                 if configuring is not None:
@@ -237,32 +258,40 @@ def _pinned_port(port):
         os.close(fd)
 
 
-def _run(port, scan, rounds, *, events=None):
+def _run(port, scan, rounds, *, events=None, service=False):
     stopped = False
 
     def stop(signum, frame):
         nonlocal stopped
         stopped = True
 
-    previous = {}
-    try:
-        for sig in (signal.SIGINT, signal.SIGTERM):
-            previous[sig] = signal.signal(sig, stop)
-        if stopped:
+    def exchange(cancel, progress=None):
+        if cancel():
             raise _Stop()
         with _pinned_port(port) as pinned:
-            if stopped:
+            if cancel():
                 raise _Stop()
-            link = _ShadowLink(pinned, scan, events)
-            link._open_cancel = lambda: stopped
+            link = _ShadowLink(pinned, scan, events, progress)
+            link._open_cancel = cancel
             with link:
-                trace = link.run(rounds, lambda: stopped)
-        if stopped:
-            raise _Stop()
-        return trace
+                return link.run(rounds, cancel)
+
+    previous = {}
+    try:
+        signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP) if service else (signal.SIGINT, signal.SIGTERM)
+        for sig in signals:
+            previous[sig] = signal.signal(sig, stop)
+        if service:
+            from shadow_service import Terminal, supervise
+            trace = supervise(exchange, lambda: stopped, Terminal(), events.identity, rounds)
+        else:
+            trace = exchange(lambda: stopped)
     finally:
         for sig, old in previous.items():
             signal.signal(sig, old)
+    if stopped:
+        raise _Stop()
+    return trace
 
 
 def main(argv=None):
@@ -270,11 +299,15 @@ def main(argv=None):
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("profile", type=Path, nargs="?")
     source.add_argument("--console", action="store_true", help="Mischprofil explizit in den RAM übernehmen")
+    parser.add_argument("--service", action="store_true",
+                        help="Begrenzter Vordergrunddienst mit stand/stop während des bestätigten Nullversuchs")
     parser.add_argument("--port", type=Path, action="append")
     parser.add_argument("--rounds", type=int, action="append")
     parser.add_argument("--rust-scan", action="store_true")
     args = parser.parse_args(argv)
     active = args.port is not None or args.rounds is not None
+    if args.service and not (args.console and active):
+        parser.error("--service erfordert --console, --port und --rounds.")
     if active:
         if (not args.port or len(args.port) != 1 or not args.port[0].is_absolute()
                 or not args.rounds or len(args.rounds) != 1 or not 1 <= args.rounds[0] <= 256):
@@ -318,12 +351,16 @@ def main(argv=None):
         key += f" {rounds} {digest[:12]}"
         if job is not None:
             key += f" {job.installation}"
+        if args.service:
+            print("Vordergrunddienst · während des Versuchs: stand oder stop mit Enter. "
+                  "Jede andere Eingabe bricht ab. Kein automatischer Wiederanlauf.")
+            key += " DIENST"
         key += " " + secrets.token_hex(8)
         if input(f"Zum einmaligen Start exakt eingeben: {key}\n") != key:
             raise ValueError("Keine Bestätigung. Kein Adapter geöffnet.")
         events = ShadowEvents(digest, job.installation if job else None)
         try:
-            trace = _run(port, scan, rounds, events=events)
+            trace = _run(port, scan, rounds, events=events, service=args.service)
             if trace.count != rounds:
                 raise WireError("Anzahl der bestätigten Rechenrunden stimmt nicht.")
         except (Exception, KeyboardInterrupt) as exc:

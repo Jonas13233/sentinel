@@ -42,6 +42,11 @@ class ShadowEvents:
         self._incomplete = False
         self.mark("Start bestätigt")
 
+    @property
+    def identity(self):
+        stand = "RAM-Stand " + self._installation if self._installation else "Dateiaufruf"
+        return f"Lauf {self._id} · {stand}"
+
     def mark(self, phase, *, address=None, number=None, error=None):
         # Auch eine unbrauchbare Wanduhr darf die Abschaltung nicht verhindern.
         try:
@@ -66,8 +71,7 @@ class ShadowEvents:
                 f"{rounds} {self._digest} {target_digest}")
 
     def report(self):
-        stand = "RAM-Stand " + self._installation if self._installation else "Dateiaufruf"
-        lines = [f"Prüfprotokoll · Lauf {self._id} · {stand} · Datei SHA-256: {self._digest}"]
+        lines = [f"Prüfprotokoll · {self.identity} · Datei SHA-256: {self._digest}"]
         for seq, (stamp, phase, address, number, error) in enumerate(self._rows, 1):
             detail = f"{seq:02} · {_utc(stamp)} · {phase}"
             if number is not None:

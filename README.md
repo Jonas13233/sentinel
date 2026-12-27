@@ -426,6 +426,8 @@ testen. Der Stand gilt nur für die Sitzung und startet keinen Buszugriff.
 Der getrennte [Mischprofil-Prüflauf](PROFIBUS.md#begrenzter-mischprofil-prüflauf)
 ist mit Port- und Rundenoption **aktiver Busbetrieb**: Parametrierung,
 Watchdog und Nullanforderungen, kein Schalten nach Rechenergebnis.
+Optional bleibt die lokale Konsole als [begrenzter Vordergrunddienst](PROFIBUS.md#begrenzter-vordergrunddienst-für-mischprofile)
+während genau eines bestätigten Nullversuchs für `stand` und `stop` bedienbar.
 Nur mit Testdoubles geprüft, keine Inbetriebnahmefreigabe.
 Die letzte Zeile eines erfolgreichen Prüflaufs lässt sich im Mischprofil-Editor
 [lokal mit dem Entwurf vergleichen](PROFIBUS.md#entwurf-mit-abgeschlossenem-lauf-vergleichen).

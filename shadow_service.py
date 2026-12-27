@@ -1,0 +1,126 @@
+"""Lokale Bedienung eines einzigen, bereits bestätigten Mischprofil-Nullversuchs."""
+
+import os
+import select
+import sys
+import termios
+from threading import Thread
+from time import monotonic_ns
+
+from live_wire import WireError, _Stop
+from shadow_events import reason
+
+
+class Progress:
+    """Ein Schreiber veröffentlicht unveränderliche Momentaufnahmen ohne Bus-Lock."""
+
+    def __init__(self):
+        self.current = ("Adaptervorbereitung", 0, None)
+
+    def phase(self, name):
+        self.current = (name, self.current[1], None)
+
+    def scan(self, number, stamp):
+        self.current = ("Nullprüfbetrieb", number, stamp)
+
+    def describe(self, identity, rounds):
+        phase, count, stamp = self.current
+        age = ""
+        if stamp is not None:
+            elapsed = monotonic_ns() - stamp
+            if 0 <= elapsed < 300_000_000:
+                age = f" · letzter Scanstart vor {(elapsed + 999_999) // 1_000_000} ms"
+            else:
+                age = " · kein frischer Scan bestätigt"
+        return (f"Momentaufnahme · {identity} · {phase} · {count}/{rounds} Scans{age}"
+                " · keine AUS-Bestätigung")
+
+
+class Terminal:
+    """Nur für das lokale Linux-Terminal im Zeilenmodus, kein weiterer Befehlsweg."""
+
+    def __init__(self):
+        self.fd = sys.stdin.fileno()
+        self.output = sys.stdout.fileno()
+        if not sys.stdin.isatty() or not sys.stdout.isatty() or not termios.tcgetattr(self.fd)[3] & termios.ICANON:
+            raise ValueError("Für den Dienst ist ein interaktives Terminal im Zeilenmodus erforderlich.")
+        self._poll = select.poll()
+        self._poll.register(self.fd, select.POLLIN)
+
+    @staticmethod
+    def _once(fd, operation, data):
+        # Nur ein Systemaufruf. Auch bei voller Ausgabe oder nach dem
+        # poll verschwundener Eingabe nicht auf das Terminal warten.
+        blocking = os.get_blocking(fd)
+        if blocking:
+            os.set_blocking(fd, False)
+        try:
+            return operation(fd, data)
+        finally:
+            if blocking:
+                os.set_blocking(fd, True)
+
+    def read(self, timeout_ms):
+        ready = self._poll.poll(timeout_ms)
+        if not ready:
+            return None
+        if ready != [(self.fd, select.POLLIN)]:
+            raise WireError("Bedienterminal nicht mehr verfügbar.")
+        # Einzige erlaubte Lesequelle nach dem Startdialog. Auch ein leerer,
+        # abgebrochener oder zu langer Befehl bedeutet Abbruch.
+        return self._once(self.fd, os.read, 32)
+
+    def show(self, text):
+        line = (text + "\n").encode("utf-8")
+        if self._once(self.output, os.write, line) != len(line):
+            raise WireError("Statusausgabe unvollständig. STOP angefordert.")
+
+
+def supervise(exchange, cancelled, terminal, identity, rounds):
+    """Der Arbeiter besitzt den Adapter bis nach Abschluss und Schließen."""
+    progress = Progress()
+    stopping = False
+    result = failure = control_error = None
+
+    def stop_requested():
+        return stopping or cancelled()
+
+    def worker():
+        nonlocal result, failure
+        try:
+            result = exchange(stop_requested, progress)
+        except BaseException as exc:
+            failure = exc
+
+    if cancelled() or terminal.read(0) is not None:
+        raise WireError("Abbruch oder ausstehende Terminaleingabe vor dem Start.")
+    thread = Thread(target=worker, name="sentinel-dp-shadow", daemon=False)
+    thread.start()
+    try:
+        while thread.is_alive() and not cancelled():
+            command = terminal.read(50)
+            if command is None:
+                continue
+            if command != b"stand\n":
+                stopping = True
+                if command not in (b"stop\n", b"ende\n"):
+                    raise WireError("Eingabe fehlt oder ist ungültig. STOP angefordert.")
+                break
+            if thread.is_alive() and not cancelled():
+                terminal.show(progress.describe(identity, rounds))
+    except Exception as exc:
+        stopping = True
+        control_error = exc
+    finally:
+        if thread.is_alive():
+            stopping = True
+        thread.join()
+    if control_error is not None:
+        if failure is not None and not isinstance(failure, _Stop):
+            raise WireError(f"Bedienung: {reason(control_error)} · Busarbeiter: {reason(failure)}") from failure
+        raise control_error
+    if failure is not None:
+        raise failure
+    if stopping or cancelled():
+        raise _Stop()
+    return result

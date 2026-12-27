@@ -1,0 +1,357 @@
+"""Vordergrunddienst: nur lokale Speicherterminals, künstlicher Codec und Bus."""
+
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
+from hashlib import sha256
+from io import StringIO
+import os
+from pathlib import Path
+import select
+import signal
+from tempfile import TemporaryDirectory
+import termios
+import threading
+import unittest
+from unittest.mock import Mock, patch
+
+import dp_shadow as cli
+import live_wire
+import shadow_service as service
+from test_dp_profile import encode
+from test_dp_shadow import Bus
+
+
+CODE, STAND, NONCE = "11"*8, "22"*16, "33"*8
+ARGS = ["--service", "--console", "--port", "/synthetic", "--rounds", "2"]
+
+
+class ServiceTests(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "profil.json"
+        self.path.write_bytes(encode())
+        self.bus = Bus()
+        self.arrived = threading.Event()
+        self.release = threading.Event()
+        self.handlers = {}
+        self.terminal = Mock()
+        self.terminal.read.return_value = None
+        self.terminal.show.side_effect = lambda text: self.release.set()
+        self.marker = 9
+        self.owner = set()
+        self.bus.before_write = self.before_write
+        self.bus.before_reply = lambda req: self.owner.add(threading.current_thread())
+
+    def before_write(self, req):
+        if req.kind == "dx" and self.bus.dx == self.marker and not self.arrived.is_set():
+            self.arrived.set()
+            if not self.release.wait(3):
+                raise AssertionError("Kein Bedienbefehl am Testhaltepunkt.")
+
+    def invoke(self, *, args=ARGS, answer=None, command=b"stand\n"):
+        output, error = StringIO(), StringIO()
+        script = StringIO(f"pruefen {self.path}\nuebernehmen {CODE}\nnulllauf {STAND}\n")
+        script.isatty = output.isatty = lambda: True
+        key = f"NULLRUN M0 S1 S2 S3 2 {sha256(encode()).hexdigest()[:12]} {STAND} DIENST {NONCE}"
+        release = self.release
+
+        class Worker(threading.Thread):
+            def join(self, *args, **kwargs):
+                # Die Steuerinstanz hat den Abbruch schon entschieden. Erst
+                # jetzt darf der Arbeiter an der Schreibgrenze fortfahren.
+                release.set()
+                super().join(*args, **kwargs)
+
+        def read(timeout):
+            if timeout == 0:
+                return None
+            if release.is_set():
+                return None
+            if not self.arrived.wait(3):
+                raise AssertionError("Busarbeiter erreicht Haltepunkt nicht.")
+            return command() if callable(command) else command
+
+        if self.terminal.read.side_effect is None:
+            self.terminal.read.side_effect = read
+
+        def handler(sig, fn):
+            old = self.handlers.get(sig)
+            self.handlers[sig] = fn
+            return old
+
+        def confirm(prompt):
+            self.assertIn(key, prompt)
+            self.path.write_bytes(encode(master=9))
+            return key if answer is None else answer
+
+        with (redirect_stdout(output), redirect_stderr(error), patch.object(cli.sys, "stdin", script),
+              patch("builtins.input", side_effect=confirm) as ask,
+              patch.object(service, "Terminal", return_value=self.terminal),
+              patch.object(service, "Thread", Worker),
+              patch.object(cli, "_pinned_port", return_value=nullcontext("synthetic")) as opened,
+              patch.object(cli._ShadowLink, "__enter__", lambda link: self.bus.bind(link)),
+              patch.object(live_wire, "monotonic", lambda: self.bus.now),
+              patch.object(cli, "monotonic_ns", lambda: round(self.bus.now * 1e9)),
+              patch.object(service, "monotonic_ns", lambda: round(self.bus.now * 1e9)),
+              patch.object(cli.signal, "signal", side_effect=handler),
+              patch.object(cli.secrets, "token_hex", side_effect=[CODE, STAND, NONCE])):
+            try:
+                code = cli.main(args)
+            except SystemExit as exc:
+                code = exc.code
+        self.assertNotIn(key, output.getvalue() + error.getvalue())
+        self.assertTrue(all(old is None for old in self.handlers.values()))
+        if opened.called:
+            self.assertEqual(opened.call_count, 1)
+            self.assertTrue(self.bus.closed)
+            self.assertEqual(len(self.owner), 1)
+            worker, = self.owner
+            self.assertIsNot(worker, threading.current_thread())
+            self.assertFalse(worker.is_alive())
+            for req in self.bus.requests:
+                self.assertEqual(req.master, 0)
+                if req.kind == "dx":
+                    self.assertEqual(req.du, b"" if req.da == 3 else bytes(2))
+        if code:
+            self.assertNotIn("SENTINEL-MISCHLAUF", output.getvalue())
+            self.assertNotIn(" IW=", output.getvalue())
+        return code, output.getvalue(), error.getvalue(), ask.call_count, opened.call_count
+
+    def test_running_status_binds_actual_job_and_is_not_a_bus_read(self):
+        code, result, err, asks, opens = self.invoke()
+        self.assertEqual((code, asks, opens), (0, 1, 1), err)
+        self.assertEqual(self.bus.dx, 18)
+        self.terminal.show.assert_called_once()
+        text = self.terminal.show.call_args.args[0]
+        run = result.split("Prüfprotokoll · Lauf ")[1].split()[0]
+        self.assertIn(f"Lauf {run} · RAM-Stand {STAND}", text)
+        self.assertIn("Nullprüfbetrieb · 1/2 Scans", text)
+        self.assertNotIn("berechnet=", text)
+        self.assertIn("keine AUS-Bestätigung", text)
+        self.assertIn(f"SENTINEL-MISCHLAUF 1 {run} {STAND} 2 ", result)
+
+    def test_idle_console_is_not_needed_for_cycles_or_close(self):
+        closed = threading.Event()
+        original = self.bus.close
+
+        def finish():
+            original()
+            closed.set()
+
+        def idle(timeout):
+            if timeout:
+                self.release.set()
+                self.assertTrue(closed.wait(3))
+            return None
+
+        self.marker = 0
+        self.bus.close = finish
+        self.terminal.read.side_effect = idle
+        code, result, err, _, _ = self.invoke()
+        self.assertEqual((code, self.bus.dx), (0, 18), err)
+        self.assertIn("2 vollständige Scans", result)
+        self.terminal.show.assert_not_called()
+
+    def test_exceeded_budget_in_worker_prevents_second_scan_and_receipt(self):
+        def late():
+            self.bus.now += .301
+            return b"stand\n"
+
+        code, _, err, _, _ = self.invoke(command=late)
+        self.assertEqual((code, self.bus.dx), (1, 15))
+        self.assertIn("Zeitgrenze", err)
+        self.assertIn("kein frischer Scan bestätigt", self.terminal.show.call_args.args[0])
+
+    def test_stop_after_serialization_no_second_scan_and_shutdown_only(self):
+        code, _, err, _, opens = self.invoke(command=b"stop\n")
+        self.assertEqual((code, opens, self.bus.dx), (1, 1, 15), err)
+        self.assertIn("Rechenrunde 2 · Abbruch angefordert", err)
+        self.assertIn("Beide Abschlussrunden beantwortet", err)
+        self.terminal.show.assert_not_called()
+
+    def test_terminal_loss_unknown_command_and_eof_abort(self):
+        for command in (b"", b"nulllauf " + STAND.encode() + b"\n", b"stand", b"ende\n", b"X"*32):
+            with self.subTest(command=command):
+                terminal = Mock()
+                arrived, release = threading.Event(), threading.Event()
+
+                def exchange(cancel, progress):
+                    arrived.set()
+                    self.assertTrue(release.wait(3))
+                    self.assertTrue(cancel())
+                    raise live_wire._Stop()
+
+                class Worker(threading.Thread):
+                    def join(self, *args, **kwargs):
+                        release.set()
+                        super().join(*args, **kwargs)
+
+                def read(timeout):
+                    if not timeout:
+                        return None
+                    self.assertTrue(arrived.wait(3))
+                    return command
+
+                terminal.read.side_effect = read
+                with (patch.object(service, "Thread", Worker),
+                      self.assertRaises((live_wire._Stop, live_wire.WireError))):
+                    service.supervise(exchange, lambda: False, terminal, "test", 2)
+                terminal.show.assert_not_called()
+
+    def test_terminal_output_failure_still_stops_and_closes(self):
+        self.terminal.show.side_effect = BrokenPipeError()
+        code, _, err, _, _ = self.invoke()
+        self.assertEqual((code, self.bus.dx), (1, 15))
+        self.assertIn("Lokaler E/A-Fehler", err)
+        self.assertIn("Beide Abschlussrunden beantwortet", err)
+
+    def test_lost_input_and_failed_shutdown_do_not_look_successful(self):
+        self.bus.before_reply = lambda req: (self.owner.add(threading.current_thread()),
+                                             setattr(self.bus, "lost", self.bus.dx >= 9))
+        code, _, err, _, _ = self.invoke()
+        self.assertEqual(code, 1)
+        self.assertIn("Rechenrunde 2", err)
+        self.assertIn("Abschlussfehler", err)
+
+    def test_stop_during_end_does_not_cancel_zero_rounds_or_print_receipt(self):
+        self.marker = 12
+        code, _, err, _, _ = self.invoke(command=b"stop\n")
+        self.assertEqual((code, self.bus.dx), (1, 18))
+        self.assertIn("Beide Abschlussrunden beantwortet", err)
+
+    def test_hangup_signal_preempts_write(self):
+        def hangup():
+            self.handlers[signal.SIGHUP](signal.SIGHUP, None)
+            return None
+
+        code, _, err, _, _ = self.invoke(command=hangup)
+        self.assertEqual((code, self.bus.dx), (1, 15))
+        self.assertIn("Abbruch angefordert", err)
+
+    def test_no_port_for_prequeued_input(self):
+        self.terminal.read.side_effect = [b"stand\n"]
+        code, _, err, asks, opens = self.invoke()
+        self.assertEqual((code, asks, opens), (1, 1, 0))
+        self.assertIn("ausstehende Terminaleingabe", err)
+
+    def test_plain_cli_confirmation_does_not_authorize_service(self):
+        old = f"NULLRUN M0 S1 S2 S3 2 {sha256(encode()).hexdigest()[:12]} {STAND} {NONCE}"
+        code, _, err, asks, opens = self.invoke(answer=old)
+        self.assertEqual((code, asks, opens), (1, 1, 0))
+        self.assertIn("Keine Bestätigung", err)
+
+    def test_no_service_without_ram_and_explicit_active_options(self):
+        for args in (["--service", "--console"], ["--service", str(self.path), *ARGS[2:]],
+                     ["--service", "--console", "--port", "/synthetic"]):
+            code, _, _, asks, opens = self.invoke(args=args)
+            self.assertEqual((code, asks, opens), (2, 0, 0))
+
+    def test_last_status_publication_does_not_bypass_round_deadline(self):
+        scan = service.Progress.scan
+
+        def late(progress, number, stamp):
+            scan(progress, number, stamp)
+            if number == 2:
+                self.bus.now += .301
+
+        with patch.object(service.Progress, "scan", late):
+            code, _, err, _, _ = self.invoke()
+        self.assertEqual((code, self.bus.dx), (1, 18))
+        self.assertIn("Zeitgrenze", err)
+
+    def test_progress_error_cannot_skip_shutdown(self):
+        phase = service.Progress.phase
+
+        def faulty(progress, name):
+            if name.startswith("Abschluss"):
+                raise ValueError("Anzeige")
+            phase(progress, name)
+
+        with patch.object(service.Progress, "phase", faulty):
+            code, _, _, _, _ = self.invoke()
+        self.assertEqual((code, self.bus.dx), (1, 18))
+
+    def test_time_or_mode_change_cannot_claim_fresh_scan(self):
+        progress = service.Progress()
+        progress.scan(1, 10)
+        for now in (9, 300_000_010):
+            with patch.object(service, "monotonic_ns", return_value=now):
+                self.assertIn("kein frischer Scan bestätigt", progress.describe("Test", 2))
+        progress.phase("Abschluss")
+        self.assertNotIn("Scanstart", progress.describe("Test", 2))
+
+    def test_terminal_requires_canonical_mode_handles_disconnect_and_limits_reads(self):
+        with (patch.object(service.sys, "stdin") as reader, patch.object(service.sys, "stdout"),
+              patch.object(service.termios, "tcgetattr") as modes,
+              patch.object(service.os, "get_blocking", return_value=False),
+              patch.object(service.os, "set_blocking", side_effect=AssertionError),
+              patch.object(service.select, "poll") as poll, patch.object(service.os, "read") as read):
+            reader.fileno.return_value = 22
+            modes.return_value = [0]*4
+            with self.assertRaises(ValueError):
+                service.Terminal()
+            modes.return_value = [0, 0, 0, termios.ICANON]
+            terminal = service.Terminal()
+            poll.return_value.poll.side_effect = [[], [(22, select.POLLIN | select.POLLHUP)], [(22, select.POLLIN)]]
+            self.assertIsNone(terminal.read(0))
+            with self.assertRaises(live_wire.WireError):
+                terminal.read(50)
+            read.assert_not_called()
+            read.return_value = b"stop\n"
+            self.assertEqual(terminal.read(50), b"stop\n")
+            read.assert_called_once_with(22, 32)
+
+    def test_terminal_backpressure_and_partial_output_abort_without_changing_fd_mode(self):
+        # Eigene anonyme Pipe, weder TTY noch Socket. Ein blockierendes
+        # write wird im Testdoppel abgefangen, bevor es hängen könnte.
+        r, w = os.pipe()
+        self.addCleanup(os.close, r)
+        self.addCleanup(os.close, w)
+        terminal = object.__new__(service.Terminal)
+        terminal.output = w
+        os.set_blocking(w, False)
+        with self.assertRaises(BlockingIOError):
+            while True:
+                os.write(w, bytes(4096))
+        write = os.write
+
+        def guarded(fd, data):
+            self.assertFalse(os.get_blocking(fd))
+            return write(fd, data)
+
+        for blocking in (True, False):
+            os.set_blocking(w, blocking)
+            with patch.object(service.os, "write", guarded), self.assertRaises(BlockingIOError):
+                terminal.show("Test")
+            self.assertEqual(os.get_blocking(w), blocking)
+            with patch.object(service.os, "write", return_value=1), self.assertRaises(live_wire.WireError):
+                terminal.show("Test")
+            self.assertEqual(os.get_blocking(w), blocking)
+
+    def test_reporting_failure_and_late_bus_close_error_survive_together(self):
+        def failed_close():
+            self.bus.closed = True
+            raise OSError("intern")
+
+        self.bus.close = failed_close
+        self.terminal.show.side_effect = BlockingIOError()
+        code, _, err, _, _ = self.invoke()
+        self.assertEqual((code, self.bus.dx), (1, 15))
+        self.assertIn("Schließen des Adapters fehlgeschlagen", err)
+        self.assertIn("Bedienung: Lokaler E/A-Fehler · Busarbeiter: Lokaler E/A-Fehler", err)
+        self.assertNotIn("intern", err)
+
+    def test_signal_while_restoring_handlers_invalidates_success(self):
+        handlers = {}
+
+        def replace(sig, fn):
+            if fn is None and sig == signal.SIGTERM:
+                handlers[sig](sig, None)
+            handlers[sig] = fn
+
+        with (patch.object(cli.signal, "signal", side_effect=replace),
+              patch.object(service, "Terminal"), patch.object(service, "supervise", return_value="Erfolg"),
+              self.assertRaises(live_wire._Stop)):
+            cli._run("synthetic", cli.ProfileScan(encode()), 2,
+                     events=cli.ShadowEvents("a"*64, STAND), service=True)
+        self.assertTrue(all(h is None for h in handlers.values()))
