@@ -17,6 +17,7 @@ from math import ulp
 from pathlib import Path
 from typing import NamedTuple, Optional
 
+from live_access import configure_access
 from server import LAN_NETWORKS, ROOT
 from runtime import _BenchScan, compile_bench_program
 
@@ -586,17 +587,38 @@ class LiveHandler(BaseHTTPRequestHandler):
             return False
         return True
 
+    def _principal(self):
+        try:
+            policy = self.server.access_policy
+            return None if policy is None else policy.identify(self.connection)
+        except Exception:
+            return None
+
+    def _forbidden(self):
+        return self.reply(403, {"error": "Zugriff nicht erlaubt."})
+
     def do_GET(self):
         if not self.local():
             return
-        if self.path == "/api/live":
-            return self.reply(200, self.server.bench.state())
         prefix = "/api/live/wait?after="
-        if self.path.startswith(prefix):
-            value = self.path[len(prefix):]
-            if not (1 <= len(value) <= 16 and value.isascii() and value.isdigit()):
-                return self.reply(400, {"error":"Ungültige E/A-Version."})
-            return self.reply(200, self.server.bench.wait_state(int(value)))
+        if self.path == "/api/live" or self.path.startswith(prefix):
+            principal = self._principal()
+            if principal is None:
+                return self._forbidden()
+            if self.path == "/api/live":
+                state = self.server.bench.state()
+            else:
+                value = self.path[len(prefix):]
+                if not (1 <= len(value) <= 16 and value.isascii() and value.isdigit()):
+                    return self.reply(400, {"error":"Ungültige E/A-Version."})
+                state = self.server.bench.wait_state(int(value))
+                if self._principal() != principal:
+                    return self._forbidden()
+            state = dict(state, access={"name": principal.name, "role": principal.role,
+                                        "can_program": principal.can_program, "can_reset": principal.can_reset})
+            if not (principal.can_program or principal.can_reset):
+                state["ticket"] = ""
+            return self.reply(200, state)
         assets = {"/": ("live.html", "text/html"), "/live.js": ("live.js", "text/javascript"),
                   "/style.css": ("style.css", "text/css")}
         if self.path not in assets:
@@ -609,33 +631,43 @@ class LiveHandler(BaseHTTPRequestHandler):
             return
         if self.path not in ("/api/live/stop", "/api/live/program", "/api/live/reset"):
             return self.reply(404, {"error":"Unbekannter Pfad."})
+        is_stop = self.path == "/api/live/stop"
+        is_program = self.path == "/api/live/program"
+        # STOP darf weder die Policy noch den Status abfragen.
+        if not is_stop:
+            if self.headers.get("Origin") != "https://" + self.headers["Host"]:
+                return self.reply(403, {"error":"Start nur von der HTTPS-Bedienseite."})
+            principal = self._principal()
+            if principal is None or not (principal.can_program if is_program else principal.can_reset):
+                return self._forbidden()
         if self.headers.get_content_type() != "application/json":
             return self.reply(415, {"error":"JSON erforderlich."})
-        if not self.path.endswith("/stop") and self.headers.get("Origin") != "https://" + self.headers["Host"]:
-            return self.reply(403, {"error":"Start nur von der HTTPS-Bedienseite."})
-        reset_already_decided = None
         try:
             size = int(self.headers.get("Content-Length", 0))
-            if not 0 < size <= (32768 if self.path.endswith("/program") else 128):
+            if not 0 < size <= (32768 if is_program else 128):
                 raise ValueError("Unzulässige Größe.")
             self.connection.settimeout(2)
             data = json.loads(self.rfile.read(size))
-            if self.path.endswith("/stop") and data == {}:
-                reset_already_decided = self.server.bench.stop()
-            elif self.path.endswith("/reset") and isinstance(data, dict) and set(data) == {"ticket","confirmed"}:
-                self.server.bench.reset(data["ticket"], data["confirmed"])
-            elif self.path.endswith("/program") and isinstance(data, dict) and set(data) == {"source","ticket","confirmed"}:
-                self.server.bench.program(data["source"], data["ticket"], data["confirmed"])
+            if is_stop:
+                if data != {}:
+                    raise ValueError("Ungültige Parameter.")
+                result = {"reset_already_decided": self.server.bench.stop()}
             else:
-                raise ValueError("Ungültige Parameter.")
+                keys = {"ticket", "confirmed", "source"} if is_program else {"ticket", "confirmed"}
+                if not isinstance(data, dict) or set(data) != keys:
+                    raise ValueError("Ungültige Parameter.")
+                if self._principal() != principal:
+                    return self._forbidden()
+                if is_program:
+                    self.server.bench.program(data["source"], data["ticket"], data["confirmed"])
+                else:
+                    self.server.bench.reset(data["ticket"], data["confirmed"])
+                result = {"accepted": True}
         except (ValueError, TimeoutError) as exc:
             return self.reply(400, {"error":str(exc)})
         except RuntimeError as exc:
             return self.reply(409, {"error":str(exc)})
-        state = self.server.bench.state()
-        if reset_already_decided is not None:
-            state["reset_already_decided"] = reset_already_decided
-        self.reply(202, state)
+        self.reply(202, result)
 
     def log_request(self, code="-", size="-"):
         if self.command != "GET" or code != 200:
@@ -648,15 +680,24 @@ def main():
     p.add_argument("--bind", required=True, type=IPv4Address)
     p.add_argument("--adapter", required=True)
     p.add_argument("--config-dir", type=Path, default=Path.home()/".config/sentinel")
+    p.add_argument("--client-ca", type=Path, metavar="DATEI")
+    p.add_argument("--users", type=Path, metavar="DATEI")
     args = p.parse_args()
     if not any(args.bind in n for n in LAN_NETWORKS) and not args.bind.is_loopback:
         p.error("Konkrete Heimnetzadresse erforderlich")
+    if (args.client_ca is None) != (args.users is None):
+        p.error("--client-ca und --users nur gemeinsam angeben.")
     cfg = args.config_dir
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    try:
+        access_policy = configure_access(ctx, ca_path=args.client_ca, users_path=args.users)
+    except Exception:
+        p.error("Client-CA oder Benutzerzuordnung ungültig.")
     ctx.load_cert_chain(cfg/"live.crt", cfg/"live.key")
     with ThreadingHTTPServer((str(args.bind), 8443), LiveHandler) as server:
         server.socket = ctx.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
+        server.access_policy = access_policy
         server.bench = Bench(lambda: Wire(args.adapter), lockfile=cfg/"live.lockout")
         server.timeout = .25
         stop = threading.Event()

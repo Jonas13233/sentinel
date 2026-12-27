@@ -12,6 +12,7 @@ from email.message import Message
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from live_access import Principal
 from live_service import Bench, LiveHandler
 from live_wire import Wire, WireError
 from runtime import Runtime
@@ -19,6 +20,7 @@ from runtime import Runtime
 
 SOURCE = "S2.Q0 := S3.I0;"
 BITS = (False, False, False, False)
+LEAD_ACCESS = {"name": "Test", "role": "Leitung", "can_program": True, "can_reset": True}
 TIMEOUT = 5
 EMPTY = {"phase": "idle", "candidate": None, "current": None, "last": None,
          "age_ms": None, "cycles": 0, "min_ms": None, "mean_ms": None, "max_ms": None}
@@ -96,6 +98,9 @@ class MemoryHandler(LiveHandler):
             self.connection = SimpleNamespace(settimeout=lambda _: None)
             self.do_POST()
 
+    def _principal(self):
+        return Principal("Test", "Leitung")
+
     def reply(self, status, value, mime="application/json"):
         self.status, self.body = status, value
 
@@ -127,7 +132,11 @@ class ProgramStatusTests(unittest.TestCase):
             "source": source, "ticket": ticket, "confirmed": True,
         })
         self.assertEqual(response.status, 202)
-        submitted = response.body["program_status"]
+        self.assertEqual(response.body, {"accepted": True})
+        run = wire.runs.get(timeout=TIMEOUT)
+        observed = MemoryHandler(bench, "/api/live")
+        self.assertEqual(observed.status, 200)
+        submitted = observed.body["program_status"]
         self.assertEqual(submitted["phase"], "checking")
         self.assertIsNone(submitted["current"])
         self.assertEqual(submitted["cycles"], 0)
@@ -137,8 +146,8 @@ class ProgramStatusTests(unittest.TestCase):
             self.assertEqual(set(identity), {"id", "sha256"})
             self.assertRegex(identity["id"], r"\A[0-9a-f]{32}\Z")
             self.assertRegex(identity["sha256"], r"\A[0-9a-f]{64}\Z")
-            self.assertNotIn(identity["id"], (ticket, response.body["ticket"]))
-        return submitted, wire.runs.get(timeout=TIMEOUT)
+            self.assertNotIn(identity["id"], (ticket, observed.body["ticket"]))
+        return submitted, run
 
     @staticmethod
     def status(bench):
@@ -168,7 +177,7 @@ class ProgramStatusTests(unittest.TestCase):
             with self.subTest(path=path):
                 observed = MemoryHandler(bench, path)
                 self.assertEqual(observed.status, 200)
-                self.assertEqual(observed.body, before)
+                self.assertEqual(observed.body, {**before, "access": LEAD_ACCESS})
                 self.assertEqual(wire.calls, bus_calls)
         running["current"]["sha256"] = "mutated"
         running["last"]["id"] = "mutated"

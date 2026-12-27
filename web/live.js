@@ -11,6 +11,25 @@
   const API = "/api/live";
   const PATH = "Ausgang S2.Q0 → Eingang S3.I1";
   const BUSY = { idle: "Bereit", scan: "Stationsscan läuft", program: "Hardware-Programmbetrieb belegt", reset: "Ruhelage wird geprüft" };
+  const RIGHTS = {
+    Beobachtung: [false, false], Bedienung: [true, false],
+    Instandhaltung: [false, true], Leitung: [true, true],
+  };
+  class AccessError extends Error {}
+
+  function validAccess(access) {
+    return access && typeof access === "object" && Object.keys(access).length === 4
+      && ["name", "role", "can_program", "can_reset"].every((key) => Object.hasOwn(access, key))
+      && typeof access.name === "string" && access.name.length <= 48
+      && /^[A-Za-z]/.test(access.name) && !/[^A-Za-z0-9_.-]/.test(access.name)
+      && typeof access.role === "string" && Object.hasOwn(RIGHTS, access.role)
+      && access.can_program === RIGHTS[access.role][0] && access.can_reset === RIGHTS[access.role][1];
+  }
+
+  function sameAccess(previous, current) {
+    return previous.name === current.name && previous.role === current.role
+      && previous.can_program === current.can_program && previous.can_reset === current.can_reset;
+  }
   const PROGRAM_PHASE = {
     idle: "Kein laufendes Programm bestätigt",
     checking: "Programm wird geprüft; noch kein Zyklus quittiert",
@@ -89,6 +108,8 @@
 
     const status = element("p", "Lade Live-Status …");
     status.setAttribute("role", "status");
+    const userStatus = element("p");
+    userStatus.setAttribute("role", "status");
     const scan = element("p");
     const details = element("p");
     const cycle = element("p");
@@ -166,28 +187,28 @@
     stop.type = "button";
     const startResult = element("p");
     const stopResult = element("p");
-    startResult.setAttribute("role", "status");
-    stopResult.setAttribute("role", "status");
+    const resetResult = element("p");
+    for (const result of [startResult, stopResult, resetResult]) result.setAttribute("role", "status");
     root.replaceChildren(
       element("h2", "Programmsteuerung · Reale Hardware (kein Simulator)"),
-      element("p", "Verdrahtung: " + PATH + ". Der Web-Stopp ersetzt keinen Not-Halt."),
-      status, scan, feedback, details, cycle, history, stations,
+      element("p", "Verdrahtung: " + PATH + ". Der Web-Stopp braucht eine erreichbare HTTPS-Verbindung und ersetzt keinen Not-Halt."),
+      userStatus, status, scan, feedback, details, cycle, history, stations,
       element("h2", "Hardware programmieren · Structured Text"),
       element("p", "Eine Zuweisung an S2.Q0; Eingänge: S3.I0 (Schalter) und S3.I1 (Hilfskontakt). AND, OR, XOR, NOT, TRUE, FALSE und Klammern sind möglich. Der Entwurf startet nicht automatisch."),
       importLabel, importResult, editorLabel, programInfo, programStats, comparison,
       element("p", "Der Vergleich betrifft nur den ST-Text, nicht die physische Rückmeldung."),
-      deploy, stop, reset, startResult, stopResult,
+      deploy, stop, reset, startResult, stopResult, resetResult,
       element("p", "Der Pi führt den bestätigten Programmstand auch bei geschlossenem Browser aus. Der Ausgang kann ohne Zeitlimit EIN bleiben. STOP und Fehlerüberwachung bleiben wirksam. Kein automatischer Wiederanlauf. Schalter zum Start AUS."),
     );
 
     let data = null;
     let connection = "Lade Live-Status …";
+    let accessBlocked = false;
     let received = 0;
     let serverTime = 0;
     let reading = false;
     let starting = false;
     let stopping = false;
-    let stopRevision = 0;
     let generation = 0;
     let lastQuery = -Infinity;
     let stationVersion = "";
@@ -416,10 +437,10 @@
       armFeedbackExpiry(feedbackProbe);
     }
 
-    function scanState(now) {
-      if (data?.scanned_at == null) return "Kein Scan vorhanden";
-      const age = serverTime - data.scanned_at * 1000 + (now - received);
-      return age < -1000 || age > STALE_MS || connection || now - received > POLL_MS * 3
+    function scanState(now, snapshot = data, observed = received, clock = serverTime, unavailable = !!connection) {
+      if (snapshot?.scanned_at == null) return "Kein Scan vorhanden";
+      const age = clock - snapshot.scanned_at * 1000 + (now - observed);
+      return age < -1000 || age > STALE_MS || unavailable || now - observed > POLL_MS * 3
         ? "Veraltet (stale)" : "Aktuell";
     }
 
@@ -432,16 +453,28 @@
       return "";
     }
 
+    function resetReady(snapshot) {
+      return snapshot?.can_reset === true && snapshot.locked === true && snapshot.busy === "idle"
+        && snapshot.scan_error === null;
+    }
+
     function render() {
       const reason = blockReason();
       const label = connection || (BUSY[data.busy] + (reason ? " · Start gesperrt: " + reason : ""));
       if (status.textContent !== label) status.textContent = label;
+      const access = connection ? null : data?.access;
+      const userLabel = access ? "Serverbestätigt: " + access.name + " · Rolle: " + access.role
+        + " · Status lesen erlaubt · Programmstart " + (access.can_program ? "erlaubt" : "nicht erlaubt")
+        + " · Reset " + (access.can_reset ? "erlaubt" : "nicht erlaubt")
+        : accessBlocked ? "Benutzerzugriff gesperrt: Status, Programmstart und Reset nicht freigegeben."
+          : "Keine aktuell bestätigten Benutzerrechte.";
+      if (userStatus.textContent !== userLabel) userStatus.textContent = userLabel;
       const stamp = data?.scanned_at == null ? "—" : new Date(data.scanned_at * 1000).toLocaleString("de-DE");
       scan.textContent = data?.busy === "program" ? "Stationsscan pausiert im Programmbetrieb." : "Letzter Scan: " + stamp + " · " + scanState(Date.now());
-      deploy.disabled = Boolean(reason);
+      deploy.disabled = Boolean(reason) || access?.can_program !== true;
       reset.hidden = !data?.locked;
-      reset.disabled = !data?.can_reset || data.busy !== "idle" || starting || stopping
-        || !!connection || scanState(Date.now()) !== "Aktuell";
+      reset.disabled = !resetReady(data) || access?.can_reset !== true || starting || stopping
+        || scanState(Date.now()) !== "Aktuell";
       stop.disabled = stopping;
       renderProgram();
       renderFeedback();
@@ -453,33 +486,75 @@
         signal: AbortSignal.timeout(5000), ...options,
       });
       if (!response.ok) {
-        if (response.status === 400) {
-          const error = new Error("HTTP 400");
-          error.detail = (await response.json()).error;
-          throw error;
-        }
-        throw new Error("HTTP " + response.status);
+        const error = new Error("HTTP " + response.status);
+        error.status = response.status;
+        if (response.status === 400) error.detail = (await response.json()).error;
+        throw error;
       }
       return response;
     }
 
+    async function requestStatus(url) {
+      const response = await request(url, { method: "GET", credentials: "same-origin" });
+      let next;
+      try { next = await response.json(); } catch (error) {
+        if (error instanceof SyntaxError) throw new AccessError();
+        throw error;
+      }
+      if (!validAccess(next?.access)) throw new AccessError();
+      return { next, response };
+    }
+
+    function statusTime(response, fallback) {
+      return Date.parse(response.headers?.get("Date") || "") || fallback;
+    }
+
+    function clearStatus() {
+      data = programSample = feedbackRun = fingerprint = null;
+      received = serverTime = 0;
+      stationVersion = "";
+      retiredFeedbackRuns.clear();
+      clearFeedback();
+      history.hidden = true;
+      history.open = false;
+      details.textContent = cycle.textContent = trace.textContent = "";
+      stations.replaceChildren();
+      startResult.textContent = resetResult.textContent = "";
+    }
+
+    function denyAccess() {
+      generation++;
+      clearStatus();
+      accessBlocked = true;
+      connection = "Live-Status gesperrt · Benutzerzugriff nicht bestätigt";
+      render();
+    }
+
+    function accessError(error) {
+      return error instanceof AccessError || error?.status === 403;
+    }
+
     async function poll() {
       render();
-      if (reading) return;
+      if (reading || stopping) return;
       reading = true;
       lastQuery = Date.now();
-      const version = generation;
+      let version = generation;
       const visibility = visibilityRevision;
       const queried = programClock(lastQuery);
       const visible = !document.hidden && !pageHidden;
       const feedbackAllowed = !starting && !stopping;
       try {
         const wait = data?.busy === "program" && Number.isSafeInteger(data.edge_revision) && !connection;
-        const response = await request(wait ? API + "/wait?after=" + data.edge_revision : API, { method: "GET" });
-        const next = await response.json();
+        const { next, response } = await requestStatus(wait ? API + "/wait?after=" + data.edge_revision : API);
         if (version !== generation) return;
+        if (data && !sameAccess(data.access, next.access)) {
+          version = ++generation;
+          clearStatus();
+        }
         if (!validStatus(next)) throw new Error("ungültiger Status");
         data = next;
+        accessBlocked = false;
         connection = "";
         received = Date.now();
         const at = programClock(received);
@@ -490,7 +565,7 @@
         programSample = timely ? { at, status: program, responseDelay } : null;
         if (visibleReply && feedbackAllowed && !starting && !stopping) confirmFeedback(program, at, responseDelay, timely);
         else clearFeedback();
-        serverTime = Date.parse(response.headers?.get("Date") || "") || received;
+        serverTime = statusTime(response, received);
         details.textContent = [data.message ? "Letzte Statusmeldung (historisch): " + data.message : "",
           data.scan_error === null ? "" : "Scanfehler: " + data.scan_error]
           .filter(Boolean).join(" · ");
@@ -504,6 +579,8 @@
             + (Number.isFinite(ack) ? "   Auftrag +" + tx + " ms · Busquittung +" + ack + " ms" : "")
             + (wait ? "   Wiedereinschalten wartet" : "")).join("\n");
           if (trace.textContent !== shown) trace.textContent = shown;
+        } else {
+          trace.textContent = "";
         }
         const versionKey = JSON.stringify(data.stations);
         if (versionKey !== stationVersion) {
@@ -514,11 +591,15 @@
             ident === 0x0015 ? "ET 200L · 32 DI" : "Unbekannter Typ"))));
           if (!data.stations.length) stations.append(element("li", "Keine Stationen gemeldet."));
         }
-      } catch {
+      } catch (error) {
         if (version === generation) {
-          connection = "Live-Status nicht verfügbar · Start gesperrt";
-          programSample = null;
-          clearFeedback();
+          if (accessError(error)) denyAccess();
+          else {
+            accessBlocked = false;
+            connection = "Live-Status nicht verfügbar · Verbindung oder Statusantwort prüfen";
+            programSample = null;
+            clearFeedback();
+          }
         }
       } finally {
         reading = false;
@@ -530,78 +611,136 @@
       generation++;
       programSample = null;
       clearFeedback();
-      connection = "Warte auf aktuellen Live-Status …";
+      if (!accessBlocked) connection = "Warte auf aktuellen Live-Status …";
       render();
+    }
+
+    // STOP, ein Zugriffsverlust oder ein Benutzerwechsel entwertet einen noch wartenden Refresh.
+    async function refreshForAction(version, access, permission, ticket, ready) {
+      const { next, response } = await requestStatus(API);
+      if (version !== generation) return false;
+      if (!sameAccess(access, next.access) || !next.access[permission]) throw new AccessError();
+      const now = Date.now();
+      return validStatus(next) && next.ticket === ticket && ready(next)
+        && scanState(now, next, now, statusTime(response, now), false) === "Aktuell";
+    }
+
+    function finishAction(version, result, pending) {
+      if (result.textContent === pending) result.textContent = "";
+      starting = false;
+      if (version !== generation) {
+        render();
+        return;
+      }
+      invalidateStatus();
+      void poll();
+    }
+
+    async function postAction(path, body) {
+      const response = await request(API + path, {
+        method: "POST", credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (response.status !== 202 || (await response.json())?.accepted !== true) {
+        throw new Error("Auftrag nicht bestätigt");
+      }
     }
 
     deploy.addEventListener("click", submit);
     async function submit() {
       startResult.textContent = "";
+      if (blockReason() || data.access.can_program !== true) return;
+      const { access, ticket } = data;
       const source = editor.value;
-      if (blockReason()) return;
-      const ticket = data.ticket;
+      const revision = draftRevision;
       const question = "Programm starten? S2.Q0 kann sofort anziehen. Der Pi läuft auch ohne Browser bis STOP oder Schutzabschaltung.";
       if (!window.confirm(question + "\n" + PATH
         + "\nIch bestätige: isolierter Prüfstand ohne zweiten Master; nur das Schütz an S2.Q0, Hilfskontakt an S3.I1. Lastkreise getrennt, S3.I0 AUS und physische Abschaltung griffbereit.")) return;
-      const refresh = Boolean(blockReason());
       starting = true;
       invalidateStatus();
-      startResult.textContent = "Programmstart wird angefordert …";
+      let version = generation;
+      const pending = "Programmstart wird angefordert …";
+      startResult.textContent = pending;
+      let sent = false;
       try {
-        if (refresh) {
-          const latest = await (await request(API, { method: "GET" })).json();
-          if (!validStatus(latest) || !latest.enabled || latest.busy !== "idle"
-              || latest.scan_error !== null || latest.ticket !== ticket) {
-            startResult.textContent = "Freigabe inzwischen geändert. Kein Start; aktuellen Scan abwarten.";
-            return;
-          }
+        const ready = await refreshForAction(version, access, "can_program", ticket,
+          (next) => next.enabled && next.busy === "idle" && next.scan_error === null);
+        if (version !== generation) return;
+        if (!ready || revision !== draftRevision) {
+          startResult.textContent = "Freigabe oder ST-Entwurf inzwischen geändert. Kein Programmstart.";
+          return;
         }
-        await request(API + "/program", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ source, ticket, confirmed: true }),
-        });
-        startResult.textContent = "Programmstart angefordert. Maßgeblich ist der aktuelle Live-Status.";
+        sent = true;
+        await postAction("/program", { source, ticket, confirmed: true });
+        if (version === generation) {
+          startResult.textContent = "Programmstart angefordert. Maßgeblich ist der aktuelle Live-Status.";
+        }
       } catch (error) {
-        startResult.textContent = error.message === "HTTP 400" ? "Kein Start: " + error.detail
-          : error.message === "HTTP 403" ? "Zugriff verweigert. HTTPS-Adresse prüfen."
-          : error.message === "HTTP 409" ? "Kein Start: Bus belegt oder Freigabe inzwischen geändert."
-          : "Programmstart nicht bestätigt. Das Programm kann trotzdem laufen; Live-Status prüfen.";
+        if (version !== generation) return;
+        if (accessError(error)) {
+          denyAccess();
+          version = generation;
+          startResult.textContent = "Kein Start: Benutzer oder Startrecht nicht bestätigt.";
+        } else if (!sent) {
+          startResult.textContent = "Kein Start: Live-Status für die Freigabe nicht abrufbar.";
+        } else {
+          startResult.textContent = error?.status === 400 && typeof error.detail === "string" ? "Kein Start: " + error.detail
+            : error?.status === 409 ? "Kein Start: Bus belegt oder Freigabe inzwischen geändert."
+            : "Programmstart nicht bestätigt. Das Programm kann trotzdem laufen; Live-Status prüfen.";
+        }
       } finally {
-        starting = false;
-        invalidateStatus();
-        void poll();
+        finishAction(version, startResult, pending);
       }
     }
 
     reset.addEventListener("click", async () => {
-      if (reset.disabled || !window.confirm("Prüfstand vor Ort kontrolliert, Fehlerursache behoben, Schalter AUS und Schütz abgefallen? Der Pi prüft die Ruhelage. Es wird kein Programm gestartet.")) return;
-      const ticket = data.ticket;
-      const revision = stopRevision;
+      resetResult.textContent = "";
+      if (starting || stopping || connection || !resetReady(data) || data.access.can_reset !== true
+          || scanState(Date.now()) !== "Aktuell") return;
+      const { access, ticket } = data;
+      if (!window.confirm("Prüfstand vor Ort kontrolliert, Fehlerursache behoben, Schalter AUS und Schütz abgefallen? Der Pi prüft die Ruhelage. Es wird kein Programm gestartet.")) return;
       starting = true;
       invalidateStatus();
+      let version = generation;
+      const pending = "Reset wird angefordert …";
+      resetResult.textContent = pending;
+      let sent = false;
       try {
-        await request(API + "/reset", {method:"POST", headers:{"Content-Type":"application/json"},
-          body:JSON.stringify({ticket, confirmed:true})});
-        if (revision === stopRevision) stopResult.textContent = "Reset angefordert. Das Ergebnis steht im Hardwarestatus.";
-      } catch {
-        if (revision === stopRevision) stopResult.textContent = "Reset nicht bestätigt. Aktuellen Status prüfen.";
+        const ready = await refreshForAction(version, access, "can_reset", ticket, resetReady);
+        if (version !== generation) return;
+        if (!ready) {
+          resetResult.textContent = "Freigabe inzwischen geändert. Kein Reset.";
+          return;
+        }
+        sent = true;
+        await postAction("/reset", { ticket, confirmed: true });
+        if (version === generation) resetResult.textContent = "Reset angefordert. Das Ergebnis steht im Hardwarestatus.";
+      } catch (error) {
+        if (version !== generation) return;
+        if (accessError(error)) {
+          denyAccess();
+          version = generation;
+          resetResult.textContent = "Kein Reset: Benutzer oder Resetrecht nicht bestätigt.";
+        } else {
+          resetResult.textContent = sent ? "Reset nicht bestätigt. Aktuellen Status prüfen."
+            : "Kein Reset: Live-Status für die Freigabe nicht abrufbar.";
+        }
       } finally {
-        starting = false;
-        invalidateStatus();
-        void poll();
+        finishAction(version, resetResult, pending);
       }
     });
 
     stop.addEventListener("click", async () => {
       if (stopping) return;
       stopping = true;
-      stopRevision++;
+      // Verdrängte Antworten können auch Zugriffsablehnungen sein. Erst nach STOP neu lesen.
+      clearStatus();
       invalidateStatus();
       stopResult.textContent = "Stopp wird angefordert …";
       try {
         const response = await request(API + "/stop", {
-          method: "POST",
+          method: "POST", credentials: "omit",
           headers: { "Content-Type": "application/json" },
           body: "{}",
         });
@@ -643,7 +782,7 @@
     setInterval(() => {
       renderProgram();
       renderFeedback();
-      if (reading || document.hidden) return;
+      if (reading || stopping || document.hidden) return;
       const interval = data?.busy !== "program" ? POLL_MS
         : Number.isSafeInteger(data.edge_revision) && !connection ? 50 : RUN_POLL_MS;
       if (Date.now() < lastQuery || Date.now() - lastQuery >= interval) void poll();

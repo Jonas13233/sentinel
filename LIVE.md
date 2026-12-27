@@ -1,13 +1,68 @@
 # Hardware-Bedienseite (Prüfstand)
 
-Der HTTP-Simulator auf Port 8080 und die TLS-Bedienseite auf 8443 sind getrennte Dienste. Nur der Live-Dienst greift auf den konfigurierten seriellen Adapter zu. Bei eingerichtetem Dienst starten periodisch ausschließlich **Diagnoseanfragen**, nicht die Parametrierung, Ausgänge oder Programme. Nach dem Scan folgt eine Pause von 30 Sekunden. Angezeigt werden die zuletzt bestätigten PROFIBUS-Adressen und Typkennungen, keine elektrische Rückmeldung für alle Kanäle. Keine Adressvergabe und keine Erkennung von doppelt belegten Adressen garantiert. Masteradresse 0 muss frei sein.
+Der HTTP-Simulator auf Port 8080 und die TLS-Bedienseite auf 8443 sind getrennte Dienste. Nur der Live-Dienst greift auf den konfigurierten seriellen Adapter zu. Der Dienststart aktiviert keinen Schaltauftrag, ist aber nicht buszugriffsfrei: Auch ohne `--client-ca` und `--users` führt der laufende Dienst wie bisher periodisch den internen PROFIBUS-Diagnosescan `Wire.discover()` aus. Dabei parametriert er keine Stationen, schreibt keine Ausgänge und startet kein Programm. Nach dem Scan folgt eine Pause von 30 Sekunden. Die Status-API gibt die zuletzt bestätigten PROFIBUS-Adressen und Typkennungen nur berechtigten Benutzern aus; sie liefert keine elektrische Rückmeldung für alle Kanäle. Keine Adressvergabe und keine Erkennung von doppelt belegten Adressen garantiert. Masteradresse 0 muss frei sein.
 
 ## Bedienung
 
-1. Über den Link im Simulator oder direkt per HTTPS zur IP des Pi auf Port 8443 wechseln. Beim selbstsignierten Zertifikat den SHA-256-Fingerabdruck **am Pi** vergleichen: `openssl x509 -in ~/.config/sentinel/live.crt -noout -fingerprint -sha256`. Keine Router-Portfreigabe einrichten.
+**Diese Anleitung zum Live-Betrieb nicht ohne ausdrückliche Gerätefreigabe ausführen. Das gilt auch für den bloßen Dienststart.**
+
+1. Für den administrierten Betrieb muss der Browser dem vorgesehenen HTTPS-Serverzertifikat vertrauen; Zertifikatswarnungen nicht übergehen. Die Bedienseite auf Port 8443 ist vom Simulator aus verlinkt. Für den Abruf von Status und Diagnosedaten sowie für Programmstart und Reset ist ein lokal zugeordnetes Clientzertifikat mit passenden Rechten erforderlich. Keine Router-Portfreigabe einrichten.
 2. Der aktuelle Prüfpfad ist fest: S2 (Kennung 0x0017) erster Ausgang Q0 → Schütz → S3 (Kennung 0x0015) zweiter Eingang I1. S1 mit Kennung 0x0017 ist zusätzlich zulässig. Keine frei wählbaren Hardware-Adressen oder Bitmasken. Beim Parametrieren und Schalten wird **das gesamte Ausgangsabbild von S2** geschrieben; alle anderen Bits bleiben null. S3.I0 muss beim Start aus sein.
-3. Einziger Master, Schütz-Lastkreise getrennt, keine anderen angeschlossenen Verbraucher an S2, unabhängige physische Abschaltung in Reichweite. Es gibt keine Anmeldung: Jeder mit Netzwerkzugriff kann das Hardwareprogramm starten und stoppen. Nur im vertrauenswürdigen Heimnetz betreiben, ohne Portweiterleitung. Programm prüfen und Start vor Ort bestätigen.
+3. Einziger Master, Schütz-Lastkreise getrennt, keine anderen angeschlossenen Verbraucher an S2, unabhängige physische Abschaltung in Reichweite. Nur im vertrauenswürdigen Heimnetz betreiben. Ein passendes Benutzerrecht ersetzt weder die Prüfstandskontrolle vor Ort noch Bestätigung, Ticket oder technische Freigabe.
 4. Bei regulärem Ablauf verifiziert der Pi das Öffnen des Hilfskontakts nach AUS. Auf STOP wird die Nullphase angefordert. Der Gerätewatchdog ist auf eine Sekunde parametriert. Busfehler, Betriebssystempausen und klebende Kontakte können eine bestätigte Abschaltung verhindern; ein Softwarestopp ersetzt keinen Not-Halt. Bei unklarem AUS physisch abschalten. Nach einem Fehler oder unsauberen Abbruch bleibt die Freigabe über Neustarts hinweg gesperrt. Kein automatischer Wiederanlauf. Nach Behebung der Ursache am Prüfstand „Sperre zurücksetzen“ bestätigen. Der Pi prüft die Stationsidentitäten und liest S3.I0 und S3.I1 mehrfach; beide müssen stabil AUS sein. Der Reset schreibt keine Ausgänge und startet kein Programm. Danach den nächsten Diagnosescan abwarten.
+
+### Zugriffsrechte der Live-Seite
+
+Ohne `--client-ca` und `--users` bleiben der API-Abruf von Status und
+Diagnosedaten sowie Programmstart und Reset gesperrt. Die Seite und ihre Assets
+sind wie bisher ohne Benutzerprüfung verfügbar, aber die geschützten API-Aufrufe
+antworten mit `403` ohne Status, Ticket oder Auftragswirkung. Bei fehlendem
+Diagnoserecht ist nur der API-Abruf gesperrt; der interne Diagnosescan läuft
+unabhängig davon weiter. Beide Optionen müssen gemeinsam
+angegeben werden; eine unvollständige oder ungültige Konfiguration verhindert
+den Dienststart vor Bindung und Prüfstandszugriff.
+
+| Benutzerrecht / Verbindung | Status und Diagnose (API-Abruf) | Programmstart | Reset | STOP¹ |
+| --- | --- | --- | --- | --- |
+| Beobachtung | Ja | Nein | Nein | Ja |
+| Bedienung | Ja | Ja | Nein | Ja |
+| Instandhaltung | Ja | Nein | Ja | Ja |
+| Leitung | Ja | Ja | Ja | Ja |
+| Keine Zuordnung, kein gültiges Benutzerrecht oder kein Clientzertifikat bei bestehendem HTTPS | Nein | Nein | Nein | Ja |
+| Kein erreichbares HTTPS (auch bei Ablehnung im TLS-Handshake) | Nein | Nein | Nein | Nein |
+
+¹ **STOP** braucht auf einer erreichbaren HTTPS-Verbindung weder Konto noch
+Clientzertifikat, Status, Ticket oder Bestätigung. Die bestehenden Host-,
+Origin- und JSON-Prüfungen gelten weiterhin. Präsentiert der Client ein
+ungültiges Zertifikat und lehnt TLS es ab, erreicht auch STOP den HTTP-Dienst
+nicht. Eine unterbrochene Verbindung ist keine STOP-Strecke. Selbst eine
+beantwortete Stoppanforderung bestätigt kein physisches AUS und ersetzt keinen
+Not-Halt. „Ja“ bei Programmstart oder Reset bezeichnet nur das Benutzerrecht;
+Bestätigung, Ticket und Prüfstandsschutz bleiben zusätzliche Bedingungen.
+
+TLS fordert bei eingerichteter Client-CA ein Clientzertifikat an, verlangt es
+aber nicht. Der Server bestimmt Benutzer und Rechte aus dem von seiner
+TLS-Verbindung verifizierten, aktuell gültigen Clientzertifikat, nicht aus
+Zertifikatsnamen (CN), Proxy-Headern oder Angaben im Request. Beide
+Status-GETs liefern zusätzlich `access` mit genau `name`, `role`, `can_program`
+und `can_reset`. Die booleschen Auftragsrechte unter `access` sind von `enabled`
+und `can_reset` auf Statusebene getrennt: Letztere beschreiben ausschließlich
+den Prüfstand. Für reine
+Beobachtung ist `ticket` eine leere Zeichenkette. Der Server muss denselben
+Benutzer mit denselben Rechten nach dem Longpoll vor der Antwort und bei
+Programmstart und Reset nach dem Einlesen des Request-Bodys unmittelbar vor
+der Auftragsübergabe erneut bestätigen.
+Erfolgreiche Auftrags-POSTs für Programmstart und Reset liefern nur `202` mit
+`{"accepted":true}`, keinen Status und kein neues Ticket.
+
+Die Bedienseite zeigt bestätigten Namen, Rolle und Rechte getrennt von der
+Prüfstandsbereitschaft. Ohne gültiges `access` bleiben Start und Reset auch
+bei fachlich bereitem Prüfstand gesperrt. Vor Start oder Reset prüft die Seite
+Benutzer und Rechte bei einer frischen Statusabfrage erneut. Bei einem `403`
+auf eine Statusabfrage oder einem unbrauchbaren `access` verwirft sie alte
+Live-Daten und das Ticket; der lokale ST-Entwurf bleibt erhalten. Gesperrter Zugriff ist kein
+Transportfehler. Die Seite legt keine Benutzeridentität im Browserspeicher ab
+und wiederholt Auftrags-POSTs nicht automatisch.
 
 ### Schaltsperre zurücksetzen
 
@@ -16,7 +71,7 @@ Neben `live.lockout` legt der Dienst im selben Verzeichnis den Schutzmarker
 unterstützen. Schon der Schutzmarker allein hält die Schaltsperre beim nächsten
 Dienststart aufrecht. Keine der beiden Dateien von Hand löschen, um die
 Schaltsperre aufzuheben. Die Freigabe erfolgt nur über den bestätigten Reset
-nach Kontrolle des Prüfstands.
+mit Reset-Recht und aktuellem Ticket nach Kontrolle des Prüfstands.
 
 Nach bestandener Ruhelageprüfung entfernt der Dienst zuerst `live.lockout`.
 Erst danach fällt unter `_control` die Entscheidung gegenüber STOP und dem Ende
@@ -66,12 +121,13 @@ mit dem zuletzt frisch quittierten Programmstand vergleichen (siehe unten).
 
 **Programm auf Hardware starten** sendet nach ausdrücklicher Bestätigung den
 für diesen Start gewählten Editorstand, Ticket und Bestätigung. Der Dienst nimmt den Auftrag
-nur bei gültigem Programm, aktuellem Ticket, frischer passender Diagnose,
-freiem Busauftrag und ohne Schaltsperre an. Das Ticket wird bei Annahme ersetzt;
-es ist keine Benutzerauthentifizierung. Die Antwort bestätigt nur die Annahme,
-nicht RUN oder eine physische Ausgabe. Ist die Antwort unklar, kann der Auftrag
-bereits angenommen worden sein. Der Browser erteilt Aufträge und zeigt den zuletzt
-abgefragten Status; die Entscheidung über Freigabe und Ausgabe liegt beim Dienst.
+nur bei bestätigtem Startrecht, gültigem Programm, aktuellem Ticket, frischer
+passender Diagnose, freiem Busauftrag und ohne Schaltsperre an. Das Ticket
+wird bei Annahme ersetzt; es ist keine Benutzerauthentifizierung. Die Antwort
+bestätigt nur die Annahme, nicht RUN oder eine physische Ausgabe. Ist die
+Antwort unklar, kann der Auftrag bereits angenommen worden sein. Der Browser
+erteilt Aufträge und zeigt den zuletzt abgefragten Status; die Entscheidung
+über Freigabe und Ausgabe liegt beim Dienst.
 
 Für jeden angenommenen Auftrag entsteht eine eigene Laufzeit in STOP. `Wire`
 verbraucht die Einmalfreigabe im exklusiven Prüfstandslauf, prüft Busruhe und
@@ -126,9 +182,10 @@ nur in einer begrenzten Zahl kurzer, durch STOP abbrechbarer Versuche
 (`_RECORD_RETRIES`). Bleibt die Sperre ohne STOP belegt, bricht der Lauf ab und
 geht in die Nullphase; das ist keine garantierte Abschaltfrist.
 
-Die JSON-Antwort auf `POST /api/live/stop` enthält zusätzlich das boolesche Feld
-`reset_already_decided`. Dieses Feld gehört nur zur STOP-POST-Antwort, nicht zu
-den GET-Statusantworten. `true` bedeutet, dass die Reset-Entscheidung bereits
+Die `202`-JSON-Antwort auf `POST /api/live/stop` enthält ausschließlich das
+boolesche Feld `reset_already_decided`, keine Statusdaten und kein Ticket.
+Dieses Feld gehört nur zur STOP-POST-Antwort, nicht zu den GET-Statusantworten.
+`true` bedeutet, dass die Reset-Entscheidung bereits
 gefallen ist und STOP sie nicht rückgängig macht. `false` meldet keine solche
 bereits getroffene Entscheidung. Keiner der beiden Werte bestätigt AUS.
 Die UI meldet „Stoppanforderung beantwortet“ und ergänzt „Reset bereits
@@ -300,7 +357,8 @@ neue Bestätigung. Beim Rendern und beim Ablauf-Callback gilt: Ab 350 ms bleibt
 nur die neutrale Anzeige. Der Timer stößt diese Prüfung auch ohne Folgeantwort
 an, etwa während eines längeren Longpolls. Ohne gültige Probe zeigt die Seite
 „Rückmeldung fehlt“ oder, bei abgelaufener Probe, „Rückmeldung veraltet“.
-Antworten ohne das neue Feld bleiben nutzbar, liefern aber keinen Vergleich.
+Statusantworten mit gültigem `access`, aber ohne `feedback_status`, bleiben
+nutzbar und liefern keinen Soll/Ist-Vergleich.
 
 START, STOP oder Reset in Bearbeitung, Laufwechsel, bestätigte Abschaltung,
 Sperre, Scan- oder Verbindungsfehler und ein Hintergrundtab entwerten die Anzeige;
@@ -319,7 +377,7 @@ vermessen; daraus folgt keine Aussage über identische tatsächliche Takte.
 Im Projektverzeichnis, ohne Browser, Listener, Netzwerk oder Geräte:
 
 ```sh
-python3 -B -m unittest -v test_bench_scan test_wire_stop test_bench_interlocks
+python3 -B -m unittest -v test_bench_scan test_wire_stop test_bench_interlocks test_live_access
 ```
 
 `test_bench_scan` führt Diagnose, Start mit Ticket und Bestätigung, Ruhelage,
@@ -329,11 +387,13 @@ Grenze am simulierten Schreibaufruf: STOP in der Berechnung oder Serialisierung,
 Fristablauf vor dem Senden und STOP in einem bereits begonnenen Schreibaufruf.
 `test_bench_interlocks.py` prüft mit Testdoubles unter anderem STOP und das
 Schließen des Dienstes während des Resets sowie die Schaltsperre beim Neustart.
+`test_live_access.py` prüft die Live-Zugriffsregeln mit In-Memory-Handlern,
+ohne echten HTTPS-Listener oder TLS-Verbindung.
 Die Prüfungen liefern weder Messwerte vom Bus noch eine Freigabe für echte Bedienung.
 
 ### Socketfreie Statusprüfungen
 
-- `python3 -m unittest test_program_status` prüft mit Fake-Uhr und In-Memory-Handler
+- `python3 -B -m unittest test_program_status` prüft mit Fake-Uhr und In-Memory-Handler
   u. a. Abrundung und Begrenzung von `wait_ms`, seine Position im JSON, `0` beim
   direkten GET und bei ausbleibendem Warten, das Aufwecken bei Stopp und Laufende
   sowie die Entwertung nach einem Teilwarte-Timeout ohne Wecksignal.
@@ -341,12 +401,52 @@ Die Prüfungen liefern weder Messwerte vom Bus noch eine Freigabe für echte Bed
   u. a. die 350-ms-Grenze (knapp darunter und exakt darauf), den Umgang mit fehlenden
   und unplausiblen Werten sowie das Ignorieren von `wait_ms` beim direkten GET.
 
-## Dienstbetrieb
+## Dienstbetrieb und lokale Benutzerverwaltung
 
-Auf diesem Pi läuft `deploy/sentinel-live.service` als Benutzerdienst mit der bestehenden pyprofibus-Umgebung. Konfiguration in `~/.config/sentinel` außerhalb des Git-Verzeichnisses: Bind-IP in web.env, exakter by-id-Adapterpfad als SENTINEL_ADAPTER in live.env, live.crt und live.key (Dateien mit privaten Daten nur für den Besitzer lesbar). Niemals einen anderen Busmaster oder manuellen Runner parallel betreiben. Vor Umverdrahtung Ausgänge und Lasten vor Ort sichern.
+`deploy/sentinel-live.service` ist die Vorlage für den Benutzerdienst mit
+pyprofibus. Bind-Adresse, Adapterpfad und Server-TLS-Material bleiben in der
+lokalen Dienstkonfiguration außerhalb des Git-Verzeichnisses. Niemals einen
+anderen Busmaster oder manuellen Runner parallel betreiben. Vor Umverdrahtung
+Ausgänge und Lasten vor Ort sichern. Ohne Adapter meldet die geschützte
+Diagnose einen Scanfehler; unbeantwortete Teilnehmer werden nicht als erkannt
+angezeigt.
 
-    systemctl --user status sentinel-live
-    systemctl --user stop sentinel-live
-    systemctl --user start sentinel-live
+Für die manuelle Einrichtung benötigt der Dienst zusätzlich zwei explizite
+lokale Pfade: `--client-ca DATEI` verweist auf das öffentliche CA-Material
+für die Clientprüfung aus einer außerhalb von SENTINEL verwalteten Client-CA;
+`--users DATEI` verweist auf die lokale Zuordnung, etwa in einer Datei namens
+`live.users.json`. Die Administration stellt dem jeweiligen Client sein
+Zertifikat mit passendem privatem Schlüssel getrennt bereit und hält die
+Zuordnung bei Zertifikatswechsel, Rechteänderung oder Entzug aktuell. Pro
+Benutzer nur die benötigten Rechte vergeben. Der Dienst lädt die Zuordnung
+beim Start; Änderungen an der Datei sind keine sofortige Sperre im laufenden
+Dienst. Der private CA-Schlüssel gehört weder auf den Prüfstand noch ins
+Repository.
 
-Ohne Adapter wird ein Scanfehler angezeigt. Ein unbeantworteter Teilnehmer wird nicht als erkannt ausgewiesen. Der Browser verwaltet die kurzlebige Statusfreigabe automatisch; sie ist kein Passwort. Zertifikat vor Ablauf erneuern.
+Die Benutzerdatei ist eine reguläre Datei, am angegebenen Pfad kein Symlink
+und nicht gruppen- oder fremdschreibbar. Sie und das Server-Schlüsselmaterial
+in einem geschützten Verzeichnis außerhalb von Git ablegen, private Dateien
+nur für den Besitzer lesbar machen. Das Format ist UTF-8 ohne BOM (maximal
+64 KiB), mit genau `version` (Ganzzahl `1`) und `users` (Liste mit 1 bis 64
+Einträgen). Jeder Eintrag enthält genau:
+
+- `name`: 1 bis 48 ASCII-Zeichen, beginnt mit einem Buchstaben und enthält
+  danach nur Buchstaben, Ziffern, `_`, `.` oder `-`; Namen sind ohne Beachtung
+  der Groß-/Kleinschreibung eindeutig.
+- `role`: eine der vier Rollen aus der Entscheidungsmatrix.
+- `sha256`: eindeutiger SHA-256-Fingerabdruck des DER-kodierten
+  Blattzertifikats, genau 64 kleingeschriebene Hexzeichen.
+
+Doppelte JSON-Schlüssel sind auch bei Unicode-Escapes unzulässig. Der Dienst
+speichert oder protokolliert das Blattzertifikat nicht für die Zuordnung. In
+die Statusantwort gehen nur lokaler Name, Rolle und Rechte ein, kein
+Zertifikatsmaterial und kein Zertifikatsfingerabdruck. Es gibt dafür keine
+Passwörter, Anmeldesitzungen, Cookies oder Proxy-Identität. Keinerlei private
+Schlüssel, Zertifikate, Benutzerdateien oder Belegdaten versionieren.
+
+Diese Rechte gelten nur für die Live-HTTPS-API. Der Simulator hat weiterhin
+keine Benutzeranmeldung. Die Rechte der lokalen DP-CLI und der lokale Zugriff
+auf den Adapter richten sich nach den Betriebssystemberechtigungen, nicht
+nach der Live-Benutzerdatei. Die beschriebenen Prüfungen sind Offline-Regressionen
+mit Testdoubles; echte TLS-Verbindungen, Hardwarebetrieb und Inbetriebnahme
+sind damit nicht erprobt oder freigegeben.

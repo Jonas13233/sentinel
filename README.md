@@ -1048,8 +1048,13 @@ führen sie aus oder übernehmen sie.
 Der getrennte HTTPS-Dienst auf Port 8443 verarbeitet nur das feste
 Prüfstandsprofil: eine boolesche Zuweisung an `S2.Q0`, als Eingänge nur `S3.I0`
 und `S3.I1`, höchstens 4096 Zeichen, ohne `VAR`, Funktionen, Funktionsbausteine
-oder Aliase. Ein ausdrücklicher Start mit Bestätigung und aktuellem Ticket
-benötigt eine frische passende Diagnose und einen freien, ungesperrten Dienst.
+oder Aliase. Ein ausdrücklicher Start braucht serverseitig bestätigtes Startrecht,
+Bestätigung und aktuelles Ticket, eine frische passende Diagnose und einen
+freien, ungesperrten Dienst. Der Dienststart aktiviert keinen Schaltauftrag,
+ist aber nicht buszugriffsfrei: Der bisherige interne Diagnosescan
+`Wire.discover()` läuft auch ohne `--client-ca` und `--users` an und wiederholt
+sich periodisch. Die Live-Anleitung nicht ohne ausdrückliche Gerätefreigabe
+ausführen, auch nicht zum bloßen Dienststart.
 Jeder angenommene Auftrag beginnt mit einer neuen Laufzeit in STOP. Erst nach
 von `Wire` bestätigter Ruhelage geht sie mit dem ersten gültigen zyklischen
 Eingangsabbild in RUN und berechnet die Sollausgänge mit `Runtime.scan()`.
@@ -1065,15 +1070,30 @@ Zyklus (strikt unter 350 ms ab S3-Abtastung) und ändert weder Bedienung noch
 Schutzlogik. Eine Busquittung, ein fehlender oder ein veralteter Vergleich sind
 kein Nachweis einer physischen Abschaltung.
 
-Der Browser fordert den Start an und zeigt Status, authentifiziert aber keine
-Benutzer. Der Dienst läuft ohne Browser bis STOP oder Schutzabschaltung, anders
-als die zeitbegrenzte lokale DP-CLI (`dp_runner.py`, 1–60 s inklusive
-Synchronisation, danach Nullphase). Beim Laufende geht die Laufzeit auf STOP;
-nach begonnener Parametrierung folgt die separate Nullphase auch bei STOP oder
-abgelaufener Zyklusfrist. Nach Fehlern gibt es keinen automatischen Wiederanlauf. Kein
-Internet-Portforwarding, kein Hardware-Autostart und keine Eignung als
-sicherheitsgerichtete Steuerung. Für die Beispiele hier den Hardware-Prüfstand
-nicht öffnen. Einzelheiten und Grenzen: [LIVE.md](LIVE.md).
+**Standardmäßig sind der API-Abruf von Live-Status und Diagnosedaten sowie
+Programmstart und Reset gesperrt.** Die Zugriffssperre betrifft bei der Diagnose
+nur den API-Abruf, nicht den internen Busscan. Nur mit beiden Optionen
+`--client-ca DATEI` und `--users DATEI` kann der Live-Dienst ein von der
+lokalen Client-CA verifiziertes, gültiges TLS-Clientzertifikat einem
+lokalen Benutzer zuordnen und dessen Rechte prüfen. Die Live-Seite zeigt die
+bestätigte Rolle getrennt von der Prüfstandsbereitschaft. Für Simulator und
+lokale DP-CLI ändert sich nichts; letztere unterliegt den lokalen
+Betriebssystemberechtigungen. Siehe [Entscheidungsmatrix](LIVE.md#zugriffsrechte-der-live-seite)
+und [lokale Benutzerverwaltung](LIVE.md#dienstbetrieb-und-lokale-benutzerverwaltung).
+
+**STOP** bleibt auf einer erreichbaren HTTPS-Verbindung ohne Benutzerrecht,
+Clientzertifikat, Status oder Ticket verfügbar; die bestehenden HTTP-Prüfungen
+bleiben bestehen. Lehnt TLS ein präsentiertes ungültiges Zertifikat ab,
+erreicht auch STOP den Dienst nicht. Ein Verbindungsabbruch ist kein STOP;
+eine STOP-Antwort bestätigt kein physisches AUS. Ein Lauf geht ohne Browser
+bis STOP oder Schutzabschaltung weiter, anders als in der zeitbegrenzten
+lokalen DP-CLI (`dp_runner.py`, 1–60 s inklusive Synchronisation, danach
+Nullphase). Beim Laufende geht die Laufzeit auf STOP; nach begonnener
+Parametrierung folgt die separate Nullphase auch bei STOP oder abgelaufener
+Zyklusfrist. Nach Fehlern gibt es keinen automatischen Wiederanlauf.
+Kein Internet-Portforwarding und keine Eignung als sicherheitsgerichtete
+Steuerung. Die Offline-Prüfungen belegen keine echte TLS-Erprobung oder
+Inbetriebnahme. Für die Beispiele hier den Hardware-Prüfstand nicht öffnen.
 
 ## Abnahmetests
 
@@ -1082,6 +1102,8 @@ nicht öffnen. Einzelheiten und Grenzen: [LIVE.md](LIVE.md).
   Uhr und Transportdoubles. Prüft auch die Abbruch- und Fristgrenze vor dem
   simulierten seriellen Schreiben. Kein Browser, Netzwerk oder Gerätezugriff,
   keine Freigabe für echte Bedienung.
+- `python3 -B -m unittest -v test_live_access`: Live-Zugriffsregeln mit
+  In-Memory-Handlern, ohne echten HTTPS-Listener, Netzwerk oder Geräte.
 - `python3 -B -m unittest -v test_scan_core.ScanTest test_dp_runner`: prüft
   Scanabbilder, STOP und Zeitfehler sowie DP-Runden, Fristen und den Nullpfad
   mit Testbussen, ohne HTTP-Server, echte Geräte oder Netzwerk. Der optionale

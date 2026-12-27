@@ -5,7 +5,9 @@ import time
 import unittest
 from http.server import ThreadingHTTPServer
 
+from live_access import Principal
 from live_service import Bench, LiveHandler
+from test_program_status import LEAD_ACCESS
 
 
 class WireDouble:
@@ -117,7 +119,13 @@ class LiveTest(unittest.TestCase):
         wire = WireDouble()
         bench = Bench(lambda: wire)
         self.addCleanup(bench.close)
-        with ThreadingHTTPServer(("127.0.0.1", 0), LiveHandler) as server:
+
+        class AuthorizedHandler(LiveHandler):
+            def _principal(self):
+                return Principal("Test", "Leitung")
+
+        # Bestandstest für HTTP-Routing, kein TLS- oder Identitätsnachweis.
+        with ThreadingHTTPServer(("127.0.0.1", 0), AuthorizedHandler) as server:
             server.bench = bench
             t = threading.Thread(target=server.serve_forever)
             t.start()
@@ -169,6 +177,7 @@ class LiveTest(unittest.TestCase):
                     response = conn.getresponse()
                     self.assertEqual(response.status, 200)
                     result = json.loads(response.read())
+                    self.assertEqual(result["access"], LEAD_ACCESS)
                     self.assertEqual(result["edge_revision"], rev + 1)
                     self.assertEqual(result["edges"], [[120,1,1,0,0,121,141]])
                     self.assertEqual(result["peak_ms"], 42.5)

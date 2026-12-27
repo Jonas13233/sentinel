@@ -8,28 +8,35 @@ const { runInNewContext } = require("node:vm");
 const source = readFileSync(join(__dirname, "web", "live.js"), "utf8");
 const flush = () => new Promise(setImmediate);
 const EPOCH = 1733150000;
+const LEAD = Object.freeze({ name: "TestLeitung", role: "Leitung", can_program: true, can_reset: true });
+const accepted = () => ({ ok: true, status: 202, json: async () => ({ accepted: true }) });
 
 class Element extends EventTarget {
-  constructor(tag) {
+  constructor(tag, htmlWrites) {
     super();
     this.tag = tag;
+    this.htmlWrites = htmlWrites;
     this.children = [];
     this.attributes = {};
-    this.textContent = this.value = "";
+    this.ownText = this.value = "";
     this.disabled = false;
   }
   append(...children) { this.children.push(...children); }
-  replaceChildren(...children) { this.children = children; }
+  replaceChildren(...children) { this.ownText = ""; this.children = children; }
+  set textContent(value) { this.ownText = String(value); this.children = []; }
+  get textContent() { return this.ownText + this.children.map((node) => node.textContent).join(""); }
+  set innerHTML(value) { this.htmlWrites.push(value); }
   setAttribute(name, value) { this.attributes[name] = value; }
   click() { if (!this.disabled) this.dispatchEvent(new Event("click")); }
-  get text() { return [this.textContent, ...this.children.map((node) => node.text)].join("\n"); }
+  get text() { return [this.ownText, ...this.children.map((node) => node.text)].join("\n"); }
 }
 
-function fixture({ mounted = true, ready = true, jsonGets = false } = {}) {
-  const root = new Element("section");
+function fixture({ mounted = true, ready = true, jsonGets = false, beforeMount = () => {} } = {}) {
+  const htmlWrites = [];
+  const root = new Element("section", htmlWrites);
   const document = Object.assign(new EventTarget(), {
     getElementById: (id) => mounted && id === "live-control" ? root : null,
-    createElement: (tag) => new Element(tag),
+    createElement: (tag) => new Element(tag, htmlWrites),
     readyState: ready ? "complete" : "loading",
   });
   let now = EPOCH * 1000;
@@ -37,9 +44,10 @@ function fixture({ mounted = true, ready = true, jsonGets = false } = {}) {
   let timeoutId = 0;
   const timeouts = new Map();
   const f = {
-    root, document, calls: [], timers: [], timeoutDelays: [], confirmations: [],
+    root, document, htmlWrites, calls: [], timers: [], timeoutDelays: [], confirmations: [],
     approve: () => false,
     state: {
+      access: LEAD,
       stations: [{ address: 2, ident: 0x0017 }, { address: 3, ident: 0xabcd }],
       scanned_at: EPOCH,
       ticket: "status-version",
@@ -55,7 +63,7 @@ function fixture({ mounted = true, ready = true, jsonGets = false } = {}) {
       const body = JSON.stringify(f.snapshot(path));
       return { ok: true, json: async () => JSON.parse(body) };
     },
-    post: () => ({ ok: true, status: 204 }),
+    post: (path) => path === "/api/live/stop" ? { ok: true, status: 204 } : accepted(),
     tick: async (ms = 2000) => {
       f.advance(ms);
       f.runTimeouts();
@@ -85,6 +93,7 @@ function fixture({ mounted = true, ready = true, jsonGets = false } = {}) {
       return promise;
     } } },
   });
+  beforeMount(f);
   runInNewContext(source, {
     document, window, AbortSignal, TextEncoder,
     Date: class extends Date { static now() { return now; } },
@@ -335,7 +344,8 @@ test("Langsame Bestätigung prüft das Ticket erneut und sendet bei Änderung ke
   assert.equal(f.posts().length, 0);
   await flush();
   assert.equal(f.posts().length, 0);
-  assert.match(f.root.text, /Freigabe inzwischen geändert/);
+  assert.match(f.root.text, /Freigabe(?: oder ST-Entwurf)? inzwischen geändert/);
+  assert.equal(f.calls[1]?.method, "GET");
 });
 
 test("Abweichende Browseruhr und langsame Bestätigung bei unverändertem Ticket", async () => {
@@ -355,9 +365,11 @@ test("Stopp ist eine getrennte Anforderung ohne Token, auch bei verlorener Pulse
   const f = fixture();
   await flush();
   f.approve = () => true;
-  f.post = () => Promise.reject(new Error("Antwort verloren"));
+  f.post = () => {
+    f.state = { ...f.state, busy: "program" };
+    return Promise.reject(new Error("Antwort verloren"));
+  };
   f.start.click();
-  f.state = { ...f.state, busy: "program" };
   await flush();
   assert.equal(f.posts().length, 1);
   assert.equal(f.start.disabled, true);
@@ -379,12 +391,15 @@ test("Stopp ist eine getrennte Anforderung ohne Token, auch bei verlorener Pulse
 const STOP_GENERIC = "Stoppanforderung beantwortet. Das bestätigt keine physische Abschaltung.";
 const STOP_RESET_DECIDED = "Stoppanforderung beantwortet. Reset bereits entschieden. Das bestätigt keine physische Abschaltung.";
 const stopReply = (body) => ({ ok: true, status: 200, json: async () => body });
+const stopAccepted = (reset_already_decided) => ({
+  ok: true, status: 202, json: async () => ({ reset_already_decided }),
+});
 
 test("STOP zeigt die Reset-Entscheidung aus seiner Antwort auch nach weiteren Statusabfragen", async () => {
   const f = fixture();
   Object.assign(f.state, { locked: true, enabled: false });
   await flush();
-  f.post = () => stopReply({ reset_already_decided: true });
+  f.post = () => stopAccepted(true);
   f.stop.click();
   await flush();
   assert.equal(f.stopResult.textContent, STOP_RESET_DECIDED);
@@ -428,7 +443,7 @@ test("STOP wertet weder Statusfeld noch fehlende, ungültige oder nicht boolesch
 });
 
 for (const ok of [true, false]) {
-  test(`Verspätete Reset-Antwort (${ok ? "Erfolg" : "Fehler"}) überschreibt das STOP-Ergebnis nicht`, async () => {
+  test(`Verspätete Reset-Antwort (${ok ? "Erfolg" : "Fehler"}) löst keinen Statusabruf aus und überschreibt das STOP-Ergebnis nicht`, async () => {
     const f = fixture();
     Object.assign(f.state, { locked: true, can_reset: true, enabled: false });
     f.approve = () => true;
@@ -436,19 +451,23 @@ for (const ok of [true, false]) {
     let finishReset;
     f.post = (path) => path === "/api/live/reset"
       ? new Promise((resolve) => { finishReset = resolve; })
-      : stopReply({ reset_already_decided: true });
+      : stopAccepted(true);
     f.reset.click();
+    await flush();
+    assert.deepEqual(f.posts().map((call) => call.path), ["/api/live/reset"]);
     f.stop.click();
     await flush();
     assert.equal(f.stopResult.textContent, STOP_RESET_DECIDED);
-    finishReset({ ok, status: ok ? 204 : 409 });
+    assert.deepEqual(f.calls.map(({ method, path }) => [method, path]), [
+      ["GET", "/api/live"], ["GET", "/api/live"], ["POST", "/api/live/reset"],
+      ["POST", "/api/live/stop"], ["GET", "/api/live"],
+    ]);
+    const callsAfterStop = f.calls.length;
+    finishReset(ok ? accepted() : { ok: false, status: 409 });
     await flush();
+    assert.equal(f.calls.length, callsAfterStop);
     assert.equal(f.stopResult.textContent, STOP_RESET_DECIDED);
     assert.equal(f.start.disabled, true);
-    assert.deepEqual(f.calls.map(({ method, path }) => [method, path]), [
-      ["GET", "/api/live"], ["POST", "/api/live/reset"], ["POST", "/api/live/stop"],
-      ["GET", "/api/live"], ["GET", "/api/live"],
-    ]);
   });
 }
 
@@ -1351,14 +1370,562 @@ for (const [action, path] of [["start", "/api/live/program"], ["reset", "/api/li
     f.post = () => new Promise((resolve) => { finishPost = resolve; });
     await flush();
     f[action].click();
+    await flush();
     assert.deepEqual(f.posts().map((call) => call.path), [path]);
     feedbackState(f);
     f.state.can_reset = false;
     await f.tick();
     assertFeedback(f, FEEDBACK_NEUTRAL);
     assert.equal(f.stop.disabled, false);
-    finishPost({ ok: true, status: 204 });
+    finishPost(accepted());
     await flush();
     assertFeedback(f, FEEDBACK_AGREES);
   });
 }
+
+// 6e-L: Nur synthetische Antworten auf die im VM-DOM abgefangenen Fetch-Aufrufe.
+const OBSERVER = Object.freeze({ name: "TestBeobachtung", role: "Beobachtung", can_program: false, can_reset: false });
+const OPERATOR = Object.freeze({ name: "TestBedienung", role: "Bedienung", can_program: true, can_reset: false });
+const MAINTAINER = Object.freeze({ name: "TestInstandhaltung", role: "Instandhaltung", can_program: false, can_reset: true });
+const ACCESS_DENIED = /Zugriff (?:gesperrt|verweigert|nicht bestätigt)|Live-Status gesperrt/i;
+const ACTION_SUCCESS = /Programmstart angefordert\.|Reset angefordert\./;
+const SERVER_DETAIL = "<img src=x onerror=synthetisch> InternesTestdetail";
+const denied = () => ({ ok: false, status: 403, json: async () => ({ error: SERVER_DETAIL, access: LEAD }) });
+
+function assertStopCall(call) {
+  assert.equal(call.method, "POST");
+  assert.equal(call.path, "/api/live/stop");
+  assert.equal(call.credentials, "omit");
+  assert.deepEqual(Object.keys(call.headers), ["Content-Type"]);
+  assert.equal(call.body, "{}");
+}
+
+function assertNoAccess(f) {
+  assert.match(f.root.text, ACCESS_DENIED);
+  assert.equal(f.start.disabled, true);
+  assert.equal(f.reset.disabled, true);
+  assert.equal(f.stop.disabled, false);
+  assert.doesNotMatch(f.root.text, /TestLeitung|TestBeobachtung|TestBedienung|TestInstandhaltung|InternesTestdetail/);
+  assert.deepEqual(f.htmlWrites, []);
+}
+
+for (const access of [OBSERVER, OPERATOR, MAINTAINER, LEAD]) {
+  test(`6e-L: ${access.role} zeigt bestätigte Identität und trennt Rechte vom Bench-Zustand`, async () => {
+    const f = fixture({ jsonGets: true, beforeMount(f) {
+      f.state.access = access;
+      if (access === OBSERVER) f.state.ticket = "";
+    } });
+    await flush();
+    assert.equal(f.start.disabled, !access.can_program);
+    assert.equal(f.reset.disabled, true); // Reset ist fachlich noch nicht möglich.
+    assert.equal(f.stop.disabled, false);
+    const userStatus = f.root.children.find((node) => node.textContent.includes(access.name));
+    assert.ok(userStatus);
+    assert.match(userStatus.textContent, new RegExp(`Rolle: ${access.role}`));
+    assert.match(userStatus.textContent, /Status lesen erlaubt/);
+    assert.match(userStatus.textContent, new RegExp(`Programmstart ${access.can_program ? "" : "nicht "}erlaubt`));
+    assert.match(userStatus.textContent, new RegExp(`Reset ${access.can_reset ? "" : "nicht "}erlaubt`));
+    assert.ok(f.root.children.some((node) => node !== userStatus && /\bBereit\b/.test(node.textContent)));
+    assert.match(f.root.text, /Adresse 2: Ident 0x0017/);
+
+    Object.assign(f.state, { enabled: false, locked: true, can_reset: true });
+    await f.tick();
+    assert.equal(f.start.disabled, true); // Auch Programmrecht umgeht keine fachliche Sperre.
+    assert.equal(f.reset.hidden, false);
+    assert.equal(f.reset.disabled, !access.can_reset);
+    assert.equal(f.stop.disabled, false);
+    assert.equal(f.posts().length, 0);
+    assert.deepEqual(f.htmlWrites, []);
+  });
+}
+
+for (const [label, access] of [
+  ["fehlt", undefined], ["null", null], ["kein Objekt", "Leitung"],
+  ["nicht zugelassene Rolle", { ...LEAD, role: "Administrator" }],
+  ["Objekt-Prototypname als Rolle", { ...LEAD, role: "__proto__" }],
+  ["Programmrecht widerspricht Rolle", { ...OBSERVER, can_program: true }],
+  ["Resetrecht widerspricht Rolle", { ...OPERATOR, can_reset: true }],
+  ["Recht fehlt", { ...LEAD, can_reset: undefined }],
+  ["Recht ist Text", { ...LEAD, can_program: "true" }],
+  ["Recht ist Zahl", { ...LEAD, can_reset: 1 }],
+  ["Name fehlt", { ...LEAD, name: undefined }], ["Name leer", { ...LEAD, name: "" }],
+  ["Name mit Markup", { ...LEAD, name: SERVER_DETAIL }],
+  ["zusätzliches Feld", { ...LEAD, extra: true }],
+]) {
+  test(`6e-L: Unbrauchbares access (${label}) sperrt auch bei fachlicher Freigabe`, async () => {
+    const f = fixture({ jsonGets: true, beforeMount(f) { f.state.access = access; } });
+    f.approve = () => true;
+    await flush();
+    assertNoAccess(f);
+    assert.doesNotMatch(f.root.text, /Adresse 2: Ident/);
+    f.start.click();
+    Object.assign(f.state, { enabled: false, locked: true, can_reset: true });
+    await f.tick();
+    assertNoAccess(f);
+    f.reset.click();
+    assert.equal(f.confirmations.length, 0);
+    assert.equal(f.posts().length, 0);
+  });
+}
+
+for (const [action, path] of [["start", "/api/live/program"], ["reset", "/api/live/reset"]]) {
+  function actionFixture() {
+    const storage = [];
+    const f = fixture({ jsonGets: true, beforeMount(f) {
+      if (action === "reset") Object.assign(f.state, { locked: true, enabled: false, can_reset: true });
+      const storageDouble = (kind) => ({
+        getItem(key) { storage.push([kind, "read", key]); return null; },
+        setItem(key, value) { storage.push([kind, "write", key, value]); },
+      });
+      f.window.localStorage = storageDouble("local");
+      f.window.sessionStorage = storageDouble("session");
+      Object.defineProperty(f.document, "cookie", {
+        get() { storage.push(["cookie", "read"]); return ""; },
+        set(value) { storage.push(["cookie", "write", value]); },
+      });
+      f.approve = () => true;
+    } });
+    return { f, storage };
+  }
+
+  test(`6e-L: ${path} prüft access erneut und sendet weder Identität noch mehr als die Auftragsdaten`, async () => {
+    const { f, storage } = actionFixture();
+    await flush();
+    assert.equal(f.calls.length, 1);
+    f[action].click();
+    assert.equal(f.posts().length, 0, "vor dem neuen Status-GET kein POST");
+    await flush();
+    assert.equal(f.confirmations.length, 1);
+    assert.deepEqual(f.calls.slice(0, 3).map(({ method, path, credentials }) => [method, path, credentials]), [
+      ["GET", "/api/live", "same-origin"], ["GET", "/api/live", "same-origin"], ["POST", path, "same-origin"],
+    ]);
+    assert.equal(f.posts().length, 1);
+    const [post] = f.posts();
+    assert.deepEqual(Object.keys(post.headers), ["Content-Type"]);
+    assert.deepEqual(JSON.parse(post.body), action === "start"
+      ? { source: DEFAULT_ST, ticket: "status-version", confirmed: true }
+      : { ticket: "status-version", confirmed: true });
+    assert.ok(f.calls.filter((call) => call.method === "GET").every((call) => call.headers === undefined));
+    assert.deepEqual(storage, [["local", "read", "sentinel.live.st"]]);
+    assert.match(f.root.text, ACTION_SUCCESS);
+  });
+
+  for (const [label, next] of [
+    ["anderer Benutzer mit gleichen Rechten", { ...LEAD, name: "NeuerBenutzer" }],
+    ["andere Rolle trotz weiterhin erlaubter Aktion", { ...(action === "start" ? OPERATOR : MAINTAINER), name: LEAD.name }],
+    ["Recht entzogen", { ...OBSERVER, name: LEAD.name }],
+  ]) {
+    test(`6e-L: ${path} bei unverändertem Ticket nicht nach Wechsel (${label})`, async () => {
+      const { f } = actionFixture();
+      await flush();
+      f.approve = () => { f.state.access = next; return true; };
+      f[action].click();
+      await flush();
+      assert.equal(f.confirmations.length, 1);
+      assert.equal(f.calls[1]?.method, "GET");
+      assert.equal(f.calls[1]?.path, "/api/live");
+      assert.equal(f.posts().length, 0);
+      assert.doesNotMatch(f.root.text, ACTION_SUCCESS);
+      assert.equal(f.stop.disabled, false);
+    });
+  }
+
+  for (const label of ["403", "ungültiges access"]) {
+    test(`6e-L: ${path} bei ${label} im Refresh ohne alten Status oder Auftragsversuch`, async () => {
+      const { f } = actionFixture();
+      f.state.message = "DiagnoseAusAlterSitzung";
+      await flush();
+      const { editor } = importControls(f);
+      editor.value = "S2.Q0 := FALSE;";
+      editor.dispatchEvent(new Event("input"));
+      f.post = (path) => path === "/api/live/stop" ? stopAccepted(true) : accepted();
+      f.stop.click();
+      await flush();
+      assert.equal(f.stopResult.textContent, STOP_RESET_DECIDED);
+      assert.match(f.root.text, /DiagnoseAusAlterSitzung/);
+      const scannedAt = new Date(EPOCH * 1000).toLocaleString("de-DE");
+      assert.ok(f.root.text.includes(scannedAt));
+      f.approve = () => {
+        if (label === "403") f.get = denied;
+        else f.state.access = { ...LEAD, can_reset: "true" };
+        return true;
+      };
+      f[action].click();
+      await flush();
+      assert.equal(f.confirmations.length, 1);
+      assertNoAccess(f);
+      assert.doesNotMatch(f.root.text, /DiagnoseAusAlterSitzung|Adresse 2: Ident/);
+      assert.ok(!f.root.text.includes(scannedAt));
+      assert.doesNotMatch(f.root.text, ACTION_SUCCESS);
+      assert.equal(editor.value, "S2.Q0 := FALSE;");
+      assert.equal(f.stopResult.textContent, STOP_RESET_DECIDED);
+      assert.equal(f.posts().length, 1);
+      assertStopCall(f.posts()[0]);
+    });
+  }
+
+  test(`6e-L: STOP während des Status-Refresh verhindert den noch nicht gesendeten Auftrag ${path}`, async () => {
+    const { f } = actionFixture();
+    await flush();
+    const refresh = deferredGet(f);
+    f[action].click();
+    await flush();
+    assert.equal(refresh.replies.length, 1);
+    assert.equal(f.posts().length, 0);
+    assert.equal(f.stop.disabled, false);
+    f.post = () => stopAccepted(true);
+    f.stop.click();
+    await flush();
+    refresh.restore();
+    refresh.replies.forEach((reply) => reply());
+    await flush();
+    assert.equal(f.posts().length, 1);
+    assertStopCall(f.posts()[0]);
+    assert.equal(f.stopResult.textContent, STOP_RESET_DECIDED);
+    assert.equal(f.stop.disabled, false);
+    assert.doesNotMatch(f.root.text, ACTION_SUCCESS);
+  });
+
+  test(`6e-L: POST-403 auf ${path} ist kein Erfolg und wird nicht selbsttätig wiederholt`, async () => {
+    const { f } = actionFixture();
+    await flush();
+    f.post = denied;
+    f[action].click();
+    await flush();
+    await f.tick();
+    assert.deepEqual(f.posts().map((call) => call.path), [path]);
+    assert.doesNotMatch(f.root.text, ACTION_SUCCESS);
+    assert.doesNotMatch(f.root.text, /InternesTestdetail/);
+    assert.equal(f.stop.disabled, false);
+  });
+}
+
+test("6e-L: STOP bleibt vor Anmeldung und nach Status-403 ohne Identität oder Bestätigung verfügbar", async () => {
+  let authorizedGet;
+  const f = fixture({ jsonGets: true, beforeMount(f) { authorizedGet = f.get; f.get = denied; } });
+  await flush();
+  assertNoAccess(f);
+  for (const authenticatedBeforeDenial of [false, true]) {
+    if (authenticatedBeforeDenial) {
+      f.get = authorizedGet;
+      await f.tick();
+      assert.equal(f.start.disabled, false);
+      f.get = denied;
+      await f.tick();
+      assertNoAccess(f);
+    }
+    let reply;
+    f.post = () => new Promise((resolve) => { reply = resolve; });
+    const count = f.posts().length;
+    f.stop.click();
+    f.stop.click();
+    await flush();
+    assert.equal(f.stop.disabled, true);
+    assert.equal(f.posts().length, count + 1);
+    assertStopCall(f.posts().at(-1));
+    reply(stopAccepted(authenticatedBeforeDenial));
+    await flush();
+    assertNoAccess(f);
+    assert.equal(f.stopResult.textContent, authenticatedBeforeDenial ? STOP_RESET_DECIDED : STOP_GENERIC);
+  }
+  assert.equal(f.confirmations.length, 0);
+  assert.ok(f.calls.filter((call) => call.method === "GET").every((call) => call.credentials === "same-origin"));
+});
+
+for (const denyAt of ["/api/live", "/api/live/wait?after=7"]) {
+  test(`6e-L: 403 auf ${denyAt} entfernt Diagnose und Caches auch für verborgene DOM-Inhalte`, async () => {
+    const f = fixture({ jsonGets: true });
+    await flush();
+    const draft = "(* Lokaler Entwurf bleibt *)\n" + DEFAULT_ST;
+    const { editor } = importControls(f);
+    editor.value = draft;
+    editor.dispatchEvent(new Event("input"));
+    const run = programIdentity(draft);
+    const sample = { run, cycle: 83, command: true };
+    feedbackState(f, sample);
+    Object.assign(f.state, {
+      stations: [{ address: 61, ident: 0xfab1 }],
+      message: "AltDiagnose " + SERVER_DETAIL,
+      edges: [[876, 1, 1, 0, 0, 876, 895]],
+      cycle_ms: 47.25,
+    });
+    if (denyAt === "/api/live") delete f.state.edge_revision;
+    await f.tick();
+    await f.finishDigests();
+    assert.match(f.root.text, /AltDiagnose <img src=x onerror=synthetisch> InternesTestdetail/);
+    assert.match(f.root.text, /Adresse 61: Ident 0xFAB1/);
+    assert.match(f.root.text, /\+876 ms.*Busquittung \+895 ms/);
+    assert.match(f.root.text, /47\.25 ms/);
+    assert.match(f.root.text, /Quittierte Programmzyklen: 83/);
+    assert.match(f.root.text, TEXT_MATCH);
+    assertSample(f, { ...sample, expected: false, actual: false });
+    assert.deepEqual(f.htmlWrites, []);
+
+    const originalGet = f.get;
+    f.get = denied;
+    await f.tick(denyAt === "/api/live" ? 200 : 50);
+    assert.equal(f.calls.at(-1).path, denyAt);
+    assert.equal(f.calls.at(-1).credentials, "same-origin");
+    assertNoAccess(f);
+    // root.text enthält absichtlich auch hidden- und zugeklappte Knoten.
+    assert.doesNotMatch(f.root.text, /AltDiagnose|0xFAB1|\+876 ms|47\.25 ms|Quittungsalter|Quittierte Programmzyklen: 83|Zyklus 83:|busquittierter S2-Befehl/);
+    assertNotComparable(f);
+    assertFeedback(f, FEEDBACK_NEUTRAL);
+    assert.equal(editor.value, draft);
+    assert.equal(f.posts().length, 0);
+
+    f.get = () => Promise.reject(new Error("synthetischer Transportfehler"));
+    await f.tick();
+    assert.match(f.root.text, /Live-Status nicht verfügbar|Transportfehler|Verbindungsfehler|Verbindung[^\n]*fehlgeschlagen/i);
+    assert.doesNotMatch(f.root.text, /AltDiagnose|0xFAB1|TestLeitung/);
+    assert.equal(f.stop.disabled, false);
+
+    Object.assign(f.state, { access: OBSERVER, ticket: "", message: "NeueDiagnose", edges: [] });
+    f.get = originalGet;
+    await f.tick();
+    await f.finishDigests();
+    assert.match(f.root.text, /TestBeobachtung/);
+    assert.match(f.root.text, /NeueDiagnose/);
+    assert.match(f.root.text, /Adresse 61: Ident 0xFAB1/); // Gleiche Liste darf nicht am alten Anzeige-Cache scheitern.
+    assertSample(f, { ...sample, expected: false, actual: false }); // Derselbe Zyklus kommt aus einem neu bestätigten Snapshot.
+    assert.doesNotMatch(f.root.text, /TestLeitung|AltDiagnose|\+876 ms/);
+    assert.equal(f.start.disabled, true);
+    assert.equal(f.reset.disabled, true);
+    assert.equal(f.stop.disabled, false);
+    assert.equal(f.posts().length, 0);
+  });
+}
+
+test("6e-L: Nach erneut bestätigtem Zugriff enthält der Start nur das neue Ticket", async () => {
+  const f = fixture({ jsonGets: true });
+  await flush();
+  const authorizedGet = f.get;
+  f.get = denied;
+  await f.tick();
+  assertNoAccess(f);
+  f.start.click();
+  assert.equal(f.posts().length, 0);
+
+  Object.assign(f.state, { access: OPERATOR, ticket: "neue-freigabe" });
+  f.get = authorizedGet;
+  await f.tick();
+  assert.equal(f.start.disabled, false);
+  assert.match(f.root.text, /TestBedienung/);
+  assert.doesNotMatch(f.root.text, /TestLeitung/);
+  f.approve = () => true;
+  f.start.click();
+  await flush();
+  assert.deepEqual(f.posts().map(({ path, body }) => [path, JSON.parse(body)]), [
+    ["/api/live/program", { source: DEFAULT_ST, ticket: "neue-freigabe", confirmed: true }],
+  ]);
+});
+
+test("6e-L: Ein vor dem Start-Refresh begonnener Poll kann nach dessen 403 keinen alten Benutzer wiederherstellen", async () => {
+  const f = fixture({ jsonGets: true });
+  await flush();
+  let finishOld;
+  f.get = () => {
+    if (finishOld) return denied();
+    return new Promise((resolve) => { finishOld = resolve; });
+  };
+  await f.tick();
+  assert.ok(finishOld);
+  assert.equal(f.start.disabled, false);
+  f.approve = () => true;
+  f.start.click();
+  await flush();
+  assertNoAccess(f);
+  assert.equal(f.posts().length, 0);
+  finishOld({ ok: true, json: async () => ({ ...f.state, message: "ÜberholteStatusDiagnose" }) });
+  await flush();
+  assertNoAccess(f);
+  assert.doesNotMatch(f.root.text, /ÜberholteStatusDiagnose|Adresse 2: Ident/);
+  assert.equal(f.posts().length, 0);
+});
+
+const statusReply = (snapshot) => ({ ok: true, json: async () => snapshot });
+const stopRaceReplies = [
+  ["403", denied],
+  ["ungültiges access", (snapshot) => statusReply({ ...snapshot, access: { ...LEAD, can_reset: "true" } })],
+];
+
+async function stopRaceFixture(action) {
+  const f = fixture({ jsonGets: true, beforeMount(f) {
+    if (!action) feedbackState(f, { cycle: 83 });
+    if (action === "reset") Object.assign(f.state, { locked: true, enabled: false, can_reset: true });
+    Object.assign(f.state, {
+      stations: [{ address: 61, ident: 0xfab1 }],
+      message: "DiagnoseVorStopp",
+      edges: [[876, 1, 1, 0, 0, 876, 895]],
+      cycle_ms: 47.25,
+    });
+  } });
+  await flush();
+  const { editor } = importControls(f);
+  const draft = "(* Lokaler Entwurf bleibt *)\n" + DEFAULT_ST;
+  editor.value = draft;
+  editor.dispatchEvent(new Event("input"));
+  assert.match(f.root.text, /TestLeitung/);
+  assert.match(f.root.text, /DiagnoseVorStopp/);
+  assert.match(f.root.text, /Adresse 61: Ident 0xFAB1/);
+  assert.match(f.root.text, /\+876 ms.*Busquittung \+895 ms/);
+  const scannedAt = new Date(EPOCH * 1000).toLocaleString("de-DE");
+  if (action) assert.ok(f.root.text.includes(scannedAt));
+  else assert.match(f.root.text, /47\.25 ms/);
+
+  const path = action ? "/api/live" : "/api/live/wait?after=7";
+  const snapshot = { ...f.snapshot(path) };
+  let finishOld;
+  const get = f.get;
+  f.get = () => new Promise((resolve) => { finishOld = resolve; });
+  const before = f.calls.length;
+  if (action) {
+    f.approve = () => true;
+    assert.equal(f[action].disabled, false);
+    f[action].click();
+    await flush();
+    assert.equal(f.confirmations.length, 1);
+  } else {
+    await f.tick(50);
+  }
+  assert.deepEqual(f.calls.slice(before).map(({ method, path, credentials }) => [method, path, credentials]),
+    [["GET", path, "same-origin"]]);
+  assert.equal(f.posts().length, 0);
+  assert.equal(f.stop.disabled, false);
+  f.get = get;
+  f.post = (path) => path === "/api/live/stop" ? stopAccepted(true) : accepted();
+  return { f, editor, draft, snapshot, scannedAt, finishOld };
+}
+
+for (const [source, action] of [["Longpoll", null], ["Start-Refresh", "start"], ["Reset-Refresh", "reset"]]) {
+  for (const [label, reply] of stopRaceReplies) {
+    test(`6e-L: ${source} vor STOP, dann ${label} und Transportfehler lassen keine alte Diagnose stehen`, async () => {
+      const { f, editor, draft, snapshot, scannedAt, finishOld } = await stopRaceFixture(action);
+      let finishStop, failTransport;
+      const transport = new Promise((resolve) => { failTransport = resolve; });
+      let transportFailures = 0;
+      f.get = async () => {
+        await transport;
+        transportFailures++;
+        throw new Error("synthetischer Transportfehler");
+      };
+      f.post = (path) => path === "/api/live/stop" ? new Promise((resolve) => { finishStop = resolve; }) : accepted();
+      const beforeStop = f.calls.length;
+      const newGets = () => f.calls.slice(beforeStop).filter(({ method }) => method === "GET").length;
+      f.stop.click(); // Echte STOP-Invalidierung, während der alte GET noch aussteht.
+      assertStopCall(f.posts().at(-1));
+      assert.equal(f.stop.disabled, true);
+      assert.equal(newGets(), 0, "vor der STOP-Antwort kein neuer GET");
+
+      finishStop(stopAccepted(true));
+      await flush();
+      const immediateGets = action ? 1 : 0;
+      assert.equal(newGets(), immediateGets, "nur ein offener Longpoll blockiert den sofortigen GET nach STOP");
+      if (!action) {
+        await f.tick();
+        assert.equal(newGets(), 0, "kein zweiter Poll, solange der alte Longpoll offen ist");
+      }
+
+      finishOld(reply(snapshot));
+      await flush();
+      assert.equal(newGets(), immediateGets, "die überholte Antwort startet keinen GET");
+      if (!action) {
+        await f.tick();
+        assert.equal(newGets(), 1, "genau ein GET beim nächsten Poll nach Ende des Longpolls");
+      }
+      failTransport();
+      await flush();
+      assert.equal(newGets(), 1);
+      assert.equal(transportFailures, 1);
+      // Auch ausgeblendete bzw. zugeklappte DOM-Knoten dürfen nichts behalten.
+      assert.doesNotMatch(f.root.text, /TestLeitung|DiagnoseVorStopp|0xFAB1|\+876 ms|47\.25 ms|Quittierte Programmzyklen: 83|Zyklus 83:|InternesTestdetail/);
+      assert.ok(!f.root.text.includes(scannedAt));
+      assertFeedback(f, FEEDBACK_NEUTRAL);
+      assert.equal(editor.value, draft);
+      assert.equal(f.stopResult.textContent, STOP_RESET_DECIDED);
+      assert.equal(f.stop.disabled, false);
+      assert.equal(f.start.disabled, true);
+      assert.equal(f.reset.disabled, true);
+      assert.equal(f.posts().length, 1);
+    });
+  }
+}
+
+for (const [action, access] of [["start", OPERATOR], ["reset", MAINTAINER]]) {
+  for (const [label, reply] of [...stopRaceReplies, ["gültiger alter Status", statusReply]]) {
+    test(`6e-L: ${label} aus ${action}-Refresh vor STOP überschreibt keinen danach bestätigten Benutzer`, async () => {
+      const { f, editor, draft, snapshot, finishOld } = await stopRaceFixture(action);
+      Object.assign(f.state, {
+        access, ticket: "neue-freigabe", message: "NeuBestaetigteDiagnose",
+        stations: [{ address: 62, ident: 0xbeef }], edges: [],
+      });
+      const beforeStop = f.calls.length;
+      f.stop.click();
+      await flush();
+      assert.deepEqual(f.calls.slice(beforeStop).map(({ method, path }) => [method, path]), [
+        ["POST", "/api/live/stop"], ["GET", "/api/live"],
+      ]);
+      const assertNewStatus = () => {
+        assert.match(f.root.text, new RegExp(`Serverbestätigt: ${access.name} · Rolle: ${access.role}`));
+        assert.match(f.root.text, /NeuBestaetigteDiagnose/);
+        assert.match(f.root.text, /Adresse 62: Ident 0xBEEF/);
+        assert.doesNotMatch(f.root.text, /TestLeitung|DiagnoseVorStopp|0xFAB1|InternesTestdetail/);
+      };
+      assertNewStatus(); // Der neue Benutzer ist bereits im DOM, bevor der alte GET antwortet.
+
+      // Kein weiterer erfolgreicher Poll darf eine zwischenzeitliche Überschreibung verdecken.
+      const later = deferredGet(f);
+      try {
+        finishOld(reply(snapshot));
+        await flush();
+        assert.equal(later.replies.length, 0, "der überholte Refresh startet keinen GET");
+        assertNewStatus();
+        assert.equal(f[action].disabled, false);
+        assert.equal(editor.value, draft);
+        assert.equal(f.stopResult.textContent, STOP_RESET_DECIDED);
+        assert.equal(f.posts().length, 1);
+        assertStopCall(f.posts()[0]);
+      } finally {
+        later.restore();
+        later.replies.forEach((reply) => reply());
+        await flush();
+      }
+    });
+  }
+}
+
+test("6e-L: Überholter Longpoll kann Darstellung nach STOP und verweigertem Status nicht zurückbringen", async () => {
+  const f = fixture({ jsonGets: true });
+  await flush();
+  feedbackState(f);
+  await f.tick();
+  assertFeedback(f, FEEDBACK_AGREES);
+  let finishOld;
+  let deniedGets = 0;
+  f.get = (path) => {
+    if (!finishOld && path === "/api/live/wait?after=7") {
+      return new Promise((resolve) => { finishOld = resolve; });
+    }
+    deniedGets++;
+    return denied();
+  };
+  await f.tick(50);
+  assert.ok(finishOld);
+  assert.equal(f.calls.at(-1).credentials, "same-origin");
+  f.post = () => stopAccepted(true);
+  f.stop.click();
+  await flush();
+  assertStopCall(f.posts().at(-1));
+  assert.equal(f.stopResult.textContent, STOP_RESET_DECIDED);
+
+  finishOld({ ok: true, json: async () => ({ ...f.state, wait_ms: 0, message: "ÜberholteLongpollDiagnose" }) });
+  await flush();
+  assert.doesNotMatch(f.root.text, /ÜberholteLongpollDiagnose/);
+  assertFeedback(f, FEEDBACK_NEUTRAL);
+  await f.tick();
+  assert.ok(deniedGets > 0);
+  assertNoAccess(f);
+  assert.doesNotMatch(f.root.text, /ÜberholteLongpollDiagnose|Adresse 2: Ident/);
+  assert.equal(f.stopResult.textContent, STOP_RESET_DECIDED);
+  assert.equal(f.posts().length, 1);
+});

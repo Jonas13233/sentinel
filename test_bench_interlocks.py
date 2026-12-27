@@ -13,7 +13,7 @@ from unittest.mock import Mock, patch
 
 from live_service import Bench
 from test_bench_scan import Bus
-from test_program_status import MemoryHandler
+from test_program_status import LEAD_ACCESS, MemoryHandler
 
 
 TIMEOUT = 3  # Synchronisation und Joins; die Buszeit ist virtuell.
@@ -215,30 +215,42 @@ class BenchInterlockTests(unittest.TestCase):
                     self.assertFalse(pending.exists())
                     self.assertEqual(bus.events("write"), [])
 
-    def test_stop_response_preserves_decision_even_with_final_status(self):
-        final_state = {"busy": "idle", "locked": False,
-                       "message": "Ruhelage bestätigt. Sperre zurückgesetzt; Programm bleibt gestoppt."}
+    def test_stop_response_preserves_decision_without_identity_or_status(self):
         for already_decided in (True, False):
             with self.subTest(already_decided=already_decided):
                 bench = Mock(spec=Bench)
                 bench.stop.return_value = already_decided
-                # Beim ersten Statusabruf ist die Bereinigung schon abgeschlossen.
-                bench.state.side_effect = final_state.copy
-                response = MemoryHandler(bench, "/api/live/stop", {})
+                bench.state.side_effect = AssertionError("STOP darf keinen Status abrufen.")
+                with patch.object(MemoryHandler, "_principal", side_effect=RuntimeError) as identify:
+                    response = MemoryHandler(bench, "/api/live/stop", {})
+                identify.assert_not_called()
                 self.assertEqual(response.status, 202)
+                self.assertEqual(response.body, {"reset_already_decided": already_decided})
                 self.assertIs(response.body["reset_already_decided"], already_decided)
-                self.assertEqual(response.body, {**final_state, "reset_already_decided": already_decided})
                 bench.stop.assert_called_once_with()
+                bench.state.assert_not_called()
 
-                for path, body, status in (
-                    ("/api/live", None, 200),
-                    ("/api/live/reset", {"ticket": "test", "confirmed": True}, 202),
-                    ("/api/live/program", {"source": PROGRAM, "ticket": "test", "confirmed": True}, 202),
-                ):
-                    with self.subTest(path=path):
-                        response = MemoryHandler(bench, path, body)
-                        self.assertEqual(response.status, status)
-                        self.assertEqual(response.body, final_state)
+    def test_status_and_accepted_order_responses_are_separate(self):
+        bench = Mock(spec=Bench)
+        status = {"busy": "idle", "locked": False, "ticket": "test"}
+        bench.state.return_value = status
+        response = MemoryHandler(bench, "/api/live")
+        self.assertEqual(response.status, 200)
+        self.assertEqual(response.body, {**status, "access": LEAD_ACCESS})
+        self.assertNotIn("access", status)
+        bench.state.assert_called_once_with()
+
+        for path, body in (
+            ("/api/live/reset", {"ticket": "test", "confirmed": True}),
+            ("/api/live/program", {"source": PROGRAM, "ticket": "test", "confirmed": True}),
+        ):
+            with self.subTest(path=path):
+                response = MemoryHandler(bench, path, body)
+                self.assertEqual(response.status, 202)
+                self.assertEqual(response.body, {"accepted": True})
+        bench.reset.assert_called_once_with("test", True)
+        bench.program.assert_called_once_with(PROGRAM, "test", True)
+        bench.state.assert_called_once_with()
 
     def test_stop_during_old_marker_unlink_keeps_pending_if_rollback_link_fails(self):
         with TemporaryDirectory() as tmp:

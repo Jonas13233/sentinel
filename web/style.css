@@ -118,6 +118,11 @@ textarea {
   white-space: pre-wrap;
 }
 
+#live-control details pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 button, .bit {
   font: inherit;
   color: inherit;

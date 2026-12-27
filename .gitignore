@@ -7,3 +7,5 @@ data/
 *.retain.lock/
 *.sentinel-rev
 .sentinel-tmp-*
+# Lokale Benutzerzuordnungen in jedem Verzeichnis ignorieren.
+live.users.json
