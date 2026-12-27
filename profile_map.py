@@ -55,8 +55,8 @@ def _resolve(plan):
     return channel
 
 
-def preview(source, mapping):
-    """Prüft die beiden Bytefolgen und liefert ausschließlich das geprüfte Ziel und den Bericht."""
+def _verified(source, mapping):
+    """Gemeinsame Bytebindung, Übersetzung und Gegenprüfung für CLI und Simulator."""
     if type(source) is not bytes or not 1 <= len(source) <= MAX_FILE_BYTES:
         raise ValueError("ST-Projekt benötigt 1 Byte bis 64 KiB.")
     doc = _mapping(mapping)
@@ -87,11 +87,37 @@ def preview(source, mapping):
     lines = ["Offline-Vorschau · keine Übernahme, kein Start, keine Gerätefreigabe",
              f"Projekt SHA-256: {hashes[0]}", f"Kanaldatei SHA-256: {hashes[1]}"]
     lines.extend(f"{names[key]}: {_name(key)} → {_name(mapped[key])}" for key in sorted(mapped))
-    lines.extend(["Geprüfter Zieltext:", program.rstrip(), profile.check(raw, [])])
-    if len(plan.stations) > 3:
+    return raw, scan, review, lines
+
+
+def preview(source, mapping):
+    raw, scan, review, lines = _verified(source, mapping)
+    lines.extend(["Geprüfter Zieltext:", scan.document()["program"].rstrip(), profile.check(raw, [])])
+    if len(scan.plan.stations) > 3:
         lines.append("Mehr als drei Stationen: nur Offline-Prüfung, kein aktiver Nullversuch.")
-    lines.append(f"Zieldatei SHA-256: {hashes[2]}")
+    lines.append(f"Zieldatei SHA-256: {_digest(raw)}")
     return raw, "\n".join(lines), review
+
+
+def preview_request(body):
+    """Zwei unveränderte UTF-8-Dateitexte, keine Pfade, keine Dateizugriffe."""
+    data = parse_project_json(body.decode("utf-8"))
+    _fields(data, "source mapping", "Mischprofil-Vorschau")
+    if not all(type(text) is str for text in data.values()):
+        raise ValueError("Projekt und Kanaldatei als UTF-8-Text erforderlich.")
+    raw, scan, review, _ = _verified(data["source"].encode("utf-8"), data["mapping"].encode("utf-8"))
+    try:
+        zeros = {a: bytes(layout.input_bytes) for a, layout in scan.plan.stations}
+        result = scan.evaluate(zeros, now_ns=0)
+        words = [result.get(a) for a in scan.plan.addresses]
+        # Separater Abgleich, damit die bestehende CLI-Prüfsumme unverändert bleibt.
+        binding = b"sentinel-profile-zero-v1\n" + review.encode("ascii") + b"\n" + canonical_json(words)
+        return {"target": raw.decode("utf-8"), "review": review,
+                "at_zero": words, "zero_sha256": _digest(binding)}
+    except ScanError as exc:
+        raise ValueError("Nullbild des Mischprofils konnte nicht berechnet werden.") from exc
+    finally:
+        scan.stop()
 
 
 def _export(directory, raw):

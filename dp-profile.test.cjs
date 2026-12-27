@@ -61,8 +61,8 @@ function fixture() {
     assert.equal(ns, "http://www.w3.org/2000/svg");
     return document.createElement(tag);
   };
-  profile.mount(document.getElementById("dp-profile"), bus, win);
-  return { document, get, win, click, calls, files, dialogs, edit, rows, load, sample };
+  const draft = profile.mount(document.getElementById("dp-profile"), bus, win);
+  return { document, get, win, click, calls, files, dialogs, edit, rows, load, sample, draft };
 }
 
 function chooseLink(f) {
@@ -916,4 +916,218 @@ test("Mischprofil: Dateiaustausch ohne API-Aufruf, kein Überschreiben verspäte
   assert.match(f.get("status").textContent, /64 KiB/);
   assert.equal(f.get("check").disabled, false);
   assert.equal(f.calls.length, 0);
+});
+
+const pm = require("./web/profile-map.js");
+const v2File = fs.readFileSync(__dirname + "/examples/symbolik.json", "utf8");
+const channelFile = fs.readFileSync(__dirname + "/examples/mischprofil.kanaele.json", "utf8");
+const mapHash = text => createHash("sha256").update(text).digest("hex");
+function previewReply(text = channelFile, source = v2File, program = "S6.Q15 := S7.I31;\n", at_zero = [0, 0, null]) {
+  const target = JSON.stringify({format:doc.format, master:0, program, stations:doc.stations, version:1});
+  const review = mapHash(["sentinel-profile-export-v1", mapHash(source), mapHash(text), mapHash(target)].join("\n"));
+  return {target, review, at_zero, zero_sha256:mapHash("sentinel-profile-zero-v1\n" + review + "\n" + JSON.stringify(at_zero))};
+}
+
+async function mappingFixture() {
+  const f = fixture();
+  const field = id => f.document.getElementById("pm-" + id);
+  const pick = async (id, value) => {
+    field(id).files = [typeof value === "string" ? file(value) : value];
+    field(id).dispatchEvent(new Event("change"));
+    await flush();
+  };
+  f.win.crypto = {subtle:{digest: (_, data) => createHash("sha256").update(data).digest()}};
+  pm.mount(f.get("map"), f.draft, f.win);
+  f.sample();
+  await pick("source", v2File);
+  assert.equal(field("edit").hidden, false, field("status").textContent);
+  return {...f, field, pick};
+}
+
+test("V2-Kanalplan bleibt nach abgelehntem und fehlerhaftem Profilimport verfügbar", async () => {
+  const f = await mappingFixture();
+  await f.pick("file", channelFile);
+  for (const raw of ["{", example]) {
+    f.win.yes = false;
+    f.load(file(raw));
+    await flush();
+    assert.equal(f.field("edit").hidden, false);
+    assert.equal(f.field("links").children.length, 2);
+  }
+});
+
+test("V2-Kanalplan ist unabhängig von der Größe des separaten direkten ST", async () => {
+  const f = await mappingFixture();
+  f.edit(f.get("program"), "x".repeat(65537));
+  assert.equal(f.field("edit").hidden, false);
+  assert.throws(() => f.draft.get(), /64 KiB/);
+});
+
+test("V2-Kanalplan misst Quelldateibytes statt Größe nach Einrückung", async () => {
+  const project = JSON.parse(v2File);
+  project.program += " ".repeat(65536 - Buffer.byteLength(JSON.stringify(project)));
+  const raw = Buffer.from(JSON.stringify(project));
+  assert.equal(raw.length, 65536);
+  assert.equal((await pm.source(raw, webcrypto.subtle)).digest, mapHash(raw));
+  await assert.rejects(pm.source(Buffer.concat([raw,Buffer.from("\n")]), webcrypto.subtle), /64 KiB/);
+});
+
+test("V2-Kanalplan weist nachträglich verändertes Nullbild zurück", async () => {
+  const src = await pm.source(Buffer.from(v2File), webcrypto.subtle);
+  const reply = previewReply();
+  const check = () => pm.verify(reply, src, channelFile, doc, webcrypto.subtle);
+  await check();
+  reply.at_zero[1] = 32768;
+  await assert.rejects(check(), /Prüfantwort/);
+});
+
+test("V2-Kanalplan: explizite Bitwahl, Download, geprüfter Zieltext ohne Projektübernahme", async () => {
+  const {field, calls, files, edit, draft, win} = await mappingFixture();
+  const old = draft.get();
+  assert.equal(field("links").children.length, 0);
+  assert.equal(field("bits").children.length, 0);
+  edit(field("symbol"), "Start");
+  assert.equal(field("station").value, "");
+  edit(field("station"), "7");
+  assert.equal(field("bits").children.length, 32);
+  const oldBit = field("bits").children[31];
+  oldBit.click();
+  edit(field("symbol"), "Lampe");
+  assert.deepEqual(field("station").children.map(node => node.value), ["","5","6"]);
+  edit(field("station"), "6");
+  assert.equal(field("bits").children.length, 16);
+  oldBit.click();
+  field("bits").children[15].click();
+  assert.equal(field("symbol").disabled, true);
+  assert.deepEqual(calls, []);
+  field("save").click();
+  const text = await win.saved.text();
+  assert.deepEqual(JSON.parse(text), JSON.parse(channelFile));
+  assert.deepEqual(files, ["mischprofil.kanaele.json"]);
+  win.yes = false;
+  field("check").click();
+  assert.deepEqual(calls, []);
+  win.yes = true;
+  field("check").click();
+  assert.equal(calls.length, 1);
+  const {url, options, answer} = calls[0];
+  assert.equal(url, "/api/profile-map-preview");
+  assert.equal(options.method, "POST");
+  assert.equal(options.mode, "same-origin");
+  assert.equal(options.redirect, "error");
+  assert.deepEqual(JSON.parse(options.body), {source:v2File, mapping:text});
+  answer(previewReply(text));
+  await flush();
+  assert.equal(field("review").hidden, false, field("status").textContent);
+  assert.equal(field("program").textContent, "S6.Q15 := S7.I31;\n");
+  assert.match(field("zero").textContent,/S5: 0 · S6: 0 · S7: keine Ausgänge/);
+  assert.deepEqual(draft.get(), old);
+  field("links").querySelector("button").click();
+  assert.equal(field("review").hidden, true);
+  assert.equal(field("hashes").textContent, "");
+  assert.equal(field("links").children.length, 1);
+});
+
+test("V2-Kanalplan behält Originalbytes und lehnt veraltete oder ungültige Zuordnungen ab", async () => {
+  const f = await mappingFixture();
+  const {field, pick, win} = f;
+  await pick("file", channelFile);
+  assert.equal(field("links").children.length, 2);
+  const doc = JSON.parse(channelFile);
+  const [i, q] = doc.links;
+  for (const raw of ["{", channelFile.replace('"master"', '"master":0,"master"'),
+    channelFile.replace("31}", "31.0}"), channelFile.padEnd(65537),
+    ...[{master:1}, {stations:[...doc.stations].reverse()}, {project_sha256:mapHash(v2File + "\n")},
+      {links:[q,q]}, {links:[{...q,address:7}]}, {links:[{...i,port:"Q"}]}, {links:[{...i,address:5}]},
+      {links:[{...i,bit:32}]}, {links:[{...q,bit:16}]}, {links:[{...q,symbol:"lampe"}]},
+      {links:[{...i,extra:0}]}].map(change=>JSON.stringify({...doc,...change}))]) {
+    await pick("file", raw);
+    assert.equal(field("status").dataset.error, "true", raw.slice(-75));
+    assert.equal(field("links").children.length, 2);
+  }
+  win.yes = false;
+  await pick("source", v2File);
+  field("save").click();
+  assert.equal(await win.saved.text(), channelFile);
+  win.yes = true;
+  await pick("source", v2File.replaceAll("\n","\r\n"));
+  await pick("file", channelFile);
+  assert.match(field("status").textContent, /exakten Projektdatei/);
+  assert.equal(field("links").children.length, 0);
+  assert.deepEqual(f.calls, []);
+});
+
+test("V2-Kanalplan: verspätete Datei, Prüfantwort und SHA nach Planwechsel oder Lösen verwerfen", async () => {
+  const {field,pick,edit,get,calls,win} = await mappingFixture();
+  let deliver;
+  await pick("file", {size:1, arrayBuffer:()=>new Promise(resolve=>{deliver=resolve;})});
+  edit(get("master"), "8");
+  assert.equal(field("edit").hidden,true);
+  edit(get("master"), "0");
+  deliver(Buffer.from(channelFile));
+  await flush();
+  assert.equal(field("links").children.length,0);
+  await pick("file",channelFile);
+  field("check").click();
+  edit(get("master"), "8");
+  edit(get("master"), "0");
+  calls[0].answer(previewReply());
+  await flush();
+  assert.equal(field("review").hidden,true);
+  field("check").click();
+  win.crypto.subtle.digest = (_,raw)=>new Promise(resolve=>{
+    if (Buffer.from(raw).toString() === channelFile) deliver=()=>resolve(createHash("sha256").update(raw).digest());
+    else resolve(createHash("sha256").update(raw).digest());
+  });
+  calls[1].answer(previewReply());
+  await flush();
+  field("links").querySelector("button").click();
+  deliver();
+  await flush();
+  assert.equal(field("review").hidden,true);
+  assert.equal(field("program").textContent,"");
+  assert.equal(field("check").disabled,false);
+  field("check").click();
+  calls[2].answer({error:"Zuordnung für Start (S5.I0) fehlt."},false);
+  await flush();
+  assert.match(field("status").textContent,/Start/);
+  assert.equal(field("review").hidden,true);
+});
+
+test("V2-Kanalplan: Nullwarnung, Beleg und Rückgabefelder werden geprüft", async () => {
+  const {field,pick,calls} = await mappingFixture();
+  const source = v2File.replace(":= Start",":= NOT Start");
+  const text = channelFile.replace(mapHash(v2File),mapHash(source));
+  await pick("source", source);
+  await pick("file", text);
+  const good = previewReply(text, source, "S6.Q15 := NOT S7.I31;\n", [0,32768,null]);
+  const send = async reply => {
+    field("check").click();
+    calls.at(-1).answer(reply);
+    await flush();
+  };
+  await send(good);
+  assert.equal(field("review").hidden, false, field("status").textContent);
+  assert.match(field("zero").textContent, /Warnung.*32768/);
+  for (const change of [{review:""}, {target:good.target.replace('"master":0','"master":1')},
+    {target:good.target.replace("I31","I30")}, {at_zero:[0,0,null]}, {at_zero:[0,65536,null]},
+    {at_zero:[0,32768,0]}, {at_zero:[0]}, {at_zero:[true,32768,null]}, {unknown:null}]) {
+    await send({...good,...change});
+    assert.equal(field("review").hidden,true);
+    assert.equal(field("status").dataset.error,"true");
+  }
+});
+
+test("V2-Kanalplan: Alias, Doppelbelegung, fehlendes WebCrypto und unzulässige Quelle", async () => {
+  const project = JSON.parse(v2File), input = project.symbols[0];
+  const src = data => pm.source(Buffer.from(JSON.stringify(data)),webcrypto.subtle);
+  await assert.rejects(pm.source(Buffer.from(v2File)), /SHA-256/);
+  for (const patch of [{version:1}, {symbols:[input,{...input,name:"Alias"}]}, {symbols:[]},
+    {version:3}, {unknown:"x"}, {addresses:[2]}]) await assert.rejects(src({...project,...patch}));
+  project.symbols.push({...input, name:"Andere", bit:1});
+  const source = await src(project);
+  const data = JSON.parse(channelFile);
+  data.project_sha256 = source.digest;
+  data.links.push({...data.links[0],symbol:"Andere"});
+  assert.throws(()=>pm.mapping(Buffer.from(JSON.stringify(data)),source,doc), /doppelt/);
 });

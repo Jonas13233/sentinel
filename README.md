@@ -478,6 +478,12 @@ am Simulatorserver prüfen und sie anschließend im Entwurf ergänzen.
 [lokale Prüfung per CLI](PROFIBUS.md#mischprofil-ohne-bus-prüfen).
 Keine Busöffnung und keine Änderung am folgenden Festplan.
 
+Für symbolisches ST **V2-Symbole auf Mischprofilkanäle legen** öffnen.
+Die [Schrittfolge zum Beispiel](PROFIBUS.md#v2-symbole-im-mischprofil-zuordnen)
+zeigt die Bitwahl für Start und Lampe, das Speichern der Kanaldatei und
+die separate Prüfung von Zieltext und Nullbild. Weder der laufende Simulator
+noch das direkte ST im Mischprofil werden dadurch ersetzt.
+
 `python3 -B dp_identify.py examples/mischprofil.shadow.json` zeigt nur die
 erwarteten Typen. Der getrennte [aktive Typabgleich](PROFIBUS.md#stationstypen-mit-dem-mischprofil-vergleichen)
 mit Portoption sendet Diagnoseanfragen und erfordert eine eigene Freigabe.
@@ -1383,7 +1389,7 @@ Inbetriebnahme. Für die Beispiele hier den Hardware-Prüfstand nicht öffnen.
   Wortbreiten, Abweichungen und Abbruch ohne Bus.
 - `node --test dp-profile.test.cjs` und `python3 -B -m unittest test_runner_preview_service`:
   Mischprofil-Editor, statische Kanalbelegung, grafische Kanalwahl, Einzelbitprobe, doppelte Schreiber,
-  getrennte Beispielrunde und Nullbild; DOM und Speicher-HTTP.
+  getrennte Beispielrunde und Nullbild, V2-Kanaldatei, Übersetzung und veraltete Antworten; DOM und Speicher-HTTP.
 - `python3 -B -m unittest test_dp_identify test_wire_stop`: Typabgleich,
   Ablehnungen und STOP an der Schreibgrenze mit Speichertransport.
 - `python3 -m unittest -v`: vollständiger Testlauf mit echten lokalen

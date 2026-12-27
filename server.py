@@ -23,6 +23,7 @@ from hardware_report import read_hardware_report
 from modbus_read import ModbusReader, reply as modbus_reply, report_to_stderr
 from mqtt_publish import MqttPublisher, telemetry_packet
 from opcua_read import OpcUaReader
+from profile_map import preview_request as preview_profile_map
 from project_store import (build_runtime, load_project, parse_project_json, project_of,
                            save_project, validate_project)
 from retain_store import RetainError, restore_checkpoint, save_checkpoint
@@ -36,6 +37,7 @@ ROOT = Path(__file__).parent / "web"
 _PREVIEW_ROUTES = {
     "/api/profile-check": check_profile,
     "/api/profile-usage": channel_usage,
+    "/api/profile-map-preview": preview_profile_map,
     "/api/runner-preview": preview_runner,
 }
 _WEB_PORT = 8080
@@ -63,6 +65,7 @@ ASSETS = {
     "/runner-map.css": ("runner-map.css", "text/css"),
     "/profile-history.js": ("profile-history.js", "text/javascript"),
     "/dp-profile.js": ("dp-profile.js", "text/javascript"),
+    "/profile-map.js": ("profile-map.js", "text/javascript"),
     "/dp-profile.css": ("dp-profile.css", "text/css"),
     "/hmi-panel.js": ("hmi-panel.js", "text/javascript"),
     "/hmi.css": ("hmi.css", "text/css"),

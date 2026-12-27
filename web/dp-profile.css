@@ -67,15 +67,36 @@
 }
 .simulator #mp-result { display: grid; gap: .45rem; padding: .55rem; background: #eef5fb; color: #162f47; }
 .simulator #mp-result p { font-family: var(--mono); }
-.simulator #mp-link {
+.simulator #mp-map pre, .simulator #pm-hashes {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: .9rem/1.5 var(--mono);
+}
+.simulator #pm-links > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .45rem;
+  padding: .3rem;
+  border-top: 1px solid #b2c7d7;
+}
+.simulator #pm-review { padding: .6rem; color: #162f47; background: #eef5fb; }
+.simulator #pm-status[data-error="true"], .simulator #pm-zero[data-error="true"] {
+  padding: .45rem;
+  background: #fff3f4;
+  color: #7d2235;
+  font-weight: bold;
+}
+.simulator :is(#mp-link, #mp-map) {
   min-width: 0;
   border: 1px solid #647c93;
   border-radius: .35rem;
   padding: .6rem;
 }
-.simulator #mp-link summary { cursor: pointer; font-weight: 650; padding: .65rem 0; }
-.simulator #mp-link p { margin: .55rem 0; }
-.simulator #mp-link button { border-color: #647c93; }
+.simulator :is(#mp-link, #mp-map) summary { cursor: pointer; font-weight: 650; padding: .65rem 0; }
+.simulator :is(#mp-link, #mp-map) p { margin: .55rem 0; }
+.simulator :is(#mp-link, #mp-map) button { border-color: #647c93; }
 .simulator #mp-line { font: bold 1rem/1.5 var(--mono); }
 .simulator #mp-link-status[data-error="true"] { padding: .45rem; background: #fff3f4; color: #7d2235; }
 .simulator .mp-pair {
@@ -89,7 +110,7 @@
   gap: .3rem;
   margin-top: .5rem;
 }
-.simulator #mp-link .mp-bits button { padding: .25rem; font-family: var(--mono); }
+.simulator :is(#mp-link, #mp-map) .mp-bits button { padding: .25rem; font-family: var(--mono); }
 .simulator #mp-link .mp-bits [aria-pressed="true"] {
   color: #fff;
   background: #164b69;

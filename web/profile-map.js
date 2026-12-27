@@ -1,0 +1,288 @@
+// Nur lokale Dateientwürfe; ST übersetzt ausschließlich der bestehende Prüfer.
+(() => {
+  "use strict";
+  const common = typeof module === "object" && module?.exports;
+  const bus = common ? require("./bus-plan.js") : window.SentinelBusPlan;
+  const model = common ? require("./hmi-model.js") : window.SentinelHMIModel;
+  const maxBytes = 65536;
+  const sizeMessage = "Eine UTF-8-Datei mit 1 Byte bis 64 KiB wählen.";
+  const bytes = text => new TextEncoder().encode(text);
+  const channel = row => "S" + row.address + "." + row.port + row.bit;
+  const width = (ident, port) => ident === 23 ? 16 : port === "I" ? 32 : 0;
+  const planOf = doc => ({ master: doc.master, stations: doc.stations.map(({address, ident}) => ({address, ident})) });
+  const planKey = doc => JSON.stringify(planOf(doc));
+  const serialize = (src, plan, links) => JSON.stringify({format: "sentinel-profile-map", version: 1,
+    project_sha256: src.digest, ...planOf(plan), links});
+
+  function read(raw, file) {
+    return bus.readStrictJson(raw, {maxBytes, maxDepth: 3, subject: file, file, sizeMessage, integerSyntax: true});
+  }
+  async function hash(text, subtle) {
+    if (!subtle?.digest) throw Error("SHA-256 fehlt. Einen sicheren Browserkontext verwenden.");
+    const digest = new Uint8Array(await subtle.digest("SHA-256", bytes(text)));
+    if (digest.length !== 32) throw Error("SHA-256 konnte nicht berechnet werden.");
+    return Array.from(digest, n => n.toString(16).padStart(2, "0")).join("");
+  }
+  async function source(raw, subtle) {
+    const {version, ...project} = read(raw, "Projektdatei");
+    if (version !== 2) throw Error("Symbolisches ST-Projekt Version 2 erforderlich.");
+    // Hier zählen nur die Originalbytes, nicht das Speicherformat eingebetteter Projekte.
+    const snapshot = model.fields.projectFields(project);
+    const text = new TextDecoder("utf-8", {fatal: true, ignoreBOM: true}).decode(raw);
+    return {...snapshot, text, digest: await hash(text, subtle)};
+  }
+
+  function mapping(raw, src, plan) {
+    const {record, list} = model.fields;
+    const doc = record(read(raw, "Kanaldatei"),
+      ["format", "version", "project_sha256", "master", "stations", "links"], "Kanaldatei");
+    if (doc.format !== "sentinel-profile-map" || doc.version !== 1) throw Error("Kanaldatei Version 1 erforderlich.");
+    if (doc.project_sha256 !== src.digest) throw Error("Kanaldatei gehört nicht zur exakten Projektdatei.");
+    const stations = list(doc.stations, 1, 32, "Stationen", row => record(row, ["address", "ident"], "Station"));
+    if (planKey({master: doc.master, stations}) !== planKey(plan))
+      throw Error("Master, Stationstypen, Adressen oder Reihenfolge weichen ab.");
+    const assigned = new Set(), occupied = new Set();
+    return list(doc.links, 0, 256, "Zuordnungen", link => {
+      const row = record(link, ["symbol", "address", "port", "bit"], "Kanal");
+      const symbol = src.symbols.find(item => item.name === row.symbol);
+      const station = plan.stations.find(item => item.address === row.address);
+      if (!symbol || symbol.port !== row.port || !station || !Number.isInteger(row.bit)
+          || row.bit < 0 || row.bit >= width(station.ident, row.port))
+        throw Error("Symbol, Richtung oder Zielkanal passt nicht.");
+      if (assigned.has(row.symbol) || occupied.has(channel(row))) throw Error("Symbol oder Kanal doppelt belegt.");
+      assigned.add(row.symbol);
+      occupied.add(channel(row));
+      return {...row};
+    });
+  }
+
+  async function verify(reply, src, text, plan, subtle) {
+    const {target, review, at_zero: zero, zero_sha256: zeroHash} = model.fields.record(reply,
+      ["target", "review", "at_zero", "zero_sha256"], "Antwort");
+    const invalid = () => { throw Error("Prüfantwort passt nicht zur Zuordnung."); };
+    if (typeof target !== "string" || !Array.isArray(zero) || zero.length !== plan.stations.length) invalid();
+    const doc = read(bytes(target), "Zielprofil");
+    const canonical = {format: "sentinel-dp-shadow", master: plan.master, program: doc?.program,
+      stations: planOf(plan).stations, version: 1};
+    if (typeof doc?.program !== "string" || !doc.program.trim() || JSON.stringify(canonical) !== target) invalid();
+    const [mapHash, targetHash] = await Promise.all([hash(text, subtle), hash(target, subtle)]);
+    if (review !== await hash(["sentinel-profile-export-v1", src.digest, mapHash, targetHash].join("\n"), subtle))
+      invalid();
+    const words = plan.stations.map(({address, ident}, i) => {
+      const value = zero[i];
+      if (ident === 21 ? value !== null : !Number.isInteger(value) || value < 0 || value > 65535) invalid();
+      return "S" + address + ": " + (value === null ? "keine Ausgänge" : value);
+    });
+    if (zeroHash !== await hash("sentinel-profile-zero-v1\n" + review + "\n" + JSON.stringify(zero), subtle)) invalid();
+    return {program: doc.program, words, warning: zero.some(Boolean), mapHash, targetHash, review};
+  }
+
+  function mount(root, draft, browser) {
+    if (!draft || !model || !bus) return;
+    const get = id => root.querySelector("#pm-" + id);
+    const el = (tag, text) => {
+      const node = root.ownerDocument.createElement(tag);
+      if (text !== undefined) node.textContent = text;
+      return node;
+    };
+    const station = get("station"), symbol = get("symbol"), status = get("status");
+    let src, plan, links = [], text, generation = 0, dirty = false;
+    const say = (message, error = false) => {
+      status.dataset.error = String(error);
+      status.textContent = message;
+    };
+    function current() {
+      try { return !!plan && planKey(plan) === planKey(draft.getPlan()); }
+      catch { return false; }
+    }
+    function clear() {
+      generation++;
+      get("review").hidden = true;
+      for (const id of ["program", "zero", "hashes"]) get(id).textContent = "";
+      const active = current();
+      get("edit").hidden = get("load").disabled = get("save").disabled = get("check").disabled = !active;
+      return active;
+    }
+    draft.onChange(() => {
+      if (!src) { generation++; say("Noch kein Projekt gewählt."); return; }
+      if (clear()) say("Plan passt · Übersetzung erneut prüfen.");
+      else say("Plan nicht bestätigt. Gebundenen Plan wiederherstellen oder V2-Projekt neu wählen.", true);
+    });
+    function options(select, label, rows) {
+      select.replaceChildren(...[["", label], ...rows].map(([value, name]) => {
+        const node = el("option", name);
+        node.value = value;
+        return node;
+      }));
+      select.value = "";
+    }
+    function selectSymbol() {
+      get("bits").replaceChildren();
+      const entry = src.symbols.find(row => row.name === symbol.value);
+      const choices = !entry ? [] : plan.stations.filter(row => width(row.ident, entry.port))
+        .map(row => [row.address, "S" + row.address + " · " + (row.ident === 21 ? "32 DI" : "16 DI/DO")]);
+      options(station, entry && !choices.length ? "Keine passende Station" : "Station wählen", choices);
+      station.disabled = !choices.length;
+    }
+    function render() {
+      options(symbol, "Symbol wählen", src.symbols.filter(s => !links.some(l => l.symbol === s.name))
+        .map(s => [s.name, s.name + " · " + channel(s)]));
+      symbol.disabled = links.length === src.symbols.length;
+      selectSymbol();
+      get("count").textContent = links.length + " von " + src.symbols.length + " Symbolen verbunden";
+      get("links").replaceChildren(...links.map(link => {
+        const row = el("div");
+        const label = link.symbol + " · " + channel(src.symbols.find(s => s.name === link.symbol)) + " → " + channel(link);
+        const remove = el("button", "Lösen");
+        remove.type = "button";
+        remove.setAttribute("aria-label", label + " lösen");
+        remove.addEventListener("click", () => {
+          if (current() && links.includes(link)) change(links.filter(item => item !== link));
+        });
+        row.append(el("span", label), remove);
+        return row;
+      }));
+    }
+    function change(next) {
+      clear();
+      const raw = serialize(src, plan, next);
+      try { links = mapping(bytes(raw), src, plan); }
+      catch (error) { say(error.message, true); return; }
+      text = raw;
+      dirty = true;
+      render();
+      say("Zuordnung geändert · ungeprüft.");
+      (symbol.disabled ? get("check") : symbol).focus();
+    }
+    symbol.addEventListener("change", selectSymbol);
+    station.addEventListener("change", () => {
+      const entry = src.symbols.find(row => row.name === symbol.value);
+      const target = plan.stations.find(row => String(row.address) === station.value);
+      const grid = get("bits");
+      grid.replaceChildren();
+      if (!entry || !target) return;
+      const {port, name} = entry;
+      for (let bit = 0; bit < width(target.ident, port); bit++) {
+        const link = {symbol: name, address: target.address, port, bit};
+        const button = el("button", port + bit);
+        const taken = links.find(item => channel(item) === channel(link));
+        button.type = "button";
+        button.disabled = !!taken;
+        button.setAttribute("aria-label", taken ? channel(link) + " belegt: " + taken.symbol
+          : name + " mit " + channel(link) + " verbinden");
+        button.addEventListener("click", () => {
+          if (current() && grid.contains(button) && symbol.value === name && station.value === String(target.address))
+            change([...links, link]);
+        });
+        grid.append(button);
+      }
+    });
+
+    function picker(trigger, id, project) {
+      const file = get(id);
+      get(trigger).addEventListener("click", () => {
+        clear();
+        file.value = "";
+        say("Datei wählen. Bisherige Zuordnung bleibt bis zur Bestätigung erhalten.");
+        file.click();
+      });
+      file.addEventListener("change", async () => {
+        clear();
+        const item = file.files?.[0], start = generation;
+        if (!item) return;
+        try {
+          const selected = draft.getPlan();
+          if (!project && !current()) throw Error("Gebundener Plan fehlt.");
+          if (!item.size || item.size > maxBytes) throw Error(sizeMessage);
+          say("Datei wird gelesen …");
+          const raw = new Uint8Array(await item.arrayBuffer());
+          if (start !== generation) return;
+          const next = project ? await source(raw, browser.crypto?.subtle) : src;
+          const rows = project ? [] : mapping(raw, next, selected);
+          if (start !== generation) return;
+          const label = "Master " + selected.master + " · " + selected.stations.map(row =>
+            "S" + row.address + (row.ident === 21 ? " (32 DI)" : " (16 DI/DO)")).join(", ");
+          const accept = browser.confirm((project ? "V2-Projekt öffnen und Zuordnung leeren?"
+            : "Zuordnung durch " + rows.length + " Dateiverbindungen ersetzen?") + "\n" + label);
+          if (start !== generation) return;
+          if (!accept) return say("Nicht übernommen.");
+          if (planKey(selected) !== planKey(draft.getPlan())) throw Error("Plan geändert.");
+          plan = selected;
+          src = next;
+          links = rows;
+          text = project ? serialize(src, plan, links)
+            : new TextDecoder("utf-8", {fatal:true, ignoreBOM:true}).decode(raw);
+          dirty = false;
+          get("bound").textContent = label + " · Projekt-SHA-256: " + src.digest.slice(0, 12) + "…";
+          get("original").textContent = src.program + "\nSHA-256: " + src.digest;
+          clear();
+          render();
+          say("Lokal geladen · noch nicht übersetzt.");
+          (symbol.disabled ? get("check") : symbol).focus();
+        } catch (error) {
+          if (start === generation) say("Nicht übernommen: " + error.message, true);
+        }
+      });
+    }
+    picker("open", "source", true);
+    picker("load", "file", false);
+    get("open").disabled = false;
+    browser.addEventListener("beforeunload", event => {
+      if (dirty) { event.preventDefault(); event.returnValue = ""; }
+    });
+    get("save").addEventListener("click", () => {
+      if (!current()) return;
+      const a = el("a");
+      a.download = "mischprofil.kanaele.json";
+      try {
+        const url = browser.URL.createObjectURL(new browser.Blob([text], {type:"application/json"}));
+        a.href = url;
+        try { a.click(); }
+        finally { browser.setTimeout(() => browser.URL.revokeObjectURL(url), 30000); }
+        say("Kanaldatei angefordert · Speicherung prüfen. Kein Export des Zielprogramms.");
+      } catch { say("Download fehlgeschlagen.", true); }
+    });
+    get("check").addEventListener("click", async () => {
+      if (!clear()) return;
+      const start = generation;
+      const valid = () => start === generation && current();
+      try {
+        const confirmed = browser.confirm("Vollständige V2-Projektdatei und Kanaldatei an den Simulatorserver dieser Seite senden? Keine Übernahme, kein Buszugriff.");
+        if (!valid()) return;
+        if (!confirmed) return say("Prüfung abgebrochen.");
+        get("check").disabled = true;
+        say("Übersetzung wird geprüft …");
+        status.focus();
+        const response = await browser.fetch("/api/profile-map-preview", {
+          method: "POST", mode: "same-origin", redirect: "error", cache: "no-store",
+          headers: {"Content-Type":"application/json"}, signal: browser.AbortSignal.timeout(5000),
+          body: JSON.stringify({source: src.text, mapping: text}),
+        });
+        if (!valid()) return;
+        const data = await response.json();
+        if (!valid()) return;
+        if (!response.ok) throw Error(typeof data?.error === "string" ? data.error : "Übersetzung abgelehnt.");
+        const proof = await verify(data, src, text, plan, browser.crypto?.subtle);
+        if (!valid()) return;
+        get("program").textContent = proof.program;
+        get("zero").dataset.error = String(proof.warning);
+        get("zero").textContent = (proof.warning ? "Warnung: Ausgänge EIN! " : "") +
+          "Alle Eingänge 0 · berechnete Ausgangswörter · " + proof.words.join(" · ");
+        get("hashes").textContent = "Kanaldatei SHA-256: " + proof.mapHash + "\nZieldatei SHA-256: " +
+          proof.targetHash + "\nPrüfsumme für Export: " + proof.review;
+        get("review").hidden = false;
+        say(proof.warning ? "Warnung: Bei Eingängen 0 wären Ausgänge EIN." : "Übersetzung und Nullbild geprüft.", proof.warning);
+      } catch (error) {
+        if (valid()) say(error.message || "Prüfung fehlgeschlagen.", true);
+      } finally {
+        if (start === generation) get("check").disabled = !current();
+      }
+    });
+  }
+
+  if (common) module.exports = {source, mapping, verify, mount};
+  else {
+    const root = document.getElementById("mp-map");
+    if (root) mount(root, window.SentinelMixedDraft, window);
+  }
+})();

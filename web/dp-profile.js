@@ -667,7 +667,11 @@
       } catch (error) {
         if (start === generation) say(error.message, true);
       } finally {
-        if (start === generation) importing = false;
+        if (start === generation && importing) {
+          importing = false;
+          // Auch nach abgelehntem oder fehlerhaftem Import ist der alte Plan wieder verfügbar.
+          for (const listener of listeners) listener();
+        }
       }
     });
     save.addEventListener("click", () => {
@@ -728,6 +732,12 @@
     say("Leerer Entwurf. Beispiel laden oder Master und Stationen eintragen.");
     return Object.freeze({
       encode,
+      getPlan() {
+        if (importing || confirming) throw Error("Mischprofil-Auswahl noch nicht abgeschlossen.");
+        const doc = draft();
+        encode({...doc, program: ""});
+        return {master: doc.master, stations: doc.stations};
+      },
       get() {
         if (importing || confirming) throw Error("Mischprofil-Auswahl noch nicht abgeschlossen.");
         const doc = draft();

@@ -299,6 +299,52 @@ veraltet sein und gibt weder Übernahme noch Start frei.
 Eine Profildatei lässt sich [getrennt versionieren und wiederherstellen](PROJEKTVERSIONEN.md#eigenes-archiv-für-mischprofile).
 Das Archivieren startet weder den Scanner noch einen Dienst.
 
+## V2-Symbole im Mischprofil zuordnen
+
+1. Im Projektbaum **ET 200L · Mischprofil → Beispiel laden** wählen und
+   den Ersatz des lokalen Entwurfs bestätigen. Prüfen: Master 0, S5 und S6
+   mit je 16 DI/16 DO, danach S7 mit 32 DI. Das ist ein synthetischer Plan.
+2. **V2-Symbole auf Mischprofilkanäle legen → V2-Projekt öffnen**.
+   [symbolik.json](examples/symbolik.json) wählen. Die Bestätigung bindet
+   die Originaldatei an diesen Plan und leert die bisherige Zuordnung.
+   Weder der aktuelle ST-Editor noch der Text unter der Zuordnung ist die Quelle.
+3. **Start · S5.I0 → S7 → I31** wählen, danach **Lampe · S5.Q0 → S6 → Q15**.
+   Der Klick auf das Bit verbindet. S7 ist kein Ausgangsziel. Zum Ändern
+   **Lösen** und das Symbol neu verbinden. Alternativ nach Schritt 2 über
+   **Kanaldatei öffnen** die [Beispieldatei](examples/mischprofil.kanaele.json)
+   laden und den Ersatz bestätigen.
+4. **Kanaldatei herunterladen** speichert nur die Zuordnung, auch als
+   unvollständigen Entwurf. Die gespeicherte Datei kontrollieren. Zum
+   Wiederöffnen denselben geordneten Plan und dieselbe V2-Datei auswählen.
+   Schon andere Zeilenenden der Projektdatei verhindern die Bindung. Ein
+   geänderter Plan sperrt die Zuordnung, statt Kanäle still umzustellen.
+5. **Übersetzung vorprüfen** sendet erst nach Bestätigung beide vollständigen
+   Dateitexte an den Simulatorserver dieser Seite. Nur mit einem vertrauten
+   Server verwenden. Die manuell eingegebenen Prüfbytes werden nicht gesendet.
+   Der Server prüft das zustandslose BOOL-Programm, alle verwendeten Ein- und
+   Ausgänge und die Rückübersetzung in kompilierte Anweisungen. Fehlende,
+   überzählige oder doppelte Bindungen und mehrfache Schreiber werden abgelehnt.
+6. Erwartet: `S6.Q15 := S7.I31;`, bei Eingängen 0 die Wörter S5: 0 und S6: 0,
+   S7 ohne Ausgänge. Ein bei Nulleingängen berechnetes EIN wird hervorgehoben.
+   Das sind Rechenwerte, keine Rückmeldungen. Die Vorschau ersetzt **kein**
+   Programm. Für den [separaten Export](#symbolisches-st-als-mischprofil-exportieren)
+   die tatsächlich gespeicherte Kanaldatei statt der Beispieldatei angeben
+   und die vollständige Prüfsumme vergleichen.
+
+Beide Dateien sind UTF-8-JSON mit jeweils höchstens 64 KiB. Der Browser
+benötigt WebCrypto für SHA-256 (sicherer Browserkontext). Ein unveränderter
+Import behält die Dateibytes. Nach dem Bearbeiten wird die Kanaldatei kompakt
+geschrieben: Bei gleicher Zuordnung bleibt der Zielhash gleich, die
+Exportprüfsumme kann sich wegen der Formatierung ändern. Weitere Änderungen
+verwerfen die Vorschau. Die Prüfsummen vergleichen Daten, sie bestätigen
+keine Herkunft.
+
+`POST /api/profile-map-preview` erwartet genau `source` und `mapping` als
+Dateitexte. Antwort: kanonischer Zieltext als JSON-Datei `target`,
+CLI-Prüfsumme `review`, geordnete Ausgangswörter `at_zero` (ohne Ausgänge:
+`null`) und `zero_sha256` für den Abgleich von Prüfsumme und Nullbild.
+Keine Dateipfade, keine Übernahme, kein Buszugriff.
+
 ## Symbolisches ST als Mischprofil exportieren
 
 Nur Offline-Übersetzung. Anders als beim [festen Runner](KANALZUORDNUNG.md)

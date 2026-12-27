@@ -13,6 +13,7 @@ import unittest
 from unittest.mock import patch
 
 import dp_runner
+import profile_map
 from live_service import LiveHandler
 from project_store import build_runtime
 import runner_preview
@@ -23,6 +24,7 @@ from test_engineering import MemoryHandler
 ROUTE = "/api/runner-preview"
 PROFILE = "/api/profile-check"
 USAGE = "/api/profile-usage"
+MAPPING = "/api/profile-map-preview"
 HOST = "192.0.2.1:8080"
 MAX_BYTES = 1024 * 1024
 EXAMPLE = Path(__file__).with_name("examples") / "et200l-runner.map.json"
@@ -115,6 +117,57 @@ class RunnerPreviewServiceTest(unittest.TestCase):
             self.assertIsInstance(value["error"], str)
             self.assertTrue(value["error"].strip())
         return value
+
+    def test_symbolic_mapping_matches_cli_and_zero_scan_without_io(self):
+        source = EXAMPLE.with_name("symbolik.json").read_bytes()
+        mapping = EXAMPLE.with_name("mischprofil.kanaele.json").read_bytes()
+        for program, zero in [("Start", 0), ("NOT Start", 32768)]:
+            project = source.replace(b":= Start", b":= " + program.encode())
+            channels = mapping.replace(profile_map._digest(source).encode(), profile_map._digest(project).encode())
+            target, report, review = profile_map.preview(project, channels)
+            body = encoded(dict(source=project.decode(), mapping=channels.decode()))
+            answer = self.request(path=MAPPING, raw=body, status=200)
+            words = [0, zero, None]
+            digest = profile_map._digest(b"sentinel-profile-zero-v1\n" + review.encode() + b"\n" + encoded(words))
+            self.assertEqual(answer, dict(target=target.decode(), review=review, at_zero=words, zero_sha256=digest))
+            self.assertEqual("WARNUNG" in report, bool(zero))
+            self.assertIn(f"S6.Q15 := {program.replace('Start', 'S7.I31')};", json.loads(answer["target"])["program"])
+
+    def test_symbolic_mapping_two_outputs_and_missing_or_duplicate_writer(self):
+        project = json.loads(EXAMPLE.with_name("symbolik.json").read_bytes())
+        channels = json.loads(EXAMPLE.with_name("mischprofil.kanaele.json").read_bytes())
+        project["symbols"].append(dict(name="Ruhe", address=5, port="Q", bit=1))
+        channels["links"].append(dict(symbol="Ruhe", address=5, port="Q", bit=14))
+
+        def request(program, status):
+            source = encoded(dict(project, program=program))
+            mapping = encoded(dict(channels, project_sha256=profile_map._digest(source)))
+            body = encoded(dict(source=source.decode(), mapping=mapping.decode()))
+            return self.request(path=MAPPING, raw=body, status=status)
+
+        program = "Lampe := Start; Ruhe := NOT Start;"
+        answer = request(program, 200)
+        self.assertEqual(answer["at_zero"], [16384, 0, None])
+        self.assertEqual(json.loads(answer["target"])["program"], "S6.Q15 := S7.I31;\nS5.Q14 := NOT S7.I31;\n")
+        self.assertIn("mehrfach", request(program + " Lampe := TRUE;", 400)["error"])
+        channels["links"].pop()
+        self.assertIn("Ruhe", request(program, 400)["error"])
+
+    def test_symbolic_mapping_refuses_invalid_or_stale_documents_and_foreign_routes(self):
+        source = EXAMPLE.with_name("symbolik.json").read_bytes().decode()
+        mapping = EXAMPLE.with_name("mischprofil.kanaele.json").read_bytes().decode()
+        raw = encoded(dict(source=source, mapping=mapping))
+        self.request(path=MAPPING, raw=raw, status=404, handler_type=MemoryLiveHandler,
+                     headers={"Origin": "https://" + HOST}, consumed=0)
+        self.request(path=MAPPING, raw=raw, method="GET", status=404, consumed=0)
+        self.request(path=MAPPING + "?x", raw=raw, status=400, consumed=0)
+        self.request(path=MAPPING, raw=raw, headers={"Origin": "null"}, status=403, consumed=0)
+        for invalid in [self.raw, raw[:-1] + b',"source":""}', raw[:-1] + b',"path":"x"}',
+                        encoded(dict(source=source + " ", mapping=mapping)),
+                        encoded(dict(source=source, mapping=json.loads(mapping))),
+                        encoded(dict(source=source, mapping=mapping.ljust(65537))),
+                        raw.replace(b"31}", b"32}"), b"\xff", b'{"source":"x","mapping":"\\ud800"}']:
+            self.request(path=MAPPING, raw=invalid, status=400, diagnostic=True)
 
     def test_static_profile_usage_without_scan_or_service_state(self):
         doc = json.loads(self.profile)

@@ -34,6 +34,7 @@
   <script src="runner-map-panel.js" defer></script>
   <script src="profile-history.js" defer></script>
   <script src="dp-profile.js" defer></script>
+  <script src="profile-map.js" defer></script>
   <script src="dp-diagnosis-panel.js" defer></script>
   <script src="hmi-panel.js" defer></script>
   <script src="recipe-model.js" defer></script>
@@ -685,6 +686,41 @@ S5.Q0 := M.Aktiv;</code></pre>
         </div>
         <p id="mp-usage-status" role="status" aria-atomic="true" tabindex="-1"></p>
         <div id="mp-usage-list" hidden></div>
+        <details id="mp-map">
+          <summary>V2-Symbole auf Mischprofilkanäle legen</summary>
+          <p>Erst Master und Stationen festlegen, dann die symbolische ST-Datei wählen.
+            Diese Zuordnung nutzt nur den Plan oben, nicht die Prüfbytes oder das direkte ST unten.</p>
+          <div class="actions">
+            <button type="button" id="pm-open" disabled>V2-Projekt öffnen</button>
+            <input id="pm-source" type="file" accept=".json,application/json" hidden>
+            <button type="button" id="pm-load" disabled>Kanaldatei öffnen</button>
+            <input id="pm-file" type="file" accept=".json,application/json" hidden>
+          </div>
+          <p id="pm-bound"></p>
+          <div id="pm-edit" hidden>
+            <details><summary>Quelltext und Projekt-SHA-256</summary><pre id="pm-original"></pre></details>
+            <div class="mp-pair">
+              <label>Symbol · Simulatoradresse<select id="pm-symbol"></select></label>
+              <label>Zielstation<select id="pm-station"></select></label>
+            </div>
+            <p>Ein freies Bit anklicken, um das Symbol zu verbinden. Zum Ändern zuerst die Verbindung lösen.</p>
+            <div class="mp-bits" id="pm-bits"></div>
+            <p id="pm-count"></p>
+            <div id="pm-links"></div>
+            <div class="actions">
+              <button id="pm-save" type="button" disabled>Kanaldatei herunterladen</button>
+              <button id="pm-check" type="button" disabled>Übersetzung vorprüfen</button>
+            </div>
+          </div>
+          <p id="pm-status" role="status" aria-atomic="true" tabindex="-1">Noch kein Projekt gewählt.</p>
+          <div id="pm-review" hidden>
+            <strong>Geprüfter Zieltext · keine Übernahme</strong>
+            <pre id="pm-program"></pre>
+            <p id="pm-zero"></p>
+            <p id="pm-hashes"></p>
+            <p>Export nur separat mit profile_map.py. Prüfsumme vor dem Export dort vergleichen.</p>
+          </div>
+        </details>
         <details id="mp-link">
           <summary>Direkte E/A-Verbindung als ST-Zeile entwerfen</summary>
           <p>Je eine Station und ein Bit wählen. Die Probe vergleicht alle Eingänge auf 0 mit

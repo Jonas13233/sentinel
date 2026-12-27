@@ -81,15 +81,14 @@
     return result;
   }
 
-  function normalizeProgram(source) {
+  function checkProgram(source) {
     if (typeof source !== "string") fail("ST-Programmtext mit höchstens 65.536 Zeichen erforderlich.");
     // Nur CRLF kann zwei UTF-16-Codeeinheiten auf ein UTF-8-Byte verkleinern.
     if (source.length > 2 * MAX_PROJECT_BYTES) fail(MAX_PROJECT_BYTES_MESSAGE);
     if (/[\uD800-\uDFFF]/u.test(source)) fail("Der ST-Programmtext muss gültiger Unicode-Text sein.");
-    return source.replace(/\r\n?/g, "\n");
   }
 
-  function snapshotProject(value) {
+  function projectFields(value) {
     const source = record(value, ["addresses", "program", "symbols"], "ST-Entwurf");
     const addressesSeen = new Set();
     const addresses = list(source.addresses, 1, 125, "Simulator-Stationsadressen", (value, i) => {
@@ -99,7 +98,7 @@
       addressesSeen.add(address);
       return address;
     });
-    const normalizedProgram = normalizeProgram(source.program);
+    checkProgram(source.program);
     let symbolBytes = 0;
     const names = new Set();
     const signals = new Set();
@@ -123,11 +122,18 @@
       signals.add(signal);
       return { name, address, port, bit };
     });
+    return { addresses, program: source.program, symbols };
+  }
+
+  function snapshotProject(value) {
+    const project = projectFields(value);
+    const {addresses, symbols} = project;
+    const normalizedProgram = project.program.replace(/\r\n?/g, "\n");
     // project_store.py: V2 mit Einrückung 2, UTF-8 ohne ASCII-Zwang und genau einem Schluss-LF.
     const stored = JSON.stringify({ version: 2, program: normalizedProgram, addresses, symbols }, null, 2) + "\n";
     if (utf8.encode(stored).byteLength > MAX_PROJECT_BYTES) fail(MAX_PROJECT_BYTES_MESSAGE);
     // Nur für die Messung normalisieren, nicht für die Bindung im HMI-Bild.
-    return { addresses, program: source.program, symbols };
+    return project;
   }
 
   function snapshotDocument(value) {
@@ -217,7 +223,7 @@
 
   // Auch die Runner-Zuordnung bindet einen unveränderten V2-Entwurf ein.
   const api = Object.freeze({ MAX_BYTES, validate, encode, decode, sameProject, snapshotProject,
-    fields: Object.freeze({ record, list, integer }) });
+    fields: Object.freeze({ record, list, integer, projectFields }) });
   if (commonJS) module.exports = api;
   if (typeof window !== "undefined") window.SentinelHMIModel = api;
 })();
