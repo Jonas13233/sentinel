@@ -878,6 +878,14 @@ def _evaluate(steps, inputs, locals_=None, *, definitions=_NO_POUS, frame=None):
     return stack[0]
 
 
+def _scan_stateless(instructions, inputs, outputs):
+    for target, mask, steps in instructions:
+        if _evaluate(steps, inputs):
+            outputs[target] |= mask
+        else:
+            outputs[target] &= ~mask
+
+
 def _execute_pou_body(definition, frame, definitions):
     for slot, steps in definition.body:
         frame[slot] = _evaluate(steps, None, definitions=definitions, frame=frame)
@@ -1092,11 +1100,7 @@ class Runtime:
                     scan_graph = scan_fup if language == "FUP" else scan_kop
                     observation = language, scan_graph(self._instructions, inputs, outputs)
                 elif pending is None:
-                    for target, mask, steps in self._instructions:
-                        if _evaluate(steps, inputs):
-                            outputs[target] |= mask
-                        else:
-                            outputs[target] &= ~mask
+                    _scan_stateless(self._instructions, inputs, outputs)
                 else:
                     pending = _scan_locals(self._instructions, inputs, outputs, pending, now, self._definitions)
             result = outputs.copy()
@@ -1292,6 +1296,14 @@ class Runtime:
             evaluate = backend.compile_pous(instructions, self.addresses, initial, self._definitions)
         elif initial is None:
             evaluate = backend.compile(instructions, self.addresses)
+            if evaluate is not None:
+                # Genau den später verwendeten zustandslosen Kern prüfen, ohne
+                # RUN, Zeitstempel, E/A-Übernahme oder zweiten Übersetzungslauf.
+                zeros = dict.fromkeys(self._addresses, 0)
+                expected = zeros.copy()
+                _scan_stateless(instructions, zeros, expected)
+                if evaluate(zeros) != expected:
+                    raise ValueError("Nullbild von Rust und Python weicht ab.")
         elif initial and all(type(value) is bool for value in initial.values()):
             evaluate = backend.compile(instructions, self.addresses, tuple(initial))
         else:

@@ -169,13 +169,15 @@ def check_request(body):
         scan.stop()
 
 
-def check(raw, args):
-    scan = ProfileScan(raw)
+def check(raw, args, *, rust_backend=None):
+    scan = ProfileScan(raw, rust_backend=rust_backend)
     try:
         replies = _inputs(args, scan.plan)
         result = scan.evaluate(replies, now_ns=0)
         lines = [f"Offline-Prüfung · Master {scan.plan.master} · kein Buszugriff",
                  "Manuelle Beispieldaten" if args else "Alle Eingänge 0"]
+        if rust_backend is not None:
+            lines.append("Scankern: " + ("Rust" if scan.native else "Python"))
         for a, layout in scan.plan.stations:
             value = f"berechnet={result[a]}" if a in result else "keine Ausgänge"
             lines.append(f"S{a} · 0x{layout.ident:04X} · E/A {layout.input_bytes}/{layout.output_bytes} Byte"

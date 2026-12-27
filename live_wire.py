@@ -42,6 +42,7 @@ class _DiagnosticLink:
     """Gemeinsamer serieller Transport für Diagnose, ohne Parametrierung oder E/A."""
 
     _master = _MASTER
+    _open_cancel = None
 
     def __init__(self, port):
         self.port = port
@@ -70,7 +71,10 @@ class _DiagnosticLink:
             from pyprofibus import dp, fdl
 
             self._dp, self._fdl = dp, fdl
-            self._serial = serial.Serial(
+            open_serial = serial.Serial
+            if self._open_cancel is not None:
+                self._stop(self._open_cancel)
+            self._serial = open_serial(
                 self.port, baudrate=19200, bytesize=8, parity="E", stopbits=1,
                 timeout=_READ, write_timeout=_WRITE, exclusive=True,
                 xonxoff=False, rtscts=False, dsrdtr=False,

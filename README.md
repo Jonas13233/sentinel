@@ -419,6 +419,10 @@ mit Portoption sendet Diagnoseanfragen und erfordert eine eigene Freigabe.
 
 `python3 -B dp_shadow.py examples/mischprofil.shadow.json` zeigt offline
 den Plan, den Datei-Hash und das Rechenergebnis für Eingänge null.
+Mit `python3 -B dp_shadow.py --console` lässt sich ein
+[Mischprofil im RAM](PROFIBUS.md#mischprofil-in-den-ram-übernehmen)
+prüfen, ausdrücklich übernehmen, vergleichen und mit manuellen Eingängen
+testen. Der Stand gilt nur für die Sitzung und startet keinen Buszugriff.
 Der getrennte [Mischprofil-Prüflauf](PROFIBUS.md#begrenzter-mischprofil-prüflauf)
 ist mit Port- und Rundenoption **aktiver Busbetrieb**: Parametrierung,
 Watchdog und Nullanforderungen, kein Schalten nach Rechenergebnis.

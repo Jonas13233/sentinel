@@ -1,4 +1,4 @@
-"""Begrenzte Mischprofil-Prüfung. Ohne Port nur Plananzeige, keine Sollausgänge ungleich null."""
+"""Begrenzte Mischprofil-Prüfung. Ohne Port nur offline, keine Sollausgänge ungleich null."""
 
 import argparse
 from contextlib import contextmanager
@@ -228,7 +228,9 @@ def _run(port, scan, rounds):
         with _pinned_port(port) as pinned:
             if stopped:
                 raise _Stop()
-            with _ShadowLink(pinned, scan) as link:
+            link = _ShadowLink(pinned, scan)
+            link._open_cancel = lambda: stopped
+            with link:
                 trace = link.run(rounds, lambda: stopped)
         if stopped:
             raise _Stop()
@@ -240,37 +242,54 @@ def _run(port, scan, rounds):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("profile", type=Path)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("profile", type=Path, nargs="?")
+    source.add_argument("--console", action="store_true", help="Mischprofil explizit in den RAM übernehmen")
     parser.add_argument("--port", type=Path, action="append")
     parser.add_argument("--rounds", type=int, action="append")
     parser.add_argument("--rust-scan", action="store_true")
     args = parser.parse_args(argv)
+    active = args.port is not None or args.rounds is not None
+    if active:
+        if (not args.port or len(args.port) != 1 or not args.port[0].is_absolute()
+                or not args.rounds or len(args.rounds) != 1 or not 1 <= args.rounds[0] <= 256):
+            parser.error("Genau ein absoluter Port und 1–256 Runden erforderlich.")
+        if not sys.stdin.isatty() or not sys.stdout.isatty():
+            parser.error("Interaktive Terminalbestätigung erforderlich.")
+        port, rounds = args.port[0], args.rounds[0]
+    job = None
     try:
-        raw = read_regular_file(args.profile, MAX_BYTES)
         backend = None
         if args.rust_scan:
             from rust_scan import RustScan
             backend = RustScan()
+        if args.console:
+            from profile_console import select_profile
+            job = select_profile(sys.stdin, sys.stdout, allow_shadow=active, rust_backend=backend)
+            if job is None:
+                return 0
+            raw = job.source
+            print(f"Gewählter RAM-Stand: {job.installation}")
+        else:
+            raw = read_regular_file(args.profile, MAX_BYTES)
         scan = ProfileScan(raw, rust_backend=backend)
         digest = sha256(raw).hexdigest()
         print(check(raw, []))
         print(f"Profil SHA-256: {digest} · Scankern: {'Rust' if scan.native else 'Python'}")
-        if args.port is None and args.rounds is None:
+        if not active:
             print("Nur Plananzeige. Kein Adapter geöffnet.")
             return 0
-        if (not args.port or len(args.port) != 1 or not args.port[0].is_absolute()
-                or not args.rounds or len(args.rounds) != 1 or not 1 <= args.rounds[0] <= 256
-                or len(scan.plan.stations) > 3):
-            parser.error("Genau ein absoluter Port, 1–256 Runden und maximal drei Stationen erforderlich.")
-        if not sys.stdin.isatty() or not sys.stdout.isatty():
-            parser.error("Interaktive Terminalbestätigung erforderlich.")
-        port, rounds = args.port[0], args.rounds[0]
+        if len(scan.plan.stations) > 3:
+            parser.error("Maximal drei Stationen im aktiven Prüflauf.")
         print(f"AKTIVER BUSZUGRIFF · {str(port)!r} · {rounds} Rechenrunden · 19200 Baud 8E1")
         print("Parametriert Stationen mit Watchdog und sendet Nullanforderungen. Ausgänge können abschalten!")
         print("Nur mit gesonderter Freigabe, bestätigter Verdrahtung, isoliertem Bus, freiem Master,")
         print("getrennten Lasten und unabhängiger Abschaltung. Kein weiterer Master oder Live-Dienst.")
         key = f"NULLRUN M{scan.plan.master} " + " ".join(f"S{a}" for a in scan.plan.addresses)
-        key += f" {rounds} {digest[:12]} {secrets.token_hex(8)}"
+        key += f" {rounds} {digest[:12]}"
+        if job is not None:
+            key += f" {job.installation}"
+        key += " " + secrets.token_hex(8)
         if input(f"Zum einmaligen Start exakt eingeben: {key}\n") != key:
             raise ValueError("Keine Bestätigung. Kein Adapter geöffnet.")
         trace = _run(port, scan, rounds)
@@ -281,6 +300,8 @@ def main(argv=None):
         print(f"Prüflauf fehlgeschlagen: {exc}", file=sys.stderr)
         return 1
     print("STOP · zwei Abschlussrunden mit Nullanforderungen beantwortet. Keine physische AUS-Bestätigung.")
+    if job is not None:
+        print(f"Geprüfter RAM-Stand: {job.installation} · Datei SHA-256: {digest}")
     print(trace.report())
     return 0
 

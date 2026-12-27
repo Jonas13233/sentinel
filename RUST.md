@@ -13,6 +13,12 @@ der feste `dp_runner.py` laden sie nicht. Der getrennte
 `--rust-scan` den zustandslosen BOOL-Kern einschließlich 32-Bit-Eingängen
 auswählen. Die Transportlogik erhält keine berechneten Sollwerte.
 
+Für zustandslose BOOL-Programme vergleicht die Runtime bei der Auswahl
+des nativen Kerns in STOP dessen vollständiges Ergebnis für Eingänge null
+mit Python. Eine Abweichung verhindert die Übernahme dieses Kerns;
+beim Mischprofil erfolgt die Prüfung vor dem Startdialog und Portzugriff.
+Der Vergleich eines einzigen Bildes belegt keine allgemeine Gleichheit.
+
 ## Bauen und prüfen
 
 Nur im vertrauenswürdigen, vor fremden Schreibzugriffen geschützten

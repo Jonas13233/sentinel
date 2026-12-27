@@ -40,6 +40,8 @@ def _compare(job, raw, report):
 class Station:
     """Ein einziger Befehlsleser; keine Nebenläufigkeit, kein Bus und kein RUN."""
 
+    _read = staticmethod(_read)
+
     def __init__(self):
         self._installed = None
         self._offer = None
@@ -54,7 +56,7 @@ class Station:
     def prepare(self, path):
         self.stop()
         path = Path(path).absolute()
-        raw, report = _read(path)
+        raw, report = self._read(path)
         key = secrets.token_hex(8)
         self._offer = _Offer(key, path, raw, _encode(report))
         job = self.installed
@@ -67,7 +69,7 @@ class Station:
         self.stop()
         if not offer or type(confirmation) is not str or confirmation != offer.confirmation:
             raise ValueError("Keine passende offene Prüfung. Erneut prüfen.")
-        raw, report = _read(offer.path)
+        raw, report = self._read(offer.path)
         if raw != offer.source or _encode(report) != offer.checked:
             raise ValueError("Datei oder Prüfergebnis geändert. Erneut prüfen.")
         # Erst nach der vollständigen zweiten Prüfung den einzigen Stand austauschen.
@@ -80,7 +82,7 @@ class Station:
         job = self._installed
         if not job:
             raise ValueError("Noch kein Projekt im RAM.")
-        return _compare(job, *_read(path))
+        return _compare(job, *self._read(path))
 
 
 def _status(job):

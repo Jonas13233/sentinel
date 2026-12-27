@@ -192,6 +192,46 @@ Die separaten Werkzeuge für [aufgezeichnete Diagnosen](DIAGNOSE.md)
 bleiben rein offline. Der neue Transportpfad ist bislang nur mit
 synthetischen Codec- und seriellen Testdoubles geprüft.
 
+## Mischprofil in den RAM übernehmen
+
+Mit `python3 -B dp_shadow.py --console` startet eine eigene lokale
+STOP-Konsole ohne Port. Sie liest das im Mischprofil-Editor gespeicherte
+JSON, keine Zuordnungsdatei des Festplans. Ein Beispiel für den Dialog:
+
+1. `pruefen examples/mischprofil.shadow.json` zeigt Master, Typen,
+   Nullbild samt möglicher EIN-Warnung, ST als JSON-Text, Dateihash und
+   gegebenenfalls den Stand, der ersetzt würde. Noch kein Austausch.
+2. Nach Abgleich die angezeigte Zeile `uebernehmen CODE` als nächsten
+   Befehl eingeben. Die Konsole liest die reguläre Datei erneut und prüft
+   sämtliche Bytes und das Prüfergebnis. Bei Fehler bleibt der alte
+   RAM-Stand erhalten. Auch eine identische Neuübernahme bekommt eine
+   neue ID. Jeder andere Befehl verwirft den offenen Code.
+3. `stand` zeigt den übernommenen Stand samt ID, Hashes und Vorschau.
+   `vergleichen examples/mischprofil.shadow.json` unterscheidet
+   **Dateibytes** von **Plan und ST**. JSON-Einrückung und Reihenfolge der
+   Objektschlüssel ändern nur die Bytes. Stationsreihenfolge, Master,
+   Typen und jedes Zeichen im ST zählen zum Plan mit Programm.
+4. In `probe ID S5:0000 S6:0100 S7:01000080` die ID aus Schritt 3
+   einsetzen. Erwartet: S5 = 32768, S6 = 1, S7 ohne Ausgänge. Die Probe
+   verlangt alle Eingänge und liest nur den RAM-Stand, nicht die Datei.
+   Mit der optionalen Startoption `--rust-scan` zeigt sie den gewählten
+   Kern an. Vorschau und Zweitprüfung bleiben in Python.
+5. `stop` verwirft nur eine offene Übernahme. `ende`, EOF oder
+   Prozessende löschen den flüchtigen Stand. Kein Dienst, keine
+   Wiederaufnahme und kein Upload auf einen anderen Rechner.
+
+Nur bei **zusätzlichen** Port- und Rundenoptionen gelten alle Bedingungen
+des [aktiven Versuchs](#begrenzter-mischprofil-prüflauf). Dann kann
+`nulllauf ID` mit der aktuellen ID und ohne offene Übernahme den
+separaten Startdialog aufrufen. Erst dessen vollständige Bestätigung
+mit Stand-ID, Hashpräfix und neuer Zufallszahl erlaubt einen einmaligen
+Versuch mit genau den übernommenen Bytes. Danach endet die Konsole;
+während des Versuchs gibt es keine Befehlseingabe, Abbruch über Ctrl+C.
+Das erfolgreiche Ergebnis nennt ID und Dateihash. Die ID ist kein
+Berechtigungsnachweis. Nur ein vertrauenswürdiger lokaler Bediener;
+kein Netzwerkzugang. `test_profile_console.py` prüft Dateitausch,
+veraltete IDs, Dialogabbruch und Nullanforderungen am Speichertransport.
+
 ## Begrenzter Mischprofil-Prüflauf
 
 **Offline starten** – ohne Port und ohne Rundenangabe wird kein Adapter geöffnet:
@@ -204,7 +244,7 @@ Diese Anzeige prüft die Datei und berechnet das Nullbild in Python.
 Der angezeigte Scankern bezieht sich auf die späteren Rechenrunden.
 Optional lädt `--rust-scan` die [lokal gebaute Bibliothek](RUST.md);
 das kleine Beispiel bleibt unter der Rust-Schwelle. Keine Übernahme aus
-dem Webeditor, der Projektkonsole oder dem Live-Dienst. Die gelesenen Bytes
+dem Webeditor, der Festplan-Konsole oder dem Live-Dienst. Die gelesenen Bytes
 bleiben für den ganzen Aufruf gleich, auch wenn sich die Datei danach ändert.
 
 **Getrennter aktiver Versuch, nur nach eigener Freigabe.** Beide Optionen
