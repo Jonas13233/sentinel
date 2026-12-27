@@ -1,6 +1,6 @@
 # PROFIBUS-DP: Diagnoseaufzeichnung offline auswerten
 
-Der Simulator wertet vorbereitete lokale `.dpdiag`-Dateien mit `Slave_Diag`-Nutzbytes aus und vergleicht sie mit dem Busentwurf. Die Ergebnisse gelten nur für die jeweiligen Aufnahmezeitpunkte. Eine Antwort ist keine physische Identitäts- oder Anwesenheitsbestätigung, ein Timeout kein Nachweis physischer Abwesenheit. Das Panel hat keinen FDL- oder Buszugriff, scannt nicht, öffnet keine Ports und spricht keine Hardwaredienste an. Es sendet keine Requests, speichert keine Aufzeichnungen dauerhaft und übernimmt weder Adressen noch Module oder Verdrahtungen in Busentwurf, Katalog, ST oder Live-Konfiguration.
+Der Simulator wertet vorbereitete lokale `.dpdiag`-Dateien mit `Slave_Diag`-Nutzbytes aus und vergleicht sie wahlweise mit dem Busentwurf oder dem ET-200L-Mischprofil. Die Ergebnisse gelten nur für die jeweiligen Aufnahmezeitpunkte. Eine Antwort ist keine physische Identitäts- oder Anwesenheitsbestätigung, ein Timeout kein Nachweis physischer Abwesenheit. Das Panel hat keinen FDL- oder Buszugriff, scannt nicht, öffnet keine Ports und spricht keine Hardwaredienste an. Es sendet keine Requests, speichert keine Aufzeichnungen dauerhaft und übernimmt weder Adressen noch Module oder Verdrahtungen in Busentwurf, Katalog, ST oder Live-Konfiguration.
 
 ## Bedienung im Simulator
 
@@ -8,6 +8,35 @@ Der Simulator wertet vorbereitete lokale `.dpdiag`-Dateien mit `Slave_Diag`-Nutz
 2. Im Panel **Diagnoseaufzeichnung** auf **Aufzeichnung wählen (.dpdiag)** klicken und eine lokale Datei wählen. Erst **Mit Busentwurf auswerten** liest die Datei und vergleicht sie mit einer geprüften Kopie des aktuellen Busentwurfs, nicht mit dem GSD-Katalog.
 3. Mit **Zurück**, **Vor** oder **Messzeitpunkt seit Beginn** eine Runde wählen. Die Stationsliste zeigt Adresse, Beobachtungsart, Ist- und Soll-Typ-ID und bei Antworten Master und drei Statusrohbytes. Für Hinweise und erweiterte Diagnosen die betreffende Adresse öffnen. Details nennen, soweit ableitbar, Steckplatz, Modul, Kanal, Richtung und rohe Diagnosecodes. **Verlauf anzeigen** öffnet die zeitgestempelte Ereignisliste ausdrücklich; Stationsliste, Details und Verlauf sind seitenweise begrenzt.
 4. **Auswahl verwerfen** löscht die noch nicht gelesene Auswahl; Mit **Auswertung abbrechen** können Nutzer die laufende Auswertung auch nach dem Dateilesen zwischen den begrenzten Verarbeitungspaketen abbrechen, solange das Ergebnis noch nicht angezeigt wird. Die synchrone Prüfung der begrenzten Plan-Kopie und die Verarbeitung eines einzelnen Pakets lassen sich nicht mittendrin unterbrechen. Bei Abbruch wird kein Teilergebnis angezeigt. **Auswertung verwerfen** entfernt ein bereits angezeigtes Ergebnis. Eine andere Dateiauswahl, eine Planänderung oder neu offene Planeingaben machen die bisherige Auswahl und Auswertung ungültig. Danach die Datei erneut wählen und den Vergleich neu starten.
+
+### Alternative: Mischprofil als Soll
+
+1. **ET 200L · Mischprofil → Beispiel laden** wählen. Dann unter
+   **Diagnoseaufzeichnung** die synthetische Datei
+   [mischprofil.dpdiag](examples/mischprofil.dpdiag) auswählen.
+2. **Mit Mischprofil auswerten** wählen. Die Datei enthält keine
+   Projektkennung. Sie bestimmen ausdrücklich, welchen Entwurf die
+   Auswertung als Soll verwendet. Der Vergleich prüft die Profilstruktur
+   und berücksichtigt Master, Stationsadressen und Typen, nicht die
+   ST-Semantik oder die Prüfbytes. Er führt kein Programm aus. Ein leeres
+   oder ungültiges Mischprofil führt nicht zum Ausweichen auf den Busentwurf.
+3. Bei **0 ms** die Antwort von Adresse 7 öffnen. Soll und Ist sind
+   `0x0015`, Master 0. Die Bitmap meldet Referenz 1. Der zweite Eintrag
+   zeigt Referenz 1, Eingangskanal 31, Auflösungscode 1 und Fehlercode 1.
+   Die syntaktisch gültige `MAP` wird **nicht angewendet**: Mischprofile
+   definieren keine Steckplätze. Auch Kanal 31 ist nur ein Rohwert, keine
+   Zuordnung zu `S7.I31`, Modul oder Klemme.
+4. Bei **100 ms** fehlt für S5 die Beobachtung. S6 meldet Typ `0x0015`
+   statt `0x0017` und Master 2 statt 0. S7 hat einen expliziten Timeout.
+   Bei **200 ms** ist S5 als ungültige Antwort vermerkt. **Verlauf anzeigen**
+   zeigt die Rückkehr einer auswertbaren Antwort für S7.
+
+Änderungen am gewählten Mischprofil verwerfen die laufende oder fertige
+Auswertung, auch bei einer ST-Änderung. Das Ergebnis gilt nicht für den
+Busentwurf und umgekehrt. Anders als bei der
+[Typabgleichszeile](PROFIBUS.md#stationsbefund-vor-der-übernahme-im-editor-prüfen)
+können Aufzeichnungen erweiterte Blöcke enthalten. Die Dateiformate lassen
+sich nicht gegenseitig ersetzen.
 
 ## Dateiformat `.dpdiag`, Version 1
 

@@ -22,6 +22,28 @@ const station = (frame, address) => {
 };
 const notes = (row) => row.notes.join('\n');
 
+test('Mischprofil: nur explizites Soll, 32 Stationen, ungültige Zuordnungsdaten nicht übergehen', () => {
+  const doc = JSON.parse(example('mischprofil.shadow.json'));
+  const profile = {...doc, stations: Array.from({length: 32}, (_, i) => ({address: i + 1, ident: i === 6 ? 21 : 23}))};
+  function run(raw, draft) {
+    const steps = dp.analyzeMixedSteps(raw, draft);
+    let result;
+    do { result = steps.next(); } while (!result.done);
+    return result.value;
+  }
+  const data = example('mischprofil.dpdiag');
+  const {frames} = run(data, profile);
+  assert.equal(frames[0].rows.length, 32);
+  assert.equal(station(frames[0], 32).kind, 'unseen');
+  const row = station(frames[0], 7);
+  assert.deepEqual(row.faults.map(f => [f.ref, f.slot, f.moduleName, f.channel]), [[1, null, null, null], [1, null, null, 31]]);
+  assert.throws(() => dp.analyze(data, profile), /Busentwurf/);
+  assert.throws(() => run(data, plan()), /Mischprofil/);
+  assert.throws(() => run(data, {...doc, master: 7}), /belegt/);
+  assert.throws(() => run(bytes(data.toString().replace('0015 1 2 1', '0015 1 0 1')), doc), /Steckplatz/);
+  assert.throws(() => run(bytes(base('7 RX 08 04 00 00 00 15 81 5F')), doc), /abgeschnitten/);
+});
+
 function rejectsFile(input, label, line) {
   assert.throws(() => dp.analyze(typeof input === 'string' ? bytes(input) : input, bus.empty()), (error) => {
     assert.ok(error instanceof Error, label);

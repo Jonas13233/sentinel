@@ -21,6 +21,11 @@
     const status = find("status");
     const actions = find("selection-actions");
     const analyze = find("analyze");
+    const mixed = find("mixed");
+    const draft = browser.SentinelMixedDraft;
+    const canCompareMixed = typeof draft?.get === "function" && typeof draft.encode === "function"
+      && typeof draft.onChange === "function"
+      && typeof model?.analyzeMixedSteps === "function";
     const cancel = find("cancel");
     const result = find("result");
     const time = find("time");
@@ -94,7 +99,7 @@
       }
 
       function turn(offset, button, other) {
-        if (button.disabled) return;
+        if (button.disabled || !current()) return;
         onTurn?.();
         page += offset;
         redraw();
@@ -170,6 +175,7 @@
       button.setAttribute("aria-expanded", "false");
       button.setAttribute("aria-controls", details.id);
       button.addEventListener("click", () => {
+        if (!result.contains(button) || !current()) return;
         const wasOpen = openStation === button;
         closeStation();
         if (!wasOpen) showStation(row, button);
@@ -215,6 +221,7 @@
       fixedProfile = false;
       input.value = "";
       analyze.disabled = true;
+      mixed.disabled = true;
       actions.hidden = result.hidden = true;
       time.replaceChildren();
       timeStatus.textContent = "";
@@ -224,10 +231,19 @@
     }
 
     function fail(message, filename) {
-      const focused = document.activeElement === analyze || document.activeElement === cancel;
+      const focused = [analyze, mixed, cancel].includes(document.activeElement);
       clearSelection();
       report(message, true, filename);
       if (focused) status.focus();
+    }
+
+    function current(message = "Mischprofil während der Auswertung geändert. Aufzeichnung erneut wählen.") {
+      if (!selection?.mixed) return !!selection;
+      try {
+        if (draft.encode(draft.get()) === selection.profile) return true;
+      } catch { /* Auch ungültig gewordene Entwürfe verwerfen. */ }
+      fail(message);
+      return false;
     }
 
     function select(file) {
@@ -243,6 +259,7 @@
       selection = { file, reader: null, steps: null, timer: null };
       actions.hidden = false;
       analyze.hidden = analyze.disabled = false;
+      mixed.hidden = mixed.disabled = !canCompareMixed;
       cancel.textContent = "Auswahl verwerfen";
       report("Ausgewählt, noch nicht gelesen. Starten Sie den Vergleich ausdrücklich.", false, file.name);
       analyze.focus();
@@ -251,19 +268,22 @@
     function publish(candidate, finished, plan, filename) {
       candidate.file = null;
       comparison = finished;
-      fixedProfile = plan.version === 2;
-      typeNames = new Map(plan.types.map((type) => [type.ident, fixedProfile ? RUNNER_NAME : type.name]));
+      fixedProfile = candidate.mixed || plan.version === 2;
+      typeNames = candidate.mixed ? new Map([[23, "16 DI / 16 DO"], [21, "32 DI"]])
+        : new Map(plan.types.map((type) => [type.ident, fixedProfile ? RUNNER_NAME : type.name]));
       for (const [index, frame] of comparison.frames.entries()) {
         const option = element("option", timestamp(frame.ms));
         option.value = String(index);
         time.append(option);
       }
-      analyze.hidden = true;
+      analyze.hidden = mixed.hidden = true;
       cancel.textContent = "Auswertung verwerfen";
       showFrame(0);
       result.hidden = false;
       const count = plan.stations.length;
-      const profile = fixedProfile ? ` ${RUNNER_NAME} ${ident(plan.types[0].ident)} (Offline-Festprofil).`
+      const profile = candidate.mixed ? " ET-200L-Mischprofil · nur Sollvergleich, keine Herkunftsprüfung."
+        + " MAP bleibt ungenutzt. Keine Modul- oder E/A-Zuordnung."
+        : fixedProfile ? ` ${RUNNER_NAME} ${ident(plan.types[0].ident)} (Offline-Festprofil).`
         + " Keine Hersteller-GSD. Keine Geräteprüfung oder Freigabe." : "";
       report(`${comparison.frames.length} Diagnoserunden · ${count ? `${count} geplante Teilnehmer` : "keine Teilnehmer geplant"}`
         + ` · Masteradresse im Entwurf: ${plan.master}.${profile}`, false, filename);
@@ -273,7 +293,8 @@
     function analyzeRecording(candidate, data, plan) {
       const filename = candidate.file.name;
       try {
-        candidate.steps = model.analyzeSteps(new Uint8Array(data), plan);
+        const steps = candidate.mixed ? model.analyzeMixedSteps : model.analyzeSteps;
+        candidate.steps = steps(new Uint8Array(data), plan);
       } catch {
         fail("Aufzeichnung konnte nicht ausgewertet werden.", filename);
         return;
@@ -290,6 +311,7 @@
             if (selection !== candidate) return;
             if (step.done) {
               candidate.steps = null;
+              if (!current()) return;
               publish(candidate, step.value, plan, filename);
               return;
             }
@@ -307,22 +329,25 @@
       advance();
     }
 
-    function start() {
+    function start(useMixed) {
       const candidate = selection;
       if (!candidate?.file || candidate.reader || candidate.steps) return;
       const { file } = candidate;
+      candidate.mixed = useMixed;
       let plan;
       try {
-        plan = bus.getDiagnosisPlan();
-      } catch {
-        fail("Es konnte keine gültige Kopie des Busentwurfs erstellt werden.", file.name);
+        plan = useMixed ? draft.get() : bus.getDiagnosisPlan();
+        if (useMixed) candidate.profile = draft.encode(plan);
+      } catch (error) {
+        fail(useMixed ? "Mischprofil prüfen: " + error.message
+          : "Es konnte keine gültige Kopie des Busentwurfs erstellt werden.", file.name);
         return;
       }
       if (!plan) {
         fail(OPEN_INPUT, file.name);
         return;
       }
-      analyze.disabled = true;
+      analyze.disabled = mixed.disabled = true;
       cancel.textContent = "Auswertung abbrechen";
       cancel.focus();
       report("Wird lokal gelesen …", false, file.name);
@@ -360,15 +385,23 @@
       const file = input.files?.[0];
       if (file) select(file);
     });
-    analyze.addEventListener("click", start);
+    analyze.addEventListener("click", () => start(false));
+    if (canCompareMixed) {
+      mixed.addEventListener("click", () => start(true));
+      draft.onChange(() => {
+        if (!selection?.mixed) return;
+        current("Mischprofil geändert oder Import begonnen. Aufzeichnung erneut wählen.");
+      });
+    }
     cancel.addEventListener("click", () => {
       clearSelection();
       report("Auswahl und Auswertung verworfen.");
       choose.focus();
     });
-    prev.addEventListener("click", () => { if (!prev.disabled && comparison) showFrame(frameIndex - 1); });
-    next.addEventListener("click", () => { if (!next.disabled && comparison) showFrame(frameIndex + 1); });
+    prev.addEventListener("click", () => { if (!prev.disabled && comparison && current()) showFrame(frameIndex - 1); });
+    next.addEventListener("click", () => { if (!next.disabled && comparison && current()) showFrame(frameIndex + 1); });
     time.addEventListener("change", () => {
+      if (!current()) return;
       const index = Number(time.value);
       if (time.value !== "" && Number.isInteger(index) && index >= 0 && index < (comparison?.frames.length ?? 0)) showFrame(index);
     });
@@ -377,9 +410,9 @@
       closeStation();
       button?.focus();
     });
-    historyToggle.addEventListener("click", () => { if (comparison) setHistory(history.hidden); });
+    historyToggle.addEventListener("click", () => { if (comparison && current()) setHistory(history.hidden); });
     bus.onDiagnosisPlanChange(() => {
-      if (!selection) return;
+      if (!selection || selection.mixed) return;
       clearSelection();
       report("Busentwurf oder offene Eingaben geändert. Die bisherige Auswahl und Auswertung sind ungültig. "
         + "Schließen Sie gegebenenfalls offene Planeingaben und wählen Sie die Aufzeichnung erneut.");

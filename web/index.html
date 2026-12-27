@@ -27,7 +27,6 @@
   <script src="bus-panel.js" defer></script>
   <script src="gsd-panel.js" defer></script>
   <script src="dp-diagnosis.js" defer></script>
-  <script src="dp-diagnosis-panel.js" defer></script>
   <script src="io-map.js" defer></script>
   <script src="io-map-panel.js" defer></script>
   <script src="hmi-model.js" defer></script>
@@ -35,6 +34,7 @@
   <script src="runner-map-panel.js" defer></script>
   <script src="profile-history.js" defer></script>
   <script src="dp-profile.js" defer></script>
+  <script src="dp-diagnosis-panel.js" defer></script>
   <script src="hmi-panel.js" defer></script>
   <script src="recipe-model.js" defer></script>
   <script src="recipes.js" defer></script>
@@ -467,8 +467,9 @@ S5.Q0 := M.Aktiv;</code></pre>
           </div>
         </header>
         <p><strong>Nur der Aufzeichnungszeitpunkt.</strong> Keine Live-Diagnose und kein Nachweis physischer Anwesenheit
-          oder Abwesenheit. Der Vergleich nutzt ausschließlich eine gültige Kopie des <a href="#bus-plan">Busentwurfs</a>
-          (auch ohne geplante Teilnehmer). Er ändert nichts am Entwurf und speichert oder sendet keine Daten.</p>
+          oder Abwesenheit. Als Soll wählen Sie den <a href="#bus-plan">Busentwurf</a> (auch ohne Teilnehmer)
+          oder das <a href="#dp-profile">Mischprofil</a> (nur Master und Stationstypen, keine ST-Prüfung).
+          Der Vergleich ändert nichts am Entwurf und speichert oder sendet keine Daten.</p>
         <p class="hint">Lokale .dpdiag-Datei (UTF-8, max. 262.144 Bytes) mit Slave_Diag-Nutzbytes ohne FDL-Rahmen,
           ausdrücklichem Timeout oder aufgezeichneter ungültiger/mehrdeutiger Antwort. Keine Beobachtung bedeutet
           „nicht geprüft“. Eine MAP-Angabe ist eine Zuordnung im Aufzeichnungsprofil, kein Herstellerbeleg.</p>
@@ -478,6 +479,7 @@ S5.Q0 := M.Aktiv;</code></pre>
         </div>
         <div id="dpdiag-selection-actions" class="actions" hidden>
           <button id="dpdiag-analyze" type="button" disabled>Mit Busentwurf auswerten</button>
+          <button id="dpdiag-mixed" type="button" hidden disabled>Mit Mischprofil auswerten</button>
           <button id="dpdiag-cancel" type="button">Auswahl verwerfen</button>
         </div>
         <p id="dpdiag-status" role="status" aria-atomic="true" tabindex="-1"></p>

@@ -204,6 +204,8 @@
     const rows = [];
     let generation = 0, dirty = false, confirming = false;
     let comparisonId = 0;
+    const listeners = new Set();
+    let importing = false;
     const resetHistory = browser.SentinelProfileHistory?.mount(root, browser, snapshot, compareReceipt);
 
     function clearComparison() {
@@ -218,8 +220,10 @@
       status.dataset.error = String(error);
       status.textContent = text;
     }
-    function clear() {
+    function clear(loading = false) {
       generation++;
+      importing = loading;
+      for (const listener of listeners) listener();
       resetHistory?.();
       clearComparison();
       clearUsage();
@@ -613,9 +617,9 @@
       file.click();
     });
     file.addEventListener("change", async () => {
-      clear();
-      const start = generation;
       const item = file.files?.[0];
+      clear(!!item);
+      const start = generation;
       if (!item) return;
       say("Profildatei wird gelesen …");
       try {
@@ -624,6 +628,8 @@
         if (start === generation) replace(decode(raw, bus));
       } catch (error) {
         if (start === generation) say(error.message, true);
+      } finally {
+        if (start === generation) importing = false;
       }
     });
     save.addEventListener("click", () => {
@@ -682,12 +688,22 @@
     for (const id of ["master", "program", "example", "choose", "file"]) get(id).disabled = false;
     clear();
     say("Leerer Entwurf. Beispiel laden oder Master und Stationen eintragen.");
+    return Object.freeze({
+      encode,
+      get() {
+        if (importing || confirming) throw Error("Mischprofil-Auswahl noch nicht abgeschlossen.");
+        const doc = draft();
+        encode(doc);
+        return doc;
+      },
+      onChange(listener) { listeners.add(listener); },
+    });
   }
 
   const api = Object.freeze({ encode, decode, results, compareReceipt, compareStand, compareDiagnosis, directLink, mount });
   if (typeof module === "object" && module.exports) module.exports = api;
   else {
     const root = document.getElementById("dp-profile");
-    if (root) mount(root, window.SentinelBusPlan, window);
+    if (root) window.SentinelMixedDraft = mount(root, window.SentinelBusPlan, window);
   }
 })();

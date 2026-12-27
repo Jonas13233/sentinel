@@ -398,8 +398,14 @@ die Details zu Adresse 5 eine Modul- und eine Kanaldiagnose; **Verlauf anzeigen*
 zeigt unter anderem den aufgezeichneten Timeout bei `200 ms` und die nächste
 auswertbare Antwort bei `300 ms`.
 
+Alternativ **ET 200L · Mischprofil → Beispiel laden** und die Datei
+[`examples/mischprofil.dpdiag`](examples/mischprofil.dpdiag) über
+**Mit Mischprofil auswerten** öffnen. [Der Sollvergleich](DIAGNOSE.md#alternative-mischprofil-als-soll)
+zeigt u. a. für S7 eine rohe Kanaldiagnose, Timeout und Rückkehr. Keine
+automatische Modul- oder E/A-Zuordnung.
+
 Die Auswertung liest nur die lokale Datei und vergleicht sie im Browser mit
-einer gültigen Kopie des Busentwurfs (auch ohne geplante Teilnehmer). Mit dem
+dem gewählten Soll (Busentwurf auch ohne geplante Teilnehmer). Mit dem
 Runner-Plan V2 vergleicht sie Adresse, Solltyp `0x0017` und Master `2`; `MAP`
 wird nicht angewendet, erweiterte Diagnose- und Kanalreferenzen bleiben roh. Sie
 speichert oder sendet keine Daten und ändert weder Busentwurf, Katalog, ST

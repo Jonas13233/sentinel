@@ -14,7 +14,7 @@ const diagBytes = read("examples/lernstation.dpdiag");
 const MAX_BYTES = 262144;
 const HEADER = "SENTINEL-DP-DIAG 1";
 const RX = "00 0C 00 02 5A 31";
-const scripts = ["gsd.js", "bus-plan.js", "bus-panel.js", "gsd-panel.js", "dp-diagnosis.js", "dp-diagnosis-panel.js"];
+const scripts = ["gsd.js", "bus-plan.js", "bus-panel.js", "gsd-panel.js", "dp-diagnosis.js", "dp-profile.js", "dp-diagnosis-panel.js"];
 const exampleFile = () => file("lernstation.dpdiag", diagBytes);
 const source = (body, ms = 0) => `${HEADER}\nAT ${ms}\n${body}`;
 const texts = (nodes) => nodes.map((node) => node.textContent);
@@ -308,6 +308,142 @@ test("mitgelieferte synthetische Lernstation: explizite Auswertung, Soll/Ist, Mo
   assert.deepEqual(f.snapshot(), before);
   assert.deepEqual(state(B("plan")), planUI);
   assert.deepEqual(state(G("catalog")), catalogUI);
+});
+
+function mixedFixture(t) {
+  const f = fixture(t);
+  f.confirmations.push(/Lokalen Entwurf/);
+  f.click(f.$("mp-example"));
+  f.mixed = (selected = file("mischprofil.dpdiag", read("examples/mischprofil.dpdiag"))) => {
+    f.select(selected);
+    f.click(f.D("mixed"));
+    return f.readers.at(-1);
+  };
+  return f;
+}
+
+test("Mischprofil: erweiterte Blöcke ohne MAP, Fremdmaster, Ausfall und Rückkehr", (t) => {
+  const f = mixedFixture(t), {D, click} = f;
+  const original = state(f.$("dp-profile"));
+  f.mixed().load();
+  assert.match(D("status").textContent, /3 Diagnoserunden.*3 geplante Teilnehmer.*Masteradresse im Entwurf: 0.*Mischprofil/);
+  assert.equal(f.detail(7, "Antwort aufgezeichnet").Solltyp, "0x0015 · 32 DI");
+  assert.match(D("notes").textContent, /Mischprofil: MAP wird nicht angewendet/);
+  assert.deepEqual(texts(f.items("faults")), ["Referenz 1 · nur Rohreferenz",
+    "Referenz 1 · nur Rohreferenz · Kanal 31 (roh) · Richtung: Eingang · Auflösungscode 1 · Fehlercode 1"]);
+  click(D("next"));
+  assert.equal(f.detail(6, "Antwort aufgezeichnet").Solltyp, "0x0017 · 16 DI / 16 DO");
+  assert.match(D("notes").textContent, /Abweichender Typ.*Fremdmaster/);
+  f.detail(7, "Timeout");
+  f.detail(5, "Nicht geprüft");
+  click(D("next"));
+  f.detail(5, "Ungültige Antwort");
+  f.detail(7, "Antwort aufgezeichnet");
+  click(D("history-toggle"));
+  assert.match(D("events").textContent, /200 ms · Adresse 7: .*Timeout/);
+  assert.deepEqual(state(f.$("dp-profile")), original);
+  f.value(f.$("mp-program"), "S5.Q0 := TRUE;");
+  f.clear(false);
+  assert.match(D("status").textContent, /Mischprofil geändert/);
+});
+
+test("Mischprofil: leeres und kollidierendes Soll ohne Dateilesung oder Ausweichen auf Busentwurf", (t) => {
+  const f = fixture(t);
+  function reject(invalid) {
+    const data = exampleFile();
+    f.select(data);
+    f.click(f.D("mixed"));
+    f.clear(false);
+    assert.match(f.D("status").textContent, invalid);
+    assert.equal(data.reads, 0);
+    assert.equal(f.readers.length, 0);
+  }
+  reject(/Masteradresse/);
+  f.value(f.$("mp-master"), "0");
+  reject(/1 bis 32/);
+  f.confirmations.push(/Lokalen Entwurf/);
+  f.click(f.$("mp-example"));
+  f.value(f.$("mp-master"), "7");
+  reject(/bereits belegt/);
+  f.run();
+  assert.doesNotMatch(f.D("status").textContent, /Mischprofil/);
+});
+
+test("Mischprofil: Wechsel während Lesen, stiller Änderung und Rechenpause", (t) => {
+  const f = mixedFixture(t), master = f.$("mp-master");
+  const old = f.mixed();
+  f.value(master, "1");
+  assert.equal(old.aborts, 1);
+  const second = f.mixed();
+  old.load();
+  assert.equal(f.D("result").hidden, true);
+  master.value = "0";
+  second.load();
+  f.clear(false);
+  assert.match(f.D("status").textContent, /während der Auswertung geändert/);
+  f.mixed(file("lang.dpdiag", HEADER + Array.from({length: 100}, (_, i) => "\nAT " + i + "\n7 TIMEOUT").join(""))).load();
+  f.computing();
+  const late = f.clock.queuedCallback();
+  f.value(master, "1");
+  f.clear(false);
+  f.run();
+  const status = f.D("status").textContent;
+  late();
+  f.value(master, "2");
+  assert.equal(f.D("status").textContent, status);
+  assert.equal(f.D("result").hidden, false);
+});
+
+test("Mischprofil: ungeplante Stationen nur hier einordnen, unveränderter Entwurf bleibt gültig", (t) => {
+  const f = mixedFixture(t);
+  f.mixed(file("d.dpdiag", source("8 RX 00 04 00 00 00 17\n9 RX 00 04 00 00 24 68"))).load();
+  f.detail(8, "Antwort aufgezeichnet");
+  assert.match(f.D("notes").textContent, /im Mischprofil bekannt/);
+  f.detail(9, "Antwort aufgezeichnet");
+  assert.match(f.D("notes").textContent, /fehlt im Mischprofil/);
+  const create = f.document.createElement;
+  f.document.createElement = tag => {
+    if (tag === "a") throw Error("Kein Download");
+    return create(tag);
+  };
+  try { f.click(f.$("mp-save")); }
+  finally { f.document.createElement = create; }
+  assert.match(f.$("mp-status").textContent, /Kein Download/);
+  assert.equal(f.D("result").hidden, false);
+  assert.match(f.D("notes").textContent, /fehlt im Mischprofil/);
+});
+
+test("Mischprofil: stille Änderung nach Auswertung und alte Stationsknöpfe im nächsten Plan", (t) => {
+  const f = mixedFixture(t);
+  f.mixed().load();
+  const old = f.stations()[2];
+  f.$("mp-master").value = "7";
+  f.click(f.D("next"));
+  f.clear(false);
+  f.value(f.$("mp-master"), "0");
+  f.run();
+  old.click();
+  assert.equal(f.D("details").hidden, true);
+  assert.equal(f.items("faults").length, 0);
+  f.mixed().load();
+  f.$("mp-program").value += " ";
+  f.click(f.stations()[0]);
+  f.clear(false);
+});
+
+test("Mischprofil: ausstehender Import sperrt die alte Kopie, Abbruch lässt neuen Vergleich zu", async (t) => {
+  const f = mixedFixture(t);
+  let release;
+  f.pick(f.$("mp-file"), {size: 1, arrayBuffer: () => new Promise(resolve => { release = resolve; })});
+  f.mixed();
+  f.clear(false);
+  assert.match(f.D("status").textContent, /noch nicht abgeschlossen/);
+  assert.equal(f.readers.length, 0);
+  f.value(f.$("mp-master"), "1");
+  release(new Uint8Array([0]).buffer);
+  await new Promise(setImmediate);
+  f.mixed().load();
+  assert.match(f.D("status").textContent, /Masteradresse im Entwurf: 1/);
 });
 
 test("V2-Offline-Festprofil: Solltyp, Fremdmaster und rohe Diagnose ohne Steckplatzzuordnung", async (t) => {

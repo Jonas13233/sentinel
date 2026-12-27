@@ -299,14 +299,14 @@
     if (hasUnresolvedChannel) notes.push("Auflösungscode 0: kein einzelner Kanal sicher ableitbar.");
   }
 
-  function* evaluateRow(address, observation, station, types, master, mapping, faultBudget, fixedProfile) {
+  function* evaluateRow(address, observation, station, types, master, mapping, faultBudget, profile) {
     const row = { address, kind: observation?.kind ?? "unseen", expected: station?.ident ?? null,
       ident: null, master: null, status: [], notes: [], faults: [] };
     const { notes } = row;
     if (!station) notes.push(row.kind === "rx" ? "Antwort an einer ungeplanten Adresse."
       : "Keine Station für diese Adresse geplant.");
-    else if (fixedProfile) {
-      notes.push("DP-Runner-Festprofil: MAP wird nicht angewendet. Diagnose- und Kanalreferenzen bleiben roh; "
+    else if (profile.fixed) {
+      notes.push(profile.fixed + ": MAP wird nicht angewendet. Diagnose- und Kanalreferenzen bleiben roh; "
         + "keine Steckplatz-, Modul- oder E/A-Zuordnung.");
     }
     if (row.kind === "unseen") notes.push("Geplante Adresse in dieser Runde nicht geprüft (kein Datensatz).");
@@ -328,8 +328,8 @@
       notes.push(row.ident === row.expected ? "Gelesene Typ-ID stimmt mit dem Solltyp überein."
         : `Abweichender Typ: gelesen ${hex(row.ident, 4)}, geplant ${hex(row.expected, 4)}.`);
     }
-    if (!types.has(row.ident)) notes.push(`Unbekannter Gerätetyp: Typ-ID ${hex(row.ident, 4)} fehlt im Busentwurf.`);
-    else if (!station) notes.push("Gelesene Typ-ID ist im Busentwurf bekannt, aber nicht an dieser Adresse geplant.");
+    if (!types.has(row.ident)) notes.push(`Unbekannter Gerätetyp: Typ-ID ${hex(row.ident, 4)} fehlt im ${profile.source}.`);
+    else if (!station) notes.push(`Gelesene Typ-ID ist im ${profile.source} bekannt, aber nicht an dieser Adresse geplant.`);
     if (row.master === NO_MASTER) notes.push("Keine Masterzuordnung aufgezeichnet (0xFF).");
     else if (row.master !== master) notes.push(`Fremdmaster aufgezeichnet: Adresse ${row.master} statt Offline-Soll ${master}.`);
 
@@ -396,15 +396,25 @@
   // Yields melden nur Arbeitseinheiten, niemals ein Teilergebnis. Bytepakete und
   // Stationszeilen werden höher gewichtet als einzelne Parse- und Blockschritte.
   function* analyzeSteps(bytes, plan) {
+    return yield* evaluate(bytes, checkedPlan(plan));
+  }
+
+  function* analyzeMixedSteps(bytes, doc) {
+    const api = commonJS ? require("./dp-profile.js") : window.SentinelMixedDraft;
+    if (!api?.encode) fail(null, "Mischprofil nicht verfügbar.");
+    const {master, stations} = JSON.parse(api.encode(doc));
+    return yield* evaluate(bytes, {master, stations, types: stations}, true);
+  }
+
+  function* evaluate(bytes, snapshot, mixed = false) {
     const text = yield* decodeText(bytes);
     const recording = yield* readRecording(text);
-    const snapshot = checkedPlan(plan);
     const stations = new Map(snapshot.stations.map((station) => [station.address, station]));
     const types = new Map(snapshot.types.map((type) => [type.ident, type]));
-    // Nur GSD-Pläne haben Module und Steckplätze. Auch ein passender MAP-Eintrag
-    // ist im gültigen V2-Festprofil keine Zuordnung; die Identnummer allein ist kein Plantyp.
-    const fixedProfile = snapshot.version === 2;
-    const mappings = fixedProfile ? null : (yield* matchMappings(recording.mappings, stations, types));
+    // Nur GSD-Pläne haben Module und Steckplätze. Die Identnummer allein ist kein Plantyp.
+    const profile = {source: mixed ? "Mischprofil" : "Busentwurf",
+      fixed: mixed ? "ET-200L-Mischprofil" : snapshot.version === 2 ? "DP-Runner-Festprofil" : null};
+    const mappings = profile.fixed ? null : (yield* matchMappings(recording.mappings, stations, types));
     const events = [];
     const history = new Map();
     const faultBudget = { remaining: MAX_FAULTS };
@@ -418,7 +428,7 @@
       for (const address of addresses) {
         const observation = observations.get(address);
         const row = yield* evaluateRow(address, observation, stations.get(address), types, snapshot.master,
-          mappings?.get(address), faultBudget, fixedProfile);
+          mappings?.get(address), faultBudget, profile);
         recordEvent(roundEvents, history, ms, row, observation);
         rows.push(row);
         yield 4;
@@ -436,7 +446,7 @@
     return step.value;
   }
 
-  const api = Object.freeze({ MAX_BYTES, analyze, analyzeSteps, statusNotes });
+  const api = Object.freeze({ MAX_BYTES, analyze, analyzeSteps, analyzeMixedSteps, statusNotes });
   if (commonJS) module.exports = api;
   if (typeof window !== "undefined") window.SentinelDPDiagnosis = api;
 })();
