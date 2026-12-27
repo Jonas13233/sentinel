@@ -15,6 +15,7 @@ from kop import (GraphError, compile_graph as compile_kop, graph_state as kop_st
 from sfc import compile_graph as compile_sfc, graph_state as sfc_state, scan_plan as scan_sfc
 from st_analog import SCALE_PINS, SCALE_U16, ScaleState, scale_u16
 from st_blocks import PINS, BlockState, advance
+from st_pid import PIDState, advance as advance_pid
 from st_pou import (MAX_DEFINITIONS, MAX_FRAME_SLOTS, Budget, Definition, FrameRef,
                     FunctionCall)
 
@@ -30,6 +31,14 @@ _MAX_BLOCKS = 64
 _MAX_LOCAL_NAME_LENGTH = 64
 _BLOCK_CALL_STEPS = 8
 _MAX_TIME_MS = 86_400_000
+_PID_U16 = "STD.PID_U16"
+_QUALIFIED_PINS = {
+    SCALE_U16: SCALE_PINS,
+    _PID_U16: {"EN": "BOOL", "PV": "SCALE_VALUE", "SP": "INT", "KP": "INT",
+               "KI": "INT", "KD": "INT", "TS": "TIME", "MAX": "INT"},
+}
+_WORD_PINS = {SCALE_U16: "VALUE", _PID_U16: "OUT"}
+_PID_BOOL_OUTPUTS = ("VALID", "LIMIT", "FAULT")
 _TOKEN = re.compile(r"\(\*|:=|[A-Za-z0-9_]+|\S")
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _STATION_NAME = re.compile(r"S[0-9]+")
@@ -291,13 +300,14 @@ class _LocalRef:
 class _BlockCall:
     name: str
     kind: str
-    pins: tuple[tuple[str | int, tuple | int], ...]
+    pins: tuple[tuple[str | int, tuple | int | str], ...]
 
 
 @dataclass(frozen=True)
 class _WordAssignment:
     address: int
     instance: str
+    block_attr: str
 
 
 class _LocalParser(_Parser):
@@ -351,10 +361,11 @@ class _LocalParser(_Parser):
             # Ohne Punkt kann STD weiterhin ein eigener FB-Typ sein.
             self.advance()
             if self.accept("."):
-                if self.token != "SCALE_U16" or not self.identifier_token():
-                    self.error("'SCALE_U16' als Standard-FB-Typ erwartet")
+                qualified = f"STD.{self.token}"
+                if qualified not in _QUALIFIED_PINS or not self.identifier_token():
+                    self.error("'SCALE_U16' oder 'PID_U16' als Standard-FB-Typ erwartet")
                 self.advance()
-                return SCALE_U16
+                return qualified
         pou = self.pou_headers.get(kind)
         if kind in PINS or (pou is not None and pou.block and ascii_name):
             if not std_prefix:
@@ -402,6 +413,8 @@ class _LocalParser(_Parser):
                 self.block_declarations[name] = at
                 if kind == SCALE_U16:
                     self.initial[name] = ScaleState()
+                elif kind == _PID_U16:
+                    self.initial[name] = PIDState()
                 elif kind in self.pou_headers:
                     self.initial[name] = self.pou_headers[kind].initial
                 else:
@@ -410,22 +423,26 @@ class _LocalParser(_Parser):
             self.expect(";")
             self.names[name] = kind
 
-    def scale_output(self, name, pin):
-        if self.token != pin or not self.identifier_token():
-            self.error(f"Nur {pin} ist hier als Ausgang von {SCALE_U16} lesbar")
+    def block_output(self, name, *pins):
+        pin = self.token
+        if pin not in pins or not self.identifier_token():
+            self.error(f"Nur {' / '.join(pins)} ist hier als Ausgang von {self.names[name]} lesbar")
         if name not in self.called_blocks:
             self.error(f"{name}.{pin} ist erst nach dem Aufruf von {name} lesbar")
         self.advance()
+        return pin
 
     def word_assignment(self, address):
         self.expect(":=")
         name = self.token
-        if self.names.get(name) != SCALE_U16 or not self.identifier_token():
-            self.error(f"QW benötigt direkt <Instanz>.VALUE eines {SCALE_U16}")
+        pin = _WORD_PINS.get(self.names.get(name))
+        if pin is None or not self.identifier_token():
+            self.error(f"QW benötigt direkt <Instanz>.VALUE eines {SCALE_U16} "
+                       f"oder <Instanz>.OUT eines {_PID_U16}")
         self.advance()
         self.expect(".")
-        self.scale_output(name, "VALUE")
-        return _WordAssignment(address, name)
+        self.block_output(name, pin)
+        return _WordAssignment(address, name, pin.lower())
 
     def local_reference(self):
         name = self.token
@@ -435,8 +452,11 @@ class _LocalParser(_Parser):
             return _LocalRef(name)
         self.expect(".")
         if kind == SCALE_U16:
-            self.scale_output(name, "VALID")
+            self.block_output(name, "VALID")
             return _LocalRef(name, block_attr="valid")
+        if kind == _PID_U16:
+            pin = self.block_output(name, *_PID_BOOL_OUTPUTS)
+            return _LocalRef(name, block_attr=pin.lower())
         if kind == "STRUCT":
             field = f"{name}.{self.token}"
             if not self.identifier_token() or field not in self.initial:
@@ -474,23 +494,24 @@ class _LocalParser(_Parser):
             if self.offset != end or match is None:
                 self.error(msg)
             digits, unit = match.groups()
-            scale, limit = (1000 if unit == "S" else 1), _MAX_TIME_MS
-            range_message = f"PT muss zwischen 0 und {limit} ms liegen"
+            scale = 1000 if unit == "S" else 1
+            minimum, limit = (10, 60_000) if pin == "TS" else (0, _MAX_TIME_MS)
+            range_message = f"{pin} muss zwischen {minimum} und {limit} ms liegen"
         else:
             digits = self.token or ""
             if not re.fullmatch(r"[0-9]+", digits):
                 self.error(f"Ganzzahliges {pin}-Literal erwartet")
-            scale, limit = 1, 65535
-            range_message = f"{pin} muss zwischen 0 und {limit} liegen"
+            scale, minimum, limit = 1, (1 if pin == "MAX" else 0), 65535
+            range_message = f"{pin} muss zwischen {minimum} und {limit} liegen"
         # Auch sehr lange Literale bleiben reguläre Validierungsfehler.
         digits = digits.lstrip("0") or "0"
-        if len(digits) > len(str(limit)) or (value := int(digits) * scale) > limit:
+        if len(digits) > len(str(limit)) or not minimum <= (value := int(digits) * scale) <= limit:
             self.error(range_message)
         self.advance()
         return value
 
     def block_pins(self, kind):
-        types = SCALE_PINS if kind == SCALE_U16 else PINS[kind]
+        types = _QUALIFIED_PINS[kind] if kind in _QUALIFIED_PINS else PINS[kind]
         pins = {}
         raw_max_at = None
         cost = _BLOCK_CALL_STEPS
@@ -515,6 +536,15 @@ class _LocalParser(_Parser):
                     if self.token != "IW" or not self.identifier_token():
                         self.error("Direkter Eingang S<Adresse>.IW erwartet")
                     self.advance()
+                    cost += 1
+                elif pin_type == "SCALE_VALUE":
+                    name = self.token
+                    if self.names.get(name) != SCALE_U16 or not self.identifier_token():
+                        self.error(f"PV benötigt direkt <Instanz>.VALUE eines {SCALE_U16}")
+                    self.advance()
+                    self.expect(".")
+                    self.block_output(name, "VALUE")
+                    pins[pin] = name  # VALUE und VALID stammen zur Laufzeit aus derselben Probe.
                     cost += 1
                 else:
                     if pin == "RAW_MAX":
@@ -574,7 +604,7 @@ class _LocalParser(_Parser):
                 output_writers[address] = word
                 if word:
                     instruction = self.word_assignment(address)
-                    cost = 2  # Ganzwortzuweisung und Lesen von VALUE
+                    cost = 2  # Ganzwortzuweisung und Lesen eines FB-Ausgangs
                 else:
                     instruction = self.assignment(address, mask)
                     cost = 1 + self.expression_cost(instruction[2])
@@ -736,7 +766,7 @@ class _PouParser(_LocalParser):
         self.emit(steps, FunctionCall(name, tuple(slot for slot, _ in args), at))
 
     def block_pins(self, kind):
-        if kind in PINS or kind == SCALE_U16:
+        if kind in PINS or kind in _QUALIFIED_PINS:
             return super().block_pins(kind)
 
         def read_value():
@@ -866,12 +896,22 @@ def _scan_locals(instructions, inputs, outputs, locals_, now_ns, definitions=_NO
                 pins = dict(instruction.pins)
                 pending[name] = scale_u16(inputs[pins["IN"]], pins["RAW_MIN"], pins["RAW_MAX"],
                                           pins["OUT_MIN"], pins["OUT_MAX"])
+            elif kind == _PID_U16:
+                pins = dict(instruction.pins)
+                measurement = pending[pins["PV"]]
+                en = _evaluate(pins["EN"], inputs, pending, definitions=definitions)
+                # Auch ein verspäteter Scan rechnet höchstens einen festen TS-Schritt.
+                pending[name] = advance_pid(
+                    pending[name], en=en, pv=measurement.value, pv_valid=measurement.valid,
+                    sp=pins["SP"], kp=pins["KP"], ki=pins["KI"], kd=pins["KD"],
+                    ts_ms=pins["TS"], maximum=pins["MAX"], now_ns=now_ns,
+                )
             else:
                 pins = {pin: _evaluate(value, inputs, pending, definitions=definitions)
                         if isinstance(value, tuple) else value for pin, value in instruction.pins}
                 pending[name] = advance(kind, pending[name], pins, now_ns)
         elif isinstance(instruction, _WordAssignment):
-            outputs[instruction.address] = pending[instruction.instance].value
+            outputs[instruction.address] = getattr(pending[instruction.instance], instruction.block_attr)
         else:
             target, mask, steps = instruction
             value = _evaluate(steps, inputs, pending, definitions=definitions)
@@ -1160,6 +1200,9 @@ class Runtime:
                     visible[f"{name}.RAW"] = value.raw
                     visible[f"{name}.VALUE"] = value.value
                     visible[f"{name}.VALID"] = value.valid
+                elif kind == _PID_U16:
+                    for attr in ("out", "error", "valid", "limit", "fault", "armed", "integral"):
+                        visible[f"{name}.{attr.upper()}"] = getattr(value, attr)
                 else:
                     visible[f"{name}.Q"] = value.q
                     if kind in ("TON", "TOF", "TP"):

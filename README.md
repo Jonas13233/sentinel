@@ -69,6 +69,19 @@ Eingangswort `1024` ergibt nach dem nächsten bestätigten Scan den Skalenwert
 physische Rückmeldung oder DP-/Live-/Prüfstandsfreigabe. Siehe
 [Bitfolge, Syntaxgrenzen und Offline-Referenzprobe](ANALOGWERTE.md).
 
+## Ganzzahligen PID-Regler im ST-Simulator ausprobieren
+
+In **STOP** [`examples/regler.json`](examples/regler.json) als JSON-Entwurf
+importieren, **ST prüfen** und **Projekt speichern**. Im **E/A-Monitor** an
+Station 5 nur `I12` einschalten (`S5.IW = 4096`). `S9.I0` auf 0 stellen,
+**RUN** wählen und auf `REGLER.ARMED = TRUE` unter **Beobachtung · Lokale
+Werte** warten. Erst dann `S9.I0` einschalten und halten: `S6.QW` zeigt das
+simulierte Stellwort, `S9.Q0` bis `Q2` melden `VALID`, `LIMIT` und `FAULT`.
+Nach STOP oder einer Reglerstörung genügt ein gehaltenes `EN = TRUE` nicht
+für den Wiederanlauf. Siehe [Bedienprobe und zeitgenaue Offline-Referenzfolge](PID.md).
+Nur für das erweiterte ST-Simulatorprofil; keine Anlagenfreigabe und kein
+Einsatz in DP, Live-Betrieb oder am Prüfstand.
+
 ## Simulator-Signalaufzeichnung ausprobieren
 
 Im Simulator **Signalaufzeichnung** öffnen, eine bestätigte Station wählen
@@ -177,14 +190,16 @@ Der Scan kopiert das Eingangsabbild und berechnet in RUN die Sollausgänge
 neu aus diesem Abbild; nicht zugewiesene Bits bleiben null. In STOP wird
 keine Programmlogik (ST, KOP, FUP oder SFC) ausgeführt. Gültige Eingänge werden
 trotzdem übernommen und alle Sollausgänge bleiben null. Erst bei Erfolg werden
-die neuen Abbilder und bei SFC der Folgeschritt übernommen; der Rückgabewert
-ist eine separate Kopie des Ausgangsabbilds.
+die neuen Abbilder und die berechneten Zustände (etwa der SFC-Folgeschritt
+oder der PID-Folgezustand) übernommen; der Rückgabewert ist eine separate
+Kopie des Ausgangsabbilds.
 
 Ohne `now_ns` liest der Kern am Scanbeginn die monotone Uhr (`monotonic_ns`
 standardmäßig). Explizite Zeiten sind nichtnegative `int`-Nanosekunden und
 umgehen den Uhrabruf. In RUN darf die Zeit gleich bleiben, aber nicht
 zurücklaufen; STOP setzt die RUN-Zeitbasis zurück. Der Zeitwert löst keinen
-Takt aus und prüft keine Frist. `cycle_ms` zeigt die per `perf_counter`
+Takt aus und überwacht keine allgemeine Scanfrist. `STD.PID_U16` wertet den
+Abstand zur letzten Rechnung erst im Scan aus. `cycle_ms` zeigt die per `perf_counter`
 gemessene Dauer des letzten erfolgreichen Scans in Millisekunden, nicht den
 Abstand zwischen Scans oder eine Buslaufzeit. Fehlgeschlagene Scans ändern
 den Wert nicht; vor dem ersten erfolgreichen Scan ist er `0.0`.
@@ -432,8 +447,10 @@ S5.Q0 := DB1.Lampe;
   aber nicht schreibbar. Anweisungen laufen in Quellreihenfolge: Vor einem
   Aufruf liest man an `.Q` den bisherigen Wert, danach den neu berechneten.
   Mehrfaches Lesen führt den FB nicht erneut aus. Auch lokale Zuweisungen
-  wirken für alle folgenden Anweisungen sofort. Für `STD.SCALE_U16` gelten
-  [eigene Regeln für `.VALUE` und `.VALID`](ANALOGWERTE.md).
+  wirken für alle folgenden Anweisungen sofort. Für die qualifizierten
+  Bausteine gelten eigene Regeln: [`STD.SCALE_U16`](ANALOGWERTE.md) und
+  [`STD.PID_U16`](PID.md). Ihre Ausgänge dürfen in ST erst nach dem Aufruf
+  gelesen werden.
 
 | Typ | Aufrufbeispiel (Instanz zuvor deklarieren) | Verhalten pro Scan |
 | --- | --- | --- |
@@ -1075,6 +1092,9 @@ nicht öffnen. Einzelheiten und Grenzen: [LIVE.md](LIVE.md).
   mit Offline-Tests ohne Geräte. Den Importentwurf und die Signalfolge im
   Simulator wie oben beschrieben prüfen.
 - `node --test st-editor.test.cjs`: ST-Editor.
+- PID-Regler: `python3 -B -m unittest test_pid_math test_pid` sowie
+  `node --test st-editor.test.cjs engineering-ui.test.cjs` für Editor und
+  Beobachtung. Siehe [Offline-Referenzfolge mit kontrollierter Uhr](PID.md#offline-referenzprobe-mit-kontrollierter-uhr).
 - Optional `node browser-smoke.cjs` mit installiertem jsdom 26 im Node-Modulpfad:
   headless DOM-Test gegen einen temporären Loopback-Server, ohne Schreibzugriff
   auf das laufende Webprojekt.

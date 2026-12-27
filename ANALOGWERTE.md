@@ -75,9 +75,11 @@ Das Ausgangswort ist ein simuliertes Soll, keine physische Rückmeldung.
   ungültiges Gesamt-Abbild, etwa mit einem Wort außerhalb `0…65535`, bleibt
   dagegen ein Scanfehler.
 - Erst nach dem Aufruf in Quellreihenfolge ist `Messung.VALID` in normalen
-  BOOL-Ausdrücken lesbar. `Messung.VALUE` ist ausschließlich als Quelle
-  einer direkten vollständigen Zuweisung wie `S6.QW := Messung.VALUE;`
-  erlaubt, ebenfalls erst nach dem Aufruf. `.RAW` dient nur zur Beobachtung.
+  BOOL-Ausdrücken lesbar. `Messung.VALUE` darf erst nach dem Aufruf entweder
+  direkt einem vollständigen Ausgangswort zugewiesen werden
+  (`S6.QW := Messung.VALUE;`) oder den `PV`-Pin eines
+  [`STD.PID_U16`](PID.md) speisen. Der Regler prüft dann implizit die
+  Gültigkeit genau derselben Skaliererauswertung. `.RAW` dient nur zur Beobachtung.
   Es gibt keine weiteren Wortoperatoren, Aliase, Ziele oder impliziten
   Typwandlungen für Wörter. Ein `QW`-Schreiber darf an derselben Station
   weder mit einem zweiten `QW`-Schreiber noch mit einem `Q`-Bitschreiber

@@ -309,6 +309,81 @@ test("scale syntax stays out of retained and POU declarations and does not reser
   assert.ok(spans.some(([kind, text]) => kind === "st-symbol" && text === "RAW"));
 });
 
+test("qualified PID pins and outputs are colored alongside the scaler", () => {
+  const program = [
+    "VAR",
+    "  Messung : STD.SCALE_U16;",
+    "  Regler : sTd (* Typ *) . pid_u16;",
+    "END_VAR",
+    "Messung(IN := S5.IW, RAW_MIN := 0, RAW_MAX := 10000, OUT_MIN := 0, OUT_MAX := 10000);",
+    "regler(MAX := 10000, en := (S9.I0), PV := Messung.VALUE, SP := 5000,",
+    "  KP := 1000, KI := 500, KD := 10, ts := T#100ms);",
+    "S6.QW := Regler.oUt;",
+    "S9.Q0 := Regler.VALID; S9.Q1 := Regler.LIMIT; S9.Q2 := Regler.FAULT;",
+  ].join("\n");
+  const { highlight } = fixture(program);
+  assert.equal(highlight.textContent, program);
+  const spans = highlighted(highlight);
+  assert.deepEqual(spans.filter(([kind]) => kind === "st-keyword").map(([, text]) => text), [
+    "VAR", "STD", "SCALE_U16", "sTd", "pid_u16", "END_VAR",
+    "Messung", "IN", "RAW_MIN", "RAW_MAX", "OUT_MIN", "OUT_MAX",
+    "regler", "MAX", "en", "PV", "VALUE", "SP", "KP", "KI", "KD", "ts",
+    "oUt", "VALID", "LIMIT", "FAULT",
+  ]);
+  assert.deepEqual(spans.filter(([kind]) => kind === "st-address").map(([, text]) => text),
+    ["S5.IW", "S9.I0", "S6.QW", "S9.Q0", "S9.Q1", "S9.Q2"]);
+  assert.ok(spans.some(([kind, text]) => kind === "st-number" && text === "T#100ms"));
+});
+
+test("custom PID_U16 POU keeps its own inputs and outputs beside STD.PID_U16", () => {
+  const program = [
+    "FUNCTION_BLOCK PID_U16",
+    "  VAR_INPUT Start : BOOL; END_VAR VAR_OUTPUT Ready : BOOL; END_VAR",
+    "  Ready := Start; END_FUNCTION_BLOCK",
+    "VAR STD : PID_U16; Regler : STD.PID_U16; OUT : BOOL; END_VAR",
+    "STD(Start := OUT); Regler(EN := STD.Ready);",
+    "OUT := STD.Ready AND Regler.VALID;",
+  ].join("\n");
+  const { highlight } = fixture(program);
+  assert.equal(highlight.textContent, program);
+  const spans = highlighted(highlight);
+  assert.deepEqual(spans.filter(([kind]) => kind === "st-keyword").map(([, text]) => text), [
+    "FUNCTION_BLOCK", "PID_U16", "VAR_INPUT", "BOOL", "END_VAR", "VAR_OUTPUT", "Ready", "BOOL", "END_VAR",
+    "END_FUNCTION_BLOCK", "VAR", "PID_U16", "STD", "PID_U16", "BOOL", "END_VAR",
+    "STD", "Start", "Regler", "EN", "Ready", "Ready", "VALID",
+  ]);
+  assert.deepEqual(spans.filter(([, text]) => text === "OUT").map(([kind]) => kind),
+    ["st-symbol", "st-symbol", "st-symbol"]);
+});
+
+test("PID syntax requires a qualified main VAR type and excludes monitor-only fields", () => {
+  const program = [
+    "FUNCTION F : BOOL VAR_INPUT Local : STD.PID_U16; END_VAR F := Local.VALID; END_FUNCTION",
+    "VAR RETAIN Sticky : STD.PID_U16; END_VAR",
+    "VAR PID_U16 : STRUCT OUT : BOOL; VALID : BOOL; END_STRUCT;",
+    "  A : STD.PID_U16; Bare : PID_U16; Wrong : ſTD.PID_U16; END_VAR",
+    "Local(EN := TRUE); Sticky(EN := TRUE); Bare(EN := TRUE); Wrong(EN := TRUE);",
+    "A(IN := S5.IW, EN := PID_U16.VALID);",
+    "S9.Q0 := PID_U16.OUT AND Sticky.VALID AND A.VALID;",
+    "S9.Q1 := A.ERROR AND A.ARMED AND A.INTEGRAL;",
+  ].join("\n");
+  const { highlight } = fixture(program);
+  assert.equal(highlight.textContent, program);
+  const spans = highlighted(highlight);
+  assert.deepEqual(spans.filter(([kind]) => kind === "st-keyword").map(([, text]) => text), [
+    "FUNCTION", "F", "BOOL", "VAR_INPUT", "END_VAR", "END_FUNCTION", "VAR", "RETAIN", "END_VAR",
+    "VAR", "STRUCT", "BOOL", "BOOL", "END_STRUCT", "STD", "PID_U16", "END_VAR",
+    "TRUE", "TRUE", "TRUE", "TRUE", "A", "EN", "VALID",
+  ]);
+  assert.deepEqual(spans.filter(([kind]) => kind === "st-address").map(([, text]) => text), ["S9.Q0", "S9.Q1"]);
+  for (const field of ["IN", "OUT", "ERROR", "ARMED", "INTEGRAL"]) {
+    assert.ok(spans.some(([kind, text]) => kind === "st-symbol" && text === field), field);
+  }
+  const legacy = fixture("OUT := STD OR PID_U16 AND VALID; S9.Q0 := OUT;");
+  assert.deepEqual(highlighted(legacy.highlight).filter(([kind]) => kind === "st-symbol").map(([, text]) => text),
+    ["OUT", "STD", "PID_U16", "VALID", "OUT"]);
+});
+
 test("scanner skips Python re whitespace but keeps FEFF significant", () => {
   for (const space of ["\u0085", "\u001c", "\u001d", "\u001e", "\u001f"]) {
     const program = `${space}VAR${space}T1 :${space}TON; END_VAR T1(IN := S5${space}.${space}I0, PT := T#1s);`;

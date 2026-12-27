@@ -943,12 +943,21 @@ function renderLocals() {
     }));
   }
   for (const [name, value] of entries) {
-    // A user-defined BOOL field can also be named RAW or VALUE.
+    // User-defined BOOL fields can have the same names as standard block fields.
     let text;
     if (typeof value === "boolean") text = value ? "TRUE" : "FALSE";
     else if (name.endsWith(".RAW")) text = isWord(value) ? `${value} · Simulator-Rohwert` : "—";
     else if (name.endsWith(".VALUE")) text = isWord(value) ? `${value} · Simulator-Skalenwert` : "—";
-    else text = name.endsWith(".ET") ? `${value} ms` : String(value);
+    else if (name.endsWith(".OUT")) text = isWord(value) ? `${value} · Simulator-Stellwort` : "—";
+    else if (name.endsWith(".ERROR")) text = isWord(Math.abs(value)) ? `${value} · Simulator-Regelfehler` : "—";
+    else if (name.endsWith(".INTEGRAL")) {
+      const million = 1_000_000;
+      if (value < 0 || value > 0xffff * million) text = "—";
+      else {
+        const fraction = value % million;
+        text = `${(value - fraction) / million},${String(fraction).padStart(6, "0")} · Simulator-I-Anteil`;
+      }
+    } else text = name.endsWith(".ET") ? `${value} ms` : String(value);
     setText(localViews.get(name), text);
   }
 }

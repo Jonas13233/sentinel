@@ -13,6 +13,14 @@
     pins: new Set(["IN", "RAW_MIN", "RAW_MAX", "OUT_MIN", "OUT_MAX"]),
     outputs: new Set(["VALUE", "VALID"]),
   };
+  const qualifiedBlocks = new Map([
+    ["SCALE_U16", scale],
+    ["PID_U16", {
+      pins: new Set(["EN", "PV", "SP", "KP", "KI", "KD", "TS", "MAX"]),
+      // ERROR, ARMED and INTEGRAL are only visible in the monitor.
+      outputs: new Set(["OUT", "VALID", "LIMIT", "FAULT"]),
+    }],
+  ]);
   const stationName = /^S[0-9]{1,3}$/;
   const definitionEnds = new Map([["FUNCTION", "END_FUNCTION"], ["FUNCTION_BLOCK", "END_FUNCTION_BLOCK"]]);
   const definitionSections = new Set(["VAR_INPUT", "VAR_OUTPUT", "VAR"]);
@@ -127,6 +135,9 @@
           token.kind = "operator";
         } else if (j > start && tokens[j - 1].word === ":") {
           const name = tokens[j - 2];
+          const qualifier = tokens[j + 2];
+          const qualified = token.word === "STD" && tokens[j + 1]?.word === "." &&
+            qualifier?.kind === "symbol" ? qualifiedBlocks.get(qualifier.word) : undefined;
           // Types and pin names are contextual; ordinary operands stay symbols.
           if (token.word === "BOOL") {
             token.kind = "keyword";
@@ -138,10 +149,9 @@
             token.kind = "keyword";
             struct = true;
           } else if (main && !retained && !struct && name?.kind === "symbol" &&
-              token.kind === "symbol" && token.word === "STD" && tokens[j + 1]?.word === "." &&
-              tokens[j + 2]?.kind === "symbol" && tokens[j + 2].word === "SCALE_U16") {
-            token.kind = tokens[j + 2].kind = "keyword";
-            instances.set(name.word, scale);
+              token.kind === "symbol" && qualified) {
+            token.kind = qualifier.kind = "keyword";
+            instances.set(name.word, qualified);
             j += 2;
           } else if (main && !struct && token.kind === "symbol" && tokens[j + 1]?.word !== "." &&
               (blockTypes.has(token.word) || blocks.has(token.word))) {

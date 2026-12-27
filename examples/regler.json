@@ -1,0 +1,5 @@
+{
+  "version": 1,
+  "addresses": [5, 6, 9],
+  "program": "VAR\n    Messung : STD.SCALE_U16;\n    Regler : STD.PID_U16;\nEND_VAR\nMessung(IN := S5.IW, RAW_MIN := 0, RAW_MAX := 10000, OUT_MIN := 0, OUT_MAX := 10000);\nRegler(EN := S9.I0, PV := Messung.VALUE, SP := 5000, KP := 1000, KI := 500, KD := 10, TS := T#100ms, MAX := 10000);\nS6.QW := Regler.OUT;\nS9.Q0 := Regler.VALID;\nS9.Q1 := Regler.LIMIT;\nS9.Q2 := Regler.FAULT;\n"
+}

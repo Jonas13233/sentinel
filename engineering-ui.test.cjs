@@ -134,6 +134,26 @@ S9.Q0 := Messung.VALID;
 const scaleLocals = (raw = 0, value = 0, valid = false) => ({
   "MESSUNG.RAW": raw, "MESSUNG.VALUE": value, "MESSUNG.VALID": valid,
 });
+const PID_PROJECT = { ...BASE, addresses: [5, 6, 9], program: `VAR
+    Messung : STD.SCALE_U16;
+    Regler : STD.PID_U16;
+END_VAR
+Messung(IN := S5.IW, RAW_MIN := 0, RAW_MAX := 10000, OUT_MIN := 0, OUT_MAX := 10000);
+Regler(EN := S9.I0, PV := Messung.VALUE, SP := 5000, KP := 1000, KI := 500, KD := 10, TS := T#100ms, MAX := 10000);
+S6.QW := Regler.OUT;
+S9.Q0 := Regler.VALID;
+S9.Q1 := Regler.LIMIT;
+S9.Q2 := Regler.FAULT;
+` };
+const pidLocals = (out = 0, error = 0, integral = 0, { armed = false, fault = false, limit = false, valid = false } = {}) => ({
+  "REGLER.ARMED": armed, "REGLER.ERROR": error, "REGLER.FAULT": fault, "REGLER.INTEGRAL": integral,
+  "REGLER.LIMIT": limit, "REGLER.OUT": out, "REGLER.VALID": valid,
+});
+const resetPIDRows = [
+  ["REGLER.ARMED", "FALSE"], ["REGLER.ERROR", "0 · Simulator-Regelfehler"], ["REGLER.FAULT", "FALSE"],
+  ["REGLER.INTEGRAL", "0,000000 · Simulator-I-Anteil"], ["REGLER.LIMIT", "FALSE"],
+  ["REGLER.OUT", "0 · Simulator-Stellwort"], ["REGLER.VALID", "FALSE"],
+];
 const stateOf = (project = BASE, { mode = "STOP", io = {}, scanError, locals, runEpoch } = {}) => ({
   mode, cycle_ms: 0.125, program: project.program,
   ...(runEpoch === undefined ? {} : { run_epoch: runEpoch }),
@@ -2086,9 +2106,9 @@ test("Stationsmonitor zeigt uint16-Wörter und erhält die bestehenden Bits", as
   assert.deepEqual(f.posts(), []);
 });
 
-test("Rezeptmonitor sperrt Stationswörter und Skalierwerte bis zum bestätigenden GET", async () => {
+test("Rezeptmonitor sperrt Stationswörter sowie Skalier- und Reglerwerte bis zum bestätigenden GET", async () => {
   const stopped = (inputs, runEpoch, recipe_token) => ({
-    ...stateOf(SCALE_PROJECT, { runEpoch, io: { 5: { inputs } }, locals: scaleLocals() }), recipe_token,
+    ...stateOf(PID_PROJECT, { runEpoch, io: { 5: { inputs } }, locals: { ...scaleLocals(), ...pidLocals() } }), recipe_token,
   });
   const before = stopped(32768, RUN_EPOCH, "a".repeat(32));
   const f = await fixture(before);
@@ -2098,12 +2118,12 @@ test("Rezeptmonitor sperrt Stationswörter und Skalierwerte bis zum bestätigend
   assert.equal(f.$("local-observation").hidden, false);
   const answer = deferred();
   f.reply("recipe", () => answer.promise);
-  const payload = { expected: SCALE_PROJECT, run_epoch: RUN_EPOCH, recipe_token: before.recipe_token,
+  const payload = { expected: PID_PROJECT, run_epoch: RUN_EPOCH, recipe_token: before.recipe_token,
     inputs: before.stations.map(({ address, inputs }) => ({ address, inputs })), values: [{ name: "Start", value: true }] };
   const completion = f.window.SentinelRecipeBridge.apply(payload);
   await flush();
   const checkBlocked = () => {
-    for (const address of SCALE_PROJECT.addresses) assert.deepEqual(stationWords(f, address), ["—", "—"]);
+    for (const address of PID_PROJECT.addresses) assert.deepEqual(stationWords(f, address), ["—", "—"]);
     assert.equal(f.$("local-observation").hidden, true);
     assert.deepEqual(f.localRows(), []);
     assert.equal(input.disabled, true);
@@ -2118,12 +2138,19 @@ test("Rezeptmonitor sperrt Stationswörter und Skalierwerte bis zum bestätigend
   assert.equal(f.calls.filter(({ path }) => path === "/api/state").length, 1);
   await f.poll(before);
   checkBlocked();
+  const late = deferred();
+  f.startStatePoll(late.promise);
+  f.advance(1500);
+  late.resolve(applied);
+  await flush();
+  checkBlocked();
   await f.poll(stopped(65535, NEXT_RUN_EPOCH, "c".repeat(32)));
   assert.equal(status.textContent, "");
   assert.deepEqual(stationWords(f, 5), ["65535", "0"]);
   assert.equal(input.disabled, false);
   assert.deepEqual(f.localRows(), [
     ["MESSUNG.RAW", "0 · Simulator-Rohwert"], ["MESSUNG.VALID", "FALSE"], ["MESSUNG.VALUE", "0 · Simulator-Skalenwert"],
+    ...resetPIDRows,
   ]);
   assert.deepEqual(f.posts(), [{ path: "/api/recipe", payload }]);
 });
@@ -2337,6 +2364,56 @@ test("Lokaler ST-Monitor unterscheidet Simulator-Rohwert, Skalenwert und BOOL", 
   assert.deepEqual(f.localRows(), [["DB1.RAW", "FALSE"], ["DB1.VALUE", "TRUE"]]);
   await f.poll(new Error("Offline-Fixture"));
   assert.deepEqual(f.localRows(), []);
+  assert.deepEqual(f.posts(), []);
+});
+
+test("Lokaler ST-Monitor zeigt PID-Werte exakt, typgetreu und nur aus verfügbarem Simulatorzustand", async () => {
+  const pidProject = { ...PID_PROJECT, program: PID_PROJECT.program.replace(", MAX := 10000);", ", MAX := 65535);") };
+  const running = (locals) => stateOf(pidProject, { mode: "RUN", locals });
+  const f = await fixture(running(pidLocals(65535, -65535, 65_534_999_999, { armed: true, limit: true, valid: true })));
+  const panel = f.$("local-observation");
+  assert.equal(panel.hidden, false);
+  assert.deepEqual(f.localRows(), [
+    ["REGLER.ARMED", "TRUE"], ["REGLER.ERROR", "-65535 · Simulator-Regelfehler"], ["REGLER.FAULT", "FALSE"],
+    ["REGLER.INTEGRAL", "65534,999999 · Simulator-I-Anteil"], ["REGLER.LIMIT", "TRUE"],
+    ["REGLER.OUT", "65535 · Simulator-Stellwort"], ["REGLER.VALID", "TRUE"],
+  ]);
+  const values = () => Object.fromEntries(f.localRows());
+  await f.poll(running(pidLocals(65535, 65535, 65_535_000_000, { armed: true, valid: true })));
+  assert.equal(values()["REGLER.ERROR"], "65535 · Simulator-Regelfehler");
+  assert.equal(values()["REGLER.INTEGRAL"], "65535,000000 · Simulator-I-Anteil");
+  await f.poll(running(pidLocals(1, -1, 1, { armed: true, valid: true })));
+  assert.equal(values()["REGLER.INTEGRAL"], "0,000001 · Simulator-I-Anteil");
+  await f.poll(running(pidLocals(0, 0, 0, { fault: true })));
+  assert.deepEqual(f.localRows(), resetPIDRows.map(([name, value]) => [name, name === "REGLER.FAULT" ? "TRUE" : value]));
+
+  for (const [out, error, integral] of [[-1, -65536, -1], [65536, 65536, 65_535_000_001]]) {
+    await f.poll(running(pidLocals(out, error, integral)));
+    for (const field of ["OUT", "ERROR", "INTEGRAL"]) assert.equal(values()[`REGLER.${field}`], "—");
+  }
+  await f.poll(running({ "REGLER.INTEGRAL": Number.MAX_SAFE_INTEGER + 1, "REGLER.OUT": 0.5 }));
+  assert.deepEqual(f.localRows(), []);
+  for (const scanError of [undefined, "Scanfehler-Fixture"]) {
+    await f.poll(stateOf(pidProject, { locals: pidLocals(), scanError }));
+    assert.deepEqual(f.localRows(), resetPIDRows);
+  }
+  await f.poll(running(pidLocals(1, -1, 1, { armed: true, valid: true })));
+  await f.poll(new Error("Offline-Fixture"));
+  assert.equal(panel.hidden, true);
+  assert.deepEqual(f.localRows(), []);
+
+  const boolProject = { ...BASE, program: `VAR
+DB1 : STRUCT OUT : BOOL; ERROR : BOOL; INTEGRAL : BOOL; VALID : BOOL; FAULT : BOOL; LIMIT : BOOL; ARMED : BOOL; END_STRUCT;
+END_VAR
+DB1.OUT := TRUE;` };
+  await f.poll(stateOf(boolProject, { locals: {
+    "DB1.OUT": true, "DB1.ERROR": false, "DB1.INTEGRAL": true, "DB1.VALID": false,
+    "DB1.FAULT": true, "DB1.LIMIT": false, "DB1.ARMED": true,
+  } }));
+  assert.deepEqual(f.localRows(), [
+    ["DB1.ARMED", "TRUE"], ["DB1.ERROR", "FALSE"], ["DB1.FAULT", "TRUE"], ["DB1.INTEGRAL", "TRUE"],
+    ["DB1.LIMIT", "FALSE"], ["DB1.OUT", "TRUE"], ["DB1.VALID", "FALSE"],
+  ]);
   assert.deepEqual(f.posts(), []);
 });
 
