@@ -23,7 +23,7 @@ from hardware_report import read_hardware_report
 from modbus_read import ModbusReader, reply as modbus_reply, report_to_stderr
 from mqtt_publish import MqttPublisher, telemetry_packet
 from opcua_read import OpcUaReader
-from profile_map import preview_request as preview_profile_map
+from profile_map import preview_request as preview_profile_map, probe_request as probe_profile_map
 from project_store import (build_runtime, load_project, parse_project_json, project_of,
                            save_project, validate_project)
 from retain_store import RetainError, restore_checkpoint, save_checkpoint
@@ -38,6 +38,7 @@ _PREVIEW_ROUTES = {
     "/api/profile-check": check_profile,
     "/api/profile-usage": channel_usage,
     "/api/profile-map-preview": preview_profile_map,
+    "/api/profile-map-probe": probe_profile_map,
     "/api/runner-preview": preview_runner,
 }
 _WEB_PORT = 8080

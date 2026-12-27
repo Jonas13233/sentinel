@@ -74,7 +74,121 @@
       return "S" + address + ": " + (value === null ? "keine Ausgänge" : value);
     });
     if (zeroHash !== await hash("sentinel-profile-zero-v1\n" + review + "\n" + JSON.stringify(zero), subtle)) invalid();
-    return {program: doc.program, words, warning: zero.some(Boolean), mapHash, targetHash, review};
+    return {program: doc.program, words, zero, warning: zero.some(Boolean), mapHash, targetHash, review};
+  }
+
+  async function sample(data, job, active, subtle) {
+    const {stations, sample_sha256: digest} = model.fields.record(data, ["stations", "sample_sha256"], "Signalprobe");
+    const fail = () => { throw Error("Antwort passt nicht zum geprüften Signalbild."); };
+    if (!Array.isArray(stations) || stations.length !== job.plan.stations.length) fail();
+    const outputs = new Map();
+    const lines = job.plan.stations.map(({address, ident}, i) => {
+      const row = stations[i];
+      if (!Array.isArray(row) || row.length !== 3 || row[0] !== address) fail();
+      const [, hex, word] = row;
+      const bytes = new Uint8Array(ident === 21 ? 4 : 2);
+      let mask = 0;
+      for (const link of job.links) {
+        if (link.address !== address) continue;
+        if (link.port === "Q") mask |= 1 << link.bit;
+        else if (active.includes(link.symbol)) bytes[link.bit >> 3] |= 1 << (link.bit % 8);
+      }
+      if (hex !== Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("")) fail();
+      if (ident === 21 ? word !== null : !Number.isInteger(word) || word < 0 || word > 65535 || (word & ~mask)) fail();
+      if (!active.length && word !== job.zero[i]) fail();
+      outputs.set(address, word);
+      return "S" + address + " · E " + hex.toUpperCase() + (word === null ? " · keine Ausgänge" : " · QW " + word);
+    });
+    const binding = "sentinel-profile-probe-v1\n" + JSON.stringify([job.review, active, stations]);
+    if (digest !== await hash(binding, subtle)) fail();
+    const symbols = job.links.filter(link => link.port === "Q").map(link => {
+      const value = outputs.get(link.address) & (1 << link.bit);
+      return link.symbol + " · " + channel(link) + " = " + (value ? "EIN" : "AUS");
+    });
+    return {symbols, lines};
+  }
+
+  function post(browser, path, body) {
+    return browser.fetch(path, {
+      method: "POST", mode: "same-origin", redirect: "error", cache: "no-store",
+      headers: {"Content-Type":"application/json"}, signal: browser.AbortSignal.timeout(5000),
+      body: JSON.stringify(body),
+    });
+  }
+
+  function probePanel(get, el, browser, current) {
+    const inputs = get("inputs"), button = get("run-probe"), status = get("probe-status"), values = get("values");
+    const enabled = new Set();
+    let job, revision = 0;
+    function say(text, error = false) {
+      status.dataset.error = String(error);
+      status.textContent = text;
+    }
+    function invalidate() {
+      revision++;
+      values.hidden = true;
+      values.replaceChildren();
+      button.disabled = !job;
+      say(job ? "Noch kein Vergleich für dieses Bild." : "");
+    }
+    function reset(next) {
+      job = next;
+      enabled.clear();
+      inputs.replaceChildren();
+      invalidate();
+      if (!job) return;
+      for (const link of job.links) {
+        if (link.port !== "I") continue;
+        const toggle = el("button");
+        toggle.type = "button";
+        const refresh = () => {
+          const on = enabled.has(link.symbol);
+          toggle.setAttribute("aria-pressed", String(on));
+          toggle.textContent = link.symbol + " · " + channel(link) + " = " + (on ? "EIN" : "AUS");
+        };
+        toggle.addEventListener("click", () => {
+          if (!inputs.contains(toggle) || !current()) return;
+          if (!enabled.delete(link.symbol)) enabled.add(link.symbol);
+          refresh();
+          invalidate();
+        });
+        refresh();
+        inputs.append(toggle);
+      }
+      if (!inputs.children.length) inputs.textContent = "Keine zugeordneten Eingänge · konstantes Programm.";
+    }
+    button.addEventListener("click", async () => {
+      if (!job || !current() || button.disabled) return;
+      invalidate();
+      const start = revision, request = job;
+      const valid = () => start === revision && current();
+      const active = request.links.filter(l => enabled.has(l.symbol)).map(l => l.symbol);
+      button.disabled = true;
+      try {
+        const accepted = browser.confirm("V2-Projekt, Kanaldatei und Symbolbild an den Simulatorserver dieser Seite senden? Nur Vergleich, kein Buszugriff.\nEIN: " +
+          (active.join(", ") || "kein Eingang"));
+        if (!valid()) return;
+        if (!accepted) return say("Vergleich abgebrochen.");
+        say("Signalbild wird verglichen …");
+        status.focus();
+        const {source, mapping, review} = request;
+        const response = await post(browser, "/api/profile-map-probe", {source, mapping, review, active});
+        if (!valid()) return;
+        const data = await response.json();
+        if (!valid()) return;
+        if (!response.ok) throw Error(typeof data?.error === "string" ? data.error : "Signalprobe abgelehnt.");
+        const {symbols, lines} = await sample(data, request, active, browser.crypto?.subtle);
+        if (!valid()) return;
+        values.replaceChildren(...symbols.map(s => el("strong", s)), ...lines.map(s => el("div", s)));
+        values.hidden = false;
+        say("Quelle und Ziel stimmen für dieses Bild überein · keine Buswerte.");
+      } catch (error) {
+        if (valid()) say(error.message || "Vergleich fehlgeschlagen.", true);
+      } finally {
+        if (start === revision) button.disabled = !current();
+      }
+    });
+    return reset;
   }
 
   function mount(root, draft, browser) {
@@ -95,8 +209,10 @@
       try { return !!plan && planKey(plan) === planKey(draft.getPlan()); }
       catch { return false; }
     }
+    const resetProbe = probePanel(get, el, browser, current);
     function clear() {
       generation++;
+      resetProbe();
       get("review").hidden = true;
       for (const id of ["program", "zero", "hashes"]) get(id).textContent = "";
       const active = current();
@@ -253,11 +369,7 @@
         get("check").disabled = true;
         say("Übersetzung wird geprüft …");
         status.focus();
-        const response = await browser.fetch("/api/profile-map-preview", {
-          method: "POST", mode: "same-origin", redirect: "error", cache: "no-store",
-          headers: {"Content-Type":"application/json"}, signal: browser.AbortSignal.timeout(5000),
-          body: JSON.stringify({source: src.text, mapping: text}),
-        });
+        const response = await post(browser, "/api/profile-map-preview", {source: src.text, mapping: text});
         if (!valid()) return;
         const data = await response.json();
         if (!valid()) return;
@@ -270,6 +382,7 @@
           "Alle Eingänge 0 · berechnete Ausgangswörter · " + proof.words.join(" · ");
         get("hashes").textContent = "Kanaldatei SHA-256: " + proof.mapHash + "\nZieldatei SHA-256: " +
           proof.targetHash + "\nPrüfsumme für Export: " + proof.review;
+        resetProbe({source: src.text, mapping: text, review: proof.review, zero: proof.zero, plan, links});
         get("review").hidden = false;
         say(proof.warning ? "Warnung: Bei Eingängen 0 wären Ausgänge EIN." : "Übersetzung und Nullbild geprüft.", proof.warning);
       } catch (error) {

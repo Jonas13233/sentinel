@@ -345,6 +345,47 @@ CLI-Prüfsumme `review`, geordnete Ausgangswörter `at_zero` (ohne Ausgänge:
 `null`) und `zero_sha256` für den Abgleich von Prüfsumme und Nullbild.
 Keine Dateipfade, keine Übernahme, kein Buszugriff.
 
+### Signalbild von Quelle und Ziel vergleichen
+
+Nach **Übersetzung vorprüfen** im [Beispiel mit Start und Lampe](#v2-symbole-im-mischprofil-zuordnen)
+erscheint unter dem Zieltext die **Signalprobe**. Sie ist vom direkten ST
+und den Prüfbytes weiter oben unabhängig. Keine Online-Anzeige, kein
+Schalten und keine Rückmeldung vom Bus.
+
+1. **Start · S7.I31** auf **AUS** lassen. **Signalbild vergleichen**
+   drücken und das Senden an den vertrauten Simulatorserver bestätigen.
+2. **Start** anklicken. Das stellt nur das künstliche Eingangsbild um
+   und löscht das alte Ergebnis. Den Vergleich erneut auslösen.
+3. **Start** wieder ausschalten und nochmals vergleichen.
+
+| Start (Quelle S5.I0) | Prüfbytes S7 | Lampe (Quelle S5.Q0 → Ziel S6.Q15) | S6 QW |
+|---|---|---|---:|
+| AUS | 00000000 | AUS | 0 |
+| EIN | 00000080 | EIN | 32768 |
+| AUS | 00000000 | AUS | 0 |
+
+Alle nicht gewählten Eingänge sind 0. Bei mehreren Eingangssymbolen
+kann man beliebige Kombinationen wählen. Konstante Programme brauchen
+keinen Eingang. Änderungen an Plan, Quelle oder Zuordnung verwerfen die
+Probe. Es gibt keine automatische Wiederholung.
+
+Jeder bestätigte Vergleich sendet die vollständige V2-Datei, die Kanaldatei,
+die Prüfsumme und die Liste der eingeschalteten Eingangssymbole als
+`source`, `mapping`, `review`, `active` an `POST /api/profile-map-probe`.
+Der Server übersetzt erneut. Die Prüfsumme muss zur Web- oder CLI-Vorschau
+passen. Sie bindet die Dateien und das Ziel, ist aber **kein Ticket**.
+Der zustandslose Rechenweg benötigt keine vorherige Browsersitzung.
+
+Zwei getrennte, temporäre Laufzeitkerne berechnen je einen Scan mit
+demselben symbolischen Bild. Der Vergleich prüft das übernommene
+Ziel-Eingangsbild und sämtliche Ziel-Ausgangswörter gegen die umgelegten
+Quellwerte. Beide Kerne gehen anschließend in STOP. Nur bei Übereinstimmung
+liefert der Server je Station Adresse, Eingangsbytes und berechnetes
+Ausgangswort (ohne Ausgänge: `null`). Der Browser prüft den Bezug zur
+Vorschau und zum ausgewählten Bild und zeigt die Ausgangssymbole an.
+Ein übereinstimmendes Bild belegt weder alle Kombinationen noch die
+Verdrahtung. Das Simulatorprojekt und der RAM-Stand bleiben unverändert.
+
 ## Symbolisches ST als Mischprofil exportieren
 
 Nur Offline-Übersetzung. Anders als beim [festen Runner](KANALZUORDNUNG.md)

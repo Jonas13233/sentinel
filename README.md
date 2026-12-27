@@ -481,8 +481,11 @@ Keine Busöffnung und keine Änderung am folgenden Festplan.
 Für symbolisches ST **V2-Symbole auf Mischprofilkanäle legen** öffnen.
 Die [Schrittfolge zum Beispiel](PROFIBUS.md#v2-symbole-im-mischprofil-zuordnen)
 zeigt die Bitwahl für Start und Lampe, das Speichern der Kanaldatei und
-die separate Prüfung von Zieltext und Nullbild. Weder der laufende Simulator
-noch das direkte ST im Mischprofil werden dadurch ersetzt.
+die separate Prüfung von Zieltext und Nullbild. Danach lässt sich per
+[Signalprobe](PROFIBUS.md#signalbild-von-quelle-und-ziel-vergleichen)
+z. B. Start ein- und ausschalten und die Berechnung von Lampe in Quelle und
+Ziel vergleichen. Das ist keine Bedienung der Stationen. Weder der laufende
+Simulator noch das direkte ST im Mischprofil werden dadurch ersetzt.
 
 `python3 -B dp_identify.py examples/mischprofil.shadow.json` zeigt nur die
 erwarteten Typen. Der getrennte [aktive Typabgleich](PROFIBUS.md#stationstypen-mit-dem-mischprofil-vergleichen)

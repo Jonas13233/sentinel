@@ -82,7 +82,21 @@
   border-top: 1px solid #b2c7d7;
 }
 .simulator #pm-review { padding: .6rem; color: #162f47; background: #eef5fb; }
-.simulator #pm-status[data-error="true"], .simulator #pm-zero[data-error="true"] {
+.simulator #pm-probe {
+  border-top: 1px solid #647c93;
+  padding-top: .65rem;
+}
+.simulator #pm-inputs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: .4rem;
+  margin-bottom: .65rem;
+}
+.simulator #pm-inputs button[aria-pressed="true"] { background: #164b69; color: white; }
+.simulator #pm-values { padding: .5rem; background: white; font: 1rem/1.5 var(--mono); }
+.simulator #pm-values > strong { display: block; }
+.simulator #pm-status[data-error="true"], .simulator #pm-zero[data-error="true"],
+.simulator #pm-probe-status[data-error="true"] {
   padding: .45rem;
   background: #fff3f4;
   color: #7d2235;

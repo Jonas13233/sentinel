@@ -719,6 +719,15 @@ S5.Q0 := M.Aktiv;</code></pre>
             <p id="pm-zero"></p>
             <p id="pm-hashes"></p>
             <p>Export nur separat mit profile_map.py. Prüfsumme vor dem Export dort vergleichen.</p>
+            <section id="pm-probe" aria-labelledby="pm-probe-title">
+              <strong id="pm-probe-title">Signalprobe · nur Rechenwerte</strong>
+              <p>Eingänge für ein künstliches Bild wählen. Alle anderen Eingänge sind 0.
+                Die Probe vergleicht Quellprogramm und Zieltext, ohne die SPS zu bedienen.</p>
+              <div id="pm-inputs"></div>
+              <button id="pm-run-probe" type="button" disabled>Signalbild vergleichen</button>
+              <p id="pm-probe-status" role="status" aria-atomic="true" tabindex="-1"></p>
+              <div id="pm-values" hidden></div>
+            </section>
           </div>
         </details>
         <details id="mp-link">

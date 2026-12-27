@@ -1131,3 +1131,180 @@ test("V2-Kanalplan: Alias, Doppelbelegung, fehlendes WebCrypto und unzulässige 
   data.links.push({...data.links[0],symbol:"Andere"});
   assert.throws(()=>pm.mapping(Buffer.from(JSON.stringify(data)),source,doc), /doppelt/);
 });
+
+async function signalFixture() {
+  const f = await mappingFixture();
+  const field = f.field;
+  assert.equal(field("run-probe").disabled,true);
+  await f.pick("file",channelFile);
+  field("check").click();
+  f.calls[0].answer(previewReply());
+  await flush();
+  const input = field("inputs").querySelector("button");
+  const button = field("run-probe"), values = field("values");
+  assert.equal(input.getAttribute("aria-pressed"),"false");
+  assert.equal(button.disabled,false);
+  return {...f,input,button,values};
+}
+
+function signalReply(active, rows, review = previewReply().review) {
+  const stations = rows || [[5,"0000",0],[6,"0000",active.length ? 32768 : 0],
+    [7,active.length ? "00000080" : "00000000",null]];
+  return {stations,sample_sha256:mapHash("sentinel-profile-probe-v1\n" + JSON.stringify([review,active,stations]))};
+}
+
+test("Symbolprobe: AUS → EIN → AUS mit Bestätigung und ohne Eingriff in Entwurf und Prüfbytes", async () => {
+  const {input,button,values,win,field,calls,draft,rows} = await signalFixture();
+  const old = draft.get();
+  win.yes = false;
+  button.click();
+  assert.equal(calls.length,1);
+  assert.equal(values.hidden,true);
+  win.yes = true;
+  for (const [step,on] of [false,true,false].entries()) {
+    if (step) input.click();
+    assert.equal(calls.length,step+1);
+    assert.equal(values.hidden,true);
+    assert.equal(values.textContent,"");
+    assert.equal(input.getAttribute("aria-pressed"),String(on));
+    const active = on ? ["Start"] : [];
+    button.click();
+    assert.equal(button.disabled,true);
+    const {url,options,answer} = calls.at(-1);
+    assert.equal(url,"/api/profile-map-probe");
+    assert.deepEqual([options.method,options.mode,options.redirect,options.cache],["POST","same-origin","error","no-store"]);
+    assert.deepEqual(JSON.parse(options.body),{source:v2File,mapping:channelFile,review:previewReply().review,active});
+    answer(signalReply(active));
+    await flush();
+    assert.equal(button.disabled,false);
+    assert.equal(values.hidden,false,field("probe-status").textContent);
+    assert.match(values.textContent,on ? /Lampe · S6.Q15 = EIN/ : /Lampe · S6.Q15 = AUS/);
+    assert.match(values.textContent,on ? /QW 32768/ : /QW 0/);
+    assert.deepEqual(draft.get(),old);
+    assert.deepEqual(rows().map(r=>r.input.value),inputs);
+  }
+  assert.equal(calls.length,4);
+});
+
+test("Symbolprobe: Wechsel während Dialog, Antwort, JSON und SHA verwirft auch zurückgewechselte Bilder", async () => {
+  const {input,button,values,win,calls,field,edit,get} = await signalFixture();
+  const flip = () => { input.click(); input.click(); };
+  win.confirm = () => { flip(); return true; };
+  button.click();
+  assert.equal(calls.length,1);
+  win.confirm = () => true;
+  button.click();
+  const old = calls.at(-1);
+  flip();
+  button.click();
+  calls.at(-1).answer(signalReply([]));
+  await flush();
+  old.fail(Error("alt"));
+  await flush();
+  assert.equal(values.hidden,false);
+  assert.match(field("probe-status").textContent,/stimmen/);
+  button.click();
+  let resolve;
+  calls.at(-1).answer(new Promise(done=>{resolve=done;}));
+  await flush();
+  flip();
+  resolve(signalReply([]));
+  await flush();
+  assert.equal(values.hidden,true);
+  const digest = win.crypto.subtle.digest;
+  let finish;
+  win.crypto.subtle.digest = (...args) => new Promise(done=>{finish=()=>done(digest(...args));});
+  button.click();
+  calls.at(-1).answer(signalReply([]));
+  await flush();
+  edit(get("master"),"8");
+  finish();
+  await flush();
+  assert.equal(values.textContent,"");
+  assert.equal(field("review").hidden,true);
+  assert.equal(button.disabled,true);
+  assert.equal(field("inputs").children.length,0);
+  assert.equal(field("probe-status").textContent,"");
+});
+
+test("Symbolprobe: keine Anzeige bei falschen Bytes, Reihenfolge, Prüfstand, Richtung oder Nullbild", async () => {
+  const {input,button,values,calls,field} = await signalFixture();
+  const wrong = rows=>signalReply([],rows);
+  const a=[5,"0000",0], b=[6,"0000",0], c=[7,"00000000",null];
+  for (const answer of [wrong([b,a,c]),wrong([a,b]),wrong([a,b,[7,"00000001",null]]),
+    wrong([a,b,[7,"00000000",0]]),wrong([a,[6,"0000",32768],c]),wrong([a,[6,"0000",false],c]),
+    wrong([a,[6,"0000",65536],c]),signalReply([],null,"alt"),{...wrong([a,b,c]),extra:1}]) {
+    button.click();
+    calls.at(-1).answer(answer);
+    await flush();
+    assert.equal(values.hidden,true);
+    assert.equal(field("probe-status").dataset.error,"true");
+  }
+  input.click();
+  button.click();
+  calls.at(-1).answer(signalReply(["Start"],[a,[6,"0000",1],[7,"00000080",null]]));
+  await flush();
+  assert.equal(values.hidden,true);
+  button.click();
+  calls.at(-1).answer({error:"Signalprobe nicht bestätigt."},false);
+  await flush();
+  assert.match(field("probe-status").textContent,/nicht bestätigt/);
+  assert.equal(values.hidden,true);
+  assert.equal(button.disabled,false);
+});
+
+test("Symbolprobe: offene Probe nach Lösen der Bindung nicht wieder verwendbar", async () => {
+  const {input,button,field,calls,values} = await signalFixture();
+  input.click();
+  button.click();
+  field("links").querySelector("button").click();
+  calls.at(-1).answer(signalReply(["Start"]));
+  await flush();
+  assert.equal(button.disabled,true);
+  assert.equal(values.hidden,true);
+  assert.equal(field("review").hidden,true);
+  input.click();
+  button.click();
+  assert.equal(calls.length,2);
+});
+
+test("Symbolprobe: zwei Eingänge, unabhängige Ausgänge und konstantes Programm", async () => {
+  const {field, pick, calls} = await mappingFixture();
+  const project = JSON.parse(v2File), map = JSON.parse(channelFile);
+  project.symbols.push({name:"Sperre",address:5,port:"I",bit:1},{name:"Ruhe",address:5,port:"Q",bit:1});
+  map.links.push({symbol:"Sperre",address:7,port:"I",bit:0},{symbol:"Ruhe",address:5,port:"Q",bit:3});
+  const load = async (target, zero) => {
+    const source = JSON.stringify(project);
+    map.project_sha256 = mapHash(source);
+    const mapping = JSON.stringify(map);
+    await pick("source", source);
+    await pick("file", mapping);
+    const reply = previewReply(mapping,source,target,zero);
+    field("check").click();
+    calls.at(-1).answer(reply);
+    await flush();
+    assert.equal(field("review").hidden, false, field("status").textContent);
+    return reply.review;
+  };
+  project.program = "Lampe := Start AND NOT Sperre; Ruhe := Sperre;";
+  const review = await load("S6.Q15 := S7.I31 AND NOT S7.I0;\nS5.Q3 := S7.I0;\n",[0,0,null]);
+  const [start,block] = field("inputs").children;
+  block.click();
+  start.click();
+  field("run-probe").click();
+  const active = ["Start","Sperre"];
+  assert.deepEqual(JSON.parse(calls.at(-1).options.body).active,active);
+  calls.at(-1).answer(signalReply(active,[[5,"0000",8],[6,"0000",0],[7,"01000080",null]],review));
+  await flush();
+  assert.match(field("values").textContent,/Lampe · S6.Q15 = AUS.*Ruhe · S5.Q3 = EIN/);
+  project.program = "Ruhe := TRUE;";
+  map.links = map.links.slice(-1);
+  const constant = await load("S5.Q3 := TRUE;\n",[8,0,null]);
+  assert.equal(field("inputs").children.length,0);
+  assert.match(field("inputs").textContent,/konstantes/);
+  field("run-probe").click();
+  assert.deepEqual(JSON.parse(calls.at(-1).options.body).active,[]);
+  calls.at(-1).answer(signalReply([],[[5,"0000",8],[6,"0000",0],[7,"00000000",null]],constant));
+  await flush();
+  assert.match(field("values").textContent,/Ruhe · S5.Q3 = EIN/);
+});

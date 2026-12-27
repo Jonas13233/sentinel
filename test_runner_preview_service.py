@@ -25,6 +25,7 @@ ROUTE = "/api/runner-preview"
 PROFILE = "/api/profile-check"
 USAGE = "/api/profile-usage"
 MAPPING = "/api/profile-map-preview"
+PROBE = "/api/profile-map-probe"
 HOST = "192.0.2.1:8080"
 MAX_BYTES = 1024 * 1024
 EXAMPLE = Path(__file__).with_name("examples") / "et200l-runner.map.json"
@@ -168,6 +169,105 @@ class RunnerPreviewServiceTest(unittest.TestCase):
                         encoded(dict(source=source, mapping=mapping.ljust(65537))),
                         raw.replace(b"31}", b"32}"), b"\xff", b'{"source":"x","mapping":"\\ud800"}']:
             self.request(path=MAPPING, raw=invalid, status=400, diagnostic=True)
+
+    def _probe(self, source=None, mapping=None):
+        source = source if source is not None else EXAMPLE.with_name("symbolik.json").read_bytes()
+        mapping = mapping if mapping is not None else EXAMPLE.with_name("mischprofil.kanaele.json").read_bytes()
+        data = dict(source=source.decode(), mapping=mapping.decode())
+        review = self.request(path=MAPPING, raw=encoded(data), status=200)["review"]
+        return dict(data, review=review, active=[])
+
+    def test_symbol_probe_accepts_exact_cli_review_without_a_server_session(self):
+        source = EXAMPLE.with_name("symbolik.json").read_bytes()
+        mapping = EXAMPLE.with_name("mischprofil.kanaele.json").read_bytes()
+        review = profile_map.preview(source, mapping)[2]
+        data = dict(source=source.decode(), mapping=mapping.decode(), review=review, active=["Start"])
+        reply = self.request(path=PROBE, raw=encoded(data), status=200)
+        self.assertEqual(reply["stations"][1], [6, "0000", 32768])
+        self.request(path=PROBE, raw=encoded(dict(data, mapping=data["mapping"] + " ")), status=400)
+
+    def test_symbol_probe_reference_and_target_are_private_and_return_to_stop(self):
+        data = self._probe()
+        for active, word, hex_input in [([], 0, "00000000"), (["Start"], 32768, "00000080"), ([], 0, "00000000")]:
+            data["active"] = active
+            job = profile_map._verified(data["source"].encode(), data["mapping"].encode())
+            with patch.object(profile_map, "_verified", return_value=job):
+                reply = self.request(path=PROBE, raw=encoded(data), status=200)
+            rows = [[5, "0000", 0], [6, "0000", word], [7, hex_input, None]]
+            bound = b"sentinel-profile-probe-v1\n" + encoded([data["review"], active, rows])
+            self.assertEqual(reply, {"stations": rows, "sample_sha256": profile_map._digest(bound)})
+            self.assertEqual((job.runtime.mode, job.scan.mode), ("STOP", "STOP"))
+            self.assertEqual(job.runtime.station_words(), ((5, int(bool(active)), 0),))
+
+    def test_symbol_probe_all_combinations_different_stations_and_constant(self):
+        data = self._probe()
+        source, mapping = json.loads(data["source"]), json.loads(data["mapping"])
+        source["addresses"].append(9)
+        source["symbols"].extend([dict(name="Sperre", address=9, port="I", bit=15),
+                                  dict(name="Ruhe", address=9, port="Q", bit=0)])
+        source["program"] = "Lampe := Start AND NOT Sperre; Ruhe := NOT Start XOR Sperre;"
+        mapping["links"].extend([dict(symbol="Sperre", address=5, port="I", bit=15),
+                                 dict(symbol="Ruhe", address=5, port="Q", bit=3)])
+        mapping["stations"].reverse()
+        mapping["project_sha256"] = profile_map._digest(encoded(source))
+        data = self._probe(encoded(source), encoded(mapping))
+        for start in (False, True):
+            for blocked in (False, True):
+                data["active"] = (["Start"] if start else []) + (["Sperre"] if blocked else [])
+                reply = self.request(path=PROBE, raw=encoded(data), status=200)
+                self.assertEqual(reply["stations"], [
+                    [7, "00000080" if start else "00000000", None],
+                    [6, "0000", 32768 if start and not blocked else 0],
+                    [5, "0080" if blocked else "0000", 8 if start == blocked else 0]])
+        source["program"] = "Ruhe := TRUE;"
+        mapping["links"] = mapping["links"][-1:]
+        mapping["project_sha256"] = profile_map._digest(encoded(source))
+        data = self._probe(encoded(source), encoded(mapping))
+        self.assertEqual(self.request(path=PROBE, raw=encoded(data), status=200)["stations"][-1], [5, "0000", 8])
+        self.request(path=PROBE, raw=encoded(dict(data, active=["Start"])), status=400)
+
+    def test_symbol_probe_rejects_stale_unmapped_and_foreign_requests_before_scan(self):
+        data = self._probe()
+        raw = encoded(data)
+        self.request(path=PROBE, raw=raw, status=404, handler_type=MemoryLiveHandler,
+                     headers={"Origin": "https://" + HOST}, consumed=0)
+        self.request(path=PROBE, raw=raw, method="GET", status=404, consumed=0)
+        self.request(path=PROBE + "?x", raw=raw, status=400, consumed=0)
+        self.request(path=PROBE, raw=raw, headers={"Origin": "null"}, status=403, consumed=0)
+        with patch.object(Runtime, "scan", side_effect=AssertionError("unexpected scan")):
+            for changes in [dict(mapping=data["mapping"] + " "), dict(source=data["source"] + "\n"),
+                            dict(review=""), dict(inputs=[]), dict(active=["Lampe"]), dict(active=["start"]),
+                            dict(active=["Start", "Start"]), dict(active=[False]), dict(active=[[]]),
+                            dict(active="Start"), dict(active=["x"] * 257)]:
+                self.request(path=PROBE, raw=encoded(dict(data, **changes)), status=400)
+            self.request(path=PROBE, raw=raw[:-1] + b',"active":[]}', status=400)
+
+    def test_symbol_probe_discards_failures_and_mismatch_and_stops_both(self):
+        data = self._probe()
+        for fault in ("source", "target", "input", "output", "stop"):
+            job = profile_map._verified(data["source"].encode(), data["mapping"].encode())
+            evaluate = job.scan.evaluate
+
+            def faulty(*args, **kwargs):
+                if fault == "target":
+                    raise profile_map.ScanError("intern")
+                inputs, outputs = evaluate(*args, **kwargs)
+                if fault == "input":
+                    inputs[7] = 1
+                if fault == "output":
+                    outputs[6] = 1
+                if fault == "stop":
+                    job.scan.stop()
+                return inputs, outputs
+
+            with self.subTest(fault=fault), ExitStack() as stack:
+                stack.enter_context(patch.object(profile_map, "_verified", return_value=job))
+                stack.enter_context(patch.object(job.scan, "evaluate", side_effect=faulty))
+                if fault == "source":
+                    stack.enter_context(patch.object(job.runtime, "scan", side_effect=profile_map.ScanError("intern")))
+                answer = self.request(path=PROBE, raw=encoded(data), status=400)
+                self.assertNotIn("intern", answer["error"])
+                self.assertEqual((job.runtime.mode, job.scan.mode), ("STOP", "STOP"))
 
     def test_static_profile_usage_without_scan_or_service_state(self):
         doc = json.loads(self.profile)
