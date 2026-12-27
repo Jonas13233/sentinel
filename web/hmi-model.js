@@ -211,7 +211,9 @@
     }
   }
 
-  const api = Object.freeze({ MAX_BYTES, validate, encode, decode, sameProject });
+  // Auch die Runner-Zuordnung bindet einen unveränderten V2-Entwurf ein.
+  const api = Object.freeze({ MAX_BYTES, validate, encode, decode, sameProject, snapshotProject,
+    fields: Object.freeze({ record, list, integer }) });
   if (commonJS) module.exports = api;
   if (typeof window !== "undefined") window.SentinelHMIModel = api;
 })();

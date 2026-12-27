@@ -1456,6 +1456,25 @@ test("Mapping-Snapshot stellt Kopien ohne Requests bereit und isoliert Listenerf
   assert.deepEqual(observed, [[[], "RUN"]]);
 });
 
+test("Runner-Entwurfsadapter liest auch bei frischem GET keine Prozesswerte", async () => {
+  const state = stateOf();
+  const { snapshot, $ } = await fixture(state);
+  let reads = 0;
+  for (const station of state.stations) {
+    for (const key of ["inputs", "outputs"]) {
+      const value = station[key];
+      Object.defineProperty(station, key, { configurable: true, get() { reads++; return value; } });
+    }
+  }
+  assert.deepEqual(structuredClone(snapshot.getDraft()), { project: BASE, error: null });
+  assert.equal(reads, 0);
+  assert.equal(snapshot.get().stations.length, 2);
+  assert.ok(reads > 0, "Kontrolle: der normale Snapshot liest das beobachtete Abbild");
+  edit($("addresses"), "2");
+  assert.equal(snapshot.getDraft().project, null);
+  assert.match(snapshot.getDraft().error, /Adressliste/);
+});
+
 test("Mapping-Snapshot prüft Entwurfsdaten und gibt Runtime-Daten nur für den exakten Entwurf frei", async () => {
   const f = await fixture();
   const { $, snapshot } = f;

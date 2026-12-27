@@ -397,6 +397,18 @@ noch Live-Konfiguration. Kein Scan, kein FDL- oder Buszugriff; alle Aussagen
 beziehen sich nur auf die Aufzeichnung, nicht auf den physischen Zustand.
 Siehe [Diagnoseaufzeichnung: Bedienung, Dateiformat und Diagnoseauslegung](DIAGNOSE.md).
 
+## ET 200L · Kanalzuordnung
+
+Für den **Runner-Festplan V2** gibt es eine eigene lokale Zuordnung.
+Im Busentwurf [Stationen 5 und 9](examples/et200l-runner.bus.json) laden und
+übernehmen, [ST mit Symbolen](examples/symbolik.json) als Entwurf importieren.
+Unter **ET 200L · Kanalzuordnung → Neu verbinden** an Station **ID 2,
+Busadresse 9** die Kacheln `S9.I3` und `S9.Q5` nacheinander auswählen und
+`Start` bzw. `Lampe` ausdrücklich zuordnen. Alternativ die
+[Zuordnungsdatei](examples/et200l-runner.map.json) auswählen, Vorschau prüfen
+und übernehmen. Weder ST noch E/A werden umgeschrieben oder übertragen.
+Die Datei enthält den Quelltext. [Bedienung, Dateiformat und Sperren](KANALZUORDNUNG.md).
+
 ## Virtuelle E/A-Zuordnung (Lernstation)
 
 [`examples/lernstation.bus.json`](examples/lernstation.bus.json) im
@@ -1186,6 +1198,8 @@ Inbetriebnahme. Für die Beispiele hier den Hardware-Prüfstand nicht öffnen.
   (Node.js, ohne Server oder Geräte). Bedienfolge und Fehlerfälle: [BUSPLAN.md](BUSPLAN.md).
 - `node --test dp-diagnosis.test.cjs`: Offline-Dateiformat, Soll-Ist-Abgleich,
   Diagnoseblöcke und Verlauf mit synthetischen Daten, ohne Server oder Geräte.
+- `node --test runner-map.test.cjs runner-map-panel.test.cjs`: ET-200L-Kanäle,
+  explizite Verbindungen, Standvergleich, Import und Wiederherstellung.
 - `node --test io-map.test.cjs`: Modell, Kanalprofil und Dateiformat der
   virtuellen E/A-Zuordnung, ohne Server oder Geräte. Bedien- und Fehlerprüfungen:
   [EA-ZUORDNUNG.md](EA-ZUORDNUNG.md).

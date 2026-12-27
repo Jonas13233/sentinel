@@ -1,0 +1,85 @@
+# ET 200L · Kanalzuordnung
+
+Dieses Werkzeug verbindet **im lokalen Entwurf** die BOOL-Symbole eines
+ST-Projekts mit den Prozessbits des [DP-Runner-Festplans](BUSPLAN.md).
+Der Simulator führt weiterhin die ursprünglichen Adressen aus. Hier werden
+weder Signale angezeigt noch ST übersetzt, geprüft, gestartet oder übertragen.
+Ein Bit ist keine Klemmenbezeichnung. Eine Zuordnung belegt weder eine passende
+Siemens-Baugruppe noch deren tatsächliche Verdrahtung.
+
+## Zwei Kanäle von Hand planen
+
+1. Im **PROFIBUS-Busentwurf** den [Runner-Plan](examples/et200l-runner.bus.json)
+   laden und **Datei übernehmen und Busentwurf ersetzen** wählen. Master 2,
+   Stations-ID 1 mit Adresse 5, Stations-ID 2 mit Adresse 9. Die ID ist **nicht**
+   die Busadresse. Die steckplatzbasierte [Lernzuordnung](EA-ZUORDNUNG.md)
+   bleibt gesperrt.
+2. Im ST-Arbeitsbereich [symbolik.json](examples/symbolik.json) über
+   **JSON als Entwurf importieren** öffnen. **Nicht speichern oder starten.**
+   Die Quelle ist der lokale Entwurf, auch mit ungespeicherten Eingaben,
+   kein Vergleich mit einem installierten Programm. Sowohl das geladene
+   Projekt als auch der Editor müssen im ST-Modus sein.
+3. Im Projektbaum **ET 200L · Kanalzuordnung** öffnen und **Neu verbinden**
+   drücken. Auch an Adresse 5 ist kein Kanal vorbelegt. **Station 2 ·
+   Busadresse 9** wählen. Die 32 Kacheln zeigen I0–I15 und Q0–Q15,
+   jeweils frei oder mit Symbolnamen. Kein Steckplatz ist erforderlich.
+4. Jeweils die Kachel, dann im Auswahlfeld das passende Symbol und zuletzt
+   **Zuordnen** wählen. Unter **Alle Zuordnungen** die beiden Paare prüfen:
+
+   | Busoperand | Symbol | Simulatoroperand |
+   | --- | --- | --- |
+   | S9.I3 | Start | S5.I0 |
+   | S9.Q5 | Lampe | S5.Q0 |
+
+   Es bleiben 62 freie Kanäle im Gesamtplan. Die Liste der nicht zugeordneten
+   ST-Symbole ist jetzt leer. Das ist keine Prüfung, welche Signale das
+   Programm tatsächlich verwendet. Das Auswahlfeld bietet nur
+   passende Richtungen an. Verschieben oder Ersetzen erfordert Bestätigung.
+   Zum Entfernen die belegte Kachel wählen und **Zuordnung lösen** drücken.
+5. Über **Zuordnung als JSON herunterladen** den Entwurf sichern. Der
+   Download enthält beide vollständigen Entwürfe einschließlich ST-Quelltext.
+   Die Speicherung im Browser überprüfen; die Warnung beim Verlassen der Seite
+   bleibt bei Änderungen gegenüber dem Ausgangsstand auch nach dem Klick aktiv.
+6. Zum Wiederherstellen dieselben Entwürfe verbinden, **Zuordnungsdatei wählen**
+   und den Download oder [das Beispiel](examples/et200l-runner.map.json)
+   öffnen. Die Vorschau zeigt alle Paare. **Auswahl verwerfen** lässt den
+   vorherigen Stand unverändert. Erst **Vorschau übernehmen** ersetzt die
+   Bindungen, bei ungesicherten Änderungen nach zusätzlicher Bestätigung.
+
+## Fehlerfälle und Rückweg
+
+- Eine Teilnehmeradresse ändern, ohne sie zu übernehmen. Die Zuordnung wird
+  gesperrt. Die Eingabe zurücksetzen, dann **Erneut prüfen** wählen. Gleiches
+  gilt nach einer ST-Änderung und ihrer exakten Rücknahme. Bei abweichendem Stand
+  lässt sich die alte Zuordnung nicht reaktivieren. **Alten Stand als JSON retten**
+  exportiert nach Bestätigung nur die ursprünglichen Daten. **Neu verbinden**
+  verwirft nach Bestätigung den alten Stand und startet wieder ohne Bindungen.
+- In einer Kopie den ersten Link von Stations-ID 2 auf 9 ändern: Unbekannte
+  ID, keine Übernahme. Ebenso unzulässig sind Bit 16, ein Ausgangssymbol an
+  einem Eingang, ein mehrfach gebundenes Symbol oder ein mehrfach belegter Kanal.
+- Auch eine Änderung an einer unbenutzten Station oder anderer ST-Leerraum
+  lässt den Dateiimport scheitern. Ein Quellenwechsel verwirft offene Vorschauen
+  und verspätete Dateiergebnisse. Die Datei ist kein Weg zum Laden eines anderen
+  Busplans oder Programms.
+
+## Dateivertrag und Tests
+
+`sentinel-runner.map.json` ist striktes UTF-8-JSON bis 2 MiB. Genau die Felder
+`format: "sentinel-runner-map"`, `version: 1`, `plan`, `project`, `links`:
+`plan` ist ein vollständiger Runner-Busplan V2; `project` enthält genau
+`addresses`, `program` und `symbols` (1–256), ohne ST-Dateiversion. Das
+entsprechende V2-ST-Projekt darf serialisiert höchstens 64 KiB belegen.
+Bis zu 256 Links der Form
+`{"stationId":2,"port":"I","bit":3,"symbol":"Start"}` sind möglich,
+auch ein leerer oder unvollständiger Entwurf. Die gemeinsame Prüfung von
+Plan und ST vergleicht validierte Inhalte, einschließlich Listenreihenfolge,
+Symbolschreibung und Text ab Editor-Schnittstelle. Der Editor vereinheitlicht
+Zeilenenden bereits vor der Übergabe. Die Reihenfolge von JSON-Objektfeldern
+ist unerheblich. Doppelte Schlüssel sind unzulässig.
+
+Die Datei kann weder vom DP-Runner noch vom Live-Prüfstand als Projekt
+gestartet werden. Es gibt keine automatische Verbindung zum Prüfstand mit
+Master 0 und keine Aussage über zulässige reale Ausgänge.
+
+Offline-Tests: `node --test runner-map.test.cjs runner-map-panel.test.cjs`
+und `python3 -B -m unittest test_engineering` (Asset-Auslieferung im Speicher).

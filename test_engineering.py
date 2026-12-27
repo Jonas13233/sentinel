@@ -22,6 +22,7 @@ SYMBOLIC = {"addresses": [5, 6], "program": "Lamp := Start;", "symbols": [START,
 CONFLICT = {"error": "Serverprojekt wurde inzwischen geändert."}
 EPOCH_CONFLICT = {"error": "RUN-Epoche fehlt oder ist nicht mehr aktuell."}
 HMI_ASSETS = ("/hmi-model.js", "/hmi-panel.js", "/hmi.css")
+RUNNER_MAP_ASSETS = ("/runner-map.js", "/runner-map-panel.js", "/runner-map.css")
 RECIPE_ASSETS = ("/recipe-model.js", "/recipes.js", "/recipes.css")
 
 
@@ -216,9 +217,10 @@ class EngineeringHTTPTest(unittest.TestCase):
                     if mime == "text/javascript":
                         scripts.append((url.path, deferred))
                 self.assertIn("/st-editor.js", paths)
-                for path in (*HMI_ASSETS, *RECIPE_ASSETS):
+                for path in (*HMI_ASSETS, *RUNNER_MAP_ASSETS, *RECIPE_ASSETS):
                     self.assertEqual(paths.count(path), 1, path)
-                required_scripts = ("/app.js", "/io-map.js", *HMI_ASSETS[:2], *RECIPE_ASSETS[:2])
+                required_scripts = ("/app.js", "/bus-plan.js", "/bus-panel.js", "/io-map.js",
+                                    HMI_ASSETS[0], *RUNNER_MAP_ASSETS[:2], HMI_ASSETS[1], *RECIPE_ASSETS[:2])
                 self.assertEqual([script for script in scripts if script[0] in required_scripts],
                                  [(path, True) for path in required_scripts])
 
@@ -236,8 +238,8 @@ class EngineeringHTTPTest(unittest.TestCase):
                                r'<div id="recipes-root"><p class="hint">Der lokale Rezepteditor ist nicht verfügbar\.[^<]*'
                                r'</p></div>\s*</section>\s*<section id="stationen"(?=\s|>)')
 
-    def test_live_handler_does_not_expose_hmi_or_recipe_assets(self):
-        for path in (*HMI_ASSETS, *RECIPE_ASSETS):
+    def test_live_handler_does_not_expose_hmi_recipe_or_runner_map_assets(self):
+        for path in (*HMI_ASSETS, *RECIPE_ASSETS, *RUNNER_MAP_ASSETS):
             with self.subTest(path=path):
                 replies = []
                 handler = SimpleNamespace(path=path, local=lambda: True, reply=lambda *args: replies.append(args))

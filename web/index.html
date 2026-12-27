@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="/events.css">
   <link rel="stylesheet" href="/alarms.css">
   <link rel="stylesheet" href="hmi.css">
+  <link rel="stylesheet" href="runner-map.css">
   <link rel="stylesheet" href="recipes.css">
   <script src="st-editor.js" defer></script>
   <script src="kop.js" defer></script>
@@ -29,6 +30,8 @@
   <script src="io-map.js" defer></script>
   <script src="io-map-panel.js" defer></script>
   <script src="hmi-model.js" defer></script>
+  <script src="runner-map.js" defer></script>
+  <script src="runner-map-panel.js" defer></script>
   <script src="hmi-panel.js" defer></script>
   <script src="recipe-model.js" defer></script>
   <script src="recipes.js" defer></script>
@@ -77,6 +80,7 @@
             <li><a href="#bus-plan">PROFIBUS-Busentwurf</a></li>
             <li><a href="#dp-diagnosis">Diagnoseaufzeichnung</a></li>
             <li class="st-only"><a href="#io-map">Virtuelle E/A-Zuordnung</a></li>
+            <li><a href="#runner-map">ET 200L · Kanalzuordnung</a></li>
             <li><details open>
               <summary>ET 200L-Stationen</summary>
               <ul id="station-links"><li>Warte auf Zustand …</li></ul>
@@ -575,6 +579,72 @@ S5.Q0 := M.Aktiv;</code></pre>
           </div>
         </div>
         <noscript>Für die lokale E/A-Zuordnung muss JavaScript aktiviert sein.</noscript>
+      </section>
+      <section id="runner-map" class="panel" aria-labelledby="rm-title" tabindex="-1">
+        <header class="module-head">
+          <div>
+            <p class="eyebrow">Offline-Engineering / DP-Runner-Festprofil</p>
+            <h2 id="rm-title">ET 200L · Kanalzuordnung</h2>
+          </div>
+        </header>
+        <p><strong>Nur lokaler Entwurf – keine ST-Prüfung, Übertragung oder Freigabe.</strong></p>
+        <p class="hint">Verbinden Sie den übernommenen <a href="#bus-plan">Busentwurf</a> des Festprofils mit
+          dem aktuellen <a href="#programm">ST-Entwurf</a> und seinen <a href="#symbols">Symbolen</a>.
+          Auch ungespeicherte Eingaben sind lokale Entwürfe. Die Zuordnung ist rein manuell:
+          Gleiche Adressen erzeugen keine Bindung. Es werden keine Signalwerte gelesen oder Hardwarezustände bestätigt.</p>
+        <p id="rm-source" class="hint" role="status">Warte auf die lokalen Entwürfe …</p>
+        <div class="actions">
+          <button id="rm-new" type="button" disabled>Neu verbinden</button>
+          <button id="rm-recheck" type="button" disabled>Erneut prüfen</button>
+        </div>
+        <p id="rm-status" role="status" aria-atomic="true" tabindex="-1"></p>
+        <div id="rm-locked" class="rm-card" hidden>
+          <p id="rm-rescue-help" class="hint">Der alte Stand enthält den ursprünglichen Busplan und ST-Quelltext.
+            Der Download gleicht ihn nicht mit den aktuellen Entwürfen ab und reaktiviert ihn nicht.</p>
+          <button id="rm-rescue" type="button" aria-describedby="rm-rescue-help" disabled>Alten Stand als JSON retten</button>
+        </div>
+        <div id="rm-work" hidden>
+          <label for="rm-station">Busstation (Stations-ID)</label>
+          <select id="rm-station" disabled></select>
+          <div id="rm-channels"></div>
+          <div id="rm-editor" class="rm-card" hidden>
+            <label id="rm-symbol-label" for="rm-symbol">ST-Symbol</label>
+            <select id="rm-symbol" disabled></select>
+            <div class="actions">
+              <button id="rm-assign" type="button" disabled>Zuordnen</button>
+              <button id="rm-remove" type="button" disabled>Zuordnung lösen</button>
+            </div>
+          </div>
+          <section class="rm-card" aria-labelledby="rm-file-title">
+            <h3 id="rm-file-title">Zuordnungsdatei</h3>
+            <p class="hint" id="rm-file-help"><code>sentinel-runner.map.json</code> (UTF-8-JSON, max. 2 MiB) enthält
+              beide Entwurfskopien einschließlich ST-Quelltext sowie alle expliziten Bindungen. Import nur bei exakt
+              passenden Entwürfen; diese werden nicht verändert. Ein gestarteter Download ist kein Speichernachweis.</p>
+            <div class="actions">
+              <button id="rm-download" type="button" aria-describedby="rm-file-help" disabled>Zuordnung als JSON herunterladen</button>
+              <button id="rm-choose" type="button" disabled>Zuordnungsdatei wählen</button>
+              <input id="rm-file" type="file" accept=".json,application/json" hidden disabled>
+            </div>
+            <p id="rm-file-status" role="status" aria-atomic="true"></p>
+            <div id="rm-file-actions" class="actions" hidden>
+              <button id="rm-apply" type="button" disabled>Vorschau übernehmen</button>
+              <button id="rm-cancel" type="button" disabled>Auswahl verwerfen</button>
+            </div>
+            <section id="rm-preview" aria-labelledby="rm-preview-title" hidden>
+              <h4 id="rm-preview-title">Importvorschau · Noch nicht übernommen</h4>
+              <ul id="rm-preview-links" class="rm-links"></ul>
+            </section>
+          </section>
+          <section class="rm-card" aria-labelledby="rm-links-title">
+            <h3 id="rm-links-title">Alle Zuordnungen</h3>
+            <p class="hint">Busoperand ↔ ST-Symbol · Simulatoroperand</p>
+            <p id="rm-count" class="hint"></p>
+            <ul id="rm-links" class="rm-links"></ul>
+            <h4 id="rm-free-title">Noch nicht zugeordnete ST-Symbole</h4>
+            <ul id="rm-free" class="rm-links" aria-labelledby="rm-free-title"></ul>
+          </section>
+        </div>
+        <noscript>Für die lokale Kanalzuordnung muss JavaScript aktiviert sein.</noscript>
       </section>
       <section id="hmi-panel" class="panel" aria-labelledby="hmi-title" tabindex="-1">
         <h2 id="hmi-title">HMI-Bild</h2>

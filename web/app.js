@@ -187,22 +187,25 @@ function readDraft() {
 
 const stToolsAvailable = () => draftGraph === undefined && projectKind(state) === "ST";
 
-function getSimulatorSnapshot(checkingRecipeWrite = false) {
+// Offline-Werkzeuge brauchen ausschließlich den Entwurf, auch während eines RUN.
+function getSymbolicDraft() {
   if (!stToolsAvailable()) return {
     project: null,
     error: ({ KOP: "Kontaktpläne", FUP: "Funktionspläne", SFC: "Schrittketten" })[draftGraph?.language ?? projectKind(state)]
       + " sind nicht für die ST-E/A-Zuordnung verfügbar.",
-    ...noSimulatorObservation,
   };
   if (importing) return {
     project: null, error: "ST-Projektdatei wird importiert. Warten Sie, bis der Import abgeschlossen ist.",
-    ...noSimulatorObservation,
   };
   const draft = readDraft();
   const error = !validAddresses(draft.addresses) ? addressMessage
     : draft.symbols.length === 0 || draft.symbols.length > 256 ? "Für das Mapping sind 1 bis 256 Symbole erforderlich."
     : symbolProblem(draft.symbols, draft.addresses)?.message ?? null;
-  const project = error === null ? draft : null;
+  return { project: error === null ? draft : null, error };
+}
+
+function getSimulatorSnapshot(checkingRecipeWrite = false) {
+  const { project, error } = getSymbolicDraft();
   // Only the write path may recheck its held GET while public observations are hidden.
   if (project && state && baseline && online && (!writing || (checkingRecipeWrite && writing === "recipe"))
       && !stopQueued && !operandDirty && simulatorObservation?.source === state
@@ -221,6 +224,7 @@ function getSimulatorSnapshot(checkingRecipeWrite = false) {
 }
 
 window.SentinelSimulatorSnapshot = {
+  getDraft: getSymbolicDraft,
   get: () => getSimulatorSnapshot(),
   subscribe(listener) {
     if (typeof listener !== "function") throw new TypeError("Ein Listener muss eine Funktion sein.");
