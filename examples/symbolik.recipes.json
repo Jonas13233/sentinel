@@ -1,0 +1,16 @@
+{
+  "format": "sentinel-recipes",
+  "version": 1,
+  "project": {
+    "addresses": [5],
+    "program": "Lampe := Start;\n",
+    "symbols": [
+      {"name": "Start", "address": 5, "port": "I", "bit": 0},
+      {"name": "Lampe", "address": 5, "port": "Q", "bit": 0}
+    ]
+  },
+  "recipes": [
+    {"name": "Ruhe", "values": [{"name": "Start", "value": false}]},
+    {"name": "Startsignal", "values": [{"name": "Start", "value": true}]}
+  ]
+}

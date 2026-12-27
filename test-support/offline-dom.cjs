@@ -59,6 +59,12 @@ class Element extends EventTarget {
     nodes.splice(nodes.indexOf(this), 1);
     this.parentNode = null;
   }
+  contains(node) {
+    for (let current = node; current != null; current = current.parentNode) {
+      if (current === this) return true;
+    }
+    return false;
+  }
   get nextElementSibling() { return this.sibling(1); }
   get previousElementSibling() { return this.sibling(-1); }
   sibling(offset) {

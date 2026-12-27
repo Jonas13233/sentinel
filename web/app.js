@@ -62,8 +62,11 @@ let simulatorDeadline = null;
 let simulatorExpiryTimer = null;
 let simulatorReadCount = 0;
 let hmiReadCutoff = 0;
+let recipeMonitorPending = null;
+const recipeSupersededEpochs = new Set();
+const recipeSupersededEpochLimit = 32;
 let simulatorObservation = null;
-const noSimulatorStamp = { readId: null, receivedAt: null, runEpoch: null };
+const noSimulatorStamp = { readId: null, receivedAt: null, runEpoch: null, recipeToken: null };
 const noSimulatorObservation = { stations: null, mode: null, ...noSimulatorStamp };
 let simulatorPageActive = true;
 let simulatorEpoch = 0;
@@ -90,6 +93,8 @@ let alarmConfirmation = null;
 let alarmUnconfirmed = null;
 
 const bitSet = (mask, bit) => (mask & (1 << bit)) !== 0;
+const isWord = (value) => Number.isInteger(value) && value >= 0 && value <= 0xffff;
+const isStateToken = (value) => typeof value === "string" && value.length === 32 && !/[^0-9a-f]/.test(value);
 const normalizeProgram = (program) => program.replace(/\r\n?/g, "\n");
 const sameAddresses = (a, b) => a === b || (a !== null && b !== null
   && a.length === b.length && a.every((value, i) => value === b[i]));
@@ -182,7 +187,7 @@ function readDraft() {
 
 const stToolsAvailable = () => draftGraph === undefined && projectKind(state) === "ST";
 
-function getSimulatorSnapshot() {
+function getSimulatorSnapshot(checkingRecipeWrite = false) {
   if (!stToolsAvailable()) return {
     project: null,
     error: ({ KOP: "Kontaktpläne", FUP: "Funktionspläne", SFC: "Schrittketten" })[draftGraph?.language ?? projectKind(state)]
@@ -198,21 +203,25 @@ function getSimulatorSnapshot() {
     : draft.symbols.length === 0 || draft.symbols.length > 256 ? "Für das Mapping sind 1 bis 256 Symbole erforderlich."
     : symbolProblem(draft.symbols, draft.addresses)?.message ?? null;
   const project = error === null ? draft : null;
-  if (project && state && baseline && online && !writing && !stopQueued && !operandDirty
-      && simulatorObservation?.source === state && simulatorPageVisible() && performance.now() < simulatorDeadline) {
+  // Only the write path may recheck its held GET while public observations are hidden.
+  if (project && state && baseline && online && (!writing || (checkingRecipeWrite && writing === "recipe"))
+      && !stopQueued && !operandDirty && simulatorObservation?.source === state
+      && simulatorPageVisible() && performance.now() < simulatorDeadline) {
     const confirmed = projectOf(state);
     if (sameProject(baseline, confirmed) && sameProject(project, confirmed)) {
-      const stamp = simulatorObservation.stamp;
+      const stamp = simulatorObservation.stamp.readId > hmiReadCutoff ? simulatorObservation.stamp : noSimulatorStamp;
+      const recipeToken = window.navigator?.onLine !== false && (document.visibilityState ?? "visible") === "visible"
+        ? stamp.recipeToken : null;
       return { project, error,
         stations: state.stations.map(({ address, inputs, outputs }) => ({ address, inputs, outputs })),
-        mode: state.mode, ...(stamp.readId > hmiReadCutoff ? stamp : noSimulatorStamp) };
+        mode: state.mode, ...stamp, recipeToken };
     }
   }
   return { project, error, ...noSimulatorObservation };
 }
 
 window.SentinelSimulatorSnapshot = {
-  get: getSimulatorSnapshot,
+  get: () => getSimulatorSnapshot(),
   subscribe(listener) {
     if (typeof listener !== "function") throw new TypeError("Ein Listener muss eine Funktion sein.");
     const subscription = { listener };
@@ -285,18 +294,17 @@ function confirmSimulatorRead({ started, epoch, offlineEpoch, readId, receivedAt
   // If the timer was delayed, publish the gap before publishing another observation.
   if (expiredST) notifySimulatorSnapshot();
   const deadline = started + simulatorFreshnessMs;
-  if (!simulatorPageVisible() || importing || epoch !== simulatorEpoch || offlineEpoch !== simulatorOfflineEpoch
-      || performance.now() >= deadline) return;
+  if (!simulatorPageVisible() || importing || recipeMonitorPending || epoch !== simulatorEpoch
+      || offlineEpoch !== simulatorOfflineEpoch || performance.now() >= deadline) return;
   if (stToolsAvailable()) {
-    const word = (mask) => Number.isInteger(mask) && mask >= 0 && mask <= 0xffff;
     if (writing || stopQueued || operandDirty || Object.hasOwn(state, "scan_error") || readId === null
         || !Number.isSafeInteger(receivedAt) || receivedAt < 0
-        || !state.stations.every(({ inputs, outputs }) => word(inputs) && word(outputs))) return;
+        || !state.stations.every(({ inputs, outputs }) => isWord(inputs) && isWord(outputs))) return;
     // Older servers still provide the E/A mapping image, but not an HMI epoch.
-    simulatorObservation = {
-      source: state,
-      stamp: { readId, receivedAt, runEpoch: Object.hasOwn(state, "run_epoch") ? state.run_epoch : null },
-    };
+    const runEpoch = Object.hasOwn(state, "run_epoch") ? state.run_epoch : null;
+    const recipeToken = state.mode === "STOP" && runEpoch !== null && state.symbols?.some(({ port }) => port === "I")
+        && Object.hasOwn(state, "recipe_token") && isStateToken(state.recipe_token) ? state.recipe_token : null;
+    simulatorObservation = { source: state, stamp: { readId, receivedAt, runEpoch, recipeToken } };
   } else {
     if (!graphEditors.SFC.view || !sfcMatchesSimulator(readDraft())) return;
     sfcConfirmation = readSFCStatus(state);
@@ -485,7 +493,7 @@ function confirmGraphRead(read, project) {
   const language = projectKind(project);
   // Ineligible GETs still constrain later observations of this epoch.
   const scan = recordGraphScan(read, project, language);
-  if (!hasPowerFlow(language) || state.run_epoch === undefined) return;
+  if (recipeMonitorPending || !hasPowerFlow(language) || state.run_epoch === undefined) return;
   const now = performance.now();
   if (!noteGraphTime(now) || !scan?.data || now >= scan.deadline
       || typeof graphEditors[language].view?.observe !== "function"
@@ -585,6 +593,8 @@ const usesGraph = () => draftGraph !== undefined || projectKind(state) !== "ST";
 const canSwitchDraft = () => !graphLocked() && !writing && !importing;
 const canEditGraph = (kind) => !!graphEditors[kind].view && draftGraph?.language === kind && !graphLocked() && !importing;
 const graphRunBlocked = () => projectKind(state) !== "ST" && state.run_epoch === undefined;
+const monitorValuesAvailable = () => online && !recipeMonitorPending;
+const canSetInput = () => monitorValuesAvailable() && !writing;
 // In STOP, a new STOP can still invalidate a pending RUN from another client.
 const canStop = () => !!state && !stopQueued && writing !== "STOP"
   && (!online || state.mode === "RUN" || writing === "RUN" || state.run_epoch !== undefined || projectKind(state) !== "ST");
@@ -659,9 +669,9 @@ function updateControls({ syncGraphs = true } = {}) {
     + (tooLarge && invalid ? ` ${projectTooLargeMessage}` : "") + operandStatus + runStatus + editorStatus);
   if (changed || operandDirty) window.addEventListener("beforeunload", warnBeforeUnload);
   else window.removeEventListener("beforeunload", warnBeforeUnload);
+  const inputEnabled = canSetInput();
   for (const view of stationViews.values()) {
-    for (const button of view.inputs) button.disabled = !enabled;
-    setText(view.status, online ? "Im Simulator vorhanden" : "E/A-Werte nicht verfügbar");
+    for (const button of view.inputs) button.disabled = !inputEnabled;
   }
   updateSymbolRows(draft, problem, symbolsLocked);
   if (validationDraft && (!online || !validationIsCurrent(validationDraft, draft))) clearValidation();
@@ -759,6 +769,7 @@ function createSymbolRow() {
 
 function updateSymbolRows(draft, problem, readOnly) {
   if (!symbolViews.length) return;
+  const valuesAvailable = monitorValuesAvailable();
   const saved = new Map((state?.symbols ?? []).map((symbol) => [symbol.name, symbol]));
   const stations = new Map((state?.stations ?? []).map((station) => [station.address, station]));
   const ambiguous = new Set();
@@ -783,10 +794,10 @@ function updateSymbolRows(draft, problem, readOnly) {
     const symbol = draft.symbols[index];
     const stored = !ambiguous.has(symbol.name.toUpperCase()) && saved.get(symbol.name);
     const station = stored && sameSymbol(symbol, stored) ? stations.get(stored.address) : null;
-    setText(view.value, online && station
+    setText(view.value, valuesAvailable && station
       ? (bitSet(symbol.port === "I" ? station.inputs : station.outputs, symbol.bit) ? "TRUE" : "FALSE")
       : "—");
-    const title = station ? (online ? "Gespeicherte Zuordnung" : "Wert nicht aktuell") : "Keine eindeutige gespeicherte Zuordnung";
+    const title = station ? (valuesAvailable ? "Gespeicherte Zuordnung" : "Wert nicht aktuell") : "Keine eindeutige gespeicherte Zuordnung";
     if (view.value.title !== title) view.value.title = title;
   }
 }
@@ -826,6 +837,7 @@ function createStation(address) {
         indicator.type = "button";
         indicator.setAttribute("aria-label", title + ", Eingang " + name);
         indicator.addEventListener("click", () => {
+          if (!canSetInput() || indicator.disabled) return;
           const station = state?.stations.find((entry) => entry.address === address);
           if (station) void write("input", { address, bit, value: !bitSet(station.inputs, bit) });
         });
@@ -843,6 +855,16 @@ function createStation(address) {
 function renderStations(stations) {
   const cards = byId("station-cards");
   const links = byId("station-links");
+  const monitorStatus = byId("station-observation-status");
+  const valuesAvailable = monitorValuesAvailable();
+  const stationStatus = recipeMonitorPending ? "E/A-Werte nicht durch GET bestätigt"
+    : online ? "Im Simulator vorhanden" : "E/A-Werte nicht verfügbar";
+  if (monitorStatus) {
+    const phase = recipeMonitorPending?.responseReceived ? "Serverantwort zur Rezeptübernahme"
+      : online && writing === "recipe" ? "Rezeptübernahme angefragt" : "Rezeptübernahme unbestätigt";
+    setText(monitorStatus, recipeMonitorPending
+      ? `${phase} – aktuelles Eingangsabbild noch nicht durch GET bestätigt` : "");
+  }
   const addresses = new Set(stations.map((station) => station.address));
   for (const [address, view] of stationViews) {
     if (!addresses.has(address)) {
@@ -866,10 +888,11 @@ function renderStations(stations) {
       cards.append(view.card);
       links.append(view.item);
     }
+    setText(view.status, stationStatus);
     for (let bit = 0; bit < bits; bit++) {
       const input = view.inputs[bit];
       const output = view.outputs[bit];
-      if (online) {
+      if (valuesAvailable) {
         const inputSet = bitSet(station.inputs, bit);
         const outputSet = bitSet(station.outputs, bit);
         input.setAttribute("aria-pressed", String(inputSet));
@@ -890,7 +913,7 @@ function renderStations(stations) {
 }
 
 function renderLocals() {
-  const values = online && projectKind(state) === "ST" ? state?.locals : null;
+  const values = monitorValuesAvailable() && projectKind(state) === "ST" ? state?.locals : null;
   const entries = values && typeof values === "object" && !Array.isArray(values)
     ? Object.entries(values).filter(([, value]) => typeof value === "boolean" || Number.isSafeInteger(value))
     : [];
@@ -1055,8 +1078,31 @@ function confirmAlarmRead({ getId, alarmStarted, alarmVisibleAtStart }, projectC
     remainingMs: Math.max(0, remainingMs), getId, latestGetId: latestAlarmGetId })) invalidateAlarmConfirmation();
 }
 
+function confirmRecipeMonitor(read, next) {
+  const pending = recipeMonitorPending;
+  if (!pending) return;
+  const now = performance.now();
+  if (!Number.isSafeInteger(read.readId) || read.readId <= pending.afterReadId
+      || read.epoch !== simulatorEpoch || read.offlineEpoch !== simulatorOfflineEpoch || !simulatorPageVisible()
+      || !Number.isFinite(read.started) || !Number.isFinite(now) || now < read.started
+      || now - read.started >= simulatorFreshnessMs || Object.hasOwn(next, "scan_error")
+      || !isStateToken(next.run_epoch) || pending.retiredEpochs.has(next.run_epoch)
+      || !next.stations.every(({ inputs, outputs }) => isWord(inputs) && isWord(outputs))) return;
+  // GET confirms the current image, not the recipe POST's historical context or result.
+  recipeMonitorPending = null;
+}
+
 function applyState(next, { discard = false, savedDraft = null, simulatorRead = null, projectReplaced = false,
   offlineEpoch = simulatorRead?.offlineEpoch ?? simulatorOfflineEpoch } = {}) {
+  // A superseded response cannot replace the state or leave its previous observation confirmed.
+  if (simulatorRead && recipeSupersededEpochs.has(next.run_epoch)) {
+    recipeMonitorPending ??= { afterReadId: simulatorReadCount, responseReceived: true,
+      writeEpoch: state?.run_epoch, retiredEpochs: new Set(retiredGraphEpochs) };
+    invalidateSimulatorConfirmation();
+    renderRuntime();
+    updateControls();
+    return;
+  }
   const previous = state;
   clearGraphConfirmation();
   adoptGraphEpoch(next.run_epoch);
@@ -1090,6 +1136,7 @@ function applyState(next, { discard = false, savedDraft = null, simulatorRead = 
     syncTrace(true, project, previous, projectReplaced);
   }
   setText(byId("connection"), "Simulator verbunden");
+  if (simulatorRead) confirmRecipeMonitor(simulatorRead, next);
   renderRuntime();
   if (simulatorRead) {
     confirmSimulatorRead(simulatorRead);
@@ -1150,19 +1197,21 @@ async function requestJSON(path, payload, { onResponse, ...options } = {}) {
 
 async function requestState(path, payload) {
   let eventProject;
-  const data = await requestJSON(path, payload, { onResponse(response) {
-    try {
-      const id = response.headers?.get?.("X-Sentinel-Event-Project");
-      if (id != null) eventProject = typeof id === "string" && id.length === 32 && !/[^0-9a-f]/.test(id) ? id : null;
-    } catch {
-      eventProject = null;
-    }
-  } });
+  const data = await requestJSON(path, payload, {
+    ...(path === "recipe" ? { mode: "same-origin", redirect: "error" } : {}),
+    onResponse(response) {
+      try {
+        const id = response.headers?.get?.("X-Sentinel-Event-Project");
+        if (id != null) eventProject = typeof id === "string" && id.length === 32 && !/[^0-9a-f]/.test(id) ? id : null;
+      } catch {
+        eventProject = null;
+      }
+    },
+  });
   if (!data || !["RUN", "STOP"].includes(data.mode) || !Number.isFinite(data.cycle_ms)
       || typeof data.program !== "string" || !Array.isArray(data.stations)
       || (Object.hasOwn(data, "scan_error") && typeof data.scan_error !== "string")
-      || (Object.hasOwn(data, "run_epoch") && (typeof data.run_epoch !== "string"
-        || data.run_epoch.length !== 32 || /[^0-9a-f]/.test(data.run_epoch)))
+      || (Object.hasOwn(data, "run_epoch") && !isStateToken(data.run_epoch))
       || !data.stations.every((station) => station
         && Number.isInteger(station.inputs) && Number.isInteger(station.outputs))
       || !validAddresses(data.stations.map((station) => station.address))
@@ -1228,10 +1277,56 @@ function poll() {
     .finally(() => { reading = null; });
 }
 
+function matchesRecipeBaseline({ expected, run_epoch, recipe_token, inputs }, snapshot) {
+  const { project, mode, runEpoch, recipeToken, stations } = snapshot;
+  return mode === "STOP" && isStateToken(runEpoch) && isStateToken(recipeToken)
+    && run_epoch === runEpoch && recipe_token === recipeToken && sameGraph(expected, project)
+    && alignedList(inputs, stations) && stations.every(({ address, inputs: word }, i) => {
+      const entry = inputs[i];
+      return exactFields(entry, "address", "inputs") && entry.address === address && entry.inputs === word;
+    });
+}
+
+function prepareRecipeWrite(payload) {
+  if (reading || writing || stopQueued || !exactFields(payload, "expected", "run_epoch", "recipe_token", "inputs", "values")) return null;
+  const snapshot = getSimulatorSnapshot();
+  if (!matchesRecipeBaseline(payload, snapshot)) return null;
+  const { expected, values } = payload;
+  const { project, stations, runEpoch, recipeToken } = snapshot;
+  if (!exactFields(expected, "addresses", "program", "symbols") || !alignedList(expected.addresses, project.addresses)
+      || !alignedList(expected.symbols, project.symbols)
+      || !expected.symbols.every((symbol) => exactFields(symbol, "name", "address", "port", "bit"))) return null;
+  const inputSymbols = project.symbols.filter(({ port }) => port === "I");
+  if (inputSymbols.length === 0 || !alignedList(values, inputSymbols)) return null;
+  const inputs = stations.map(({ address, inputs }) => ({ address, inputs }));
+  const result = new Map(inputs.map(({ address, inputs }) => [address, inputs]));
+  const heldValues = [];
+  for (const [i, { name, address, bit }] of inputSymbols.entries()) {
+    const entry = values[i];
+    if (!exactFields(entry, "name", "value") || entry.name !== name) return null;
+    const { value } = entry;
+    if (typeof value !== "boolean") return null;
+    const word = result.get(address);
+    result.set(address, value ? word | (1 << bit) : word & ~(1 << bit));
+    heldValues.push({ name, value });
+  }
+  // Copy the matched click data before yielding; never substitute a newer epoch, token or image.
+  return { payload: { expected: project, run_epoch: runEpoch, recipe_token: recipeToken, inputs, values: heldValues }, result };
+}
+
+window.SentinelRecipeBridge = {
+  async apply(payload) {
+    return (await write("recipe", payload)) === true;
+  },
+};
+
 async function write(path, payload, savedDraft = null, runNotice = "") {
   const operation = path === "mode" ? payload.mode : path;
   const starting = operation === "RUN";
   const stopping = operation === "STOP";
+  const recipe = operation === "recipe" ? prepareRecipeWrite(payload) : null;
+  if (operation === "recipe" && !recipe) return false;
+  if (recipe) payload = recipe.payload;
   const report = (message) => setText(byId("feedback"), runNotice ? `${runNotice} ${message}` : message);
   if (stopping ? !state : !online) return;
   if (writing) {
@@ -1269,6 +1364,10 @@ async function write(path, payload, savedDraft = null, runNotice = "") {
       setText(byId("feedback"), "Speichern abgebrochen: Prüfen Sie den aktuellen Projektstand und Modus.");
       return;
     }
+    if (recipe && (reading || !matchesRecipeBaseline(payload, getSimulatorSnapshot(true)))) {
+      report("Rezept nicht gesendet: STOP vorgemerkt oder Vorprüfung nicht mehr aktuell.");
+      return false;
+    }
     // STOP ist auch bei einem unbestätigten Zustand zulässig.
     if (!online && !stopping) {
       setText(byId("feedback"), "Änderung abgebrochen: Aktueller Zustand nicht verfügbar.");
@@ -1278,6 +1377,13 @@ async function write(path, payload, savedDraft = null, runNotice = "") {
     clearSimulatorConfirmation();
     invalidateAlarmConfirmation();
     const offlineEpoch = simulatorOfflineEpoch;
+    if (recipe) {
+      // An ineligible GET must not retire an epoch for the next eligible GET.
+      recipeMonitorPending = { afterReadId: simulatorReadCount, responseReceived: false,
+        writeEpoch: payload.run_epoch, retiredEpochs: new Set(retiredGraphEpochs) };
+      renderRuntime();
+      updateControls({ syncGraphs: false });
+    }
     const next = await requestState(path, payload);
     const failedStart = starting && next.mode === "STOP" && next.scan_error;
     const graphInvolved = [next, payload, payload.expected].some((project) => projectKind(project) !== "ST");
@@ -1288,17 +1394,39 @@ async function write(path, payload, savedDraft = null, runNotice = "") {
       throw new Error("RUN-Antwort stimmt nicht mit dem erwarteten Projekt und Modus überein.");
     }
     if (stopping && next.mode !== "STOP") throw new Error("STOP wurde nicht bestätigt.");
+    if (recipe && (next.mode !== "STOP" || Object.hasOwn(next, "scan_error") || !isStateToken(next.run_epoch)
+        || next.run_epoch === payload.run_epoch || !sameProject(payload.expected, projectOf(next))
+        || !next.stations.every(({ address, inputs }) => inputs === recipe.result.get(address)))) {
+      throw new Error("Rezeptantwort stimmt nicht mit dem erwarteten Projekt, Eingangsabbild oder STOP überein.");
+    }
+    if (recipe) {
+      recipeMonitorPending.responseReceived = true;
+      recipeSupersededEpochs.add(payload.run_epoch);
+      if (recipeSupersededEpochs.size > recipeSupersededEpochLimit) {
+        recipeSupersededEpochs.delete(recipeSupersededEpochs.values().next().value);
+      }
+    }
+    if (recipeMonitorPending && isStateToken(next.run_epoch)) {
+      // A later successful write (e.g. queued STOP) can retire an epoch but cannot confirm the monitor.
+      const pending = recipeMonitorPending;
+      if (pending.writeEpoch !== next.run_epoch) pending.retiredEpochs.add(pending.writeEpoch);
+      pending.writeEpoch = next.run_epoch;
+      pending.afterReadId = simulatorReadCount;
+    }
     applyState(next, { savedDraft, offlineEpoch, projectReplaced: operation === "project" || operation === "program" });
     if (failedStart) runFailure = "RUN fehlgeschlagen: Simulator bleibt in STOP.";
     report(savedDraft
       ? ((operandDirty || dirty()) ? "Projekt gespeichert. Neuere Änderungen bleiben im Entwurf." : "Projekt gespeichert.")
-      : runFailure || (stopping ? "STOP bestätigt." : "Änderung übernommen."));
+      : runFailure || (stopping ? "STOP bestätigt." : recipe ? "Rezept per Serverantwort bestätigt." : "Änderung übernommen."));
+    if (recipe) return true;
   } catch (error) {
     markOffline("Zustand unbestätigt – erneute Abfrage");
     const reason = errorText(error);
     if (starting) runFailure = `RUN nicht bestätigt: ${reason}.`;
-    report(`${stopping ? "STOP" : "Änderung"} nicht bestätigt: ${reason}`);
+    report(`${stopping ? "STOP" : recipe ? "Rezept" : "Änderung"} nicht bestätigt: ${reason}`);
+    if (recipe) return false;
   } finally {
+    if (recipe) clearSimulatorConfirmation();
     writing = null;
     if (stopQueued) {
       // Wait for the earlier write's browser-side outcome, even on timeout.

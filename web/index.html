@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="/events.css">
   <link rel="stylesheet" href="/alarms.css">
   <link rel="stylesheet" href="hmi.css">
+  <link rel="stylesheet" href="recipes.css">
   <script src="st-editor.js" defer></script>
   <script src="kop.js" defer></script>
   <script src="fup.js" defer></script>
@@ -29,6 +30,8 @@
   <script src="io-map-panel.js" defer></script>
   <script src="hmi-model.js" defer></script>
   <script src="hmi-panel.js" defer></script>
+  <script src="recipe-model.js" defer></script>
+  <script src="recipes.js" defer></script>
 </head>
 <body class="simulator">
   <a class="skip-link" href="#workspace">Zum Arbeitsbereich</a>
@@ -79,6 +82,7 @@
               <ul id="station-links"><li>Warte auf Zustand …</li></ul>
             </details></li>
             <li><a href="#hmi-panel">HMI-Bild</a></li>
+            <li><a href="#recipes-panel">Rezepte</a></li>
             <li><a href="#stationen">E/A-Monitor</a></li>
             <li><a href="#trace-panel">Signalaufzeichnung</a></li>
             <li><a href="#alarm-panel">Alarme</a></li>
@@ -569,6 +573,10 @@ S5.Q0 := M.Aktiv;</code></pre>
         <h2 id="hmi-title">HMI-Bild</h2>
         <div id="hmi-root"><p class="hint">Der lokale HMI-Bildeditor ist nicht verfügbar. Prüfen Sie, ob JavaScript aktiviert ist.</p></div>
       </section>
+      <section id="recipes-panel" class="panel" aria-labelledby="recipes-title" tabindex="-1">
+        <h2 id="recipes-title">Rezepte</h2>
+        <div id="recipes-root"><p class="hint">Der lokale Rezepteditor ist nicht verfügbar. Prüfen Sie, ob JavaScript aktiviert ist.</p></div>
+      </section>
       <section id="stationen" class="panel" aria-labelledby="stations-title" tabindex="-1">
         <header class="module-head">
           <div>
@@ -578,6 +586,7 @@ S5.Q0 := M.Aktiv;</code></pre>
           <p id="station-summary">Warte auf Zustand …</p>
         </header>
         <p class="hint">Eingänge lassen sich umschalten. Ausgänge sind simulierte Sollwerte, keine physische Rückmeldung.</p>
+        <p id="station-observation-status" role="status" aria-atomic="true"></p>
         <div id="station-cards"></div>
       </section>
       <section id="trace-panel" class="panel" aria-labelledby="trace-title" tabindex="-1">

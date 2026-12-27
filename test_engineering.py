@@ -22,6 +22,7 @@ SYMBOLIC = {"addresses": [5, 6], "program": "Lamp := Start;", "symbols": [START,
 CONFLICT = {"error": "Serverprojekt wurde inzwischen geändert."}
 EPOCH_CONFLICT = {"error": "RUN-Epoche fehlt oder ist nicht mehr aktuell."}
 HMI_ASSETS = ("/hmi-model.js", "/hmi-panel.js", "/hmi.css")
+RECIPE_ASSETS = ("/recipe-model.js", "/recipes.js", "/recipes.css")
 
 
 class EngineeringRuntimeTest(unittest.TestCase):
@@ -215,9 +216,9 @@ class EngineeringHTTPTest(unittest.TestCase):
                     if mime == "text/javascript":
                         scripts.append((url.path, deferred))
                 self.assertIn("/st-editor.js", paths)
-                for path in HMI_ASSETS:
+                for path in (*HMI_ASSETS, *RECIPE_ASSETS):
                     self.assertEqual(paths.count(path), 1, path)
-                required_scripts = ("/app.js", "/io-map.js", *HMI_ASSETS[:2])
+                required_scripts = ("/app.js", "/io-map.js", *HMI_ASSETS[:2], *RECIPE_ASSETS[:2])
                 self.assertEqual([script for script in scripts if script[0] in required_scripts],
                                  [(path, True) for path in required_scripts])
 
@@ -229,10 +230,14 @@ class EngineeringHTTPTest(unittest.TestCase):
         self.assertRegex(html, r'<section id="hmi-panel" class="panel" aria-labelledby="hmi-title" tabindex="-1">\s*'
                                r'<h2 id="hmi-title">HMI-Bild</h2>\s*'
                                r'<div id="hmi-root"><p class="hint">Der lokale HMI-Bildeditor ist nicht verfügbar\.[^<]*'
+                               r'</p></div>\s*</section>\s*'
+                               r'<section id="recipes-panel" class="panel" aria-labelledby="recipes-title" tabindex="-1">\s*'
+                               r'<h2 id="recipes-title">Rezepte</h2>\s*'
+                               r'<div id="recipes-root"><p class="hint">Der lokale Rezepteditor ist nicht verfügbar\.[^<]*'
                                r'</p></div>\s*</section>\s*<section id="stationen"(?=\s|>)')
 
-    def test_live_handler_does_not_expose_hmi_assets(self):
-        for path in HMI_ASSETS:
+    def test_live_handler_does_not_expose_hmi_or_recipe_assets(self):
+        for path in (*HMI_ASSETS, *RECIPE_ASSETS):
             with self.subTest(path=path):
                 replies = []
                 handler = SimpleNamespace(path=path, local=lambda: True, reply=lambda *args: replies.append(args))

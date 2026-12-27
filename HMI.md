@@ -4,6 +4,8 @@ Das HMI-Bild ist eine lokale Seite für BOOL-Signale eines symbolischen ST-Proje
 
 Die optionale [Simulator-Alarmanzeige](ALARME.md) ist eine eigene Seite, kein HMI-Bildelement. Ihre Quittierung markiert ausschließlich die Bearbeitung eines Scanfehler-Vorkommnisses und ändert weder HMI-Verläufe noch Signalwerte.
 
+Auch [Rezepte](REZEPTE.md) sind eine eigene Seite. Nur mit `--local-recipes` im lokalen Simulator lassen sich dort nach Vorprüfung und Bestätigung benannte simulierte Eingänge in STOP ändern. Das HMI-Bild bleibt lesend und übernimmt die neuen Signalwerte erst aus einem frischen passenden GET, nicht aus der Rezeptantwort. Die Rezeptübernahme startet kein RUN.
+
 ## Beispiel laden und bedienen
 
 Für diese manuellen Sollbeobachtungen einen separaten lokalen Simulator mit einer Arbeitskopie verwenden, nicht das laufende Projekt. Ist Port 8080 bereits belegt, diese Probe nicht parallel starten. Im Projektverzeichnis:

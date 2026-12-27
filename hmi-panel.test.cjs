@@ -375,7 +375,11 @@ test("Simulator-Shell: verlinkt, zugänglich, lokale Defer-Assets und genau ein 
   assert.equal(section.getAttribute("aria-labelledby"), "hmi-title");
   assert.equal(section.getAttribute("tabindex"), "-1");
   assert.equal(f.H("title").textContent, "HMI-Bild");
-  assert.equal(section.nextElementSibling, f.$("stationen"));
+  const recipes = f.$("recipes-panel");
+  const stations = f.$("stationen");
+  assert.ok(recipes && stations);
+  assert.equal(section.nextElementSibling, recipes);
+  assert.equal(recipes.nextElementSibling, stations);
   assert.ok(f.root.querySelector("nav").querySelectorAll("a").some((link) => link.href === "#hmi-panel" && link.textContent === "HMI-Bild"));
   assert.ok(f.root.querySelectorAll("link").some((link) => link.href === "hmi.css" && link.getAttribute("rel") === "stylesheet"));
   const scripts = f.root.querySelectorAll("script");

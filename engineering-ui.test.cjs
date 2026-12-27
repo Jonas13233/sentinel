@@ -104,7 +104,7 @@ const RUN_EPOCH = "0123456789ab4def8123456789abcdef";
 const NEXT_RUN_EPOCH = "fedcba98765443218876543210fedcba";
 const THIRD_RUN_EPOCH = "0123456789ab4def8123456789abcdee";
 const WALL_START = 1704067200123;
-const NO_SNAPSHOT_OBSERVATION = { stations: null, mode: null, readId: null, receivedAt: null, runEpoch: null };
+const NO_SNAPSHOT_OBSERVATION = { stations: null, mode: null, readId: null, receivedAt: null, runEpoch: null, recipeToken: null };
 const runPost = (expected, runEpoch) => ({
   path: "/api/mode",
   payload: { mode: "RUN", expected, ...(runEpoch === undefined ? {} : { run_epoch: runEpoch }) },
@@ -1401,7 +1401,7 @@ test("Mapping-Snapshot stellt Kopien ohne Requests bereit und isoliert Listenerf
   const calls = f.calls.length;
   const expected = { project: BASE, error: null, mode: "STOP", stations: [
     { address: 5, inputs: 3, outputs: 9 }, { address: 6, inputs: 0, outputs: 0 },
-  ], readId: 1, receivedAt: WALL_START, runEpoch: null };
+  ], readId: 1, receivedAt: WALL_START, runEpoch: null, recipeToken: null };
   assert.deepEqual(structuredClone(snapshot.get()), expected);
   const copy = snapshot.get();
   copy.project.addresses.push(42);
@@ -1712,7 +1712,7 @@ test("ST-Snapshot: nach Konfliktübernahme liefert erst ein neu gestarteter GET 
   $("discard").click();
   assert.doesNotMatch($("draft").textContent, /Serverprojekt geändert/);
   assert.deepEqual(structuredClone(snapshot.get()), { project: changed, error: null,
-    stations: server.stations, mode: "STOP", readId: null, receivedAt: null, runEpoch: null });
+    stations: server.stations, mode: "STOP", readId: null, receivedAt: null, runEpoch: null, recipeToken: null });
   assert.equal(f.calls.length, callsBeforeDiscard, "Die Übernahme startet keine Anfrage");
 
   f.advance(100);
@@ -1728,7 +1728,7 @@ test("ST-Snapshot: nach Konfliktübernahme liefert erst ein neu gestarteter GET 
   await f.poll(running);
   assert.deepEqual(samples, [null, null, null, null, 4]);
   assert.deepEqual(structuredClone(snapshot.get()), { project: changed, error: null, stations: running.stations,
-    mode: "RUN", readId: 4, receivedAt: WALL_START + 400, runEpoch: NEXT_RUN_EPOCH });
+    mode: "RUN", readId: 4, receivedAt: WALL_START + 400, runEpoch: NEXT_RUN_EPOCH, recipeToken: null });
   assert.equal(stateGetCount(), initialStateGets + 3);
   assert.deepEqual(f.posts(), []);
 });

@@ -1,0 +1,129 @@
+#recipes-panel {
+  --recipes-outline: #637b92;
+  --recipes-focus: #1469aa;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+#recipes-panel :is(#recipes-root, .recipes-group) {
+  display: grid;
+  gap: .55rem;
+  min-width: 0;
+}
+
+#recipes-panel #recipes-root [hidden] { display: none; }
+#recipes-panel .recipes-group { border-top: 1px solid var(--edge); padding-top: .65rem; }
+#recipes-panel :is(#recipes-form, #recipes-import-preview, #recipes-apply-preview) {
+  background: var(--wash);
+  border: 1px solid var(--recipes-outline);
+  border-radius: .45rem;
+  padding: .65rem;
+}
+#recipes-panel :is(h3, p) { margin: 0; }
+#recipes-panel .recipes-note { color: var(--muted); font-size: .9rem; }
+#recipes-panel .recipes-note:empty { display: none; }
+#recipes-panel #recipes-preview-name { font-weight: 650; }
+#recipes-panel #recipes-result:not(:empty) { border-inline-start: .2rem solid var(--recipes-outline); padding-inline-start: .55rem; }
+
+#recipes-panel .recipes-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: start;
+  gap: .45rem;
+  min-width: 0;
+}
+#recipes-panel :is(button, input, select) { font: inherit; max-width: 100%; min-width: 0; }
+#recipes-panel button {
+  min-height: 2.75rem;
+  border-color: var(--recipes-outline);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+#recipes-panel #recipes-apply:not(:disabled) {
+  color: var(--active);
+  background: var(--active-bg);
+  border-color: #34775e;
+}
+#recipes-panel :focus-visible {
+  outline: 3px solid var(--recipes-focus);
+  outline-offset: 2px;
+}
+#recipes-panel :is(#recipes-name, #recipes-select) {
+  width: min(100%, 28rem);
+  min-height: 2.75rem;
+  padding: .35rem .5rem;
+  color: inherit;
+  background: var(--panel);
+  border: 1px solid var(--recipes-outline);
+  border-radius: .35rem;
+}
+#recipes-panel input[type="file"] { width: min(100%, 26rem); }
+#recipes-panel input::file-selector-button {
+  min-height: 2.75rem;
+  margin-inline-end: .4rem;
+  padding-inline: .5rem;
+  font: inherit;
+  color: inherit;
+  background: var(--wash);
+  border: 1px solid var(--recipes-outline);
+  border-radius: .35rem;
+}
+
+#recipes-panel .recipes-scroll {
+  max-block-size: min(50vh, 23rem);
+  min-width: 0;
+  overflow: auto;
+  padding: .35rem;
+  background: var(--panel);
+  border: 1px solid var(--edge);
+  border-radius: .35rem;
+}
+#recipes-panel .recipes-signals {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: .3rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+#recipes-panel .recipes-signals li { min-width: 0; }
+#recipes-panel .recipes-signals label {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-content: center;
+  column-gap: .5rem;
+  min-height: 2.75rem;
+  padding: .25rem .4rem;
+  border: 1px solid var(--edge);
+  border-radius: .25rem;
+  cursor: pointer;
+}
+#recipes-panel .recipes-signals label:has(input:checked) { background: var(--active-bg); }
+#recipes-panel .recipes-signals input {
+  grid-row: span 2;
+  align-self: center;
+  width: 1.15rem;
+  height: 1.15rem;
+  margin: 0;
+  accent-color: #297359;
+}
+#recipes-panel .recipes-signals code { grid-column: 2; }
+#recipes-panel .recipes-names { margin: 0; padding-inline-start: 1.5rem; }
+#recipes-panel .recipes-names li { padding-block: .2rem; }
+#recipes-panel code { color: var(--ink-blue); font: .85rem/1.35 var(--mono); }
+
+#recipes-panel .recipes-diff { width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 0; }
+#recipes-panel .recipes-diff :is(th, td) {
+  padding: .35rem;
+  border-bottom: 1px solid var(--edge);
+  vertical-align: top;
+  text-align: start;
+}
+#recipes-panel .recipes-diff thead th { position: sticky; inset-block-start: 0; background: var(--panel); }
+#recipes-panel .recipes-diff :is(span, code) { display: block; }
+#recipes-panel .recipes-changed { color: var(--active); font-weight: 650; }
+
+@media (max-width: 480px) {
+  #recipes-panel .recipes-actions > button { flex: 1 1 100%; }
+  #recipes-panel .recipes-diff :is(th, td) { padding-inline: .25rem; }
+}

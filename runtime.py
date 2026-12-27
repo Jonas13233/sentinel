@@ -1177,6 +1177,36 @@ class Runtime:
         else:
             self._inputs[address] &= ~mask
 
+    @property
+    def input_recipe_available(self) -> bool:
+        return (self._mode == "STOP" and self._scan_error is None and self._graph is None
+                and any(port == "I" for _, _, port, _ in self._symbols))
+
+    def apply_input_recipe(self, expected: dict[int, int], values: dict[str, bool]) -> bool:
+        """Übernimmt unter der Sperre des Aufrufers nur die benannten Simulator-Eingänge."""
+        if not self.input_recipe_available:
+            return False
+        if (type(expected) is not dict or len(expected) != len(self._addresses)
+                or any(type(address) is not int or type(word) is not int or not 0 <= word <= 0xFFFF
+                       for address, word in expected.items()) or tuple(expected) != self._addresses):
+            raise ValueError("Rezept benötigt das vollständige Eingangsabbild in Stationsreihenfolge.")
+        symbols = tuple((name, address, bit) for name, address, port, bit in self._symbols if port == "I")
+        if (type(values) is not dict or len(values) != len(symbols)
+                or any(type(name) is not str or type(value) is not bool for name, value in values.items())
+                or tuple(values) != tuple(name for name, _, _ in symbols)):
+            raise ValueError("Rezept benötigt genau alle Eingangssymbole in Projektreihenfolge mit BOOL-Werten.")
+        if expected != self._inputs:
+            return False
+        pending = self._inputs.copy()
+        for name, address, bit in symbols:
+            mask = 1 << bit
+            if values[name]:
+                pending[address] |= mask
+            else:
+                pending[address] &= ~mask
+        self._inputs = pending
+        return True
+
     def set_program(self, text, *, symbols=_KEEP_SYMBOLS):
         if self._mode != "STOP":
             raise ValueError("Programmänderungen sind nur in STOP erlaubt")

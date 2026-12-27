@@ -6,6 +6,7 @@ from ipaddress import IPv4Address, IPv4Network
 import json
 import os
 import re
+from secrets import token_hex
 import signal
 import stat
 import threading
@@ -47,6 +48,9 @@ ASSETS = {
     "/hmi-model.js": ("hmi-model.js", "text/javascript"),
     "/hmi-panel.js": ("hmi-panel.js", "text/javascript"),
     "/hmi.css": ("hmi.css", "text/css"),
+    "/recipe-model.js": ("recipe-model.js", "text/javascript"),
+    "/recipes.js": ("recipes.js", "text/javascript"),
+    "/recipes.css": ("recipes.css", "text/css"),
     "/trace.js": ("trace.js", "text/javascript"),
     "/trace.css": ("trace.css", "text/css"),
     "/events.js": ("events.js", "text/javascript"),
@@ -59,9 +63,11 @@ ASSETS = {
 
 
 _ALARM_ACK_PATH = "/api/alarms/ack"
-_ALARM_ID = re.compile(r"[0-9a-f]{32}")
-_ALARM_JSON = re.compile(r'[ \t]*application/json(?:[ \t]*;[ \t]*charset[ \t]*=[ \t]*'
-                         r'(?:utf-8|"utf-8"))?[ \t]*', re.IGNORECASE | re.ASCII)
+_RECIPE_PATH = "/api/recipe"
+_MAX_JSON_BYTES = 1024 * 1024
+_HEX_ID = re.compile(r"[0-9a-f]{32}")
+_UTF8_JSON = re.compile(r'[ \t]*application/json(?:[ \t]*;[ \t]*charset[ \t]*=[ \t]*'
+                        r'(?:utf-8|"utf-8"))?[ \t]*', re.IGNORECASE | re.ASCII)
 _MAX_SAFE_INTEGER = (1 << 53) - 1
 _MAX_UTC_MS = 253402300799999
 
@@ -220,8 +226,43 @@ def _new_alarm_store():
         return None
 
 
-def _alarm_id(value):
-    return type(value) is str and _ALARM_ID.fullmatch(value) is not None
+def _hex_id(value):
+    return type(value) is str and _HEX_ID.fullmatch(value) is not None
+
+
+def _recipe_request(raw):
+    data = parse_project_json(raw.decode("utf-8"))
+    if (type(data) is not dict or data.keys() != {"expected", "run_epoch", "recipe_token", "inputs", "values"}
+            or not _hex_id(data["run_epoch"]) or not _hex_id(data["recipe_token"])):
+        raise ValueError("Rezeptanfrage benötigt genau expected, run_epoch, recipe_token, inputs und values.")
+    expected = data["expected"]
+    if type(expected) is not dict or expected.keys() != {"addresses", "program", "symbols"}:
+        raise ValueError("Rezept benötigt einen symbolischen V2-ST-Projektstand.")
+    validate_project(expected)
+    names = [row["name"] for row in expected["symbols"] if row["port"] == "I"]
+    if not names:
+        raise ValueError("Rezeptprojekt benötigt mindestens ein Eingangssymbol.")
+
+    inputs, addresses = data["inputs"], expected["addresses"]
+    invalid_inputs = "Rezept benötigt das vollständige Eingangsabbild mit uint16-Wörtern in Stationsreihenfolge."
+    if type(inputs) is not list or len(inputs) != len(addresses):
+        raise ValueError(invalid_inputs)
+    for row, address in zip(inputs, addresses):
+        if (type(row) is not dict or row.keys() != {"address", "inputs"}
+                or type(row["address"]) is not int or row["address"] != address
+                or type(row["inputs"]) is not int or not 0 <= row["inputs"] <= 0xFFFF):
+            raise ValueError(invalid_inputs)
+
+    values = data["values"]
+    invalid_values = "Rezept benötigt genau alle Eingangssymbole in Projektreihenfolge mit BOOL-Werten."
+    if type(values) is not list or len(values) != len(names):
+        raise ValueError(invalid_values)
+    for row, name in zip(values, names):
+        if (type(row) is not dict or row.keys() != {"name", "value"}
+                or row["name"] != name or type(row["value"]) is not bool):
+            raise ValueError(invalid_values)
+    return (expected, data["run_epoch"], data["recipe_token"],
+            {row["address"]: row["inputs"] for row in inputs}, {row["name"]: row["value"] for row in values})
 
 
 def _safe_counter(value):
@@ -233,7 +274,7 @@ def _alarm_snapshot(store):
     snapshot = store.snapshot()
     if (type(snapshot) is not dict
             or snapshot.keys() != {"version", "project_id", "capacity", "discarded", "revision", "alarms"}
-            or not _alarm_id(snapshot["project_id"])
+            or not _hex_id(snapshot["project_id"])
             or not all(_safe_counter(snapshot[key]) for key in ("version", "capacity", "discarded", "revision"))
             or snapshot["version"] != 1 or snapshot["capacity"] != ALARM_CAPACITY):
         raise ValueError("Ungültiger Alarmstatus.")
@@ -266,8 +307,13 @@ def _alarm_snapshot(store):
 
 
 class Simulator(ThreadingHTTPServer):
-    def __init__(self, port=8080, bind="127.0.0.1", project=None, hardware_status=None, *, local_alarms=False):
-        address = IPv4Address(bind)
+    def __init__(self, port=8080, bind=None, project=None, hardware_status=None, *,
+                 local_alarms=False, local_recipes=False):
+        self.local_recipes = bool(local_recipes)
+        if self.local_recipes and bind != "127.0.0.1":
+            raise ValueError("--local-recipes erfordert ein explizites --bind 127.0.0.1.")
+        self._recipe_confirmation = None
+        address = IPv4Address("127.0.0.1" if bind is None else bind)
         self.local_alarms = bool(local_alarms)
         if self.local_alarms and str(address) != "127.0.0.1":
             raise ValueError("--local-alarms erfordert --bind 127.0.0.1.")
@@ -444,6 +490,15 @@ class Handler(BaseHTTPRequestHandler):
                 and (getattr(self.server, "server_address", None) or (None,))[0] == "127.0.0.1"
                 and (getattr(self, "client_address", None) or (None,))[0] == "127.0.0.1")
 
+    def _recipes_allowed(self):
+        return (getattr(self.server, "local_recipes", False) is True
+                and (getattr(self.server, "server_address", None) or (None,))[0] == "127.0.0.1"
+                and (getattr(self, "client_address", None) or (None,))[0] == "127.0.0.1")
+
+    def _recipe_post_allowed(self):
+        host = self._single_header("Host") if self._recipes_allowed() else None
+        return bool(host and self._single_header("Origin") == "http://" + host)
+
     def _alarm_snapshot_locked(self):
         alarms = getattr(self.server, "alarms", None)
         if alarms is not None:
@@ -453,7 +508,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.alarms = None
         return None
 
-    def _alarm_header(self, name):
+    def _single_header(self, name):
         get_all = getattr(self.headers, "get_all", None)
         if get_all is None:
             return self.headers.get(name)
@@ -461,9 +516,9 @@ class Handler(BaseHTTPRequestHandler):
         return values[0] if len(values) == 1 else None
 
     def _read_alarm_ack(self):
-        content_type = self._alarm_header("Content-Type")
-        length = self._alarm_header("Content-Length")
-        if (content_type is None or _ALARM_JSON.fullmatch(content_type) is None
+        content_type = self._single_header("Content-Type")
+        length = self._single_header("Content-Length")
+        if (content_type is None or _UTF8_JSON.fullmatch(content_type) is None
                 or self.headers.get("Transfer-Encoding") is not None
                 or self.headers.get("Content-Encoding") is not None
                 or length is None or re.fullmatch(r"[0-9]{1,3}", length.strip(" \t")) is None
@@ -476,7 +531,7 @@ class Handler(BaseHTTPRequestHandler):
         data = json.loads(body.decode("utf-8"), parse_constant=_reject_json_constant,
                           object_pairs_hook=lambda pairs: _unique_json_object(pairs, preview="Quittieranfrage"))
         if (type(data) is not dict or data.keys() != {"project_id", "seq"}
-                or not _alarm_id(data["project_id"]) or not _safe_counter(data["seq"]) or data["seq"] == 0):
+                or not _hex_id(data["project_id"]) or not _safe_counter(data["seq"]) or data["seq"] == 0):
             raise ValueError("Ungültige Quittieranfrage.")
         return data["project_id"], data["seq"]
 
@@ -509,8 +564,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _ack_alarm(self):
         self.close_connection = True
-        host = self._alarm_header("Host") if self._alarms_allowed() else None
-        if not host or self._alarm_header("Origin") != "http://" + host:
+        host = self._single_header("Host") if self._alarms_allowed() else None
+        if not host or self._single_header("Origin") != "http://" + host:
             return self.send(403, {"error": "Quittieren erfordert den freigeschalteten lokalen Simulator mit passendem Origin."})
         # BaseHTTPRequestHandler normalizes leading slashes in self.path.
         requestline = getattr(self, "requestline", None)
@@ -528,6 +583,89 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(503, {"error": "Simulator wird beendet."})
         return self.send(status, body)
 
+    def _read_recipe(self):
+        content_type = self._single_header("Content-Type")
+        length = self._single_header("Content-Length")
+        if (content_type is None or _UTF8_JSON.fullmatch(content_type) is None
+                or self.headers.get("Transfer-Encoding") is not None
+                or self.headers.get("Content-Encoding") is not None
+                or length is None or re.fullmatch(r"[0-9]{1,7}", length.strip(" \t")) is None
+                or not 1 <= (size := int(length)) <= _MAX_JSON_BYTES):
+            raise ValueError("Rezeptanfrage benötigt UTF-8-JSON mit höchstens 1 MiB.")
+        self.connection.settimeout(3)
+        body = self.rfile.read(size)
+        if len(body) != size:
+            raise ValueError("Unvollständige Rezeptanfrage.")
+        return _recipe_request(body)
+
+    def _recipe_token_locked(self, epoch):
+        server = self.server
+        runtime = server.runtime
+        done = getattr(server, "done", None)
+        if (not self._recipes_allowed() or (done is not None and done.is_set())
+                or not runtime.input_recipe_available):
+            return None
+        confirmation = getattr(server, "_recipe_confirmation", None)
+        if confirmation is None or confirmation[:2] != (runtime, epoch):
+            confirmation = server._recipe_confirmation = (runtime, epoch, token_hex(16))
+        return confirmation[2]
+
+    def _apply_recipe_locked(self, expected, epoch, token, inputs, values):
+        self._require_active_locked()
+        forbidden = {"error": "Rezeptübernahme erfordert den freigeschalteten lokalen Simulator mit passendem Origin."}
+        if not self._recipe_post_allowed():
+            return 403, forbidden, None
+        server = self.server
+        runtime = server.runtime
+        # Do not refresh expired confirmations in a POST, even on rejection.
+        if (getattr(server, "_run_epoch_runtime", None) is not runtime
+                or getattr(server, "_run_epoch_stop_generation", None) != runtime.stop_generation
+                or getattr(server, "run_epoch", None) != epoch
+                or getattr(server, "_recipe_confirmation", None) != (runtime, epoch, token)):
+            return 409, {"error": "Rezeptbestätigung ist nicht mehr aktuell."}, None
+        if not runtime.input_recipe_available:
+            return 409, {"error": "Rezeptübernahme ist nur im symbolischen ST-Projekt in STOP ohne Scanfehler möglich."}, None
+        # The request schema already guarantees exact JSON types. Do not normalize
+        # the source or allow optional fields as in the older ST confirmations.
+        if expected != project_of(runtime):
+            return 409, {"error": "Serverprojekt wurde inzwischen geändert."}, None
+        try:
+            next_epoch = uuid4().hex
+            if not _hex_id(next_epoch) or next_epoch == epoch:
+                raise ValueError("Ungültige neue RUN-Epoche.")
+        except Exception:
+            return 503, {"error": "Neue RUN-Epoche konnte nicht vorbereitet werden; Rezept nicht übernommen."}, None
+        self._require_active_locked()
+        if not runtime.apply_input_recipe(inputs, values):
+            return 409, {"error": "Simuliertes Eingangsabbild wurde inzwischen geändert."}, None
+        # Invalidate prior RUN confirmations without performing STOP or a tick.
+        server.run_epoch = next_epoch
+        server._recipe_confirmation = None
+        state, event_project = self._state_response_locked()
+        return 200, state, event_project
+
+    def _post_recipe(self):
+        self.close_connection = True
+        if not self._recipe_post_allowed():
+            return self.send(403, {"error": "Rezeptübernahme erfordert den freigeschalteten lokalen Simulator mit passendem Origin."})
+        # BaseHTTPRequestHandler normalizes leading slashes in self.path.
+        requestline = getattr(self, "requestline", None)
+        if (self.path != _RECIPE_PATH
+                or (requestline is not None and requestline.split()[:2] != ["POST", _RECIPE_PATH])):
+            return self.send(400, {"error": "Rezeptanfrage erwartet den exakten Pfad ohne Parameter."})
+        try:
+            recipe = self._read_recipe()
+        except (UnicodeError, json.JSONDecodeError, RecursionError, OSError):
+            return self.send(400, {"error": "Ungültige oder nicht lesbare UTF-8-JSON-Rezeptanfrage."})
+        except (ValueError, TypeError) as exc:
+            return self.send(400, {"error": str(exc)})
+        try:
+            with self.server.lock:
+                status, state, event_project = self._apply_recipe_locked(*recipe)
+        except _SimulatorStopping:
+            return self.send(503, {"error": "Simulator wird beendet."})
+        return self._send_state(status, state, event_project)
+
     def _run_epoch_locked(self):
         # A scan can STOP without a request; bind the epoch to the same
         # runtime and STOP generation both when issuing and when checking it.
@@ -540,6 +678,8 @@ class Handler(BaseHTTPRequestHandler):
             server.run_epoch = epoch = uuid4().hex
             server._run_epoch_runtime = runtime
             server._run_epoch_stop_generation = generation
+            if getattr(server, "local_recipes", False) is True:
+                server._recipe_confirmation = None
         return epoch
 
     def _state_response_locked(self):
@@ -549,7 +689,7 @@ class Handler(BaseHTTPRequestHandler):
             event_project = getattr(getattr(self.server, "events", None), "project_id", None)
         except Exception:
             event_project = None
-        if type(event_project) is not str or re.fullmatch(r"[0-9a-f]{32}", event_project) is None:
+        if not _hex_id(event_project):
             event_project = None
         return state, event_project
 
@@ -607,6 +747,9 @@ class Handler(BaseHTTPRequestHandler):
                 state, event_project = self._state_response_locked()
                 if self._alarms_allowed():
                     state["alarm_status"] = self._alarm_snapshot_locked()
+                token = self._recipe_token_locked(state["run_epoch"])
+                if token is not None:
+                    state["recipe_token"] = token
             return self._send_state(200, state, event_project)
         path, separator, query = self.path.partition("?")
         if path == "/api/trace":
@@ -719,8 +862,11 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.local():
             return
-        if self.path.partition("?")[0] == _ALARM_ACK_PATH:
+        path = self.path.partition("?")[0]
+        if path == _ALARM_ACK_PATH:
             return self._ack_alarm()
+        if path == _RECIPE_PATH:
+            return self._post_recipe()
         routes = {"/api/mode": ("set_mode", ("mode",)),
                   "/api/project": ("set_project", ("addresses", "program", "expected")),
                   "/api/program": ("set_program", ("program", "expected")),
@@ -738,7 +884,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             # Escaped project drafts, including expected + draft, or an escaped
             # library source plus draft fit under this request limit.
-            if not 0 < length <= 1024 * 1024:
+            if not 0 < length <= _MAX_JSON_BYTES:
                 return self.send(400 if preview else 413, {"error": "Ungültige Anfragegröße."})
             try:
                 self.connection.settimeout(3)
@@ -784,7 +930,8 @@ class Handler(BaseHTTPRequestHandler):
                                        else not ({"symbols", "graph"} & current.keys()))
                             if not matches:
                                 status, state = 409, {"error": "Serverprojekt wurde inzwischen geändert."}
-                            elif (("graph" in current or "run_epoch" in data)
+                            elif ((getattr(self.server, "local_recipes", False) is True
+                                   or "graph" in current or "run_epoch" in data)
                                   and data.get("run_epoch") != self._run_epoch_locked()):
                                 status, state = 409, {"error": "RUN-Epoche fehlt oder ist nicht mehr aktuell."}
                         if status == 200:
@@ -799,6 +946,8 @@ class Handler(BaseHTTPRequestHandler):
                     else:
                         getattr(runtime, method)(*(data[k] for k in keys))
                     if status == 200:
+                        if getattr(self.server, "local_recipes", False) is True:
+                            self.server._recipe_confirmation = None
                         state, event_project = self._state_response_locked()
         except _SimulatorStopping:
             return self.send(503, {"error": "Simulator wird beendet."})
@@ -817,12 +966,16 @@ def main(argv=None):
         "Kaltstart bei beendetem Simulator <Projektdatei>.retain.json manuell umbenennen. "
         "Keine Retain-Garantie bei Stromausfall oder hartem Abbruch."
     ))
-    parser.add_argument("--bind", default="127.0.0.1", help="Konkrete Heimnetz-IP oder Loopback")
+    parser.add_argument("--bind", help="Konkrete Heimnetz-IP oder Loopback (Standard: 127.0.0.1)")
     parser.add_argument("--project", type=Path, default=ROOT.parent / "data/project.json")
     parser.add_argument("--hardware-status", type=Path, default=ROOT.parent / "data/hardware.json")
     parser.add_argument("--local-alarms", action="store_true", help="Alarmanzeige nur auf 127.0.0.1 freischalten")
+    parser.add_argument("--local-recipes", action="store_true", help="Rezeptübernahme nur auf 127.0.0.1 freischalten")
     args = parser.parse_args(argv)
-    if args.local_alarms and args.bind != "127.0.0.1":
+    if args.local_recipes and args.bind != "127.0.0.1":
+        parser.error("--local-recipes erfordert ein explizites --bind 127.0.0.1.")
+    bind = "127.0.0.1" if args.bind is None else args.bind
+    if args.local_alarms and bind != "127.0.0.1":
         parser.error("--local-alarms erfordert --bind 127.0.0.1.")
     stopping = False
 
@@ -836,8 +989,8 @@ def main(argv=None):
     try:
         for sig in (signal.SIGTERM, signal.SIGINT):
             previous[sig] = signal.signal(sig, request_stop)
-        with Simulator(bind=args.bind, project=args.project, hardware_status=args.hardware_status,
-                       local_alarms=args.local_alarms) as server:
+        with Simulator(bind=bind, project=args.project, hardware_status=args.hardware_status,
+                       local_alarms=args.local_alarms, local_recipes=args.local_recipes) as server:
             print(f"SENTINEL Simulator: http://{server.server_address[0]}:{server.server_port}", flush=True)
             if server.project_read_only:
                 print("Projekt schreibgeschützt: Projektspeicherung und RETAIN sind deaktiviert.", flush=True)

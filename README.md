@@ -250,6 +250,17 @@ Das Bild ist eine getrennte lokale Datei, keine Simulator- oder Anlagensteuerung
 bei abweichendem oder nicht bestätigtem Projekt gibt es keine Livewerte. Siehe
 [HMI-Bild: Nachbau, Prüfschritte, Grenzen und Tests](HMI.md).
 
+## Simulator-Rezepte ausprobieren
+
+**Rezepte** ist ein eigener lokaler Editor neben dem HMI-Bild. Für die optionale
+Übernahme benannter BOOL-Eingänge eines passenden V2-ST-Projekts den Simulator
+explizit mit `--bind 127.0.0.1 --local-recipes` starten. Im STOP ein Rezept
+wählen, **Übernahme vorprüfen** und danach **Im Simulator übernehmen** anklicken. Das
+ändert nur simulierte Eingangsbits; das Programm verarbeitet sie erst nach
+separatem RUN. Standardmäßig bleibt es beim lokalen Bearbeiten, Importieren
+und Exportieren. Die Option ist unabhängig von `--local-alarms` und gilt nicht
+für LAN, Live oder Hardware. Siehe [Beispiel, Bedienung und API-Grenzen](REZEPTE.md).
+
 ## GSD-Gerätekatalog ausprobieren
 
 Im Simulator im Projektbaum **GSD-Gerätekatalog → GSD-Datei auswählen**
@@ -858,13 +869,14 @@ Die Legacy-Route `/api/program` ist für Grafikprojekte gesperrt.
   für die Konfliktprüfung. Fehlendes `symbols` in alten ST-Anfragen zählt
   wie bisher als leere Liste.
 - Erfolgreiche Antworten von `GET /api/state` und erfolgreiche Zustandsantworten
-  auf Projekt-, Eingabe- und Modusänderungen enthalten auf oberster Ebene
+  auf Projekt-, Eingabe-, Modus- und Rezeptänderungen enthalten auf oberster Ebene
   `run_epoch`: einen pro Simulator-Prozess mit `uuid4().hex` erzeugten Wert aus
   32 kleingeschriebenen Hexzeichen (`0–9`, `a–f`). Unter `server.lock` ist er an
   die Identität der aktuellen Runtime und ihre STOP-Generation gebunden. Bei
   jeder Änderung erhält er vor der nächsten Zustandsantwort oder Prüfung einen
-  neuen Wert: nach jedem STOP (auch in STOP), nach einem Scanfehler und nach
-  jedem erfolgreichen Projektersatz, selbst bei identischem Projektinhalt.
+  neuen Wert: nach jedem STOP (auch in STOP), nach einem Scanfehler, nach
+  jedem erfolgreichen Projektersatz (auch bei identischem Projektinhalt) und
+  nach jeder erfolgreichen Rezeptübernahme (auch bei identischen Eingangswerten).
   Das Feld gehört nicht zum Projektobjekt, zur Projektdatei, zu
   `Runtime.state()`, zu `expected` oder zur Persistenz. Es ist
   kein Geheimnis und dient nicht der Authentifizierung.
@@ -873,11 +885,13 @@ Die Legacy-Route `/api/program` ist für Grafikprojekte gesperrt.
   zusätzlich ein mitgesendetes `run_epoch` mit dem aktuellen Wert. `run_epoch`
   steht neben `mode` und `expected`, nicht in `expected`. Ein veralteter Wert
   führt zu HTTP 409, ohne den Modus zu ändern. Grafikprojekte benötigen neben
-  dem vollständigen `expected` zwingend `run_epoch`; fehlt es, folgt ebenfalls HTTP 409. Für alte
-  ST-Clients (V1/V2) bleiben RUN-Anfragen ohne `run_epoch` nach den bisherigen
+  dem vollständigen `expected` zwingend `run_epoch`; fehlt es, folgt ebenfalls
+  HTTP 409. Mit `--local-recipes` ist `run_epoch` für jeden RUN-Auftrag Pflicht;
+  auch bei ST (V1/V2) führt ein fehlender Wert dann zu HTTP 409. Nur ohne
+  `--local-recipes` bleiben ST-RUN-Anfragen ohne `run_epoch` nach den bisherigen
   Regeln zulässig; ohne `expected` weiterhin nur bei symbolfreien ST-Projekten.
   STOP braucht weder `expected` noch `run_epoch` und wird durch eine veraltete
-  Epoch nicht blockiert.
+  Epoche nicht blockiert.
 - Der Browser bindet RUN an den vor dem Klick sichtbaren `run_epoch`-Wert. Ein
   nachgeholtes GET ersetzt ihn für diesen Klick nicht. Nach STOP wiederholt der
   Browser kein RUN automatisch. Fehlt `run_epoch` in einer Alt- oder Mock-Antwort,
