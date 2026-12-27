@@ -38,6 +38,18 @@ class _Deadline(Exception):
     pass
 
 
+def _fault_detail(error):
+    """Kurze Meldung für die Sperrdatei; keine ungeprüften Treibertexte."""
+    if type(error) is WireError and len(error.args) == 1 and type(error.args[0]) is str:
+        detail = error.args[0]
+        if detail:
+            short = detail if len(detail) <= 68 else detail[:67] + "…"
+            return "".join(c if c.isprintable() else "?" for c in short)
+    if isinstance(error, OSError):
+        return "Lokaler E/A-Fehler"
+    return "Ablauf abgebrochen"
+
+
 class _DiagnosticLink:
     """Gemeinsamer serieller Transport für Diagnose, ohne Parametrierung oder E/A."""
 
@@ -448,7 +460,8 @@ class Wire(_DiagnosticLink):
             if not self._confirmed or self._faulted or self._contended:
                 raise WireError("Keine Einmalfreigabe für den isolierten Prüfstand.")
             self._confirmed = False
-            touched = stopped = uncertain = off_verified = False
+            touched = stopped = off_verified = False
+            previous = None
             try:
                 try:
                     notify("Prüfe Busruhe und Identnummern von S2/S3.")
@@ -472,8 +485,8 @@ class Wire(_DiagnosticLink):
                     cycles()
                 except _Stop:
                     stopped = True
-                except BaseException:
-                    uncertain = True
+                except BaseException as exc:
+                    previous = exc
                     raise
                 finally:
                     if ended is not None:
@@ -483,12 +496,15 @@ class Wire(_DiagnosticLink):
                             pass  # Beobachtung darf AUS und Originalfehler nicht beeinflussen.
                     if touched:
                         try:
-                            self._off(uncertain)
+                            self._off(previous is not None)
                             off_verified = True
                         except BaseException as exc:
+                            # Diagnose erst nach dem Abschaltversuch formatieren.
+                            # Platz für einen zusätzlichen Schließfehler lassen.
+                            prior = f"Zuvor: {_fault_detail(previous)} " if previous is not None else ""
                             raise WireError(
                                 "AUS nicht eindeutig verifiziert! Unabhängig physisch abschalten; "
-                                f"keine weitere Freigabe. Ursache: {exc}"
+                                f"keine weitere Freigabe. {prior}AUS: {_fault_detail(exc)}"
                             ) from exc
             except BaseException as exc:
                 self._faulted = True

@@ -106,6 +106,15 @@ Schließfehler Vorrang: unabhängig physisch abschalten und die Ursache
 vor Ort klären. Ein Adapterfehler oder eine gesperrte Oberfläche beweist
 keinen elektrisch sicheren Zustand.
 
+Scheitert die Abschaltprüfung nach einem vorherigen Fehler, nennt
+`Zuvor:` den Anlass und `AUS:` den Fehler beim Abschalten. Beispiel:
+S3.I1 folgt nicht mehr dem Programmausgang, danach fehlt die Antwort
+auf die Nullanforderung an S2. Bei regulärem STOP entfällt `Zuvor:`.
+Die Hinweise werden erst nach dem Abschaltversuch gebildet. Für diese
+Kombination sind die einzelnen Ursachen auf je 68 Zeichen begrenzt;
+Treiberfehler erscheinen ohne Pfad als „Lokaler E/A-Fehler“. So bleibt
+auch in der Sperrdatei Platz für einen zusätzlichen Schließfehler.
+
 Neben `live.lockout` legt der Dienst im selben Verzeichnis den Schutzmarker
 `.live.lockout.reset-pending` an. Das Dateisystem muss Hardlinks über `os.link`
 unterstützen. Schon der Schutzmarker allein hält die Schaltsperre beim nächsten

@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import patch
 
 import runtime as core
+import live_wire
 from live_service import Bench, _RECORD_RETRIES, _RECORD_RETRY_S
 from live_wire import Wire
 
@@ -821,8 +822,13 @@ class LiveScanTest(unittest.TestCase):
                 self.assertEqual(restarted.events("write"), [])
 
     def test_unverified_off_warning_survives_simultaneous_close_error_and_restart(self):
+        for contact_lost in (False, True):
+            with self.subTest(contact_lost=contact_lost):
+                self.check_failed_shutdown(contact_lost)
+
+    def check_failed_shutdown(self, contact_lost):
         bus = Bus()
-        bus.active_inputs.append(0)
+        bus.active_inputs.extend([1, 3, 1] if contact_lost else [0])
         bus.drop.add(("off", 2))
         enter = TransportWire.__enter__
 
@@ -838,19 +844,58 @@ class LiveScanTest(unittest.TestCase):
 
         with TemporaryDirectory() as tmp:
             marker = Path(tmp) / "live.lockout"
+            stop = None if contact_lost else lambda b: b.stop()
             with patch.object(TransportWire, "__enter__", opened), \
-                    self.bench(bus, marker, after_ack=lambda b: b.stop()) as bench:
+                    self.bench(bus, marker, after_ack=stop) as bench:
                 self.submit(bench, ON)
                 state = self.wait_for_diagnosis(bench, bus, 2)
                 self.assertTrue(state["locked"])
-            self.assertEqual(bus.writes("active"), [1])
+            self.assertEqual(bus.writes("active"), [1, 1] if contact_lost else [1])
             self.assertEqual(bus.writes("off"), [0, 0])
             self.assert_idle_runtime(bus)
             with self.bench(Bus(), marker) as restarted:
                 self.assertTrue(restarted.state()["locked"])
                 for message in (state["message"], marker.read_text(), restarted.state()["message"]):
                     self.assertIn("AUS nicht eindeutig verifiziert! Unabhängig physisch abschalten", message)
+                    self.assertIn("AUS: S2: Data_Exchange", message)
+                    if contact_lost:
+                        self.assertIn("Zuvor: S3.I1 folgt dem Programmausgang nicht.", message)
+                    else:
+                        self.assertNotIn("Zuvor:", message)
                     self.assertIn("Adapter nicht sauber geschlossen", message)
+
+    def test_combined_diagnostic_is_bounded_and_only_rendered_after_zero_attempts(self):
+        for driver_error in (False, True):
+            with self.subTest(driver_error=driver_error), TemporaryDirectory() as tmp:
+                marker = Path(tmp) / "live.lockout"
+                bus = Bus()
+                bus.active_inputs.append(1)
+                bus.drop.add(("off", 2))
+                formatted = []
+                detail = live_wire._fault_detail
+
+                def observe(error):
+                    formatted.append(bus.writes("off"))
+                    return detail(error)
+
+                def fail(_):
+                    if driver_error:
+                        raise OSError("interner Treiberpfad")
+                    raise live_wire.WireError("Fehler\n" + "x" * 1000)
+
+                with patch.object(live_wire, "_fault_detail", observe), \
+                        self.bench(bus, marker, after_ack=fail) as bench:
+                    self.submit(bench, ON)
+                    state = self.wait_for_diagnosis(bench, bus, 2)
+                    self.assertTrue(state["locked"])
+                self.assertEqual(formatted, [[0, 0], [0, 0]])
+                message = marker.read_text()
+                self.assertLessEqual(len(message), 240)
+                self.assertNotIn("interner Treiberpfad", message)
+                self.assertNotIn("\n", message)
+                self.assertIn("Zuvor: Lokaler E/A-Fehler" if driver_error else "Zuvor: Fehler?", message)
+                self.assertIn("AUS: S2: Data_Exchange", message)
+                self.assert_idle_runtime(bus)
 
     def test_missing_watchdog_confirmation_prevents_scan_and_s3_reset(self):
         diag = TransportWire._diag
