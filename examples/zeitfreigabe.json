@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "addresses": [
+    5
+  ],
+  "program": "FUNCTION Freigabe : BOOL\nVAR_INPUT Start : BOOL; Sperre : BOOL; END_VAR\nFreigabe := Start AND NOT Sperre;\nEND_FUNCTION\nFUNCTION_BLOCK MerkerFB\nVAR_INPUT Setzen : BOOL; Loeschen : BOOL; END_VAR\nVAR_OUTPUT Aktiv : BOOL; END_VAR\nVAR Gemerkt : BOOL; END_VAR\nGemerkt := Freigabe(Start := Gemerkt OR Setzen, Sperre := Loeschen);\nAktiv := Gemerkt;\nEND_FUNCTION_BLOCK\nVAR\n    Merker : MerkerFB;\n    Zeit : TON;\n    Impuls : R_TRIG;\nEND_VAR\nMerker(Setzen := S5.I0, Loeschen := S5.I1);\nZeit(IN := Freigabe(Start := Merker.Aktiv, Sperre := S5.I2), PT := T#20ms);\nImpuls(CLK := Zeit.Q);\nS5.Q0 := Merker.Aktiv;\nS5.Q1 := Zeit.Q;\nS5.Q2 := Impuls.Q;\n"
+}

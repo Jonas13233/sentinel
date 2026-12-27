@@ -9,7 +9,7 @@ import warnings
 from runtime import _LocalRef
 from rust_analog import AnalogImage, compile_analog, pack_stopped as pack_analog
 from rust_blocks import BlockImage, compile_blocks, pack_stopped
-from rust_pou import BooleanFrames, CapacityError
+from rust_pou import BooleanFrames, CapacityError, TimedFrames
 
 
 LIBRARY = Path(__file__).resolve().with_name("libsentinel_scan.so")
@@ -139,6 +139,7 @@ class RustScan:
             self._execute_flow = self._lib.sentinel_flow_scan_v1
             self._execute_pou = self._lib.sentinel_pou_scan_v1
             self._execute_blocks = self._lib.sentinel_blocks_scan_v1
+            self._execute_pou_blocks = getattr(self._lib, "sentinel_pou_blocks_scan_v1", None)
             self._execute_analog = self._lib.sentinel_analog_scan_v1
             self._execute_mixed = getattr(self._lib, "sentinel_mixed_scan_v1", None)
             self._execute_dp = getattr(self._lib, "sentinel_dp_scan_v1", None)
@@ -154,6 +155,9 @@ class RustScan:
         self._execute_pou.restype = ctypes.c_int
         self._execute_blocks.argtypes = [*self._execute_memory.argtypes, ctypes.c_uint64]
         self._execute_blocks.restype = ctypes.c_int
+        if self._execute_pou_blocks is not None:
+            self._execute_pou_blocks.argtypes = self._execute_blocks.argtypes
+            self._execute_pou_blocks.restype = ctypes.c_int
         self._execute_analog.argtypes = self._execute_blocks.argtypes
         self._execute_analog.restype = ctypes.c_int
         if self._execute_mixed is None:
@@ -208,6 +212,19 @@ class RustScan:
         names = tuple(map(str, range(frames.size)))
         code = _encode(assignments, addresses, names)
         return self._bind(code, addresses, names=names, frames=frames)
+
+    def compile_pou_blocks(self, instructions, addresses, initial, definitions):
+        if self._execute_pou_blocks is None:
+            return None
+        try:
+            frames = BooleanFrames(initial, definitions)
+            code, fields, size = frames.compile_timed(instructions, addresses, _encode)
+        except CapacityError:
+            return None
+        if len(code) > 65536 or (not self._force and len(code) < 38 + 2 * len(addresses)):
+            return None
+        blocks = (fields, size, TimedFrames, TimedFrames.pack_stopped, self._execute_pou_blocks)
+        return self._bind(code, addresses, blocks=blocks)
 
     def compile_blocks(self, instructions, addresses, initial):
         code, fields, size = compile_blocks(instructions, addresses, initial, _encode)

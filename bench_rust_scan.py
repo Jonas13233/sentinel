@@ -44,8 +44,7 @@ def flow_scenario(language, size, backend, *, display):
     compare([5], graph, size, backend, display=display)
 
 
-def pou_scenario(count, backend):
-    source = """FUNCTION Weiter : BOOL
+_POU = """FUNCTION Weiter : BOOL
 VAR_INPUT Start : BOOL; Sperre : BOOL; END_VAR
 Weiter := Start AND NOT Sperre;
 END_FUNCTION
@@ -58,6 +57,10 @@ Aktiv := Gehalten;
 END_FUNCTION_BLOCK
 VAR
 """
+
+
+def pou_scenario(count, backend):
+    source = _POU
     source += "".join(f"A{i}: Speicher;\n" for i in range(count)) + "END_VAR\n"
     addresses = range(5, 5 + (count + 15) // 16)
     for i in range(count):
@@ -65,6 +68,29 @@ VAR
         source += (f"A{i}(Setzen := S{a}.I{i % 16}, Loeschen := S{a}.I{(i+1) % 16}); "
                    f"S{a}.Q{i % 16} := A{i}.Aktiv;\n")
     compare(addresses, source, count, backend, label="FB-Instanzen")
+
+
+def pou_block_program(count, *, edge=False):
+    declarations, calls = [], []
+    for i in range(count):
+        a = 5 + i // 16
+        bit, reset = f"S{a}.I{i % 16}", f"S{a}.I{(i + 1) % 16}"
+        if edge:
+            declarations.append(f"B{i}: R_TRIG;")
+            calls.append(f"B{i}(CLK := Weiter(Start := {bit}, Sperre := {reset}));")
+        else:
+            declarations.append(f"A{i}: Speicher; T{i}: TON; B{i}: R_TRIG;")
+            calls.extend([f"A{i}(Setzen := {bit}, Loeschen := {reset});",
+                          f"T{i}(IN := Weiter(Start := A{i}.Aktiv, Sperre := S{a}.I{(i+2)%16}), PT := T#2ms);",
+                          f"B{i}(CLK := T{i}.Q);"])
+        calls.append(f"S{a}.Q{i%16} := B{i}.Q;")
+    return range(5, 5 + (count + 15) // 16), "\n".join([_POU, *declarations, "END_VAR", *calls])
+
+
+def pou_block_scenario(count, backend, *, edge=False, display=False):
+    addresses, source = pou_block_program(count, edge=edge)
+    compare(addresses, source, count, backend, display=display,
+            label="Funktion+Flanke" if edge else "FB+TON+Flanke", timed=True)
 
 
 def block_scenario(count, backend, *, display=False):
@@ -207,6 +233,11 @@ if __name__ == "__main__":
     print("Eigene FBs mit Funktionsaufruf · automatische Auswahl")
     for count in (1, 4, 8, 16, 32, 63, 64):
         pou_scenario(count, backend)
+    for display in (False, True):
+        print("Eigene und Standard-FBs · 1 ms Prüfuhr · Rust erzwungen ·", "Scan + state()" if display else "Scan")
+        for edge in (True, False):
+            for count in (1, 2, 4, 8, 64 if edge else 21):
+                pou_block_scenario(count, RustScan(force=True), edge=edge, display=display)
     for display in (False, True):
         print("Standard-FBs · 1 ms Prüfuhr ·", "Scan + state()" if display else "Scan")
         for count in (1, 4, 7, 16, 32, 64):

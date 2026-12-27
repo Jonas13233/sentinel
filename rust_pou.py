@@ -1,6 +1,10 @@
 """Bereits validierte reine BOOL-POUs beim Laden in lineare Anweisungen auflösen."""
 
+from struct import Struct
+
 from runtime import _BlockCall, _LocalRef
+from rust_blocks import BlockImage, compile_blocks, unpack_block
+from st_blocks import BlockState, PINS
 from st_pou import FrameRef, FunctionCall
 
 
@@ -24,7 +28,7 @@ class BooleanFrames:
         for name, value in initial.items():
             start = self.size
             self._offset[name] = start
-            if type(value) is bool:
+            if type(value) is bool or isinstance(value, BlockState):
                 self._fields.append((name, start, None))
                 self.size += 1
             else:
@@ -93,7 +97,14 @@ class BooleanFrames:
 
     def lower(self, instructions):
         for instruction in instructions:
-            if isinstance(instruction, _BlockCall):
+            if isinstance(instruction, _BlockCall) and instruction.kind in PINS:
+                # Alle Funktionsresultate beider Pins bis zum gemeinsamen
+                # Aufruf erhalten; ein Reset darf das Signal nicht überschreiben.
+                self._next = self._persistent
+                pins = tuple((pin, self._expression(value, None) if isinstance(value, tuple) else value)
+                             for pin, value in instruction.pins)
+                self.instructions.append(_BlockCall(str(self._offset[instruction.name]), instruction.kind, pins))
+            elif isinstance(instruction, _BlockCall):
                 start = self._offset[instruction.name]
                 # FB-Pins sind nur im FB selbst lesbar, Ausgänge erst im
                 # nachfolgenden Rumpf beschreiben. Alte Ausgänge bleiben sichtbar.
@@ -111,3 +122,40 @@ class BooleanFrames:
         # Nur die Speicheraufteilung wird während der Scans noch gebraucht.
         result, self.instructions = self.instructions, []
         return result
+
+    def compile_timed(self, instructions, addresses, encode):
+        lowered = self.lower(instructions)
+        slots = tuple(map(str, range(self.size)))
+        code, records, size = compile_blocks(lowered, addresses, slots, encode)
+        layout = {}
+        for name, start, end in self._fields:
+            if end is None:
+                layout[name] = (*records[str(start)], None)
+            else:
+                # Auch ein leerer FB ist zulässig und belegt keinen Slot.
+                layout[name] = (start, None, False, Struct(f"{end - start}?"))
+        return [self._persistent, *code], layout, size
+
+
+class TimedFrames(BlockImage):
+    """Ein gemeinsames Abbild; private Instanz-Tupel erst bei Bedarf auspacken."""
+
+    __slots__ = ()
+
+    def __getitem__(self, name):
+        slot, offset, counter, frame = self.layout[name]
+        if frame is not None:
+            return frame.unpack_from(self.data, slot)
+        value = bool(self.data[slot])
+        return value if offset is None else unpack_block(self.data, offset, value, counter)
+
+    @staticmethod
+    def pack_stopped(current, layout, size):
+        image = bytearray(size)
+        for name, (slot, offset, _, frame) in layout.items():
+            value = current[name]
+            if frame is not None:
+                frame.pack_into(image, slot, *value)
+            else:
+                image[slot] = value if offset is None else value.q
+        return image

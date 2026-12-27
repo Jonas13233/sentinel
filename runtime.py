@@ -1309,9 +1309,11 @@ class Runtime:
             raise ValueError("Scankern nur in STOP auswählen.")
         if self._sfc_cursor is not None:
             return False
-        standard = bool(self._block_types) and not self._definitions
-        analog = standard and any(kind in _QUALIFIED_PINS for kind in self._block_types.values())
-        allowed = (PINS.keys() | _QUALIFIED_PINS.keys()) if analog else PINS if standard else self._definitions
+        standard = any(kind in PINS for kind in self._block_types.values())
+        analog = any(kind in _QUALIFIED_PINS for kind in self._block_types.values())
+        if analog and self._definitions:
+            return False
+        allowed = PINS.keys() | _QUALIFIED_PINS.keys() | self._definitions.keys()
         if any(kind not in allowed for kind in self._block_types.values()):
             return False
         generation = self._stop_generation
@@ -1320,6 +1322,9 @@ class Runtime:
             evaluate = backend.compile_graph(self._graph[0], instructions, self.addresses)
         elif analog:
             evaluate = backend.compile_analog(instructions, self.addresses, initial)
+        elif standard and self._definitions:
+            bind = getattr(backend, "compile_pou_blocks", None)
+            evaluate = None if bind is None else bind(instructions, self.addresses, initial, self._definitions)
         elif standard:
             evaluate = backend.compile_blocks(instructions, self.addresses, initial)
         elif self._definitions:

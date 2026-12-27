@@ -37,6 +37,10 @@ Standard- und Analogbausteinen kommt `sentinel_mixed_scan_v1` hinzu.
 Fehlt nur dieser siebte Einstiegspunkt, meldet Python beim Laden eine
 Warnung. Die bisherigen sechs Pfade bleiben nutzbar; solche Mischprogramme
 laufen dann wie zuvor vollständig in Python. Für die neuen Tests neu bauen.
+Für Programme aus eigenen Definitionen und Standard-FBs ist zusätzlich
+`sentinel_pou_blocks_scan_v1` nötig. Fehlt dieser Einstiegspunkt, bleibt
+dieses Programm vollständig in Python; reine Standard- und reine eigene
+BOOL-Bausteine verwenden weiterhin die bisherigen Schnittstellen.
 `scan_kernel.rs` bindet `scan_blocks.rs`, `scan_analog.rs`, `scan_dp.rs`, `modbus_codec.rs`,
 `mqtt_codec.rs` und `station_image.rs` aus demselben Verzeichnis ein.
 Nur der [Modbus-Codec](MODBUS.md#optionaler-rust-codec) benötigt zusätzlich
@@ -48,7 +52,7 @@ aktiviert keinen Kommunikationsadapter. Umgekehrt stellen `--rust-modbus` und
 Getestet unter Linux mit rustc 1.100.1 (Edition 2021) und lokalem Linker, ohne Cargo-Download.
 
     rustc --edition=2021 -D warnings -O --crate-type cdylib scan_kernel.rs -o libsentinel_scan.so
-    python3 -B -m unittest -v test_rust_scan test_rust_flow test_rust_pou test_rust_blocks test_rust_analog
+    python3 -B -m unittest -v test_rust_scan test_rust_flow test_rust_pou test_rust_blocks test_rust_pou_blocks test_rust_analog
     python3 -B bench_rust_scan.py
 
 Die Tests verwenden simulierte HTTP-Handler ohne Listener. Ohne Bibliothek
@@ -177,7 +181,17 @@ oder Bedienoberfläche; kein Beleg für Pi-, Bus- oder Echtzeitleistung.
   erst nach seinem Bausteinaufruf verwendet werden. Die zweite Hilfszelle
   enthält R bzw. LD. Die Ausgabe eines ganzen Wortes bleibt Skalierer und
   Regler vorbehalten. Der Prüfstand unterstützt diese Programme nicht.
-- Kleinere Programme, Mischungen aus eigenen Definitionen und Standard-FBs
+- Eigene BOOL-Funktionen und FBs können gemeinsam mit den sieben Standard-FBs
+  in einem Rust-Aufruf laufen. Beispiel: [Zeitfreigabe](examples/zeitfreigabe.json).
+  Ab `38 + 2 × Stationszahl` Planwörtern, maximal 65.536, mit insgesamt
+  höchstens 1024 BOOL-Zellen für Hauptprogramm, private Instanzen,
+  Standard-Q und temporäre Funktionswerte. Hinzu kommen zwei Hilfszellen
+  und je Standard-FB 13 Zustandsbytes. Die Standard-FBs behalten ihre
+  Position in der Ausführungsfolge. Funktionswerte verschiedener Pins
+  bleiben bis zum gemeinsamen Aufruf getrennt. Temporäre Zellen werden
+  nicht in den nächsten Scan übernommen. Ein Fehler oder STOP verwirft
+  das gesamte begonnene Abbild, nicht nur den letzten Baustein.
+- Kleinere Programme, Mischungen aus eigenen Definitionen und Analogbausteinen
   sowie SFC laufen vollständig in Python.
   Ein Projektwechsel verwirft den bisherigen Code. Direkte Runtime-Nutzer
   müssen Änderungen und Scans wie bisher extern synchronisieren.
@@ -233,6 +247,41 @@ BOOL-Funktion auf, behält seinen privaten Zustand und steuert ein eigenes
 Ausgangsbit. Der Vergleich erfasst vor der Zeitmessung auch die privaten
 Speicherzellen. Eine Instanz blieb in Python, 16 Instanzen benötigten im
 Scan 37,67 → 6,38 µs und 64 Instanzen an vier Stationen 142,82 → 15,02 µs.
+
+Der Vergleich `pou_block_scenario` kombiniert eine Funktion mit R_TRIG
+oder einen eigenen Speicher-FB mit Funktion, TON und R_TRIG. Prüfuhr
+1 ms, gleiche Eingänge und Scanzeitpunkte, inklusive privater Zustände.
+Für diese Messung mit `-O -C codegen-units=1` bauen, auf demselben
+CPU-Kern ausführen (hier Linux x86-64, CPU 3). Nur diesen Teil reproduzieren:
+
+```sh
+taskset -c 3 python3 -B - <<'PY'
+from bench_rust_scan import RustScan, pou_block_scenario
+for display in (False, True):
+    print("Scan + state()" if display else "Scan")
+    for edge in (True, False):
+        for count in (1, 2, 4, 8, 64 if edge else 21):
+            pou_block_scenario(count, RustScan(force=True), edge=edge, display=display)
+PY
+```
+
+| Gruppen | Scan Python → Rust (µs) | Scan + state() Python → Rust (µs) |
+|---|---:|---:|
+| 1 Funktion + Flanke | 4,58 → 4,39 | 5,31 → 6,40 |
+| 2 Funktion + Flanke | 7,23 → 4,43 | 8,01 → 7,09 |
+| 4 Funktion + Flanke | 12,71 → 4,57 | 13,46 → 8,84 |
+| 8 Funktion + Flanke | 23,25 → 4,70 | 24,66 → 12,45 |
+| 64 Funktion + Flanke | 178,70 → 8,31 | 204,95 → 74,52 |
+| 1 FB + TON + Flanke | 8,77 → 4,48 | 10,39 → 8,14 |
+| 2 FB + TON + Flanke | 15,08 → 4,57 | 17,20 → 10,16 |
+| 4 FB + TON + Flanke | 27,74 → 4,81 | 31,68 → 14,63 |
+| 8 FB + TON + Flanke | 53,33 → 5,10 | 61,98 → 23,70 |
+| 21 FB + TON + Flanke | 138,37 → 6,80 | 156,46 → 52,36 |
+
+Eine einzelne Funktion mit Flanke war einschließlich Zustandsabfrage
+**langsamer**. Der Test erzwingt deshalb auch Fälle unter der Auswahlgrenze;
+dieses kleine Programm bleibt automatisch in Python. Keine Aussage über
+Pi-, Bus- oder Echtzeitverhalten.
 
 Der Standard-FB-Vergleich wechselt zwischen TON, TOF, TP, CTU, CTD, R_TRIG
 und F_TRIG. Jeder FB steuert ein eigenes Ausgangsbit. Beide Varianten erhalten

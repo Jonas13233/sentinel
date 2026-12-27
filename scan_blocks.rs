@@ -1,9 +1,10 @@
 //! Standard-FBs mit gemeinsamer Scanzeit. Alle Daten gehören dem Aufrufer.
-use super::{evaluate, MAX_LOCALS, MAX_PROGRAM, MAX_STATIONS};
+use super::{evaluate, MAX_LOCALS, MAX_POU, MAX_PROGRAM, MAX_STATIONS};
 
 const MAX_BLOCKS: usize = 64;
 pub(super) const RECORD: usize = 13; // Flags, ET oder CV (u32), Startzeit (u64), little endian
 const MAX_IMAGE: usize = MAX_LOCALS + MAX_BLOCKS + 2 + MAX_BLOCKS * RECORD;
+const MAX_POU_IMAGE: usize = MAX_POU + 2 + MAX_BLOCKS * RECORD;
 const R_TRIG: u32 = 1;
 const F_TRIG: u32 = 2;
 const CTU: u32 = 3;
@@ -88,14 +89,52 @@ fn run(
     image: &mut [u8],
     now: u64,
 ) -> Result<(), ()> {
+    run_segments(plan, inputs, outputs, image, now, None)
+}
+
+fn run_with_frames(
+    plan: &[u32],
+    inputs: &[u32],
+    outputs: &mut [u32],
+    image: &mut [u8],
+    now: u64,
+) -> Result<(), ()> {
+    let (&persistent, segments) = plan.split_first().ok_or(())?;
+    run_segments(
+        segments,
+        inputs,
+        outputs,
+        image,
+        now,
+        Some(persistent as usize),
+    )
+}
+
+fn run_segments(
+    plan: &[u32],
+    inputs: &[u32],
+    outputs: &mut [u32],
+    image: &mut [u8],
+    now: u64,
+    persistent: Option<usize>,
+) -> Result<(), ()> {
     // Kopf: Anzahl FBs und BOOL-Zellen inkl. Q, ohne die beiden Pin-Hilfszellen.
     let [blocks, cells, body @ ..] = plan else {
         return Err(());
     };
     let mut rest = body;
     let (blocks, cells) = (*blocks as usize, *cells as usize);
-    if !(1..=MAX_BLOCKS).contains(&blocks)
-        || !(blocks..=MAX_LOCALS + blocks).contains(&cells)
+    if !(1..=MAX_BLOCKS).contains(&blocks) {
+        return Err(());
+    }
+    let limit = if persistent.is_some() {
+        MAX_POU
+    } else {
+        MAX_LOCALS + blocks
+    };
+    let keep = persistent.unwrap_or(cells);
+    if cells > limit
+        || !(blocks..=cells).contains(&keep)
         || image.len() != cells + 2 + blocks * RECORD
     {
         return Err(());
@@ -104,6 +143,8 @@ fn run(
     if bits.iter().any(|&v| v > 1) {
         return Err(());
     }
+    // Frühere Funktionswerte dürfen nie Eingänge eines neuen Scans werden.
+    bits[keep..cells].fill(0);
     for index in 0..blocks {
         let record = &mut records[index * RECORD..(index + 1) * RECORD];
         // Vor jedem Aufruf die bis dahin anstehenden BOOL-Zuweisungen und Pins
@@ -112,7 +153,7 @@ fn run(
             return Err(());
         };
         let (length, target) = (*length as usize, *target as usize);
-        if length > body.len() || target >= cells {
+        if length > body.len() || target >= keep {
             return Err(());
         }
         bits[cells..].fill(0);
@@ -127,7 +168,11 @@ fn run(
         )?);
         rest = &body[length..];
     }
-    evaluate(rest, inputs, outputs, bits)
+    evaluate(rest, inputs, outputs, bits)?;
+    if persistent.is_some() {
+        bits[keep..].fill(0);
+    }
+    Ok(())
 }
 
 /// Fehler 1: ungültige Puffergrenzen, 2: ungültiger Plan oder Zustand.
@@ -159,6 +204,36 @@ pub unsafe extern "C" fn sentinel_blocks_scan_v1(
             (memory, size),
             now,
             run,
+        )
+    }
+}
+
+/// Eigene BOOL-Frames plus Standard-FBs. Zusätzliches erstes Planwort:
+/// Anzahl langlebiger Zellen, einschließlich der Q-Zellen der Standard-FBs.
+///
+/// # Safety
+/// Derselbe Puffervertrag wie bei `sentinel_blocks_scan_v1`.
+#[no_mangle]
+pub unsafe extern "C" fn sentinel_pou_blocks_scan_v1(
+    code: *const u32,
+    len: usize,
+    inputs: *const u32,
+    outputs: *mut u32,
+    count: usize,
+    memory: *mut u8,
+    size: usize,
+    now: u64,
+) -> i32 {
+    // SAFETY: identischer Puffervertrag, eigene Obergrenze für den POU-Plan.
+    unsafe {
+        timed::<MAX_POU_IMAGE>(
+            (code, len),
+            inputs,
+            outputs,
+            count,
+            (memory, size),
+            now,
+            run_with_frames,
         )
     }
 }
@@ -227,6 +302,66 @@ mod tests {
             )
         };
         (rc, output)
+    }
+
+    #[test]
+    fn frames_keep_state_but_clear_scratch_and_pins() {
+        // 1 dauerhafte Q-Zelle, 1 temporäre Zelle, 2 Pins und 1 TON.
+        // Vor dem ersten Schreiben die temporäre Zelle lesen: immer FALSE.
+        let code = [
+            1, 1, 2, 4, 0, TON, 1, 0x80001, 0x70001, 0x20000, 0x90002, 0x80000, 0x70000, 0x10000,
+            0x90001,
+        ];
+        let mut image = [0; 17];
+        image[1] = 1;
+        let mut out = [0];
+        for (now, value) in [(0, 0), (999_999, 0), (1_000_000, 1)] {
+            run_with_frames(&code, &[1], &mut out, &mut image, now).unwrap();
+            assert_eq!(out, [value]);
+            assert_eq!(&image[1..4], &[0; 3]);
+        }
+    }
+
+    #[test]
+    fn frame_limits_and_late_error_do_not_publish() {
+        let mut code = vec![1];
+        code.extend(TIMER);
+        code[2] = MAX_POU as u32;
+        code[8] = 0x90000 | code[2];
+        let mut image = [0; MAX_POU + 2 + RECORD];
+        let mut out = 42;
+        let input = 1;
+        let call = |plan: &[u32], data: &mut [u8], result: &mut u32| {
+            // SAFETY: disjunkte lokale Puffer mit passenden Längen.
+            unsafe {
+                sentinel_pou_blocks_scan_v1(
+                    plan.as_ptr(),
+                    plan.len(),
+                    &input,
+                    result,
+                    1,
+                    data.as_mut_ptr(),
+                    data.len(),
+                    10,
+                )
+            }
+        };
+        assert_eq!(call(&code, &mut image, &mut out), 0);
+        assert_eq!(out, 0);
+        assert_eq!(image[MAX_POU + 2], 3);
+        let saved = image;
+        out = 42;
+        for (index, bad) in [(0, 0), (0, 1025), (2, 1025), (4, 1)] {
+            let mut invalid = code.clone();
+            invalid[index] = bad;
+            assert_eq!(call(&invalid, &mut image, &mut out), 2);
+        }
+        code.push(0x80000);
+        assert_eq!(call(&code, &mut image, &mut out), 2);
+        assert_eq!(call(&[], &mut image, &mut out), 2);
+        assert_eq!(call(&code, &mut [0; MAX_POU_IMAGE + 1], &mut out), 1);
+        assert_eq!(image, saved);
+        assert_eq!(out, 42);
     }
 
     #[test]

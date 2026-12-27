@@ -95,13 +95,14 @@ DB.Letzter := Temp XOR B.Aktiv;
                 + "FixedWork := Flag;\n" * 59 + "FixedWork := NOT Flag;\nEND_FUNCTION\n")
         self.compare(body + "S5.Q0 := FixedWork(Flag := S5.I0);\n" * 512, count=4)
 
-    def test_large_frame_and_mixed_standard_block_choose_reference(self):
+    def test_large_frame_and_mixed_analog_block_choose_reference(self):
         large = DEFINITIONS.replace("VAR Gemerkt", "VAR " + " ".join(f"M{i}: BOOL;" for i in range(13))
                                     + " Gemerkt")
         for source in (large + "VAR\n" + "".join(f"A{i}: MerkerFB;\n" for i in range(64))
                        + "END_VAR\n" + "".join(f"A{i}(Setzen := TRUE, Loeschen := FALSE);\n" for i in range(64))
                        + "S5.Q0 := A63.Aktiv;",
-                       FREIGABE + "VAR Edge : R_TRIG; END_VAR\n"
+                       FREIGABE + "VAR Edge : R_TRIG; Sensor : STD.SCALE_U16; END_VAR\n"
+                       "Sensor(IN := S5.IW, RAW_MIN := 0, RAW_MAX := 10, OUT_MIN := 0, OUT_MAX := 10);"
                        "Edge(CLK := Freigabe(Start := TRUE, Sperre := FALSE)); S5.Q0 := Edge.Q;"):
             core = Runtime([5])
             core.set_program(source)

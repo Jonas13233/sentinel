@@ -862,6 +862,29 @@ Bus startet kein aktiver Pollbetrieb; die Abschaltung führt weiterhin die
 Nullphase mit Nullpolls aus. Live-Prüfstand und Transfervorschau akzeptieren
 diese Programme ebenfalls nicht. Daraus entsteht keine Hardwarefreigabe.
 
+### Beispiel: Zeitfreigabe mit eigenem FB und Standardbausteinen
+
+Im Simulator in **STOP** [zeitfreigabe.json](examples/zeitfreigabe.json)
+über **JSON als Entwurf importieren** laden, **ST prüfen** und **Projekt
+speichern**. Mit den Eingängen auf 0 **RUN** wählen. S5.I0 kurz setzen
+und nach der Übernahme zurücknehmen: Der eigene Merker hält S5.Q0.
+Nach mindestens 20 ms ohne Sperre (S5.I2) setzt TON den Ausgang S5.Q1.
+R_TRIG setzt S5.Q2 nur im ersten Scan mit aktiver Zeitfreigabe. Ein solcher
+Impuls kann zwischen zwei Browserabfragen liegen. S5.I1 löscht den Merker.
+
+Mit 10 ms **Prüfuhr** ergibt sich folgende Folge. Die Zeitwerte sind
+vorgegeben, nicht am Raspberry Pi gemessen:
+
+| Zeit (ms) | 0 | 10 | 20 | 30 | 40 | 50 |
+|---|---:|---:|---:|---:|---:|---:|
+| S5.IW | 0 | 1 | 0 | 0 | 0 | 2 |
+| S5.QW | 0 | 1 | 1 | 7 | 3 | 0 |
+
+Nach STOP sind Ausgänge, Merker und Timer zurückgesetzt. Den Ablauf mit
+dem [lokal gebauten Rust-Kern](RUST.md) und der Python-Referenz ohne
+Listener nachprüfen: `python3 -B -m unittest -v test_rust_pou_blocks.TimedPouTests.test_example_with_exact_timer_boundary_and_stop`.
+Ohne Bibliothek wird der Test übersprungen.
+
 ### Beispiel: Zwei unabhängige Merker
 
 Nur im Simulator: **STOP** wählen, [`examples/bausteine.json`](examples/bausteine.json)
