@@ -863,13 +863,16 @@
     }
 
     function displayStatus(next, force = false) {
+      if (next?.fresh && !next.fresh()) next = null;
       let status = null;
       if (!deferred && next?.mode === "RUN" && view?.byId?.has(next.active)
           && (next.executed === null || view.byId.has(next.executed))) status = next;
       else if (!deferred && next?.mode === "STOP" && view?.byId?.has(next.active)
           && view.initial === next.active && next.executed === null) status = next;
-      if (!force && runtime?.mode === status?.mode && runtime?.active === status?.active && runtime?.executed === status?.executed) return;
-      runtime = status ? { mode: status.mode, active: status.active, executed: status.executed } : null;
+      const unchanged = runtime?.mode === status?.mode && runtime?.active === status?.active
+        && runtime?.executed === status?.executed && runtime?.seq === status?.seq;
+      runtime = status ? { ...status } : null;
+      if (!force && unchanged) return;
       if (!runtimeNode) return;
       const run = status?.mode === "RUN", ready = status?.mode === "STOP";
       for (const [id, { body, badge, base }] of stepNodes) {
@@ -883,9 +886,12 @@
         if (body.getAttribute("aria-label") !== label) body.setAttribute("aria-label", label);
       }
       const name = (id) => summarize(view.byId.get(id));
+      const scan = status?.seq ? `Scan #${status.seq} · ` : "";
       setText(runtimeNode, ready ? `STOP · ${name(status.active)} bereit. Keine Schrittaktion aktiv.`
-        : run ? `RUN · Schritt für den Folgezyklus: ${name(status.active)}. Zuletzt für Ausgänge ausgewertet: ${status.executed === null ? "noch kein Schritt" : name(status.executed)}.`
+        : run ? `RUN · ${scan}Schritt für den Folgezyklus: ${name(status.active)}. Zuletzt für Ausgänge ausgewertet: ${status.executed === null ? "noch kein Schritt" : name(status.executed)}.`
           : "Kein bestätigter aktueller SFC-Laufzustand.");
+      // Local selection can rebuild all cards while the expiry timer is delayed.
+      if (status?.fresh && !status.fresh()) displayStatus(null);
     }
 
     function render(focus, remapFocus) {

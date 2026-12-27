@@ -409,6 +409,8 @@ class FlowTest(unittest.TestCase):
         clock.return_value += 1
         current = self.request(server)
         self.assertEqual(current["local_scan"], {"scan_seq": 1, "age_ms": 1})
+        self.assertEqual(runtime.local_scan(), current["local_scan"])
+        self.assertNotIn("sfc_scan", current)
         self.assertEqual(current["locals"], {"M": True})
         self.assertNotIn("local_scan", runtime.state())
         self.assertNotIn("local_scan", project_of(runtime))

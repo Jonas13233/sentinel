@@ -14,7 +14,7 @@ from unittest.mock import Mock, patch
 from bench_transfer import inspect_project, prepare_transfer
 from dp_runner import load_project as load_dp_project
 from project_store import build_runtime, load_project, project_of, save_project
-from runtime import ScanError, ValidationError
+from runtime import Runtime, ScanError, ValidationError
 from server import Handler
 from st_library import preview_library
 
@@ -486,15 +486,55 @@ class SFCHandlerTest(SFCAssertions):
         self.assertRegex(token, r"\A[0-9a-f]{32}\Z")
         return token
 
+    def test_get_stamp_belongs_to_executed_step_not_current_inputs(self):
+        project = example()
+        clock = Mock(return_value=0)
+        runtime = Runtime([5], clock_ns=clock)
+        runtime.set_graph(project["graph"], symbols=project["symbols"])
+        self.server.runtime = runtime
+        self.assertNotIn("sfc_scan", self.request("/api/state"))
+        runtime.set_mode("RUN")
+        self.assertNotIn("sfc_scan", self.request("/api/state"))
+        for n, (active, executed, outputs) in enumerate([(2, 1, 0), (4, 2, 1), (4, 4, 4)], 1):
+            start = n * 50_000_000
+            self.assertEqual(runtime.scan({5: 3}, now_ns=start), {5: outputs})
+            clock.return_value = start + 1
+            state = self.request("/api/state")
+            self.assertEqual(state["sfc_scan"], {"scan_seq": n, "age_ms": 1})
+            self.assertEqual(state["sfc"], {"active": active, "executed": executed})
+            self.assertNotIn("local_scan", state)
+            self.assertIsNone(runtime.local_scan())
+            self.assertNotIn("sfc_scan", runtime.state())
+            self.assertEqual(project_of(runtime), project)
+        response = self.request("/api/input", {"address": 5, "bit": 2, "value": True})
+        self.assertNotIn("sfc_scan", response)
+        clock.return_value = start + 1_500_000_000
+        old = self.request("/api/state")
+        self.assertEqual(old["sfc_scan"], {"scan_seq": 3, "age_ms": 1500})
+        self.assertEqual(old["stations"], [{"address": 5, "inputs": 7, "outputs": 4}])
+        self.assertEqual(old["sfc"], state["sfc"])
+        clock.return_value -= 1
+        self.assertNotIn("sfc_scan", self.request("/api/state"))
+        runtime.set_mode("STOP")
+        self.assertNotIn("sfc_scan", self.request("/api/state"))
+        runtime.set_mode("RUN")
+        self.assertNotIn("sfc_scan", self.request("/api/state"))
+        runtime.scan({5: 0}, now_ns=0)
+        clock.return_value = 0
+        self.assertEqual(self.request("/api/state")["sfc_scan"], {"scan_seq": 4, "age_ms": 0})
+
     def test_validation_is_read_only_even_in_run_and_has_no_version_or_new_api(self):
         base = example()
-        token = self.epoch(self.request("/api/project", {**base, "expected": V1}))
+        with patch("project_store.Runtime", side_effect=lambda *, addresses: Runtime(addresses, clock_ns=lambda: 0)):
+            token = self.epoch(self.request("/api/project", {**base, "expected": V1}))
         for mode in ("STOP", "RUN"):
             with self.subTest(mode=mode):
                 if mode == "RUN":
                     self.request("/api/mode", {"mode": "RUN", "expected": base, "run_epoch": token})
                     self.server.runtime.scan({5: 1}, now_ns=0)
                 before = self.snapshot()
+                if mode == "RUN":
+                    self.assertEqual(before[1]["sfc_scan"], {"scan_seq": 1, "age_ms": 0})
                 self.assertEqual(self.request("/api/validate", base), {"valid": True, "diagnostics": []})
                 for label, draft in incomplete_cases().items():
                     with self.subTest(draft=label):

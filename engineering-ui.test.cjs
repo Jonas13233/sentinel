@@ -4959,9 +4959,13 @@ const SFC = {
 };
 const v5 = (project = SFC) => ({ version: 5, ...project });
 const READY = { active: 1, executed: null };
-const sfcState = (project = SFC, { status = READY, ...options } = {}) => ({
+// Ordinary 750-ms polls skip several scans. Sequence tests pass explicit stamps.
+let sfcTestScan = 0;
+const sfcState = (project = SFC, { status = READY, scan, ...options } = {}) => ({
   ...stateOf(project, { runEpoch: RUN_EPOCH, ...options }), graph: project.graph,
   ...(status === null ? {} : { sfc: status }),
+  ...(options.mode === "RUN" && status?.executed != null && scan !== null
+    ? { sfc_scan: scan ?? { scan_seq: (sfcTestScan += 15), age_ms: 0 } } : {}),
 });
 const sfcFixture = (state = sfcState()) => fixture(state, { kop: true, fup: true, sfc: true });
 const sfcFind = (f, key) => findDescendant(f.$("sfc-editor"), (node) => node.dataset.sfcFocus === key);
@@ -5598,6 +5602,110 @@ test("SFC: RUN braucht vollständiges expected und aktuelle Epoche; spätes GET 
   assert.deepEqual(f.posts(), [stopPost, runPost(moved, THIRD_RUN_EPOCH)]);
 });
 
+function sfcSample(seq, age = 0, active = 2, executed = 1) {
+  return sfcState(SFC, { mode: "RUN", status: { active, executed },
+    io: { 5: { outputs: executed === 2 ? 1 : 0 } }, scan: { scan_seq: seq, age_ms: age } });
+}
+
+test("SFC: Alter plus GET-Dauer, keine Fristverlängerung und keine Wiederbelebung", async () => {
+  const f = await sfcFixture(sfcSample(7, 1400));
+  assert.match(sfcStatusText(f), /Scan #7 ·/);
+  f.advance(99);
+  await f.poll(sfcSample(7));
+  assertSfcStatus(f, "RUN", 2, 1);
+  f.advance(1);
+  assertSfcStatus(f);
+  await f.poll(sfcSample(7));
+  assertSfcStatus(f);
+  const late = deferred();
+  f.startStatePoll(late.promise);
+  f.advance(1, false);
+  late.resolve(sfcSample(8, 1499, 2, 2));
+  await flush();
+  assertSfcStatus(f);
+  await f.poll(sfcSample(9, 1500, 2, 2));
+  assertSfcStatus(f);
+  await f.poll(sfcSample(10, 0, 2, 2));
+  assertSfcStatus(f, "RUN", 2, 2);
+  await f.poll(sfcSample(11, 0, 2, 2));
+  assert.match(sfcStatusText(f), /Scan #11 ·/);
+  f.advance(1500, false);
+  sfcControl(f, "step-2").click();
+  assertSfcStatus(f);
+  assert.deepEqual(f.posts(), []);
+});
+
+test("SFC: Fristablauf während des lokalen Kartenaufbaus löscht alle Markierungen", async () => {
+  const f = await sfcFixture(sfcSample(7, 1499));
+  const root = f.$("sfc-editor"), replace = root.replaceChildren.bind(root);
+  let delayed = false;
+  root.replaceChildren = (...args) => {
+    replace(...args);
+    const card = sfcControl(f, "step-2"), set = card.setAttribute.bind(card);
+    card.setAttribute = (key, value) => {
+      if (key === "aria-label" && value.includes("Folgezyklus")) {
+        delayed = true;
+        f.advance(1, false);
+      }
+      set(key, value);
+    };
+  };
+  sfcControl(f, "step-2").click();
+  assert.equal(delayed, true);
+  assertSfcStatus(f);
+});
+
+test("SFC: nur bekannte, konsistente Scanfolgen; keine Rekonstruktion aus aktuellen Eingängen", async () => {
+  const f = await sfcFixture(sfcSample(1, 0, 2, 2)); // Scan 1 muss beim Initialschritt beginnen.
+  assertSfcStatus(f);
+  await f.poll(sfcSample(7));
+  assertSfcStatus(f, "RUN", 2, 1);
+  const changedI = sfcSample(7);
+  changedI.stations[0].inputs = 1;
+  await f.poll(changedI);
+  assertSfcStatus(f, "RUN", 2, 1);
+  await f.poll(sfcSample(8)); // Die direkte Folge muss bei 2 beginnen.
+  assertSfcStatus(f);
+  await f.poll(sfcSample(8, 0, 2, 2));
+  assertSfcStatus(f);
+  await f.poll(sfcSample(11, 0, 1));
+  assertSfcStatus(f, "RUN", 1, 1);
+  await f.poll(sfcSample(11)); // Gleiches Q, aber widersprüchlicher Folgeschritt.
+  assertSfcStatus(f);
+  await f.poll(sfcSample(11, 0, 1));
+  assertSfcStatus(f);
+  await f.poll(sfcSample(10));
+  assertSfcStatus(f);
+  await f.poll(sfcSample(12));
+  assertSfcStatus(f, "RUN", 2, 1);
+  await f.poll(sfcSample(13, 0, 2, 2));
+  assertSfcStatus(f, "RUN", 2, 2);
+  await f.poll(sfcState(SFC, { mode: "RUN" }));
+  assertSfcStatus(f); // Nicht zurück auf „noch kein Schritt“.
+});
+
+test("SFC: ohne gültigen Stempel oder Epoche keine ausgeführten Schritte, STOP ohne Wiederbelebung", async () => {
+  const f = await sfcFixture();
+  for (const scan of [null, {}, { scan_seq: 0, age_ms: 0 }, { scan_seq: 1.5, age_ms: 0 },
+    { scan_seq: 7, age_ms: -1 }, { scan_seq: 8, age_ms: "0" }, { scan_seq: 9, age_ms: 0, extra: 1 }]) {
+    await f.poll(sfcState(SFC, { mode: "RUN", status: { active: 2, executed: 1 }, scan }));
+    assertSfcStatus(f);
+  }
+  const missing = sfcSample(10);
+  delete missing.run_epoch;
+  await f.poll(missing);
+  assertSfcStatus(f);
+  for (const runEpoch of [undefined, RUN_EPOCH, NEXT_RUN_EPOCH]) {
+    const g = await sfcFixture(sfcSample(11));
+    assertSfcStatus(g, "RUN", 2, 1);
+    await g.poll(sfcState(SFC, { runEpoch }));
+    assertSfcStatus(g, runEpoch === RUN_EPOCH ? null : "STOP", 1, null);
+    await g.poll(sfcSample(12, 0, 2, 2));
+    await g.poll(sfcSample(13, 0, 2, 2));
+    assertSfcStatus(g);
+  }
+});
+
 test("SFC: Status läuft per Timer ab und zählt die gesamte GET-Dauer zur 1500-ms-Frist", async () => {
   const f = await sfcFixture();
   const running = sfcState(SFC, { mode: "RUN", status: { active: 2, executed: 1 } });
@@ -5619,11 +5727,12 @@ test("SFC: Status läuft per Timer ab und zählt die gesamte GET-Dauer zur 1500-
   const tooLate = deferred();
   f.startStatePoll(tooLate.promise);
   f.advance(1500, false); // Auch wenn der Timer nicht ausgeführt werden konnte.
-  tooLate.resolve(sfcState());
+  const stopped = sfcState(SFC, {runEpoch: NEXT_RUN_EPOCH});
+  tooLate.resolve(stopped);
   await flush();
   assert.equal(f.$("mode").dataset.mode, "STOP");
   assertSfcStatus(f);
-  await f.poll(sfcState());
+  await f.poll(stopped);
   assertSfcStatus(f, "STOP", 1, null);
 });
 
@@ -5692,6 +5801,8 @@ test("SFC: nur konsistente serverseitige Schrittwerte; STOP zeigt Bereitschaft, 
   await f.poll(sfcState(project, { mode: "RUN" }));
   assertStatus("RUN", 1, null);
   assert.match(sfcStatusText(f), /noch kein Schritt/);
+  let runEpoch = RUN_EPOCH;
+  const stopEpochs = [NEXT_RUN_EPOCH, THIRD_RUN_EPOCH];
   for (const [mode, status, outputs = 0] of [
     ["RUN", null], ["RUN", {}], ["RUN", { active: 1 }],
     ["STOP", { active: 2, executed: null }], ["STOP", { active: 1, executed: 1 }],
@@ -5699,17 +5810,19 @@ test("SFC: nur konsistente serverseitige Schrittwerte; STOP zeigt Bereitschaft, 
     ["RUN", { active: 2, executed: 3 }], ["RUN", { active: "2", executed: 1 }, 2],
     ["RUN", { active: 1, executed: 2 }, 1], ["RUN", { active: 2, executed: 1, retained: true }, 2],
   ]) {
-    await f.poll(sfcState(project, { mode: "RUN", status: { active: 2, executed: 1 }, io: { 5: { outputs: 2 } } }));
+    await f.poll(sfcState(project, { mode: "RUN", runEpoch, status: { active: 2, executed: 1 }, io: { 5: { outputs: 2 } } }));
     assertStatus("RUN", 2, 1);
-    await f.poll(sfcState(project, { mode, status, io: { 5: { outputs } } }));
+    if (mode === "STOP") runEpoch = stopEpochs.shift();
+    await f.poll(sfcState(project, { mode, runEpoch, status, io: { 5: { outputs } } }));
     assertStatus(null);
   }
-  await f.poll(sfcState(project, { mode: "RUN", status: { active: 2, executed: 2 }, io: { 5: { outputs: 1 } } }));
+  await f.poll(sfcState(project, { mode: "RUN", runEpoch, status: { active: 2, executed: 2 }, io: { 5: { outputs: 1 } } }));
   assertStatus("RUN", 2, 2); // Endschritt, kein künstliches Fortschalten im Browser.
-  await f.poll(sfcState(project, { scanError: "Test-Scanfehler" }));
+  runEpoch = "d".repeat(32);
+  await f.poll(sfcState(project, { runEpoch, scanError: "Test-Scanfehler" }));
   assert.match(f.$("scan-error").textContent, /Test-Scanfehler.*nur mit RUN/);
   assertStatus(null);
-  await f.poll(sfcState(project));
+  await f.poll(sfcState(project, { runEpoch }));
   assertStatus("STOP", 1, null);
   await f.poll(new Error("Offline"));
   assertStatus(null);
@@ -6500,7 +6613,7 @@ test("Grafik-Stromfluss bleibt von ST-E/A, SFC-Laufstatus und Hardwareabfrage ge
   assert.equal(f.snapshot.get().mode, "RUN");
   assert.equal(f.snapshot.get().stations[0].inputs, 1);
   const running = {
-    ...sfcState(SFC, { mode: "RUN", status: { active: 2, executed: 2 }, io: { 5: { outputs: 1 } } }),
+    ...sfcState(SFC, { mode: "RUN", runEpoch: NEXT_RUN_EPOCH, status: { active: 2, executed: 2 }, io: { 5: { outputs: 1 } } }),
     observation: KOP_SCAN,
   };
   await f.poll(running);

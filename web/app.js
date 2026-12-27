@@ -76,7 +76,6 @@ let simulatorPageActive = true;
 let simulatorEpoch = 0;
 let simulatorDraft = null;
 let simulatorAddressText;
-let sfcConfirmation = null;
 let sfcStatusShown = false;
 let simulatorOfflineEpoch = 0;
 let scanConfirmation = null;
@@ -254,20 +253,12 @@ function notifySimulatorSnapshot() {
 function clearSimulatorConfirmation() {
   simulatorDeadline = null;
   simulatorObservation = null;
-  sfcConfirmation = null;
   if (simulatorExpiryTimer !== null) clearTimeout(simulatorExpiryTimer);
   simulatorExpiryTimer = null;
 }
 
 function simulatorPageVisible() {
   return simulatorPageActive && !document.hidden;
-}
-
-function sfcMatchesSimulator(draft) {
-  if (projectKind(draft) !== "SFC" || projectKind(state) !== "SFC" || !online || writing
-      || importing || operandDirty || state.scan_error || !simulatorPageVisible()) return false;
-  const confirmed = projectOf(state);
-  return sameProject(confirmed, baseline) && sameProject(confirmed, draft);
 }
 
 function readSFCStatus({ graph, mode, sfc, stations, symbols }) {
@@ -304,20 +295,14 @@ function confirmSimulatorRead({ started, epoch, offlineEpoch, readId, receivedAt
   const deadline = started + simulatorFreshnessMs;
   if (!simulatorPageVisible() || importing || recipeMonitorPending || epoch !== simulatorEpoch
       || offlineEpoch !== simulatorOfflineEpoch || performance.now() >= deadline) return;
-  if (stToolsAvailable()) {
-    if (writing || stopQueued || operandDirty || Object.hasOwn(state, "scan_error") || readId === null
-        || !Number.isSafeInteger(receivedAt) || receivedAt < 0
-        || !state.stations.every(({ inputs, outputs }) => isWord(inputs) && isWord(outputs))) return;
-    // Older servers still provide the E/A mapping image, but not an HMI epoch.
-    const runEpoch = Object.hasOwn(state, "run_epoch") ? state.run_epoch : null;
-    const recipeToken = state.mode === "STOP" && runEpoch !== null && state.symbols?.some(({ port }) => port === "I")
-        && Object.hasOwn(state, "recipe_token") && isStateToken(state.recipe_token) ? state.recipe_token : null;
-    simulatorObservation = { source: state, stamp: { readId, receivedAt, runEpoch, recipeToken } };
-  } else {
-    if (!graphEditors.SFC.view || !sfcMatchesSimulator(readDraft())) return;
-    sfcConfirmation = readSFCStatus(state);
-    if (!sfcConfirmation) return;
-  }
+  if (!stToolsAvailable() || writing || stopQueued || operandDirty || Object.hasOwn(state, "scan_error")
+      || readId === null || !Number.isSafeInteger(receivedAt) || receivedAt < 0
+      || !state.stations.every(({ inputs, outputs }) => isWord(inputs) && isWord(outputs))) return;
+  // Older servers still provide the E/A mapping image, but not an HMI epoch.
+  const runEpoch = Object.hasOwn(state, "run_epoch") ? state.run_epoch : null;
+  const recipeToken = state.mode === "STOP" && runEpoch !== null && state.symbols?.some(({ port }) => port === "I")
+      && Object.hasOwn(state, "recipe_token") && isStateToken(state.recipe_token) ? state.recipe_token : null;
+  simulatorObservation = { source: state, stamp: { readId, receivedAt, runEpoch, recipeToken } };
   simulatorDeadline = deadline;
   function expire() {
     const remaining = deadline - performance.now();
@@ -326,7 +311,6 @@ function confirmSimulatorRead({ started, epoch, offlineEpoch, readId, receivedAt
       return;
     }
     clearSimulatorConfirmation();
-    clearSFCStatusView();
     notifySimulatorSnapshot();
   }
   simulatorExpiryTimer = setTimeout(expire, Math.ceil(deadline - performance.now()));
@@ -453,6 +437,7 @@ function showScanObservation(draft = readDraft()) {
   }
   const confirmed = scanConfirmation;
   const matches = confirmed && scanMatchesSimulator(draft, confirmed.stopped);
+  if (!matches || !confirmed?.sfc) clearSFCStatusView();
   renderLocals(matches && confirmed.local ? confirmed : null);
   if (matches && confirmed.local && !confirmed.fresh()) {
     // Building a large table can consume the rest of the scan's display time.
@@ -487,9 +472,10 @@ function adoptScanEpoch(runEpoch, mode) {
   lastObservedScan = null;
 }
 
-function recordScan({ started, scanClockAtStart }, project, language) {
+function recordScan({ started, scanClockAtStart }, project, language, stepStatus) {
   const local = language === "ST";
-  const probe = local ? state.local_scan : state.observation;
+  const steps = language === "SFC";
+  const probe = local ? state.local_scan : steps ? state.sfc_scan : state.observation;
   const runEpoch = state.run_epoch;
   const seq = probe?.scan_seq;
   if (runEpoch === undefined || runEpoch !== activeScanEpoch || !Number.isSafeInteger(seq) || seq < 1) return null;
@@ -497,22 +483,31 @@ function recordScan({ started, scanClockAtStart }, project, language) {
   if (previous && seq < previous.seq) return null;
   const key = language === "KOP" ? "rungs" : "nodes";
   const ageValid = Number.isSafeInteger(probe.age_ms) && probe.age_ms >= 0;
-  const valid = ageValid && (local
-    ? exactFields(probe, "scan_seq", "age_ms") && state.mode === "RUN" && !Object.hasOwn(state, "scan_error")
-      && localValues.length > 0 && state.stations.every(s => isWord(s.outputs))
-    : hasPowerFlow(language) && typeof graphEditors[language].api?.normalize === "function"
-      && validGraphFlow(state, probe, key));
-  // Inputs may change between scans. Outputs and local values must not.
-  const data = valid ? (local ? { locals: state.locals, outputs: state.stations.map(s => s.outputs) }
-    : probe[key]) : null;
+  // Inputs may change between scans. The committed step, outputs and locals must not.
+  let data = null;
+  if (ageValid && (local || steps)) {
+    if (exactFields(probe, "scan_seq", "age_ms") && state.mode === "RUN" && !Object.hasOwn(state, "scan_error")) {
+      if (local && localValues.length && state.stations.every(s => isWord(s.outputs))) {
+        data = { locals: state.locals, outputs: state.stations.map(s => s.outputs) };
+      } else if (steps && stepStatus?.executed != null) {
+        // Only adjacent observations prove which step had to run next. Polls can skip scans.
+        const first = seq === 1 && project.graph.steps.find(step => step.initial);
+        const adjacent = previous?.data && seq === previous.seq + 1;
+        if ((!first || first.id === stepStatus.executed)
+            && (!previous || sameProject(previous.project, project))
+            && (!adjacent || previous.data.active === stepStatus.executed)) data = stepStatus;
+      }
+    }
+  } else if (ageValid && hasPowerFlow(language) && typeof graphEditors[language].api?.normalize === "function"
+      && validGraphFlow(state, probe, key)) data = probe[key];
   const deadline = scanClockAtStart && ageValid ? started + (simulatorFreshnessMs - probe.age_ms) : -Infinity;
   if (previous?.seq === seq) {
     // Never extend a scan's lease or rehabilitate conflicting data.
     previous.deadline = Math.min(previous.deadline, deadline);
-    if (!valid || !sameProject(previous.project, project) || !sameGraph(previous.data, data)) previous.data = null;
+    if (!data || !sameProject(previous.project, project) || !sameGraph(previous.data, data)) previous.data = null;
     return previous;
   }
-  const scan = { project, seq, deadline, data: valid ? JSON.parse(JSON.stringify(data)) : null };
+  const scan = { project, seq, deadline, data: data ? JSON.parse(JSON.stringify(data)) : null };
   lastObservedScan = scan;
   return scan;
 }
@@ -521,16 +516,22 @@ function confirmScanRead(read, project) {
   const { epoch, offlineEpoch, baselineAtStart, projectAtStart, runEpochAtStart } = read;
   const language = projectKind(project);
   const local = language === "ST";
-  const stopped = local && state.mode === "STOP";
+  const steps = language === "SFC";
+  const stopped = (local || steps) && state.mode === "STOP";
+  const stepStatus = steps && graphEditors.SFC.view ? readSFCStatus(state) : null;
+  const waiting = steps && !stopped && stepStatus?.executed === null;
   // Ineligible GETs still constrain later observations of this epoch.
-  const scan = recordScan(read, project, language);
+  const scan = recordScan(read, project, language, stepStatus);
   if (recipeMonitorPending || !read.scanClockAtStart || retiredScanEpochs.has(state.run_epoch)) return;
   if (local) {
     if (!localValues.length || read.readId === null || read.readId <= hmiReadCutoff
         || (stopped && Object.hasOwn(state, "local_scan"))) return;
+  } else if (steps) {
+    if (!stepStatus || Object.hasOwn(state, "scan_error") || (waiting && lastObservedScan)
+        || ((stopped || waiting) && Object.hasOwn(state, "sfc_scan"))) return;
   } else if (!hasPowerFlow(language) || typeof graphEditors[language].view?.observe !== "function") return;
-  if (!stopped && !scan?.data) return;
-  const deadline = stopped ? read.started + simulatorFreshnessMs : scan.deadline;
+  if (!stopped && !waiting && !scan?.data) return;
+  const deadline = stopped || waiting ? read.started + simulatorFreshnessMs : scan.deadline;
   const now = performance.now();
   if (!noteScanTime(now) || now >= deadline
       || epoch !== simulatorEpoch || offlineEpoch !== simulatorOfflineEpoch
@@ -540,7 +541,8 @@ function confirmScanRead(read, project) {
   if (!scanMatchesSimulator(draft, stopped) || (!local && graphDraftProblem(draft))) return;
   const confirmed = {
     deadline, local, stopped, seq: scan?.seq,
-    observation: local ? null : JSON.parse(JSON.stringify(state.observation)),
+    sfc: stepStatus,
+    observation: hasPowerFlow(language) ? JSON.parse(JSON.stringify(state.observation)) : null,
     // A local redraw can run before the expiry timer, or retain an obsolete callback.
     fresh: () => {
       if (scanConfirmation !== confirmed || !simulatorPageVisible()) return false;
@@ -715,14 +717,15 @@ function updateControls({ syncGraphs = true } = {}) {
     try {
       for (const [language, { view }] of graphKinds) {
         if (!view) continue;
-        const status = language === "SFC" && sfcConfirmation && !invalid && !incomplete && simulatorDeadline !== null
-          && performance.now() < simulatorDeadline && sfcMatchesSimulator(draft) ? sfcConfirmation : null;
+        const status = language === "SFC" && scanConfirmation?.sfc && !invalid && !incomplete
+          && scanConfirmation.fresh() && scanMatchesSimulator(draft, scanConfirmation.stopped)
+          ? { ...scanConfirmation.sfc, seq: scanConfirmation.seq, fresh: scanConfirmation.fresh } : null;
         syncGraphEditor(language, view, draft, status);
       }
     } finally {
       syncingGraphEditors = false;
     }
-  } else if (!sfcConfirmation) {
+  } else if (!scanConfirmation?.sfc) {
     clearSFCStatusView();
   }
   showScanObservation(draft);

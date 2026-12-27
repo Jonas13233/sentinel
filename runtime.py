@@ -1180,8 +1180,13 @@ class Runtime:
         return (now - stamp + 999_999) // 1_000_000
 
     def local_scan(self):
+        """Bisheriger ST-Zugriff unter der Simulatorsperre, ohne grafische Projekte."""
+        return None if self._locals is None else self.scan_stamp()
+
+    def scan_stamp(self):
         """Nur zusammen mit state() unter derselben Simulatorsperre verwenden."""
-        if (self._mode != "RUN" or self._locals is None or self._last_scan_ns is None
+        if (self._mode != "RUN" or (self._locals is None and self._sfc_cursor is None)
+                or self._last_scan_ns is None
                 or self._scan_error is not None):
             return None
         seq = self._scan_seq
