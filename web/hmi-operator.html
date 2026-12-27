@@ -6,9 +6,11 @@
   <title>SENTINEL · HMI-Simulator</title>
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="hmi.css">
+  <link rel="stylesheet" href="alarms.css">
   <link rel="stylesheet" href="hmi-operator.css">
   <script src="bus-plan.js" defer></script>
   <script src="hmi-model.js" defer></script>
+  <script src="alarms.js" defer></script>
   <script src="hmi-operator.js" defer></script>
   <script src="hmi-panel.js" defer></script>
 </head>
@@ -16,7 +18,7 @@
   <header class="masthead">
     <h1>SENTINEL · HMI-Simulator</h1>
     <div class="actions">
-      <strong id="op-mode">Unbekannt</strong>
+      <span>Betriebsart: <strong id="op-mode">Unbekannt</strong></span>
       <button id="op-stop" type="button" disabled>STOP</button>
     </div>
   </header>
@@ -36,6 +38,10 @@
         <label><input id="op-confirm" type="checkbox" disabled> Programm und Eingänge für RUN geprüft</label>
         <button id="op-run" type="button" disabled>RUN starten</button>
       </div>
+    </section>
+    <section id="alarm-panel" class="panel" aria-labelledby="op-alarms">
+      <h2 id="op-alarms">Scanalarme</h2>
+      <div id="alarm-root">Alarmanzeige nicht verfügbar.</div>
     </section>
     <section id="hmi-panel" class="panel" aria-labelledby="hmi-title">
       <h2 id="hmi-title">HMI-Bild</h2>

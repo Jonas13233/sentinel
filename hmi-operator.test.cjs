@@ -20,10 +20,18 @@ function fixture() {
   let now = 0, wall = 1000, interval, next = 0;
   const timers = new Map(), calls = [];
   const { document } = htmlDocument(html);
+  const create = document.createElement;
+  document.createTextNode = text => String(text);
+  document.createElement = tag => {
+    const node = create(tag);
+    node.prepend = child => node.replaceChildren(child, ...node.children.filter(other => other !== child));
+    return node;
+  };
   const events = new EventTarget();
   document.addEventListener = events.addEventListener.bind(events);
   const browser = Object.assign(new EventTarget(), {
-    document, performance: { now: () => now }, Date: { now: () => wall },
+    document, SentinelAlarms: require("./web/alarms.js"),
+    performance: { now: () => now }, Date: { now: () => wall },
     AbortSignal: { timeout(ms) { assert.equal(ms, 3000); return {}; } },
     setInterval(fn, ms) { interval = fn; assert.equal(ms, 750); },
     setTimeout(fn, ms) { timers.set(++next, { fn, at: now + ms }); return next; },
@@ -41,7 +49,7 @@ function fixture() {
   });
   const source = operator.mount(browser, model);
   const get = id => document.getElementById("op-" + id);
-  return { calls, source, get, browser, poll: interval,
+  return { calls, source, get, browser, poll: interval, alarm: id => document.getElementById("alarm-" + id),
     advance(delta, fire = true) {
       now += delta;
       wall += delta;
@@ -277,4 +285,172 @@ test("Operator: Abwahl bleibt lokal; Rollenwechsel und Lesefehler löschen die F
   assert.equal(f.get("confirm").disabled, true);
   assert.deepEqual(f.source.get().inputs, []);
   assert.equal(f.calls.filter(c => c.data).length, 0);
+});
+
+function alarmState(role = "Instandhaltung", acknowledged = false) {
+  const can_ack = ["Leitung", "Instandhaltung"].includes(role);
+  const operate = ["Leitung", "Bedienung"].includes(role);
+  return state({
+    scan_error: true, ticket: operate ? "b".repeat(32) : null,
+    access: { role, name: "Test", inputs: operate ? ["Start"] : [], can_run: role === "Leitung", can_ack },
+    ack_ticket: can_ack && !acknowledged ? "c".repeat(32) : null,
+    alarm_status: { version: 1, project_id: "d".repeat(32), capacity: 32, discarded: 0,
+      revision: acknowledged ? 2 : 1,
+      alarms: [{ kind: "SCAN_ERROR", seq: 1, active: true, acknowledged,
+        raised_ms: 1234, ack_ms: acknowledged ? 2345 : null, cleared_ms: null }] },
+  });
+}
+
+const receipt = { seq: 1, project_id: "d".repeat(32), revision: 2, acknowledged: true };
+
+test("HMI-Alarm: nur Instandhaltung und Leitung, ausschließlich separates Angebot und eigene Route", async () => {
+  for (const role of ["Leitung", "Instandhaltung", "Bedienung", "Beobachtung"]) {
+    const f = fixture();
+    const before = alarmState(role);
+    await f.calls[0].answer(before);
+    const button = f.alarm("ack-1");
+    assert.equal(f.alarm("snapshot").hidden, false);
+    assert.match(f.alarm("entry-1").textContent, /aktiv.*offen.*01\.01\.1970/);
+    const allowed = before.access.can_ack;
+    assert.equal(button.getAttribute("aria-disabled"), String(!allowed));
+    button.click();
+    button.click();
+    if (!allowed) {
+      assert.equal(f.calls.length, 1);
+      continue;
+    }
+    assert.equal(f.calls.length, 2);
+    assert.equal(f.calls[1].path, "/api/hmi/ack");
+    assert.deepEqual(f.calls[1].data, { ticket: before.ack_ticket, project_id: receipt.project_id, revision: 1, seq: 1 });
+    assert.equal(f.alarm("snapshot").hidden, true);
+    assert.equal(f.get("stop").disabled, false);
+    await f.calls[1].answer(receipt);
+    assert.equal(f.alarm("snapshot").hidden, true);
+    assert.equal(f.calls[2].path, "/api/hmi/state");
+    await f.calls[2].answer(before); // veralteter GET trotz neuer Anfragenummer
+    assert.equal(f.alarm("snapshot").hidden, true);
+    button.click();
+    f.poll();
+    await f.calls[3].answer(alarmState(role, true));
+    assert.equal(f.alarm("snapshot").hidden, false);
+    assert.match(f.alarm("entry-1").textContent, /aktiv.*quittiert/);
+    assert.match(f.get("status").textContent, /Scanfehler/);
+    assert.equal(f.get("mode").textContent, "STOP");
+    assert.equal(f.get("confirm").checked, false);
+    assert.equal(f.calls.filter(c => c.data).length, 1);
+  }
+});
+
+test("HMI-Alarm: Bestätigung gehört zur Instanz, nicht zur wiederverwendeten Nummer", async () => {
+  for (const immediate of [false, true]) {
+    const f = fixture();
+    await f.calls[0].answer(alarmState());
+    f.alarm("ack-1").click();
+    await f.calls[1].answer(receipt);
+    if (!immediate) {
+      await f.calls[2].answer(alarmState("Instandhaltung", true));
+      assert.match(f.get("result").textContent, /#1 bestätigt/);
+      f.poll();
+    }
+    const other = alarmState();
+    other.alarm_status.project_id = "e".repeat(32);
+    await f.calls.at(-1).answer(other);
+    assert.match(f.alarm("entry-1").textContent, /aktiv.*offen/);
+    assert.doesNotMatch(f.get("result").textContent, /#1 bestätigt/);
+    assert.equal(f.alarm("ack-1").getAttribute("aria-disabled"), "false");
+  }
+});
+
+test("HMI-Alarm: auch nach Verdrängung muss die bestätigte Quittierung zur Revision passen", async () => {
+  const f = fixture();
+  await f.calls[0].answer(alarmState());
+  f.alarm("ack-1").click();
+  await f.calls[1].answer(receipt);
+  const next = alarmState();
+  const status = next.alarm_status;
+  status.alarms = Array.from({ length: 32 }, (_, i) =>
+    ({ ...status.alarms[0], seq: i + 2, active: i === 31 }));
+  status.discarded = 1;
+  status.revision = 65; // 33 Meldungen + 32 Behebungen, keine Quittierung.
+  await f.calls[2].answer(next);
+  assert.equal(f.alarm("snapshot").hidden, true);
+  f.poll();
+  await f.calls[3].answer({ ...next, alarm_status: { ...status, revision: 66 } });
+  assert.equal(f.alarm("snapshot").hidden, false);
+  assert.equal(f.alarm("ack-1"), null);
+  assert.equal(f.alarm("list").children.length, 32);
+  assert.equal(f.alarm("ack-33").getAttribute("aria-disabled"), "false");
+});
+
+test("HMI-Alarm: Rollenwechsel, Abruf, alte Taste und Ablauf ohne Timer erlauben kein Quittieren", async () => {
+  const f = fixture();
+  await f.calls[0].answer(alarmState());
+  const button = f.alarm("ack-1");
+  button.focus();
+  button.dispatchEvent(new Event("pointerdown"));
+  f.poll();
+  assert.equal(button.getAttribute("aria-disabled"), "true");
+  await f.calls[1].answer(alarmState("Leitung"));
+  assert.equal(f.browser.document.activeElement, button);
+  button.click();
+  f.poll();
+  button.click();
+  await f.calls[2].answer(alarmState("Bedienung"));
+  button.click();
+  const next = alarmState();
+  next.alarm_status.project_id = "e".repeat(32);
+  f.poll();
+  await f.calls[3].answer(next);
+  assert.notEqual(button, f.alarm("ack-1"));
+  button.click();
+  f.advance(1500, false);
+  f.alarm("ack-1").click();
+  f.poll();
+  await f.calls[4].answer(alarmState());
+  assert.equal(f.alarm("snapshot").hidden, true);
+  assert.equal(f.calls.filter(c => c.data).length, 0);
+});
+
+test("HMI-Alarm: fehlende Option, Berechtigung und fehlerhafte Alarme beeinträchtigen STOP nicht", async () => {
+  for (const patch of [
+    { alarm_status: undefined }, { alarm_status: null }, { alarm_status: { alarms: [] } },
+    { ack_ticket: null }, { ack_ticket: "b".repeat(32) },
+    { access: { ...alarmState("Leitung").access, can_ack: false } },
+  ]) {
+    const f = fixture();
+    await f.calls[0].answer({ ...alarmState("Leitung"), ...patch });
+    assert.equal(f.alarm("snapshot").hidden, true);
+    assert.equal(f.get("mode").textContent, "STOP");
+    f.get("stop").click();
+    assert.equal(f.calls[1].path, "/api/hmi/stop");
+  }
+});
+
+test("HMI-Alarm: verspätete Quittierantwort überschreibt STOP nicht", async () => {
+  const f = fixture();
+  await f.calls[0].answer(alarmState());
+  f.alarm("ack-1").click();
+  f.get("stop").click();
+  assert.equal(f.calls[2].path, "/api/hmi/stop");
+  await f.calls[2].answer({ mode: "STOP" });
+  await f.calls[3].answer(alarmState());
+  await f.calls[1].answer(receipt);
+  assert.equal(f.get("result").textContent, "STOP bestätigt.");
+  assert.equal(f.calls.length, 4);
+  assert.equal(f.alarm("snapshot").hidden, false);
+});
+
+test("HMI-Alarm: unpassende Quittierantwort, Ablehnung und Ausfall, keine automatische Wiederholung", async () => {
+  for (const response of [{ ...receipt, revision: 3 }, { ...receipt, seq: 2 },
+    { ...receipt, acknowledged: false }, { accepted: true }, 403, 409, null]) {
+    const f = fixture();
+    await f.calls[0].answer(alarmState());
+    f.alarm("ack-1").click();
+    if (!response) await f.calls[1].fail();
+    else await f.calls[1].answer(response, typeof response === "number" ? response : 200);
+    assert.match(f.get("result").textContent, /nicht bestätigt|abgelehnt/);
+    await f.calls[2].answer(alarmState());
+    assert.equal(f.calls.length, 3);
+    assert.equal(f.alarm("ack-1").getAttribute("aria-disabled"), "false");
+  }
 });

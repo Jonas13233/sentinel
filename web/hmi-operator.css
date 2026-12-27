@@ -27,6 +27,7 @@
 .operator #op-result { font-weight: 650; }
 .operator #op-result:not(:empty)::before { content: "Letzter Auftrag: "; }
 .operator #hmi-panel[hidden] { display: none; }
+.operator #alarm-panel .alarm-ack[aria-disabled="false"] { border-color: #536e88; }
 .operator pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .operator summary { color: #174e7a; text-decoration: underline; }
 .operator #op-confirm { width: 1.3rem; height: 1.3rem; flex-shrink: 0; }

@@ -93,7 +93,7 @@ class Operations(unittest.TestCase):
         self.assertIn('id="op-stop"', page)
         self.assertNotIn("Lampe := Start", page)
         scripts = re.findall(r'<script src="([^"]+)" defer>', page)
-        self.assertEqual(scripts, ["bus-plan.js", "hmi-model.js", "hmi-operator.js", "hmi-panel.js"])
+        self.assertEqual(scripts, ["bus-plan.js", "hmi-model.js", "alarms.js", "hmi-operator.js", "hmi-panel.js"])
         files = re.findall(r'(?:src|href)="([^"]+)"', page)
         self.assertEqual({"/" + name for name in files}, hmi._PAGES.keys() - {"/"})
         for name in files:

@@ -92,24 +92,9 @@
     return snapshot.revision + 2 * slots + active;
   }
 
-  function mount(root, browser = root.ownerDocument.defaultView) {
+  function panel(root, bind) {
     const document = root.ownerDocument;
-    const now = () => typeof browser.performance?.now === "function" ? browser.performance.now() : Date.now();
-    const supportsAck = typeof browser.fetch === "function" && typeof browser.AbortController === "function";
-    const retired = new Set();
     const rows = new Map();
-    let latest = null; // Displayed, confirmed snapshot.
-    let observed = null; // Includes fresh snapshots barred from display by the ACK gate.
-    let lease = null;
-    let pending = null;
-    let gate = null;
-    let online = false;
-    let pageActive = true;
-    let confirmationBoundary = 0;
-    let lastGetId = 0;
-    let highestStarted = 0;
-    let getIdSource = null;
-
     function element(tag, { id, className, text } = {}) {
       const node = document.createElement(tag);
       if (id) node.id = id;
@@ -141,6 +126,92 @@
     function attribute(node, name, value) {
       if (node.getAttribute(name) !== value) node.setAttribute(name, value);
     }
+
+    function stamp(node, label, value) {
+      if (node.alarmDate === value) return;
+      node.alarmDate = value;
+      if (value === null) {
+        node.textContent = `${label}: Datum und Uhrzeit unbekannt`;
+        return;
+      }
+      const iso = new Date(value).toISOString();
+      const utc = `${iso.slice(8, 10)}.${iso.slice(5, 7)}.${iso.slice(0, 4)} ${iso.slice(11, 23)} UTC`;
+      const date = element("time", { text: utc });
+      date.setAttribute("datetime", iso);
+      node.replaceChildren(document.createTextNode(`${label}: `), date);
+    }
+
+    function createRow(alarm, project) {
+      const label = `Scanfehler #${number.format(alarm.seq)}`;
+      const entry = element("li", { id: `alarm-entry-${alarm.seq}`, className: "alarm-entry" });
+      const head = element("div", { className: "alarm-entry-head" });
+      const condition = element("span", { className: "alarm-condition" });
+      const handling = element("span", { className: "alarm-handling" });
+      head.append(element("strong", { text: label }), condition, handling);
+      const times = element("div", { className: "alarm-times" });
+      const raised = element("span");
+      const cleared = element("span");
+      const ack = element("span");
+      times.append(raised, cleared, ack);
+      const button = element("button", { id: `alarm-ack-${alarm.seq}`, className: "alarm-ack" });
+      button.type = "button";
+      button.setAttribute("aria-describedby", "alarm-help alarm-status");
+      const view = { label, entry, condition, handling, raised, cleared, ack, button, project, alarm };
+      bind(view);
+      entry.append(head, times, button);
+      return view;
+    }
+
+    function render(snapshot) {
+      text(projectLine, `Installierte Simulatorinstanz: ${snapshot.project_id}`);
+      text(discardedLine, `Durch Ringüberlauf verdrängt: ${number.format(snapshot.discarded)}. Kapazität: ${CAPACITY} Vorkommnisse.`);
+      for (const [seq, view] of rows) {
+        if (view.project !== snapshot.project_id || !findAlarm(snapshot, seq)) {
+          view.entry.remove();
+          rows.delete(seq);
+        }
+      }
+      for (const alarm of snapshot.alarms) {
+        let view = rows.get(alarm.seq);
+        if (!view) {
+          view = createRow(alarm, snapshot.project_id);
+          rows.set(alarm.seq, view);
+          list.prepend(view.entry);
+        }
+        view.alarm = alarm;
+        text(view.condition, alarm.active ? "Störung: aktiv" : "Störung: behoben");
+        text(view.handling, alarm.acknowledged ? "Bearbeitung: quittiert" : "Bearbeitung: offen");
+        stamp(view.raised, "Aufgetreten", alarm.raised_ms);
+        view.cleared.hidden = alarm.active;
+        if (!alarm.active) stamp(view.cleared, "Behoben", alarm.cleared_ms);
+        view.ack.hidden = !alarm.acknowledged;
+        if (alarm.acknowledged) stamp(view.ack, "Quittiert", alarm.ack_ms);
+        text(view.button, alarm.acknowledged ? "Quittiert" : "Quittieren");
+        attribute(view.button, "aria-label", `${view.label}: ${alarm.acknowledged ? "quittiert" : "quittieren"}`);
+      }
+    }
+
+    return { rows, list, statusLine, snapshotView, empty, result, text, attribute, render };
+  }
+
+  function mount(root, browser = root.ownerDocument.defaultView) {
+    const document = root.ownerDocument;
+    const now = () => typeof browser.performance?.now === "function" ? browser.performance.now() : Date.now();
+    const supportsAck = typeof browser.fetch === "function" && typeof browser.AbortController === "function";
+    const retired = new Set();
+    const { rows, list, statusLine, snapshotView, empty, result, text, attribute, render } =
+      panel(root, view => view.button.addEventListener("click", () => acknowledge(view)));
+    let latest = null; // Displayed, confirmed snapshot.
+    let observed = null; // Includes fresh snapshots barred from display by the ACK gate.
+    let lease = null;
+    let pending = null;
+    let gate = null;
+    let online = false;
+    let pageActive = true;
+    let confirmationBoundary = 0;
+    let lastGetId = 0;
+    let highestStarted = 0;
+    let getIdSource = null;
 
     function pageVisible() {
       return pageActive && !document.hidden && (document.visibilityState ?? "visible") === "visible";
@@ -243,70 +314,6 @@
       clearSuccessFeedback();
       cancel("Quittierung abgebrochen.");
       report(message, false, hideSnapshot);
-    }
-
-    function stamp(node, label, value) {
-      if (node.alarmDate === value) return;
-      node.alarmDate = value;
-      if (value === null) {
-        node.textContent = `${label}: Datum und Uhrzeit unbekannt`;
-        return;
-      }
-      const iso = new Date(value).toISOString();
-      const utc = `${iso.slice(8, 10)}.${iso.slice(5, 7)}.${iso.slice(0, 4)} ${iso.slice(11, 23)} UTC`;
-      const date = element("time", { text: utc });
-      date.setAttribute("datetime", iso);
-      node.replaceChildren(document.createTextNode(`${label}: `), date);
-    }
-
-    function createRow(alarm, project) {
-      const label = `Scanfehler #${number.format(alarm.seq)}`;
-      const entry = element("li", { id: `alarm-entry-${alarm.seq}`, className: "alarm-entry" });
-      const head = element("div", { className: "alarm-entry-head" });
-      const condition = element("span", { className: "alarm-condition" });
-      const handling = element("span", { className: "alarm-handling" });
-      head.append(element("strong", { text: label }), condition, handling);
-      const times = element("div", { className: "alarm-times" });
-      const raised = element("span");
-      const cleared = element("span");
-      const ack = element("span");
-      times.append(raised, cleared, ack);
-      const button = element("button", { id: `alarm-ack-${alarm.seq}`, className: "alarm-ack" });
-      button.type = "button";
-      button.setAttribute("aria-describedby", "alarm-help alarm-status");
-      const view = { label, entry, condition, handling, raised, cleared, ack, button, project, alarm };
-      button.addEventListener("click", () => acknowledge(view));
-      entry.append(head, times, button);
-      return view;
-    }
-
-    function render(snapshot) {
-      text(projectLine, `Installierte Simulatorinstanz: ${snapshot.project_id}`);
-      text(discardedLine, `Durch Ringüberlauf verdrängt: ${number.format(snapshot.discarded)}. Kapazität: ${CAPACITY} Vorkommnisse.`);
-      for (const [seq, view] of rows) {
-        if (view.project !== snapshot.project_id || !findAlarm(snapshot, seq)) {
-          view.entry.remove();
-          rows.delete(seq);
-        }
-      }
-      for (const alarm of snapshot.alarms) {
-        let view = rows.get(alarm.seq);
-        if (!view) {
-          view = createRow(alarm, snapshot.project_id);
-          rows.set(alarm.seq, view);
-          list.prepend(view.entry);
-        }
-        view.alarm = alarm;
-        text(view.condition, alarm.active ? "Störung: aktiv" : "Störung: behoben");
-        text(view.handling, alarm.acknowledged ? "Bearbeitung: quittiert" : "Bearbeitung: offen");
-        stamp(view.raised, "Aufgetreten", alarm.raised_ms);
-        view.cleared.hidden = alarm.active;
-        if (!alarm.active) stamp(view.cleared, "Behoben", alarm.cleared_ms);
-        view.ack.hidden = !alarm.acknowledged;
-        if (alarm.acknowledged) stamp(view.ack, "Quittiert", alarm.ack_ms);
-        text(view.button, alarm.acknowledged ? "Quittiert" : "Quittieren");
-        attribute(view.button, "aria-label", `${view.label}: ${alarm.acknowledged ? "quittiert" : "quittieren"}`);
-      }
     }
 
     function sync({ status, online: connected, confirmed, expired, fresh, expiredOnly, remainingMs, getId, latestGetId }) {
@@ -512,7 +519,72 @@
     return { sync };
   }
 
-  const api = Object.freeze({ mount });
+  // Eigenständige HMI: keine Engineering-Requests, kein eigener Poll oder Timer.
+  // Aktualität, Rollen und Einzelangebote gehören dem HMI-Client.
+  function mountOperator(root, submit) {
+    let observed = null, activeRead = null, confirmed = null;
+    const retired = new Set();
+    const ui = panel(root, view => {
+      let held;
+      const remember = () => { held = activeRead; };
+      view.button.addEventListener("pointerdown", remember);
+      view.button.addEventListener("pointercancel", () => { held = null; });
+      view.button.addEventListener("keydown", event => {
+        if (!event.repeat && (event.key === " " || event.key === "Enter")) remember();
+      });
+      view.button.addEventListener("click", () => {
+        const selected = held === undefined ? activeRead : held;
+        held = undefined;
+        const { seq, acknowledged } = view.alarm;
+        if (!selected || selected !== activeRead || acknowledged || ui.rows.get(seq) !== view
+            || ui.snapshotView.hidden || !root.contains(view.button)) return;
+        submit(selected, { project_id: observed.project_id, revision: observed.revision, seq });
+      });
+    });
+
+    function sync(data) {
+      activeRead = null;
+      const next = parse(data?.status);
+      const project = next?.project_id;
+      const open = next?.alarms.some(row => !row.acknowledged);
+      const ackMissing = next && confirmed && confirmed.project_id === project
+        && (next.revision < confirmed.revision || (next.discarded < confirmed.seq
+          ? !findAlarm(next, confirmed.seq)?.acknowledged
+          : confirmed.revision > ackRevisionLimit(next, confirmed.seq, observed)));
+      const valid = next && !ackMissing && !retired.has(project) && consistent(observed, next)
+        && data.offered === (data.canAck && open);
+      if (valid) {
+        const changed = observed?.project_id !== project;
+        if (changed && observed) {
+          retired.add(observed.project_id);
+          if (retired.size > RETIRED_LIMIT) retired.delete(retired.values().next().value);
+        }
+        if (changed || observed.revision !== next.revision) ui.render(next);
+        observed = next;
+        confirmed = null;
+        if (data.offered && !data.locked) activeRead = data.readId;
+        ui.empty.hidden = next.alarms.length > 0;
+        ui.text(ui.empty, "Keine Scanfehler erfasst.");
+      }
+      ui.snapshotView.hidden = !valid;
+      ui.attribute(ui.statusLine, "data-confirmed", String(!!valid));
+      ui.text(ui.statusLine, !data ? "Kein aktueller Alarmstand."
+        : data.status === undefined ? "Scanalarme sind nicht freigeschaltet."
+        : !valid ? "Alarmstand nicht bestätigt. Quittierung gesperrt."
+        : !data.canAck ? "Nur Anzeige · keine Quittierberechtigung."
+        : !open ? "Keine offenen Quittierungen."
+        : data.locked ? "Quittierung vorübergehend gesperrt." : "Offene Scanfehler einzeln quittieren.");
+      for (const { button, alarm } of ui.rows.values()) {
+        const enabled = !!activeRead && !alarm.acknowledged;
+        ui.attribute(button, "aria-disabled", String(!enabled));
+        button.tabIndex = enabled ? 0 : -1;
+      }
+    }
+
+    return { sync, expect(receipt) { confirmed = receipt; } };
+  }
+
+  const api = Object.freeze({ mount, mountOperator });
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   if (typeof window !== "undefined") window.SentinelAlarms = api;
 })();

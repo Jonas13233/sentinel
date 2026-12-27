@@ -20,7 +20,14 @@
         || !Array.isArray(stations) || stations.length !== saved.addresses.length
         || !stations.every((s, i) => s.address === saved.addresses[i] && word(s.inputs)
           && word(s.outputs) && (mode === "RUN" || s.outputs === 0))) throw new Error("Unstimmiger HMI-Zustand.");
-    return { project: saved, stations, mode, runEpoch: run_epoch, access, ticket, fault: scan_error };
+    const canAck = ["Instandhaltung", "Leitung"].includes(access.role);
+    const enabled = data.alarm_status !== undefined;
+    const valid = enabled && access.can_ack === canAck
+      && (data.ack_ticket === null || (canAck && token(data.ack_ticket) && data.ack_ticket !== ticket));
+    const alarmStatus = !enabled ? undefined : valid ? data.alarm_status : null;
+    const ackTicket = valid ? data.ack_ticket : null;
+    return { project: saved, stations, mode, runEpoch: run_epoch, access, ticket, fault: scan_error,
+      alarmStatus, ackTicket };
   }
 
   function mount(browser, model) {
@@ -31,6 +38,15 @@
     const listeners = new Set();
     let sample = null, reading = null, writing = null, visible = true, timer = null, sequence = 0;
     let reviewed = null, reviewStart, pictureFailed = false;
+    let alarms, ackProject = null;
+    const alarmRoot = doc.getElementById("alarm-root");
+    try {
+      alarms = browser.SentinelAlarms?.mountOperator(alarmRoot, (read, target) => {
+        const s = current();
+        if (!s || s.readId !== read || !s.access.can_ack || !s.ackTicket || reading || writing) return;
+        void send("ack", { ticket: s.ackTicket, ...target }, s);
+      });
+    } catch { alarmRoot.textContent = "Alarmanzeige nicht verfügbar."; }
     const available = () => visible && !doc.hidden;
     const clock = () => browser.performance.now();
     const remaining = item => {
@@ -54,6 +70,10 @@
       run.disabled = !!reading || !reviewed || !confirm.checked;
       stop.disabled = writing?.action === "stop";
       update(mode, now?.mode ?? "Unbekannt");
+      if (ackProject && now && now.alarmStatus?.project_id !== ackProject) {
+        update(result, "");
+        ackProject = null;
+      }
       if (now?.mode === "RUN" && result.dataset.action === "stop") {
         update(result, "Nach STOP erneut RUN gemeldet. Aktuellen Zustand prüfen.");
         delete result.dataset.action;
@@ -63,7 +83,8 @@
       update(get("user"), now ? now.access.name + " · " + now.access.role : "Kein bestätigter Benutzer.");
       update(status, message ?? (!now ? "Kein aktueller Zustand bestätigt."
         : now.fault ? "Scanfehler · STOP. Ursache vor dem Neustart prüfen."
-          : now.access.inputs.length ? "Eingänge freigegeben: " + now.access.inputs.join(", ") : "Nur Beobachtung."));
+          : now.access.inputs.length ? "Eingänge freigegeben: " + now.access.inputs.join(", ")
+          : now.access.can_ack ? "Keine Eingabefreigabe. Quittierrecht für Scanalarme." : "Nur Beobachtung."));
       update(get("program"), now?.project.program ?? "");
       update(get("inputs"), now ? now.stations.map(s => "S" + s.address + " · IW " + s.inputs).join("\n") : "");
       // Ein Fehler im lokalen Bild darf insbesondere keinen STOP unterbrechen.
@@ -74,6 +95,13 @@
         doc.getElementById("hmi-panel").hidden = true;
         confirm.disabled = run.disabled = true;
         update(status, "Bildfehler. Bedienung gesperrt, STOP bleibt verfügbar. Seite neu laden.");
+      }
+      try {
+        alarms?.sync(now && { status: now.alarmStatus, canAck: now.access.can_ack, readId: now.readId,
+          offered: !!now.ackTicket, locked: !!reading || pictureFailed });
+      } catch {
+        alarms = null;
+        alarmRoot.textContent = "Alarmanzeige gestört. Quittierung gesperrt.";
       }
     }
 
@@ -134,9 +162,10 @@
       }
       writing = job;
       reading = null;
+      ackProject = null;
       delete result.dataset.action;
       update(result, "");
-      clear(action === "stop" ? "STOP angefordert …" : "Änderung angefordert …");
+      clear(action === "stop" ? "STOP angefordert …" : action === "ack" ? "Quittierung läuft …" : "Änderung angefordert …");
       try {
         if (writing !== job) return;
         if (expected && (pictureFailed || !(remaining(expected) > 0))) {
@@ -146,14 +175,22 @@
         const response = await browser.fetch("/api/hmi/" + action, request);
         const data = await response.json();
         if (writing !== job) return;
-        if (response.ok && (action === "stop" ? data.mode === "STOP" : data.accepted === true)) {
+        if (response.ok && action === "ack") {
+          if (Object.keys(data).length !== 4 || data.acknowledged !== true || data.project_id !== body.project_id
+              || data.seq !== body.seq || !Number.isSafeInteger(data.revision)
+              || data.revision !== body.revision + 1) throw new Error();
+          alarms.expect(data);
+          ackProject = data.project_id;
+          update(result, "Quittierung für Scanfehler #" + data.seq + " bestätigt. Alarmstand erneut prüfen.");
+        } else if (response.ok && (action === "stop" ? data.mode === "STOP" : data.accepted === true)) {
           result.dataset.action = action;
           update(result, action === "stop" ? "STOP bestätigt." : "Auftrag angenommen. Zustand erneut prüfen.");
         } else if (response.status === 403 || response.status === 409) {
           update(result, "Auftrag abgelehnt. Rechte und aktuellen Stand prüfen.");
         } else throw new Error();
       } catch {
-        if (writing === job) update(result, (action === "stop" ? "STOP" : "Änderung") + " nicht bestätigt. Zustand prüfen.");
+        const label = action === "stop" ? "STOP" : action === "ack" ? "Quittierung" : "Änderung";
+        if (writing === job) update(result, label + " nicht bestätigt. Zustand prüfen.");
       } finally {
         if (writing === job) {
           writing = null;

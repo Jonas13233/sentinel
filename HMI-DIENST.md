@@ -143,6 +143,29 @@ und **Leitung** dürfen quittieren. Instandhaltung erhält dadurch weder ein
 Eingabe- noch ein RUN-Recht; Bedienung darf zwar Eingänge setzen, aber
 nicht quittieren. Diese Trennung prüft der Server für jede Anfrage.
 
+### Auf der Bedienseite
+
+Unter **Scanalarme** steht der Zustand des Dienstes, unabhängig vom
+geladenen HMI-Bild. Die Liste zeigt bis zu 32 Vorkommnisse mit Nummer und
+UTC-Zeiten, neueste zuerst. **Aktiv/behoben** bezeichnet die Störung,
+**offen/quittiert** die Bearbeitung. Eine fehlende Freischaltung, eine
+gestörte Anzeige und eine bestätigte leere Liste sind verschiedene Zustände.
+
+Bei einer offenen Zeile **Quittieren** wählen. Während eines Folgeabrufs,
+bei abgelaufenem Stand oder fehlendem Recht ist die Aktion gesperrt. Die
+Anzeige verwendet den normalen HMI-Abruf, keinen zweiten Poll. Die
+Quittierantwort bestätigt nur den Auftrag; erst ein dazu passender neuer
+Abruf zeigt die Liste wieder. Nach einem Dienstneustart kann dieselbe
+Nummer ein anderes Vorkommnis bezeichnen. Die Bestätigung der alten
+Instanz gilt dann nicht mehr.
+
+**STOP** bleibt auch bei laufender Quittierung erreichbar. Ein bereits
+verarbeiteter Auftrag kann gewirkt haben. Den neuen Stand prüfen, nicht
+blind erneut quittieren. Eine aktive, quittierte Störung kann weiter
+bestehen. Die Ursache vor einem gesonderten RUN prüfen.
+
+### Ablauf für API-Clients
+
 1. `GET /api/hmi/state` liefert zusätzlich `alarm_status` (Format wie im
    [Alarmring](ALARME.md#schnittstelle-und-grenzen)), `access.can_ack` und
    `ack_ticket`. Bei gestörtem Alarmgeber ist `alarm_status: null`, nicht
@@ -172,7 +195,7 @@ Protokoll darüber, welche Person quittiert hat.
 
 ```sh
 python3 -B -m unittest test_hmi_service test_live_access test_engineering test_retain_service test_alarm_store test_alarms
-node --test hmi-model.test.cjs hmi-panel.test.cjs hmi-operator.test.cjs
+node --test --test-concurrency=1 hmi-model.test.cjs hmi-panel.test.cjs hmi-operator.test.cjs alarms.test.cjs
 ```
 
 Die Tests verwenden Speicheranfragen, künstliche TLS-Identitäten und

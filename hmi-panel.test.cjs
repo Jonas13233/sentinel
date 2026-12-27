@@ -545,11 +545,12 @@ test("Eingangstaster prüfen Bild, Freigabe und neueste GET-Kennung auch im Klic
   const commands = [];
   const f = fixture(t, { setInput: (...args) => commands.push(args) });
   f.start();
+  f.obs(1, { inputs: [] });
+  assert.match(f.H("runtime").textContent, /Betriebsart siehe Kopfzeile/);
   const picture = model.decode(enc.encode(read("examples/symbolik.bedienung.hmi.json")));
   await f.importPicture(picture);
   const off = f.H("off-1"), on = f.H("on-1");
   const force = node => node.dispatchEvent(new Event("click"));
-  f.obs(1, { inputs: [] });
   force(off);
   f.obs(2, { inputs: ["Start"] });
   assert.equal(on.disabled, true);

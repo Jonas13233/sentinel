@@ -19,7 +19,8 @@ _LIFETIME_NS = 1_500_000_000
 _ROUTES = {"/api/hmi/input", "/api/hmi/run", "/api/hmi/stop", "/api/hmi/ack"}
 _ACK_ROLES = ("Instandhaltung", "Leitung")
 _PAGES = {path: ASSETS[path] for path in
-          ("/style.css", "/hmi.css", "/bus-plan.js", "/hmi-model.js", "/hmi-panel.js")}
+          ("/style.css", "/hmi.css", "/bus-plan.js", "/hmi-model.js", "/hmi-panel.js",
+           "/alarms.css", "/alarms.js")}
 _PAGES.update({"/": ("hmi-operator.html", "text/html"),
                "/hmi-operator.js": ("hmi-operator.js", "text/javascript"),
                "/hmi-operator.css": ("hmi-operator.css", "text/css")})

@@ -334,7 +334,8 @@
           : !matches ? "Das Bild gehört zu einem anderen ST-Projekt. Bearbeitung möglich, keine Livewerte."
             : image ? "ST-Projekt stimmt inhaltlich überein. Frisches, bestätigtes Simulatorabbild."
               : "ST-Projekt stimmt inhaltlich überein. Kein frisches, gültiges Simulatorabbild; keine Livewerte.");
-      setText(runtime, `Simulator-Betriebsart: ${image ? image.mode : "unbekannt"}. Lokale Tasterfunktion „Verläufe leeren“ unabhängig davon.`);
+      setText(runtime, operator && !image ? "Keine bestätigten Werte für das Bild. Betriebsart siehe Kopfzeile."
+        : `Simulator-Betriebsart: ${image ? image.mode : "unbekannt"}. Lokale Tasterfunktion „Verläufe leeren“ unabhängig davon.`);
       if (pending?.picture) setText(previewBinding, bindingMatches(pending.picture)
         ? "Der aktuelle ST-Entwurf stimmt mit der Projektbindung überein."
         : "Keine Übereinstimmung mit einem gültigen aktuellen ST-Entwurf. Das Bild kann ohne Livewerte übernommen werden.");
