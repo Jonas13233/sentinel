@@ -442,7 +442,9 @@ Die letzte Zeile eines erfolgreichen Prüflaufs lässt sich im Mischprofil-Edito
 Mit den zugehörigen Runden ab #1 zeigt die [lokale Nachschau](PROFIBUS.md#signalverlauf-im-mischprofil)
 zwei Signalspuren und die Startabstände. Zum Ausprobieren ohne Bus gibt
 es einen [synthetischen Verlauf](examples/mischprofil.verlauf.txt).
-Das ist kein Online-Status.
+Mit `profile_replay.py` lassen sich alle Ausgangswörter
+[lokal nachrechnen](PROFIBUS.md#historische-rechenwerte-lokal-nachrechnen).
+Das ist kein Online-Status oder Nachweis der physischen Ausgänge.
 
 Für den **Runner-Festplan V2** gibt es eine eigene lokale Zuordnung.
 Im Busentwurf [Stationen 5 und 9](examples/et200l-runner.bus.json) laden und
@@ -1237,6 +1239,8 @@ Inbetriebnahme. Für die Beispiele hier den Hardware-Prüfstand nicht öffnen.
   Der echte CLI-Schalter `--shadow` startet dagegen aktive Buskommunikation.
 - `python3 -B -m unittest test_dp_profile`: Offline-Mischprofil, Masterkonflikte,
   Signalfolge und alle 32 Eingangsbits ohne Bus oder Adapter.
+- `python3 -B -m unittest test_profile_replay`: lokale Nachrechnung, Zeitgrenzen,
+  Wortbreiten, Abweichungen und Abbruch ohne Bus.
 - `node --test dp-profile.test.cjs` und `python3 -B -m unittest test_runner_preview_service`:
   Mischprofil-Editor, statische Kanalbelegung, grafische Kanalwahl, Einzelbitprobe, doppelte Schreiber,
   getrennte Beispielrunde und Nullbild; DOM und Speicher-HTTP.

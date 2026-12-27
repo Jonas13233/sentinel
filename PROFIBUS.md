@@ -501,6 +501,41 @@ Die Vergleichszeile bindet **nicht die Messwerte**: Auch bei passendem
 Plan können die Zeilen verändert oder aus einem anderen Lauf kopiert
 worden sein. Der Browser führt den ST-Text nicht nochmals aus.
 
+### Historische Rechenwerte lokal nachrechnen
+
+Mit dem separaten Python-Werkzeug lassen sich alle im Verlauf genannten
+Ausgangswörter aus den protokollierten Eingängen neu berechnen. Es benötigt
+keinen Webserver, Adapter oder installierten RAM-Stand. Beispiel ohne Bus:
+
+```sh
+python3 -B profile_replay.py examples/mischprofil.shadow.json examples/mischprofil.verlauf.txt
+```
+
+Erwartet: **5 Rechenrunden · 10 Ausgangswörter · 0 abweichend**. Für eigene
+Prüfungen die Profildatei und den Textausschnitt wie oben als zwei lokale
+UTF-8-Dateien (je höchstens 64 KiB) verwenden. Nur reguläre Dateien ohne
+Symlink als Endpunkt auf einem vertrauenswürdigen Linux-Dateisystem mit
+procfs. Betriebsdaten nicht ins Repository übernehmen.
+
+Vor der ersten Nachrechnung prüft das Werkzeug alle Zeilen sowie den
+Plan-Hash einschließlich ST. Eine anders formatierte JSON-Datei mit
+gleichem Inhalt ist zulässig; der Datei-Hash wird getrennt verglichen.
+Ein eigener Python-Profilkern verarbeitet dann jede Eingangsfolge in
+Rundenreihenfolge und endet in STOP. Nur die Eingänge gehen in die
+Rechnung ein. Der Vergleich zählt abweichende Wörter, nicht einzelne Bits.
+
+* Exit 0: Alle Wörter stimmen rechnerisch überein.
+* Exit 1: Datei, Profil, Vergleichszeile, Verlauf oder Scan fehlerhaft;
+  kein Teilbericht. Exit 2: falscher Aufruf.
+* Exit 3: Abweichung. Für eine Gegenprobe in einer **Kopie** des Beispiels
+  in Runde 3 bei S5 `berechnet=32768` durch `berechnet=1` ersetzen.
+  Erwartet: ein abweichendes Wort, erste Abweichung S5, Q0 und Q15.
+
+Eine passend geänderte Kombination aus Eingang und Ergebnis kann die
+Nachrechnung bestehen. Geprüft wird die Konsistenz mit der heutigen
+Python-Auswertung, nicht die Herkunft der Daten, ein tatsächlicher
+Busbefehl oder die Stellung eines Kontakts.
+
 ## Ablauf
 
 1. Stationsliste und Programm zunächst in der Web-IDE simulieren. STOP, speichern,
