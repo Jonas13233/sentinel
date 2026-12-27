@@ -350,16 +350,16 @@ class ShadowTests(unittest.TestCase):
             self.assertEqual(len(self.bus.requests), previous)
 
     def test_pinned_port_requires_character_device_and_closes_on_failure(self):
-        for mode, valid in ((cli.stat.S_IFREG, False), (cli.stat.S_IFCHR, True)):
-            with (patch.object(cli.os, "open", return_value=33) as opened,
-                  patch.object(cli.os, "fstat", return_value=SimpleNamespace(st_mode=mode)),
-                  patch.object(cli.os, "close") as closed):
+        for mode, valid in ((live_wire.stat.S_IFREG, False), (live_wire.stat.S_IFCHR, True)):
+            with (patch.object(live_wire.os, "open", return_value=33) as opened,
+                  patch.object(live_wire.os, "fstat", return_value=SimpleNamespace(st_mode=mode)),
+                  patch.object(live_wire.os, "close") as closed):
                 with self.assertRaises(OSError if valid else ValueError):
                     with cli._pinned_port("/synthetic") as path:
                         self.assertTrue(valid)
                         self.assertEqual(path, "/proc/self/fd/33")
                         raise OSError("fake")
-                opened.assert_called_once_with("/synthetic", cli.os.O_PATH | cli.os.O_CLOEXEC)
+                opened.assert_called_once_with("/synthetic", live_wire.os.O_PATH | live_wire.os.O_CLOEXEC)
                 closed.assert_called_once_with(33)
 
     def invoke(self, args, *, tty=False, answer=""):

@@ -6,6 +6,8 @@ unabhängige Abschaltung vor Ort sicherstellen.
 """
 
 from contextlib import contextmanager
+import os
+import stat
 from threading import Lock
 from time import monotonic, sleep
 
@@ -48,6 +50,18 @@ def _fault_detail(error):
     if isinstance(error, OSError):
         return "Lokaler E/A-Fehler"
     return "Ablauf abgebrochen"
+
+
+@contextmanager
+def _pinned_port(port):
+    """Erst nach Bestätigung auflösen. Beim Öffnen nicht nochmals dem Pfad folgen."""
+    fd = os.open(port, os.O_PATH | os.O_CLOEXEC)
+    try:
+        if not stat.S_ISCHR(os.fstat(fd).st_mode):
+            raise ValueError("Kein Zeichengerät.")
+        yield f"/proc/self/fd/{fd}"
+    finally:
+        os.close(fd)
 
 
 class _DiagnosticLink:

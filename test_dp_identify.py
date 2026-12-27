@@ -1,6 +1,6 @@
 """Nur Speichertransport, künstliche Codec-API und temporäre Pläne."""
 
-from contextlib import redirect_stdout, redirect_stderr
+from contextlib import contextmanager, nullcontext, redirect_stdout, redirect_stderr
 from hashlib import sha256
 import io
 import json
@@ -179,6 +179,88 @@ class IdentifyTests(unittest.TestCase):
         with self.assertRaises(wire.WireError):
             link.identify(lambda: False)
 
+    def test_pinned_descriptor_outlives_serial_and_close_even_on_error(self):
+        for failure in ("", "open", "identify", "close"):
+            events = []
+
+            @contextmanager
+            def pinned(path):
+                self.assertEqual(path, "/synthetic")
+                events.append("pin")
+                try:
+                    yield "/proc/self/fd/33"
+                finally:
+                    events.append("release")
+
+            def action(phase):
+                events.append(phase)
+                if phase == failure:
+                    raise OSError("test")
+
+            def opening(path, **options):
+                self.assertEqual(path, "/proc/self/fd/33")
+                self.assertTrue(options["exclusive"])
+                action("open")
+                return SimpleNamespace(close=lambda: action("close"))
+
+            modules = {"serial": SimpleNamespace(Serial=opening),
+                       "pyprofibus": SimpleNamespace(dp=None, fdl=None)}
+            with (self.subTest(failure=failure), patch.dict(cli.sys.modules, modules),
+                  patch.object(cli, "_pinned_port", pinned), patch.object(cli.signal, "signal"),
+                  patch.object(cli._ProfileLink, "identify", lambda link, cancel: action("identify"))):
+                if failure:
+                    with self.assertRaises(OSError):
+                        cli._probe("/synthetic", self.plan)
+                else:
+                    cli._probe("/synthetic", self.plan)
+                expected = ["pin", "open"] + ([] if failure == "open" else ["identify", "close"])
+                self.assertEqual(events, expected + ["release"])
+
+    def test_stop_during_pinning_serial_lookup_or_signal_restoration(self):
+        for moment in ("pin", "lookup", "restore"):
+            handlers = {}
+            events = []
+
+            def cancel(phase):
+                if phase == moment:
+                    handlers[cli.signal.SIGTERM](cli.signal.SIGTERM, None)
+
+            def signal_handler(sig, callback):
+                if sig == cli.signal.SIGTERM and callback is None:
+                    cancel("restore")
+                handlers[sig] = callback
+
+            @contextmanager
+            def pinned(path):
+                cancel("pin")
+                try:
+                    yield "synthetic"
+                finally:
+                    events.append("release")
+
+            class SerialModule:
+                @property
+                def Serial(self):
+                    events.append("lookup")
+                    cancel("lookup")
+                    return self.open
+
+                def open(self, *args, **kwargs):
+                    events.append("open")
+                    return SimpleNamespace(close=lambda: events.append("close"))
+
+            modules = {"serial": SerialModule(), "pyprofibus": SimpleNamespace(dp=None, fdl=None)}
+            with (self.subTest(moment=moment), patch.dict(cli.sys.modules, modules),
+                  patch.object(cli, "_pinned_port", pinned),
+                  patch.object(cli.signal, "signal", side_effect=signal_handler),
+                  patch.object(cli._ProfileLink, "identify", return_value=(object(),)) as identify):
+                with self.assertRaises(wire._Stop):
+                    cli._probe("/synthetic", self.plan)
+                expected = {"pin": [], "lookup": ["lookup"], "restore": ["lookup", "open", "close"]}
+                self.assertEqual(events, expected[moment] + ["release"])
+                self.assertEqual(identify.call_count, int(moment == "restore"))
+                self.assertEqual(handlers, {cli.signal.SIGINT: None, cli.signal.SIGTERM: None})
+
     def invoke(self, args, *, tty=False, answer="", raw=None):
         stdout, stderr = io.StringIO(), io.StringIO()
         stdout.isatty = lambda: tty
@@ -190,7 +272,7 @@ class IdentifyTests(unittest.TestCase):
               patch.object(cli.sys, "stdin", SimpleNamespace(isatty=lambda: tty)),
               patch("builtins.input", return_value=answer),
               patch.object(cli.secrets, "token_hex", return_value="11223344"),
-              patch.object(Path, "is_char_device", return_value=True) as device,
+              patch.object(cli, "_pinned_port", return_value=nullcontext("synthetic")) as device,
               patch.object(cli._ProfileLink, "__enter__", lambda link: self.medium.bind(link)),
               patch.object(cli.signal, "signal") as signal):
             try:

@@ -1,18 +1,15 @@
 """Begrenzte Mischprofil-Prüfung. Ohne Port nur offline, keine Sollausgänge ungleich null."""
 
 import argparse
-from contextlib import contextmanager
 from hashlib import sha256
-import os
 from pathlib import Path
 import secrets
 import signal
-import stat
 import sys
 from time import monotonic_ns
 
 from dp_profile import MAX_BYTES, ProfileScan, check
-from live_wire import _DiagnosticLink, _REPLY, _Stop, WireError
+from live_wire import _DiagnosticLink, _pinned_port, _REPLY, _Stop, WireError
 from project_versions import read_regular_file
 from runner_shadow import ShadowTrace
 from runtime import ScanError
@@ -244,18 +241,6 @@ class _ShadowLink(_DiagnosticLink):
                     self._cycle_write_cancel = None
             self._stop(cancel)
             return trace
-
-
-@contextmanager
-def _pinned_port(port):
-    """Erst nach Bestätigung auflösen. Beim Öffnen nicht nochmals dem Pfad folgen."""
-    fd = os.open(port, os.O_PATH | os.O_CLOEXEC)
-    try:
-        if not stat.S_ISCHR(os.fstat(fd).st_mode):
-            raise ValueError("Kein Zeichengerät.")
-        yield f"/proc/self/fd/{fd}"
-    finally:
-        os.close(fd)
 
 
 def _run(port, scan, rounds, *, events=None, service=False):

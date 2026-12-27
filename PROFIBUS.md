@@ -222,12 +222,20 @@ keinen parallelen Live-Dienst, DP-Runner oder anderen Master betreiben.
 
 1. Eigenen Plan zuerst ohne Port prüfen. Adapter, Verdrahtung, eindeutige
    Busadressen, Trennung der Lasten und unabhängige Abschaltung vor Ort
-   prüfen. Der Pfad muss während des Versuchs stabil bleiben.
+   prüfen. Der Pfad muss durchgängig stabil und vertrauenswürdig sein.
+   Erforderlich ist Linux mit `O_PATH` und procfs.
 2. Erst nach Freigabe im lokalen Terminal die Portoption ergänzen.
    Die Anzeige von Adapter, Master, Adressen und Soll-Identnummern abgleichen.
    Die angezeigte Bestätigungszeile gilt nur für diesen Aufruf; eine
    abweichende Eingabe bricht vor dem Öffnen ab. Kein automatischer Versuch
    per Pipe. Diese Bedienbestätigung ist keine Benutzeranmeldung.
+   Erst danach löst der Prozess den Adapterpfad auf. Wie beim
+   Mischprofil-Prüflauf öffnet er das geprüfte Zeichengerät über einen
+   gehaltenen Dateideskriptor statt erneut über den ursprünglichen Pfad.
+   Das erkennt weder einen falschen Adapter noch einen Austausch vor der
+   Pfadauflösung. Ein bis zur letzten Softwareprüfung vor dem seriellen
+   Öffnen erkannter Abbruch verhindert den Aufruf. Ein bereits begonnener
+   Systemaufruf lässt sich damit nicht zurücknehmen.
 3. Der Versuch sendet ausschließlich `Slave_Diag` an die im Plan genannten
    Adressen in zwei Runden. Keine Suche außerhalb des Plans, keine
    Adressvergabe, Parametrierung, Konfiguration oder Prozessdaten.

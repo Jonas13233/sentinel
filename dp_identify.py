@@ -9,7 +9,7 @@ import sys
 from typing import NamedTuple
 
 from dp_profile import MAX_BYTES, ProfileScan
-from live_wire import _DiagnosticLink, _Stop, WireError
+from live_wire import _DiagnosticLink, _pinned_port, _Stop, WireError
 from project_store import parse_project_json
 from project_versions import read_regular_file
 from runner_service import canonical_json
@@ -108,20 +108,28 @@ def _probe(port, plan):
         nonlocal stopped
         stopped = True
 
+    def cancelled():
+        return stopped
+
     previous = {}
     try:
         for sig in (signal.SIGINT, signal.SIGTERM):
             previous[sig] = signal.signal(sig, stop)
         if stopped:
             raise _Stop()
-        with _ProfileLink(str(port), plan) as link:
-            rows = link.identify(lambda: stopped)
-        if stopped:
-            raise _Stop()
-        return rows
+        with _pinned_port(port) as pinned:
+            if stopped:
+                raise _Stop()
+            link = _ProfileLink(pinned, plan)
+            link._open_cancel = cancelled
+            with link:
+                rows = link.identify(cancelled)
     finally:
         for sig, old in previous.items():
             signal.signal(sig, old)
+    if stopped:
+        raise _Stop()
+    return rows
 
 
 def main(argv=None):
@@ -153,8 +161,6 @@ def main(argv=None):
         if input(f"Zum Bestätigen exakt eingeben: {confirmation}\n") != confirmation:
             print("Abgebrochen. Kein Adapter geöffnet.", file=sys.stderr)
             return 1
-        if not port.is_char_device():
-            parser.error("Adapterpfad muss ein Zeichengerät sein.")
         rows = _probe(port, plan)
     except (KeyboardInterrupt, EOFError, _Stop):
         print("Diagnose abgebrochen, kein vollständiger Befund.", file=sys.stderr)
