@@ -19,7 +19,17 @@ def scenario(count, backend, *, stations=None):
         b = addresses[(i // 16 + 1) % len(addresses)]
         lines.append(f"S{a}.Q{i % 16} := (S{a}.I{i % 16} AND NOT S{b}.I{(i + 1) % 16}) "
                      f"OR (S{b}.I{i % 16} XOR S{a}.I{(i + 2) % 16});")
-    program = "\n".join(lines)
+    compare(addresses, "\n".join(lines), count, backend)
+
+
+def memory_scenario(slots, backend):
+    declarations = "".join(f"M{i}: BOOL;\n" for i in range(slots))
+    lines = [f"M{i} := (M{i} XOR S5.I{i % 16}) OR M{(i - 1) % slots};" for i in range(slots)]
+    program = f"VAR RETAIN\n{declarations}END_VAR\n" + "\n".join(lines) + "\nS5.Q0 := M0;"
+    compare([5], program, slots + 1, backend)
+
+
+def compare(addresses, program, count, backend):
     reference = Runtime(addresses)
     accelerated = Runtime(addresses)
     for core in (reference, accelerated):
@@ -31,6 +41,8 @@ def scenario(count, backend, *, stations=None):
     for image in images:
         if reference.scan(image) != accelerated.scan(image):
             raise ValueError("Abweichende Ausgangsabbilder")
+        if reference.retained_values() != accelerated.retained_values():
+            raise ValueError("Abweichende Merkerabbilder")
     rounds = max(512, 32768 // count)
 
     def measure(core):
@@ -62,3 +74,6 @@ if __name__ == "__main__":
         first = (32 + 3 * n + 1) // 2
         for count in (first - 1, first):
             scenario(count, backend, stations=n)
+    print("BOOL-Merkerkette mit RETAIN und einer Ausgabe · automatische Auswahl")
+    for slots in (1, 8, 16, 32, 128, 256):
+        memory_scenario(slots, backend)

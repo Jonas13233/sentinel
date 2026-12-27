@@ -1,13 +1,20 @@
-//! SENTINEL: ein begrenztes, zustandsloses BOOL-Programm pro Aufruf.
+//! SENTINEL: ein begrenztes BOOL-Programm pro Aufruf, Zustand beim Aufrufer.
 //! Keine E/A, keine Heap-Allokation, keine Zeiger über die Aufrufgrenze hinweg.
 
 const MAX_STATIONS: usize = 125;
 const MAX_PROGRAM: usize = 65_536;
 const MAX_EXPRESSION: usize = 256;
+const MAX_LOCALS: usize = 256;
 
 // Bits 31..16: Operation, 15..8: Stationsindex, 7..0: Bitnummer.
 // 0/1 FALSE/TRUE, 2 Eingang, 3 NOT, 4 AND, 5 XOR, 6 OR, 7 Zuweisung.
-fn evaluate(code: &[u32], inputs: &[u32], outputs: &mut [u32]) -> Result<(), ()> {
+// 8/9 Merker lesen/schreiben: Bits 7..0 sind der Index im Arbeitsabbild.
+fn evaluate(
+    code: &[u32],
+    inputs: &[u32],
+    outputs: &mut [u32],
+    locals: &mut [u8],
+) -> Result<(), ()> {
     let mut stack = [false; MAX_EXPRESSION];
     let mut depth = 0;
     let mut steps = 0;
@@ -15,13 +22,13 @@ fn evaluate(code: &[u32], inputs: &[u32], outputs: &mut [u32]) -> Result<(), ()>
         let op = instruction >> 16;
         let station = ((instruction >> 8) & 255) as usize;
         let bit = instruction & 255;
-        if op != 7 {
+        if op != 7 && op != 9 {
             steps += 1;
             if steps > MAX_EXPRESSION {
                 return Err(());
             }
         }
-        if op != 2 && op != 7 && (station != 0 || bit != 0) {
+        if op != 2 && op != 7 && (station != 0 || (op != 8 && op != 9 && bit != 0)) {
             return Err(());
         }
         match op {
@@ -55,6 +62,15 @@ fn evaluate(code: &[u32], inputs: &[u32], outputs: &mut [u32]) -> Result<(), ()>
                 depth = 0;
                 steps = 0;
             }
+            8 => {
+                stack[depth] = *locals.get(bit as usize).ok_or(())? != 0;
+                depth += 1;
+            }
+            9 if depth == 1 => {
+                *locals.get_mut(bit as usize).ok_or(())? = u8::from(stack[0]);
+                depth = 0;
+                steps = 0;
+            }
             _ => return Err(()),
         }
     }
@@ -80,23 +96,57 @@ pub unsafe extern "C" fn sentinel_bool_scan_v1(
     outputs: *mut u32,
     count: usize,
 ) -> i32 {
+    // SAFETY: gleicher Aufrufvertrag, keine Merker.
+    unsafe { sentinel_bool_scan_v2(code, len, inputs, outputs, count, std::ptr::null_mut(), 0) }
+}
+
+/// BOOL-Scan mit optionalem Merkerabbild. Fehlercodes wie bei v1.
+///
+/// # Safety
+/// Puffer wie bei sentinel_bool_scan_v1. Bei slots > 0 muss memory ein
+/// disjunkter, exklusiver, les- und schreibbarer Puffer aus slots Bytes sein.
+#[no_mangle]
+pub unsafe extern "C" fn sentinel_bool_scan_v2(
+    code: *const u32,
+    len: usize,
+    inputs: *const u32,
+    outputs: *mut u32,
+    count: usize,
+    memory: *mut u8,
+    slots: usize,
+) -> i32 {
     if code.is_null()
         || inputs.is_null()
         || outputs.is_null()
         || len > MAX_PROGRAM
+        || slots > MAX_LOCALS
+        || (slots != 0 && memory.is_null())
         || !(1..=MAX_STATIONS).contains(&count)
     {
         return 1;
     }
     let mut next = [0; MAX_STATIONS];
+    let mut pending = [0; MAX_LOCALS];
+    if slots != 0 {
+        // SAFETY: exklusiver Puffer laut Vertrag; slots ist begrenzt.
+        let current = unsafe { std::slice::from_raw_parts(memory, slots) };
+        if current.iter().any(|&value| value > 1) {
+            return 2;
+        }
+        pending[..slots].copy_from_slice(current);
+    }
     // SAFETY: siehe Aufrufvertrag; die Längen wurden oben begrenzt.
     let code = unsafe { std::slice::from_raw_parts(code, len) };
     let inputs = unsafe { std::slice::from_raw_parts(inputs, count) };
-    if evaluate(code, inputs, &mut next[..count]).is_err() {
+    if evaluate(code, inputs, &mut next[..count], &mut pending[..slots]).is_err() {
         return 2;
     }
     // SAFETY: nächstes Abbild ist lokal, Ausgabepuffer gehört dem Aufrufer.
     unsafe { std::ptr::copy_nonoverlapping(next.as_ptr(), outputs, count) };
+    if slots != 0 {
+        // SAFETY: lokales Abbild, exklusiver Zielpuffer wie oben.
+        unsafe { std::ptr::copy_nonoverlapping(pending.as_ptr(), memory, slots) };
+    }
     0
 }
 
@@ -110,6 +160,36 @@ mod tests {
         let rc =
             unsafe { sentinel_bool_scan_v1(code.as_ptr(), code.len(), &input, &mut output, 1) };
         (rc, output)
+    }
+
+    #[test]
+    fn memory_order_bounds_and_rollback() {
+        let mut data = [0u8; MAX_LOCALS + 1];
+        let mut run = |code: &[u32], size: usize, initial: u8| {
+            let mut output = 99;
+            data[255] = initial;
+            // SAFETY: lokale, disjunkte Puffer mit geprüften Längen.
+            assert!(size <= data.len());
+            let rc = unsafe {
+                sentinel_bool_scan_v2(
+                    code.as_ptr(),
+                    code.len(),
+                    &0,
+                    &mut output,
+                    1,
+                    data.as_mut_ptr(),
+                    size,
+                )
+            };
+            (rc, output, data[255])
+        };
+        let mut code = vec![0x10000, 0x900ff, 0x800ff, 0x70008];
+        assert_eq!(run(&code, 256, 0), (0, 256, 1));
+        assert_eq!(run(&code, 257, 0), (1, 99, 0));
+        assert_eq!(run(&code, 255, 0), (2, 99, 0));
+        assert_eq!(run(&code, 256, 2), (2, 99, 2));
+        code.push(0x80100);
+        assert_eq!(run(&code, 256, 0), (2, 99, 0));
     }
 
     #[test]

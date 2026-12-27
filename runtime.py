@@ -1072,10 +1072,13 @@ class Runtime:
             observation = None
             if running:
                 if native is not None:
-                    instructions, evaluate = native
-                    if instructions is not self._instructions or self.uses_locals:
+                    instructions, initial, evaluate = native
+                    if instructions is not self._instructions or initial is not self._local_initial:
                         raise invalid("MODE", "Scankern passt nicht zum Programm.")
-                    outputs = evaluate(inputs)
+                    if initial is None:
+                        outputs = evaluate(inputs)
+                    else:
+                        outputs, pending = evaluate(inputs, pending)
                 elif sfc_plan is not None:
                     active, _ = sfc_cursor
                     sfc_cursor = scan_sfc(sfc_plan, active, inputs, outputs), active
@@ -1265,18 +1268,23 @@ class Runtime:
         return self._local_initial is not None or self._graph is not None
 
     def enable_rust_scan(self, backend):
-        """Nur die aktuellen zustandslosen BOOL-Anweisungen in STOP beschleunigen."""
+        """Nur reine BOOL-Anweisungen mit optionalen BOOL-Merkern in STOP beschleunigen."""
         if self._mode != "STOP":
             raise ValueError("Scankern nur in STOP auswählen.")
-        if self.uses_locals:
+        if self._graph is not None or self._block_types or self._definitions:
             return False
         generation = self._stop_generation
-        instructions = self.stateless_assignments()
-        evaluate = backend.compile(instructions, self.addresses)
+        instructions, initial = self._instructions, self._local_initial
+        if initial is None:
+            evaluate = backend.compile(instructions, self.addresses)
+        elif initial and all(type(value) is bool for value in initial.values()):
+            evaluate = backend.compile(instructions, self.addresses, tuple(initial))
+        else:
+            return False
         if (self._mode != "STOP" or self._stop_generation != generation
-                or self._instructions is not instructions or self.uses_locals):
+                or self._instructions is not instructions or self._local_initial is not initial):
             raise ValueError("Programm oder STOP-Zustand während der Kernwahl geändert.")
-        self._native_scan = None if evaluate is None else (instructions, evaluate)
+        self._native_scan = None if evaluate is None else (instructions, initial, evaluate)
         return evaluate is not None
 
     def stateless_assignments(self):

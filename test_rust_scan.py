@@ -12,7 +12,8 @@ import unittest
 from unittest.mock import patch
 import weakref
 
-from project_store import build_runtime, project_of, save_project
+from project_store import build_runtime, decode_project, project_of, save_project
+from retain_store import restore_checkpoint, save_checkpoint
 from runtime import Runtime, ScanError
 import rust_scan
 import server
@@ -170,7 +171,7 @@ class NativeScanTests(unittest.TestCase):
             core.set_program("S5.Q0 := ;")
         self.assertIsNotNone(core._native_scan)
         core.set_program(PROGRAM)
-        self.assertFalse(core.enable_rust_scan(self.native))
+        self.assertFalse(core.enable_rust_scan(self.auto))
         self.assertIsNone(core._native_scan)
         graph = json.loads((Path(__file__).parent / "examples/kontaktplan.json").read_bytes())
         core.set_program(SOURCE)
@@ -178,6 +179,99 @@ class NativeScanTests(unittest.TestCase):
         core.set_graph(graph["graph"], symbols=graph["symbols"])
         self.assertFalse(core.enable_rust_scan(self.native))
         self.assertIsNone(core._native_scan)
+
+    def test_struct_source_order_and_retain_restart(self):
+        source = """VAR RETAIN
+            DB1 : STRUCT Gesetzt : BOOL; Alt : BOOL; END_STRUCT;
+        END_VAR
+        VAR Flanke : BOOL; END_VAR
+        DB1.Alt := DB1.Gesetzt;
+        DB1.Gesetzt := (Start OR DB1.Gesetzt) AND NOT S5.I1;
+        Flanke := DB1.Gesetzt AND NOT DB1.Alt;
+        S6.Q0 := Flanke;
+        S6.Q15 := DB1.Gesetzt;
+        """ + "S5.Q0 := FALSE;\n" * 24
+        project = dict(addresses=[6, 5], program=source,
+                       symbols=[dict(name="Start", address=5, port="I", bit=0)])
+        reference, rust = build_runtime(project), build_runtime(project)
+        self.assertTrue(rust.enable_rust_scan(self.auto))
+        self.assertTrue(rust.uses_locals)
+        with self.assertRaises(ValueError):
+            rust.stateless_assignments()
+        for core in (reference, rust):
+            core.set_mode("RUN")
+        for word, expected in ((0, 0), (1, 32769), (1, 32768), (0, 32768), (3, 0), (1, 32769)):
+            image = {5: word, 6: 0}
+            target = reference.scan(image)
+            self.assertEqual(target[6], expected)
+            with patch("runtime._scan_locals", side_effect=AssertionError):
+                self.assertEqual(rust.scan(image), target)
+            self.assertEqual(rust.state()["locals"], reference.state()["locals"])
+        rust.set_mode("STOP")
+        self.assertFalse(rust.state()["locals"]["FLANKE"])
+        self.assertEqual(rust.retained_values(), {"DB1.GESETZT": True, "DB1.ALT": False})
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "p.json"
+            save_project(path, rust)
+            save_checkpoint(path, rust)
+            warm = decode_project(path.read_bytes())
+            self.assertTrue(warm.enable_rust_scan(self.auto))
+            restore_checkpoint(path, warm)
+            self.assertEqual(warm.retained_values(), rust.retained_values())
+            self.assertEqual(warm.scan({5: 0, 6: 0}), {5: 0, 6: 0})
+            warm.set_mode("RUN")
+            self.assertEqual(warm.scan({5: 0, 6: 0}), {5: 0, 6: 32768})
+
+    def test_retain_commit_is_not_the_ffi_return(self):
+        for fault in ("stop", "abi"):
+            backend = rust_scan.RustScan(force=True)
+            core = Runtime([5])
+            core.set_program("VAR RETAIN M : BOOL; END_VAR M := S5.I0; S5.Q0 := M;")
+            execute = backend._execute_memory
+
+            def interrupt(*args):
+                rc = execute(*args)
+                if armed:
+                    if fault == "abi":
+                        return 2
+                    core.set_mode("STOP")
+                    core.set_mode("RUN")
+                return rc
+
+            backend._execute_memory = interrupt
+            self.assertTrue(core.enable_rust_scan(backend))
+            core.set_mode("RUN")
+            armed = False
+            self.assertEqual(core.scan({5: 1}), {5: 1})
+            armed = True
+            with self.assertRaises(ScanError):
+                core.scan({5: 0})
+            self.assertEqual(core.mode, "STOP")
+            self.assertEqual(core.retained_values(), {"M": True})
+            self.assertEqual(core.station_words(), ((5, 1, 0),))
+
+    def test_full_memory_image_and_feedback(self):
+        source = ("VAR RETAIN\n" + "".join(f"M{i}: BOOL;\n" for i in range(256)) + "END_VAR\n"
+                  + "".join(f"M{i} := M{(i-1)%256} XOR S5.I{i%16};\n" for i in range(256))
+                  + "S5.Q15 := M255;")
+        a, b = Runtime([5]), Runtime([5])
+        for core in (a, b):
+            core.set_program(source)
+        self.assertTrue(b.enable_rust_scan(self.auto))
+        for core in (a, b):
+            core.set_mode("RUN")
+        for i in range(256):
+            image = {5: i * 251}
+            self.assertEqual(a.scan(image), b.scan(image))
+            self.assertEqual(a.retained_values(), b.retained_values())
+
+    def test_blocks_and_graphics_are_never_encoded_as_memory(self):
+        for name in ("zeitzaehler", "bausteine", "analogwert", "regler", "kontaktplan",
+                     "funktionsplan", "schrittkette"):
+            path = Path(__file__).parent / "examples" / (name + ".json")
+            core = decode_project(path.read_bytes())
+            self.assertFalse(core.enable_rust_scan(self.native))
+            self.assertIsNone(core._native_scan)
 
     def test_simulator_installs_at_start_and_rebinds_after_replacement(self):
         with (tempfile.TemporaryDirectory() as tmp,
