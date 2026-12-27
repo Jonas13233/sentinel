@@ -40,6 +40,36 @@
 }
 .simulator #mp-result { display: grid; gap: .45rem; padding: .55rem; background: #eef5fb; color: #162f47; }
 .simulator #mp-result p { font-family: var(--mono); }
+.simulator #mp-link {
+  min-width: 0;
+  border: 1px solid #647c93;
+  border-radius: .35rem;
+  padding: .6rem;
+}
+.simulator #mp-link summary { cursor: pointer; font-weight: 650; padding: .65rem 0; }
+.simulator #mp-link p { margin: .55rem 0; }
+.simulator #mp-link button { border-color: #647c93; }
+.simulator #mp-line { font: bold 1rem/1.5 var(--mono); }
+.simulator #mp-link-status[data-error="true"] { padding: .45rem; background: #fff3f4; color: #7d2235; }
+.simulator .mp-pair {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
+  gap: .75rem;
+}
+.simulator .mp-bits {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: .3rem;
+  margin-top: .5rem;
+}
+.simulator #mp-link .mp-bits button { padding: .25rem; font-family: var(--mono); }
+.simulator #mp-link .mp-bits [aria-pressed="true"] {
+  color: #fff;
+  background: #164b69;
+  border-color: #164b69;
+  font-weight: bold;
+  text-decoration: underline;
+}
 @media (max-width: 1020px) {
   .simulator .mp-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .simulator .mp-row label:nth-child(2) { grid-column: 1 / -1; grid-row: 1; }

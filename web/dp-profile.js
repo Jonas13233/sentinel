@@ -83,6 +83,27 @@
     return { run, installation, rounds: Number(rounds), sameBytes: download === source, samePlan: plan === target };
   }
 
+  function directLink(doc, from, input, to, output) {
+    encode(doc);
+    const source = doc.stations.find(s => s.address === from);
+    const target = doc.stations.find(s => s.address === to);
+    if (!source || target?.ident !== 23 || !Number.isInteger(input) || input < 0
+        || input >= (source.ident === 21 ? 32 : 16) || !Number.isInteger(output) || output < 0 || output > 15)
+      throw Error("Gültigen Ein- und Ausgang auswählen.");
+    const line = "S" + to + ".Q" + output + " := S" + from + ".I" + input + ";";
+    const separator = doc.program && !doc.program.endsWith("\n") ? "\n" : "";
+    const candidate = { ...doc, program: doc.program + separator + line };
+    const profile = encode(candidate);
+    const inputs = doc.stations.map(s => {
+      const zero = zeros(s.ident);
+      if (s !== source) return zero;
+      const start = 2 * Math.floor(input / 8);
+      const hex = (1 << (input % 8)).toString(16).padStart(2, "0");
+      return zero.slice(0, start) + hex + zero.slice(start + 2);
+    });
+    return { line, candidate, profile, inputs, to, output };
+  }
+
   function mount(root, bus, browser) {
     if (!bus?.readStrictJson) return;
     const document = root.ownerDocument;
@@ -114,6 +135,7 @@
     function clear() {
       generation++;
       clearComparison();
+      resetLink();
       result.replaceChildren();
       result.hidden = true;
       save.disabled = check.disabled = !rows.length;
@@ -174,9 +196,12 @@
       return addr;
     }
     const number = node => /^(0|[1-9]\d{0,2})$/.test(node.value) ? Number(node.value) : null;
-    function snapshot() {
-      const doc = { format: "sentinel-dp-shadow", version: 1, master: number(master),
+    function draft() {
+      return { format: "sentinel-dp-shadow", version: 1, master: number(master),
         stations: rows.map(r => ({ address: number(r.addr), ident: Number(r.type.value) })), program: program.value };
+    }
+    function snapshot() {
+      const doc = draft();
       return { doc, profile: encode(doc), inputs: rows.map(r => r.input.value) };
     }
     function replace(doc) {
@@ -188,11 +213,160 @@
       list.replaceChildren();
       rows.length = 0;
       doc.stations.forEach(append);
+      planKey = null;
       dirty = false;
       clear();
       say("Profil geladen · ST noch nicht geprüft. Alle Prüfbytes sind 0.");
       master.focus();
     }
+    const from = get("from"), to = get("to"), line = get("line"), linkStatus = get("link-status");
+    const testLine = get("test-line"), appendLine = get("append");
+    let planKey = null, linkId = 0, approved = null;
+    const di = { select: from, grid: get("di"), port: "I", bit: null };
+    const dout = { select: to, grid: get("do"), port: "Q", bit: null };
+
+    function linkMessage(text, error = false) {
+      linkStatus.dataset.error = String(error);
+      linkStatus.textContent = text;
+    }
+    const topology = doc => JSON.stringify([doc.master, doc.stations]);
+    function proposal() {
+      if (!from.value || !to.value) throw Error("Beide Stationen auswählen.");
+      const doc = draft();
+      if (topology(doc) !== planKey || di.station !== from.value || dout.station !== to.value)
+        throw Error("Stationsauswahl geändert. Stationen und Bits erneut auswählen.");
+      return directLink(doc, Number(from.value), di.bit, Number(to.value), dout.bit);
+    }
+    function updateLink() {
+      linkId++;
+      approved = null;
+      appendLine.disabled = testLine.disabled = true;
+      line.textContent = "";
+      if (di.bit === null || dout.bit === null) {
+        return linkMessage(to.disabled ? "Eine Station mit Ausgängen (0x0017) ist erforderlich."
+          : "Eingangsbit und Ausgangsbit auswählen.");
+      }
+      try {
+        line.textContent = proposal().line;
+        linkMessage("Vorschlag · noch nicht geprüft oder angehängt.");
+        testLine.disabled = false;
+      } catch (error) { linkMessage(error.message, true); }
+    }
+    function resetLink() {
+      let doc;
+      try { doc = snapshot().doc; }
+      catch (error) {
+        planKey = null;
+        for (const side of [di, dout]) {
+          side.select.disabled = true;
+          side.select.replaceChildren();
+          side.grid.replaceChildren();
+          side.bit = null;
+        }
+        updateLink();
+        return linkMessage(error.message, true);
+      }
+      const key = topology(doc);
+      if (key !== planKey) {
+        planKey = key;
+        for (const side of [di, dout]) {
+          const placeholder = el("option", "Station wählen");
+          placeholder.value = "";
+          side.select.replaceChildren(placeholder);
+          side.grid.replaceChildren();
+          side.bit = null;
+          for (const station of doc.stations) {
+            if (side === dout && station.ident !== 23) continue;
+            const option = el("option", "S" + station.address + " · " +
+              (station.ident === 21 ? "32 DI" : "16 DI / 16 DO"));
+            option.value = String(station.address);
+            side.select.append(option);
+          }
+          side.select.disabled = side.select.children.length === 1;
+        }
+      }
+      updateLink();
+    }
+    for (const side of [di, dout]) {
+      side.select.addEventListener("change", () => {
+        side.station = side.select.value;
+        side.bit = null;
+        side.grid.replaceChildren();
+        const selected = rows.find(row => row.addr.value === side.select.value);
+        if (selected && side.select.value) {
+          const count = side === di && selected.type.value === "21" ? 32 : 16;
+          for (let bit = 0; bit < count; bit++) {
+            const button = el("button", side.port + bit);
+            button.type = "button";
+            button.setAttribute("aria-label", "S" + side.select.value + "." + button.textContent);
+            button.setAttribute("aria-pressed", "false");
+            button.addEventListener("click", () => {
+              if (!side.grid.contains(button) || confirming) return;
+              for (const item of side.grid.children) item.setAttribute("aria-pressed", String(item === button));
+              side.bit = bit;
+              updateLink();
+            });
+            side.grid.append(button);
+          }
+        }
+        updateLink();
+      });
+    }
+    async function request(profile, inputs) {
+      return browser.fetch("/api/profile-check", { method: "POST", mode: "same-origin",
+        redirect: "error", cache: "no-store", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ profile, inputs }), signal: browser.AbortSignal.timeout(6000) });
+    }
+    testLine.addEventListener("click", async () => {
+      if (confirming || testLine.disabled) return;
+      updateLink();
+      const id = linkId;
+      try {
+        const job = proposal();
+        if (!confirm("Vollständigen Entwurf mit zusätzlicher Zeile " + job.line +
+          " und künstlichem Einzelbitbild an den Simulatorserver dieser Seite senden? Kein Buszugriff.")) {
+          if (id === linkId) linkMessage("Prüfung abgebrochen. ST unverändert.");
+          return;
+        }
+        if (id !== linkId) return;
+        if (proposal().profile !== job.profile) return resetLink();
+        linkMessage("Verbindung wird geprüft …");
+        linkStatus.focus();
+        testLine.disabled = true;
+        const samples = job.inputs.map((value, i) => "S" + job.candidate.stations[i].address + ":" + value);
+        const response = await request(job.profile, samples);
+        if (id !== linkId) return;
+        const data = await response.json();
+        if (id !== linkId) return;
+        if (proposal().profile !== job.profile) return resetLink();
+        if (!response.ok) throw Error(typeof data?.error === "string" ? data.error : "Vorschlag abgelehnt.");
+        const { warning } = results(data, job.candidate, job.inputs);
+        const target = data.stations.find(s => s.address === job.to);
+        const mask = 1 << job.output;
+        if ((target.at_zero & mask) || !(target.computed & mask))
+          throw Error("Zielbit folgt der Probe nicht. ST unverändert.");
+        approved = job;
+        appendLine.disabled = false;
+        linkMessage("Zielbit bei Nullbild: 0 · beim gewählten Eingang: 1. Noch nicht angehängt." +
+          (warning ? " Warnung: Andere Ausgänge wären bei Eingängen 0 EIN." : ""), warning);
+      } catch (error) {
+        if (id === linkId) linkMessage(error.message || "Prüfung fehlgeschlagen.", true);
+      } finally {
+        if (id === linkId) testLine.disabled = false;
+      }
+    });
+    appendLine.addEventListener("click", () => {
+      if (confirming || appendLine.disabled || !approved) return;
+      try {
+        if (proposal().profile !== approved.profile) return resetLink();
+        program.value = approved.candidate.program;
+        planKey = null;
+        edited();
+        linkMessage("ST-Zeile angehängt · nur im Entwurf, nicht installiert.");
+        say("Verbindung an den ST-Entwurf angehängt. Manuelle Prüfbytes unverändert.");
+        program.focus();
+      } catch (error) { resetLink(); }
+    });
     receipt.disabled = false;
     receipt.addEventListener("input", clearComparison);
     compare.addEventListener("click", async () => {
@@ -285,9 +459,7 @@
         say("Beispielrunde wird geprüft …");
         status.focus();
         check.disabled = true;
-        const response = await browser.fetch("/api/profile-check", { method: "POST", mode: "same-origin",
-          redirect: "error", cache: "no-store", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ profile, inputs: samples }), signal: browser.AbortSignal.timeout(6000) });
+        const response = await request(profile, samples);
         if (start !== generation) return;
         const data = await response.json();
         if (start !== generation) return;
@@ -313,7 +485,7 @@
     say("Leerer Entwurf. Beispiel laden oder Master und Stationen eintragen.");
   }
 
-  const api = Object.freeze({ encode, decode, results, compareReceipt, mount });
+  const api = Object.freeze({ encode, decode, results, compareReceipt, directLink, mount });
   if (typeof module === "object" && module.exports) module.exports = api;
   else {
     const root = document.getElementById("dp-profile");

@@ -56,6 +56,164 @@ function fixture() {
   return { document, get, win, click, calls, files, dialogs, edit, rows, load, sample };
 }
 
+function chooseLink(f) {
+  f.sample();
+  f.edit(f.get("from"), "7");
+  f.edit(f.get("to"), "6");
+  f.get("di").children[31].click();
+  f.get("do").children[15].click();
+}
+
+function linkedData() {
+  const reply = data();
+  reply.stations[0].computed = 0;
+  reply.stations[1].input = "0000";
+  reply.stations[1].computed = 32768;
+  reply.stations[2].input = "00000080";
+  return reply;
+}
+
+test("Direktverbindung: alle I-Bits in Empfangsreihenfolge, Q nur bei 0x0017", () => {
+  for (const [station, width] of [[5, 16], [6, 16], [7, 32]]) {
+    for (let bit = 0; bit < width; bit++) {
+      const { inputs, line } = profile.directLink(doc, station, bit, 5, bit % 16);
+      assert.equal(line, "S5.Q" + bit % 16 + " := S" + station + ".I" + bit + ";");
+      for (let i = 0; i < inputs.length; i++) {
+        const value = Buffer.from(inputs[i], "hex");
+        assert.equal(value.length, i === 2 ? 4 : 2);
+        assert.equal(value.readUIntLE(0, value.length), doc.stations[i].address === station ? 2 ** bit : 0);
+      }
+    }
+  }
+  for (const pins of [[7, 32, 5, 1], [6, 16, 5, 1], [5, -1, 5, 0], [5, 0, 7, 0],
+    [6, 0, 5, 16], [7, 1.5, 5, 1], [9, 0, 6, 0]]) {
+    assert.throws(() => profile.directLink(doc, ...pins));
+  }
+  const empty = { ...doc, program: "" };
+  const full = { ...doc, program: "x".repeat(65536 - Buffer.byteLength(profile.encode(empty))) };
+  assert.throws(() => profile.directLink(full, 7, 0, 5, 0), /64 KiB/);
+  const zero = { ...empty, master: 4, stations: [{address: 0, ident: 23}] };
+  assert.equal(profile.directLink(zero, 0, 0, 0, 0).candidate.program, "S0.Q0 := S0.I0;");
+});
+
+test("Direktverbindung: erst Vorschlag, eine bestätigte Probe, getrennt anhängen und exportieren", async () => {
+  const f = fixture();
+  chooseLink(f);
+  const proposed = doc.program + "\nS6.Q15 := S7.I31;";
+  assert.equal(f.get("line").textContent, "S6.Q15 := S7.I31;");
+  assert.equal(f.get("di").children.length, 32);
+  assert.equal(f.get("do").children.length, 16);
+  assert.equal(f.get("di").children[31].getAttribute("aria-pressed"), "true");
+  assert.deepEqual(f.get("to").children.map(n => n.value), ["", "5", "6"]);
+  f.win.yes = false;
+  f.click("test-line");
+  assert.equal(f.calls.length, 0);
+  f.win.yes = true;
+  f.click("test-line");
+  f.click("test-line");
+  assert.equal(f.document.activeElement, f.get("link-status"));
+  assert.equal(f.calls.length, 1);
+  const { url, options, answer } = f.calls[0];
+  assert.equal(url, "/api/profile-check");
+  assert.deepEqual(JSON.parse(options.body), {
+    profile: profile.encode({ ...doc, program: proposed }), inputs: ["S5:0000", "S6:0000", "S7:00000080"]
+  });
+  assert.ok(f.get("append").disabled);
+  answer(linkedData());
+  await flush();
+  assert.equal(f.get("program").value, doc.program);
+  assert.match(f.get("link-status").textContent, /Nullbild: 0 .*Eingang: 1/);
+  f.click("append");
+  f.click("append");
+  assert.equal(f.get("program").value, proposed);
+  assert.equal(f.document.activeElement, f.get("program"));
+  assert.deepEqual(f.rows().map(r => r.input.value), inputs);
+  assert.equal(f.calls.length, 1);
+  f.click("save");
+  assert.deepEqual(JSON.parse(await f.win.saved.text()), { ...doc, program: proposed });
+});
+
+test("Direktverbindung: Serverablehnung, widersprüchliche Probe und falsches Echo sperren Anhängen", async () => {
+  const f = fixture();
+  chooseLink(f);
+  const zero = linkedData(), wrong = linkedData(), echo = linkedData();
+  zero.stations[1].at_zero = 32768;
+  wrong.stations[1].computed = 1;
+  echo.stations[2].input = "00000001";
+  for (const reply of [{ error: "nur ein Schreiber je Ausgang" }, zero, wrong, echo]) {
+    f.click("test-line");
+    f.calls.at(-1).answer(reply, !reply.error);
+    await flush();
+    assert.equal(f.get("link-status").dataset.error, "true");
+    assert.ok(f.get("append").disabled);
+    assert.equal(f.get("program").value, doc.program);
+  }
+});
+
+test("Direktverbindung: Wechsel von Bit, Profil und Adresse sperrt alte Antworten und Kacheln", async () => {
+  const f = fixture();
+  chooseLink(f);
+  f.click("test-line");
+  f.get("di").children[0].click();
+  f.calls[0].answer(linkedData());
+  await flush();
+  assert.ok(f.get("append").disabled);
+  f.get("di").children[31].click();
+  f.click("test-line");
+  f.calls[1].answer(linkedData());
+  await flush();
+  assert.equal(f.get("append").disabled, false);
+  f.edit(f.get("program"), doc.program + " ");
+  assert.ok(f.get("append").disabled);
+  const old = f.get("di").children[31];
+  f.edit(f.rows()[2].type, "23");
+  assert.equal(f.get("di").children.length, 0);
+  f.edit(f.get("from"), "7");
+  assert.equal(f.get("di").children.length, 16);
+  old.click();
+  assert.equal(f.get("line").textContent, "");
+  f.edit(f.get("master"), "7");
+  assert.ok(f.get("from").disabled);
+  assert.ok(f.get("test-line").disabled);
+  assert.match(f.get("link-status").textContent, /bereits belegt/);
+});
+
+test("Direktverbindung: stiller Stationswechsel darf eine alte Kachel nicht umdeuten", () => {
+  const f = fixture();
+  chooseLink(f);
+  f.get("to").value = "5";
+  const old = f.get("do").children[1];
+  assert.equal(old.getAttribute("aria-label"), "S6.Q1");
+  old.click();
+  assert.equal(f.get("line").textContent, "");
+  assert.ok(f.get("test-line").disabled);
+  f.click("test-line");
+  assert.equal(f.calls.length, 0);
+  f.edit(f.get("to"), "5");
+  f.get("do").children[1].click();
+  assert.equal(f.get("line").textContent, "S5.Q1 := S7.I31;");
+  f.win.confirm = () => { f.get("program").value = ""; return true; };
+  f.click("test-line");
+  assert.equal(f.calls.length, 0);
+});
+
+test("Direktverbindung: Nullbildwarnung für andere Bits, stille Änderung vor Anhängen", async () => {
+  const f = fixture();
+  chooseLink(f);
+  f.edit(f.get("program"), "S5.Q1 := TRUE;");
+  f.click("test-line");
+  const reply = linkedData();
+  reply.stations[0].computed = reply.stations[0].at_zero = 2;
+  f.calls[0].answer(reply);
+  await flush();
+  assert.match(f.get("link-status").textContent, /Andere Ausgänge .* EIN/);
+  assert.equal(f.get("append").disabled, false);
+  f.get("program").value = "S5.Q1 := FALSE;";
+  f.click("append");
+  assert.equal(f.get("program").value, "S5.Q1 := FALSE;");
+  assert.ok(f.get("append").disabled);
+});
+
 // Mit ShadowEvents.comparison_line über die Beispieldatei und deren kompakten Download erzeugt.
 const run = "b1370ee6a2826835", stand = "a".repeat(32);
 const original = "0c3a8db0b43e7d1b428a93f29401ae7271db08c00ec1237eced581ea82880e96";

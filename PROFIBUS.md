@@ -103,6 +103,33 @@ Kern zwei zustandslose Scans aus. Die Antwort enthält `master` und
 Eingängen beide `null`). Keine Speicherung, keine Bedienroute und kein
 Zugriff auf den Laufzustand des Simulators. Fehler ergeben keinen Teilbericht.
 
+### Direkte E/A-Verbindung entwerfen
+
+1. Im unveränderten Beispiel **Direkte E/A-Verbindung als ST-Zeile
+   entwerfen** öffnen. Als Eingangsstation **S7** und das Bit **I31** wählen.
+   Als Ausgangsstation **S6** und **Q15** wählen. Die Vorschau zeigt
+   `S6.Q15 := S7.I31;`. S7 ist eine reine Eingangsstation und erscheint
+   deshalb nicht in der Ausgangsauswahl.
+2. **Vorschlag am Simulatorserver prüfen** sendet nach Bestätigung das
+   vollständige Profil einschließlich der zusätzlichen Zeile an denselben
+   Prüfendpunkt wie die Beispielrunde. Die manuellen Prüfbytes bleiben
+   unverändert und werden hierfür nicht gesendet. Stattdessen gilt
+   `S5:0000 S6:0000 S7:00000080`. Der Server prüft auch das Nullbild.
+   Erwartet: S6.Q15 ist bei Null 0 und bei gesetztem S7.I31 1
+   (Ausgangswort 32768). Andere bei Null aktive Ausgänge ergeben eine Warnung.
+3. Erst **Geprüfte Zeile anhängen** ergänzt den ST-Text. Die Zeile bleibt
+   über den normalen Profildownload erhalten, nicht die Auswahl der Kacheln.
+   Bei erneuter Prüfung derselben Verbindung muss der Server den zweiten
+   Schreiber für S6.Q15 ablehnen. Der ST-Text bleibt dann unverändert.
+
+Änderungen am Entwurf, den Prüfbytes oder der Auswahl machen die Probe
+ungültig. Ein Planwechsel setzt die Kanalauswahl zurück, schreibt aber bei
+Adress- und Typänderungen keine bestehenden Zuweisungen um. Für andere
+Ausdrücke oder zum Entfernen einer Zeile den ST-Text direkt bearbeiten.
+Die Kacheln bezeichnen Bits im logischen Prozessabbild, keine physischen
+Klemmen. Die Probe belegt weder die Verdrahtung noch das Verhalten des
+gesamten Programms bei anderen Eingängen. Keine Installation oder Busöffnung.
+
 ## Mischprofil ohne Bus prüfen
 
 Für unterschiedliche Stationen gibt es ein eigenes **Offline-Format**.

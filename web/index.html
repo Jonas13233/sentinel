@@ -677,6 +677,27 @@ S5.Q0 := M.Aktiv;</code></pre>
           0100 setzt I0, 00000080 setzt I31. Adress- und Typwechsel setzen die Prüfbytes dieser Station auf 0.</p>
         <div id="mp-stations"></div>
         <div class="actions"><button type="button" id="mp-add" disabled>Station hinzufügen</button></div>
+        <details id="mp-link">
+          <summary>Direkte E/A-Verbindung als ST-Zeile entwerfen</summary>
+          <p>Je eine Station und ein Bit wählen. Die Probe vergleicht alle Eingänge auf 0 mit
+            nur diesem Eingang auf 1. Keine Klemmenbelegung, kein Buszugriff.</p>
+          <div class="mp-pair">
+            <div>
+              <label>Eingangsstation<select id="mp-from" disabled></select></label>
+              <div id="mp-di" class="mp-bits" role="group" aria-label="Eingangsbit auswählen"></div>
+            </div>
+            <div>
+              <label>Ausgangsstation<select id="mp-to" disabled></select></label>
+              <div id="mp-do" class="mp-bits" role="group" aria-label="Ausgangsbit auswählen"></div>
+            </div>
+          </div>
+          <p id="mp-line"></p>
+          <div class="actions">
+            <button type="button" id="mp-test-line" disabled>Vorschlag am Simulatorserver prüfen</button>
+            <button type="button" id="mp-append" disabled>Geprüfte Zeile anhängen</button>
+          </div>
+          <p id="mp-link-status" role="status" aria-atomic="true" tabindex="-1"></p>
+        </details>
         <label for="mp-program">ST im Mischprofil · direkte BOOL-Zuweisungen</label>
         <textarea id="mp-program" spellcheck="false" disabled></textarea>
         <p class="hint">Die Profildatei enthält ST, aber keine Prüfbytes oder Ergebnisse. Der Download

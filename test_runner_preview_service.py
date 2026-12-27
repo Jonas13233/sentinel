@@ -127,6 +127,20 @@ class RunnerPreviewServiceTest(unittest.TestCase):
         row = self.request(path=PROFILE, raw=payload, status=200)["stations"][0]
         self.assertEqual((row["computed"], row["at_zero"]), (0, 1))
 
+    def test_direct_link_i31_q15_proof_and_second_writer_rejected(self):
+        doc = json.loads(self.profile)
+        line = "\nS6.Q15 := S7.I31;"
+        samples = ["S5:0000", "S6:0000", "S7:00000080"]
+        doc["program"] += line
+        raw = encoded(dict(profile=encoded(doc).decode(), inputs=samples))
+        value = self.request(path=PROFILE, raw=raw, status=200)
+        self.assertEqual(value["stations"][1], dict(address=6, ident=23, input="0000", computed=32768, at_zero=0))
+        doc["program"] += line
+        raw = encoded(dict(profile=encoded(doc).decode(), inputs=samples))
+        error = self.request(path=PROFILE, raw=raw, status=400, diagnostic=True)
+        self.assertIn("nur ein Schreiber", error["error"])
+        self.assertNotIn("stations", error)
+
     def test_profile_check_simulator_only_exact_post(self):
         raw = encoded(dict(profile=self.profile, inputs=self.inputs))
         self.request(path=PROFILE, raw=raw, status=404, handler_type=MemoryLiveHandler,
