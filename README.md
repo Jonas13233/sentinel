@@ -14,10 +14,12 @@ SENTINEL soll einen Raspberry Pi 4 zur programmierbaren Steuerung für dezentral
 Der Simulator benötigt Linux (z. B. Raspberry Pi OS), Python ab 3.9 und das
 Standardbibliotheksmodul `fcntl`; zusätzliche Python-Pakete sind zum Starten
 nicht nötig. Für die Tests kann Python ab 3.10 erforderlich sein.
-Im Projektverzeichnis:
+Im Projektverzeichnis starten:
 
-    python3 -m unittest -v
     python3 server.py
+
+Der vollständige Testlauf (`python3 -m unittest -v`) startet echte lokale
+HTTP-Listener auf Loopback und ist keine reine Offline-Prüfung.
 
 Im Pi-Browser http://127.0.0.1:8080 öffnen. Von einem anderen Rechner:
 `ssh -N -L 8080:127.0.0.1:8080 BENUTZER@PI`, dann dieselbe lokale URL öffnen.
@@ -26,6 +28,19 @@ stattdessen `python3 server.py --bind <IPv4-Adresse-des-Pi>` starten und
 `http://<IPv4-Adresse-des-Pi>:8080` öffnen (kein Tunnel nötig). Der Simulator hat
 keine Benutzeranmeldung: Erreichbare Clients können den Simulationszustand ändern.
 Keine Portweiterleitung am Router einrichten.
+
+## Simulator lokal über Modbus TCP auslesen
+
+Der Modbus-TCP-Adapter ist standardmäßig vollständig aus. Er lässt sich nur
+für den lokalen Simulator auf `127.0.0.1` mit einem ausdrücklich gewählten
+Port und einzelnen Stationsfreigaben einschalten. **FC04** liest gehaltene
+Eingangswörter (`IW`) und Sollausgangswörter (`QW`), keine physische Rückmeldung;
+Schreibfunktionen, Live, PROFIBUS-DP und Hardware werden nicht unterstützt.
+Siehe [Startoptionen, Registerbelegung, Klartextgrenzen und Offline-Testvektoren](MODBUS.md).
+Für die Modbus-Offline-Prüfung nur gezielt
+`python3 -B -m unittest test_modbus_read test_modbus_service` ausführen.
+Die manuelle Verbindung wurde nicht erprobt; echte TCP-Interoperabilität ist
+nicht nachgewiesen.
 
 ## Simulatorprojekte offline versionieren
 
@@ -1044,10 +1059,11 @@ nicht öffnen. Einzelheiten und Grenzen: [LIVE.md](LIVE.md).
   Scanabbilder, STOP und Zeitfehler sowie DP-Runden, Fristen und den Nullpfad
   mit Testbussen, ohne HTTP-Server, echte Geräte oder Netzwerk. Der optionale
   DPM1-Fall in `test_dp_runner` wird ohne pyprofibus/pySerial übersprungen.
-- `python3 -m unittest -v` (enthält lokale Loopback-HTTP-Tests): Parser,
-  E/A-Zyklen, STOP, Projektdateien, Konfliktbehandlung und Runner-Fehlerpfade. Mit pyprofibus 1.13 und pySerial
-  im Interpreter zusätzlich DPM1 mit zwei virtuellen ET 200L auf einer
-  rein emulierten seriellen Leitung (keine echten Geräte).
+- `python3 -m unittest -v`: vollständiger Testlauf mit echten lokalen
+  HTTP-Listenern auf Loopback, keine reine Offline-Prüfung. Prüft Parser,
+  E/A-Zyklen, STOP, Projektdateien, Konfliktbehandlung und Runner-Fehlerpfade.
+  Mit pyprofibus 1.13 und pySerial im Interpreter zusätzlich DPM1 mit zwei
+  virtuellen ET 200L auf einer rein emulierten seriellen Leitung (keine echten Geräte).
 - `python3 -B -m unittest -v test_events`: Simulator-Fehlerhistorie mit
   kontrollierten Uhren und HTTP-Handler im Speicher, ohne Socket, Geräte oder
   Projektdatei. Referenzfolge und erwartete Ereignisse: [FEHLERHISTORIE.md](FEHLERHISTORIE.md#beispiel-wiederkehr-nach-einem-scanfehler).

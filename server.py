@@ -18,6 +18,7 @@ from uuid import uuid4
 from alarm_store import AlarmStore, CAPACITY as ALARM_CAPACITY
 from bench_transfer import inspect_project, prepare_transfer
 from event_store import EventStore
+from modbus_read import ModbusReader, report_to_stderr
 from project_store import (build_runtime, load_project, parse_project_json, project_of,
                            save_project, validate_project)
 from retain_store import RetainError, restore_checkpoint, save_checkpoint
@@ -27,6 +28,7 @@ from trace_store import TraceStore
 
 
 ROOT = Path(__file__).parent / "web"
+_WEB_PORT = 8080
 LAN_NETWORKS = tuple(map(IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
 ASSETS = {
     "/": ("index.html", "text/html"),
@@ -307,7 +309,7 @@ def _alarm_snapshot(store):
 
 
 class Simulator(ThreadingHTTPServer):
-    def __init__(self, port=8080, bind=None, project=None, hardware_status=None, *,
+    def __init__(self, port=_WEB_PORT, bind=None, project=None, hardware_status=None, *,
                  local_alarms=False, local_recipes=False):
         self.local_recipes = bool(local_recipes)
         if self.local_recipes and bind != "127.0.0.1":
@@ -359,6 +361,21 @@ class Simulator(ThreadingHTTPServer):
         except BaseException:
             self.server_close()
             raise
+
+    def modbus_snapshot(self, stations):
+        """Kopiert nur die statisch freigegebenen Adressen der aktuellen Runtime."""
+        if not self.lock.acquire(blocking=False):
+            return None
+        try:
+            if not self._ready.is_set() or self.done.is_set():
+                return None
+            runtime = getattr(self, "runtime", None)
+            if runtime is None:
+                return None
+            words = tuple(row for row in runtime.station_words() if row[0] in stations)
+            return None if self.done.is_set() else words
+        finally:
+            self.lock.release()
 
     def cycle(self):
         self._ready.wait()
@@ -959,24 +976,61 @@ class Handler(BaseHTTPRequestHandler):
         self._send_state(status, state, event_project)
 
 
+def _report_modbus(message):
+    report_to_stderr(f"Modbus-TCP: {message}")
+
+
+def _close_modbus_reader(reader):
+    if reader is not None:
+        try:
+            reader.close()
+        except Exception:
+            _report_modbus("Adapter konnte nicht sauber beendet werden.")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, epilog=(
         "Pro Projektpfad nur einen Simulator betreiben und das Sperrverzeichnis "
         "<Projektdatei>.retain.lock im Betrieb nicht entfernen. Für einen gewollten "
         "Kaltstart bei beendetem Simulator <Projektdatei>.retain.json manuell umbenennen. "
-        "Keine Retain-Garantie bei Stromausfall oder hartem Abbruch."
+        "Keine Retain-Garantie bei Stromausfall oder hartem Abbruch. "
+        "Modbus-TCP ist standardmäßig aus und erfordert --local-modbus-port und mindestens "
+        "ein --modbus-station. FC04 liest nullbasiert IW bei 2*Adresse und Soll-QW "
+        "bei 2*Adresse+1 (0 in STOP, keine physische Rückmeldung). "
+        "Die Freigabe ist statisch: Auch nach Projektersatz werden nur freigegebene, "
+        "aktuell konfigurierte Adressen ausgegeben; fehlende Stationen bleiben Registerlücken."
     ))
     parser.add_argument("--bind", help="Konkrete Heimnetz-IP oder Loopback (Standard: 127.0.0.1)")
     parser.add_argument("--project", type=Path, default=ROOT.parent / "data/project.json")
     parser.add_argument("--hardware-status", type=Path, default=ROOT.parent / "data/hardware.json")
     parser.add_argument("--local-alarms", action="store_true", help="Alarmanzeige nur auf 127.0.0.1 freischalten")
     parser.add_argument("--local-recipes", action="store_true", help="Rezeptübernahme nur auf 127.0.0.1 freischalten")
+    parser.add_argument("--local-modbus-port", type=int, metavar="PORT",
+                        help="Lesendes Modbus-TCP nur auf 127.0.0.1 (1024–65535; nicht der Web-Port)")
+    parser.add_argument("--modbus-station", type=int, action="append", metavar="ADRESSE",
+                        help="Stationsadresse statisch freigeben (0–125 außer 2; wiederholbar)")
     args = parser.parse_args(argv)
     if args.local_recipes and args.bind != "127.0.0.1":
         parser.error("--local-recipes erfordert ein explizites --bind 127.0.0.1.")
     bind = "127.0.0.1" if args.bind is None else args.bind
     if args.local_alarms and bind != "127.0.0.1":
         parser.error("--local-alarms erfordert --bind 127.0.0.1.")
+    modbus_port = args.local_modbus_port
+    selected_stations = args.modbus_station or ()
+    modbus_stations = frozenset(selected_stations)
+    if (modbus_port is not None) != bool(selected_stations):
+        parser.error("--local-modbus-port und mindestens ein --modbus-station sind gemeinsam erforderlich.")
+    if modbus_port is not None:
+        if not 1024 <= modbus_port <= 65535:
+            parser.error("--local-modbus-port muss zwischen 1024 und 65535 liegen.")
+        if bind != "127.0.0.1":
+            parser.error("--local-modbus-port ist nur bei Simulator-Bind 127.0.0.1 zulässig.")
+        if modbus_port == _WEB_PORT:
+            parser.error("--local-modbus-port darf nicht dem Web-Port entsprechen.")
+        if any(not 0 <= address <= 125 or address == 2 for address in modbus_stations):
+            parser.error("--modbus-station muss zwischen 0 und 125 liegen (außer 2).")
+        if len(modbus_stations) != len(selected_stations):
+            parser.error("--modbus-station darf dieselbe Adresse nicht mehrfach freigeben.")
     stopping = False
 
     def request_stop(_signum, _frame):
@@ -995,8 +1049,28 @@ def main(argv=None):
             if server.project_read_only:
                 print("Projekt schreibgeschützt: Projektspeicherung und RETAIN sind deaktiviert.", flush=True)
             server.timeout = 0.25
-            while not stopping:
-                server.handle_request()
+
+            def modbus_stopping():
+                return stopping or server.done.is_set()
+
+            reader = None
+            try:
+                if modbus_port is not None and not modbus_stopping():
+                    try:
+                        # Nur die Freigabe bleibt fest, nicht die beim Start aktive Runtime.
+                        reader = ModbusReader(modbus_port, lambda: server.modbus_snapshot(modbus_stations),
+                                              stopping=modbus_stopping)
+                        if not modbus_stopping():
+                            reader.start()
+                    except Exception:
+                        _close_modbus_reader(reader)
+                        reader = None
+                        _report_modbus("Adapter konnte nicht gestartet werden; der Websimulator läuft weiter.")
+                done = getattr(server, "done", None)
+                while not (done is not None and done.is_set()) and not stopping:
+                    server.handle_request()
+            finally:
+                _close_modbus_reader(reader)
     except RetainError as exc:
         parser.exit(1, f"SENTINEL Simulator: {exc}\n")
     finally:

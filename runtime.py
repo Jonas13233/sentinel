@@ -1255,6 +1255,11 @@ class Runtime:
     def addresses(self) -> tuple[int, ...]:
         return self._addresses
 
+    def station_words(self) -> tuple[tuple[int, int, int], ...]:
+        """Kopiert gehaltenes IW und Soll-QW aller Stationen unter externer Sperre."""
+        return tuple((address, self._inputs[address], self._outputs[address])
+                     for address in self._addresses)
+
     @property
     def scan_error(self) -> str | None:
         """Letzte Scandiagnose, ohne eine Zustandsprobe oder Uhrabfrage auszulösen."""
