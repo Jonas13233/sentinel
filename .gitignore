@@ -5,3 +5,5 @@ data/
 *.retain.json.tmp
 *.retain.json.recovery
 *.retain.lock/
+*.sentinel-rev
+.sentinel-tmp-*

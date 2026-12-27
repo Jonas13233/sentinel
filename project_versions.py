@@ -1,0 +1,476 @@
+"""Lokale Versionen von SENTINEL-Simulatorprojekten, ohne Server oder RUN."""
+
+import argparse
+import errno
+import hashlib
+import json
+import os
+import re
+import secrets
+import stat
+import sys
+import unicodedata
+from contextlib import ExitStack, contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+
+from project_store import MAX_FILE_BYTES, decode_project
+
+_MAX_REVISIONS = 256
+_MAX_CONTAINER = 512 * 1024
+_FORMAT = "sentinel-project-revision"
+_FIELDS = {"format", "version", "number", "created_utc", "label", "source", "sha256", "checksum"}
+_REV_NAME = re.compile(r"([0-9]{4})\.sentinel-rev")
+_TEMP_NAME = re.compile(r"\.sentinel-tmp-[0-9a-f]{24}")
+_HEX = re.compile(r"[0-9a-f]{64}")
+_UTC = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?Z")
+
+
+class _Error(ValueError):
+    pass
+
+
+class _Published(_Error):
+    """Der Zielname existiert bereits aufgrund dieses Schreibvorgangs."""
+
+
+class _Publication:
+    # Schon beim Link setzen, nicht erst bei der Rückkehr aus _publish.
+    def __init__(self):
+        self.name = None
+        self.uncertain = False
+
+
+def _io_hint(exc):
+    return {
+        errno.ENOENT: "Datei oder Ordner fehlt.",
+        errno.ENOTDIR: "Ordner erwartet; symbolische Links am Endpunkt sind nicht erlaubt.",
+        errno.ELOOP: "Symbolische Links am Endpunkt sind nicht erlaubt.",
+        errno.EEXIST: "Ziel existiert bereits; nichts wurde ersetzt.",
+        errno.EACCES: "Zugriff verweigert.",
+        errno.EPERM: "Dateisystemoperation nicht erlaubt.",
+        errno.ENOSPC: "Nicht genügend Platz im Dateisystem.",
+        errno.EROFS: "Dateisystem ist schreibgeschützt.",
+    }.get(exc.errno, f"Dateisystemfehler ({errno.errorcode.get(exc.errno, exc.errno)}).")
+
+
+def _endpoint(value):
+    if not value or "\0" in value:
+        raise _Error("Ein gültiger Pfad ist erforderlich.")
+    path = Path(value)
+    if path == Path("."):
+        path = Path.cwd()
+    if path.name in ("", ".."):
+        raise _Error("Pfad muss einen benannten Endpunkt haben.")
+    return path
+
+
+@contextmanager
+def _directory(path, *, dir_fd=None, parent=False):
+    flags = os.O_RDONLY | os.O_DIRECTORY | (0 if parent else os.O_NOFOLLOW)
+    fd = os.open(path, flags, dir_fd=dir_fd)
+    try:
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _path_flags():
+    if sys.platform != "linux" or not hasattr(os, "O_PATH"):
+        raise _Error("Sicherer Dateizugriff erfordert Linux mit O_PATH.")
+    return os.O_PATH | os.O_NOFOLLOW
+
+
+def _read_regular(directory, name, limit):
+    # O_PATH öffnet nicht zum Lesen. Das erneute Öffnen setzt ein echtes,
+    # vertrauenswürdiges procfs unter /proc voraus; niemals den Namen erneut öffnen.
+    pinned = os.open(name, _path_flags(), dir_fd=directory)
+    try:
+        before = os.fstat(pinned)
+        if not stat.S_ISREG(before.st_mode):
+            raise _Error("Reguläre Datei ohne symbolischen Link erforderlich.")
+        try:
+            fd = os.open(f"/proc/self/fd/{pinned}", os.O_RDONLY)
+        except OSError as exc:
+            raise _Error(f"Sichere Leseöffnung über /proc/self/fd fehlgeschlagen: {_io_hint(exc)}") from None
+        try:
+            opened = os.fstat(fd)
+            if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(before, opened):
+                raise _Error("Geöffnete Datei entspricht nicht dem geprüften regulären Objekt.")
+            if opened.st_size <= limit:
+                with os.fdopen(fd, "rb", closefd=False) as file:
+                    raw = file.read(limit + 1)
+                if len(raw) <= limit:
+                    return raw
+        finally:
+            os.close(fd)
+    finally:
+        os.close(pinned)
+    raise _Error(f"Datei überschreitet {limit // 1024} KiB.")
+
+
+def _same_entry(directory, name, identity):
+    try:
+        return os.path.samestat(identity, os.stat(name, dir_fd=directory, follow_symlinks=False))
+    except FileNotFoundError:
+        return False
+
+
+@contextmanager
+def _created_directory(parent, name, result, *, archive=False):
+    try:
+        os.mkdir(name, mode=0o700, dir_fd=parent)
+    except FileExistsError:
+        if not archive:
+            raise _Error("Restore-Ziel existiert bereits; nichts wurde ersetzt.") from None
+        with _directory(name, dir_fd=parent) as directory:
+            yield directory  # Ein anderer save hat das Archiv angelegt.
+        return
+
+    identity = None
+    keep = False
+    with ExitStack() as opened:
+        try:
+            pinned = os.open(name, _path_flags() | os.O_DIRECTORY, dir_fd=parent)
+            opened.callback(os.close, pinned)
+            identity = os.fstat(pinned)
+            if stat.S_IMODE(identity.st_mode) != 0o700:
+                raise _Error("Neu angelegter Ordner hat nicht Modus 0700 (umask oder Dateisystem prüfen).")
+            directory = opened.enter_context(_directory(".", dir_fd=pinned))
+            keep = archive  # Ein benutzbares Archiv bleibt auch ohne neue Revision bestehen.
+            yield directory
+        except (OSError, _Error, KeyboardInterrupt):
+            if not keep and not result.name and not result.uncertain:
+                try:
+                    # Die Verzeichnisstruktur muss zwischen Prüfung und rmdir stabil bleiben.
+                    if identity is not None and _same_entry(parent, name, identity):
+                        os.rmdir(name, dir_fd=parent)
+                except (OSError, KeyboardInterrupt):
+                    identity = None
+                if identity is None:
+                    print("Warnung: Bereinigung des neu angelegten Ordners nicht bestätigt.", file=sys.stderr)
+            raise
+
+
+def _within_directory(directory, archive):
+    # Auf den geöffneten Verzeichnissen prüfen, auch bei Symlinks im Elternpfad.
+    # Bewegte Strukturen oder separat eingehängte Archiv-Unterordner deckt dies nicht ab.
+    target = os.fstat(archive)
+    flags = _path_flags() | os.O_DIRECTORY
+    current = os.dup(directory)
+    try:
+        while True:
+            here = os.fstat(current)
+            if os.path.samestat(here, target):
+                return True
+            parent = os.open("..", flags, dir_fd=current)
+            try:
+                if os.path.samestat(here, os.fstat(parent)):
+                    return False
+                current, parent = parent, current
+            finally:
+                os.close(parent)
+    finally:
+        os.close(current)
+
+
+def _label(value, *, trim=False):
+    forbidden = {"Cc", "Cf", "Cs", "Zl", "Zp"}
+    if not isinstance(value, str) or any(unicodedata.category(char) in forbidden for char in value):
+        raise _Error("Label darf keine Steuerzeichen, Zeilenumbrüche oder Surrogate enthalten.")
+    stripped = value.strip()
+    if not 1 <= len(stripped) <= 80 or (not trim and stripped != value):
+        raise _Error("Label muss getrimmt 1 bis 80 Zeichen lang sein.")
+    return stripped
+
+
+def _project_version(raw):
+    if len(raw) > MAX_FILE_BYTES:
+        raise _Error("Projektdatei überschreitet 64 KiB.")
+    try:
+        decode_project(raw)
+        # Die Versionsangabe aus dem geprüften Original übernehmen, nicht aus Runtime ableiten.
+        return json.loads(raw.decode("utf-8"))["version"]
+    except (ValueError, RecursionError, OverflowError):
+        raise _Error("Kein gültiges UTF-8-Simulatorprojekt V1 bis V5.") from None
+
+
+def _canonical(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
+def _sha(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise _Error("Doppelter JSON-Schlüssel im Container.")
+        result[key] = value
+    return result
+
+
+def _invalid_number(_text):
+    raise _Error("Ungültiger Zahlwert im Container.")
+
+
+def _small_int(text):
+    return int(text) if len(text) <= 3 else _invalid_number(text)
+
+
+def _utc(value):
+    if not isinstance(value, str) or not _UTC.fullmatch(value):
+        raise _Error("Ungültige UTC-Zeit im Container.")
+    try:
+        datetime.fromisoformat(value[:19])
+    except ValueError:
+        raise _Error("Ungültige UTC-Zeit im Container.") from None
+
+
+def _filename(number):
+    return f"{number:04d}.sentinel-rev"
+
+
+def _read_revision(directory, number):
+    try:
+        raw = _read_regular(directory, _filename(number), _MAX_CONTAINER)
+        try:
+            record = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_object,
+                                parse_int=_small_int, parse_float=_invalid_number,
+                                parse_constant=_invalid_number)
+        except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
+            raise _Error("Ungültiges UTF-8-JSON im Container.") from None
+        if (type(record) is not dict or record.keys() != _FIELDS or record["format"] != _FORMAT
+                or type(record["version"]) is not int or record["version"] != 1
+                or type(record["number"]) is not int or record["number"] != number):
+            raise _Error("Ungültiges Containerformat, falsche Version oder Nummer.")
+        _utc(record["created_utc"])
+        _label(record["label"])
+        for field in ("checksum", "sha256"):
+            if not isinstance(record[field], str) or not _HEX.fullmatch(record[field]):
+                raise _Error("Ungültige Prüfsumme im Container.")
+        if not isinstance(record["source"], str):
+            raise _Error("Quellprojekt im Container muss UTF-8-Text sein.")
+        try:
+            source = record["source"].encode("utf-8")
+        except UnicodeEncodeError:
+            raise _Error("Ungültiger Unicode-Text im Container.") from None
+        checksum = record.pop("checksum")
+        if _sha(_canonical(record)) != checksum:
+            raise _Error("Container-Prüfsumme stimmt nicht.")
+        if _sha(source) != record["sha256"]:
+            raise _Error("SHA-256 des Quellprojekts stimmt nicht.")
+        return record, source, _project_version(source)
+    except (OSError, _Error) as exc:
+        detail = _io_hint(exc) if isinstance(exc, OSError) else str(exc)
+        raise _Error(f"Revision {number:04d}: {detail}") from None
+
+
+def _archive_metadata(directory):
+    numbers = set()
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            match = _REV_NAME.fullmatch(entry.name)
+            if not match:
+                if _TEMP_NAME.fullmatch(entry.name):
+                    raise _Error("Temporärer Archiveintrag: Schreibvorgang läuft oder wurde unterbrochen.")
+                raise _Error("Archiv enthält Fremdeinträge.")
+            number = int(match[1])
+            if not 1 <= number <= _MAX_REVISIONS:
+                raise _Error(f"Revision {number:04d}: Nummer außerhalb 0001 bis 0256.")
+            numbers.add(number)
+    metadata = []
+    for number in range(1, max(numbers, default=0) + 1):
+        if number not in numbers:
+            raise _Error(f"Revision {number:04d} fehlt: Archiv ist lückenhaft.")
+        record, _, version = _read_revision(directory, number)
+        metadata.append((f"{number:04d}", record["created_utc"], record["label"],
+                         f"V{version}", record["sha256"]))
+    return metadata
+
+
+def _publish(directory, parent, name, data, result):
+    """Kein Ersetzen; nach dem Hardlink den veröffentlichten Namen nie entfernen."""
+    temp = ".sentinel-tmp-" + secrets.token_hex(12)
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                 0o600, dir_fd=directory)
+    warnings = []
+    durable = True
+    try:
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "wb", closefd=False) as file:
+                file.write(data)
+                file.flush()
+                os.fsync(fd)
+            temporary = os.fstat(fd)
+            if stat.S_IMODE(temporary.st_mode) != 0o600:
+                raise _Error("Temporäre Datei hat nicht Modus 0600.")
+            result.uncertain = True
+            try:
+                os.link(temp, name, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
+                result.name = name
+            except FileExistsError:
+                result.uncertain = False
+                raise _Error(f"{name} existiert bereits; nichts wurde ersetzt.") from None
+            except BaseException:
+                # link kann bereits wirksam sein, bevor Python die Zuweisung erreicht.
+                try:
+                    if _same_entry(directory, name, temporary):
+                        result.name = name
+                    result.uncertain = False
+                except (OSError, KeyboardInterrupt):
+                    raise _Error(f"Veröffentlichung von {name} nicht bestätigt; "
+                                 "Ziel vor erneutem Versuch prüfen.") from None
+                raise
+            else:
+                result.uncertain = False
+        finally:
+            try:
+                os.close(fd)
+            finally:
+                try:
+                    os.unlink(temp, dir_fd=directory)
+                except (OSError, KeyboardInterrupt):
+                    note = "Bereinigung der temporären Datei nicht bestätigt"
+                    if result.name:
+                        warnings.append(note)
+                    else:
+                        print(f"Warnung: {note}.", file=sys.stderr)
+        # Das Elternverzeichnis ebenfalls synchronisieren: Der Archiveintrag kann neu sein.
+        for sync_fd in (directory, parent):
+            try:
+                os.fsync(sync_fd)
+            except (OSError, KeyboardInterrupt):
+                durable = False
+    except BaseException:
+        if not result.name:
+            raise
+        durable = False
+    if not durable:
+        warnings.append("Dauerhaftigkeit nicht bestätigt")
+    if warnings:
+        raise _Published(f"{name} angelegt; {'; '.join(warnings)}. Ziel vor erneutem Versuch prüfen.")
+
+
+def _save(archive, source_path, label, result):
+    label = _label(label, trim=True)
+    with _directory(archive.parent, parent=True) as parent, ExitStack() as opened:
+        try:
+            source_parent = opened.enter_context(_directory(source_path.parent, parent=True))
+        except OSError as exc:
+            raise _Error(f"Quelle: {_io_hint(exc)}") from None
+        try:
+            directory = opened.enter_context(_directory(archive.name, dir_fd=parent))
+        except FileNotFoundError:
+            directory = None
+        if directory is not None:
+            if (_within_directory(source_parent, directory)
+                    or _same_entry(source_parent, source_path.name, os.fstat(directory))):
+                raise _Error("Quelle muss außerhalb des Archivs liegen.")
+            metadata = _archive_metadata(directory)
+        try:
+            source = _read_regular(source_parent, source_path.name, MAX_FILE_BYTES)
+            version = _project_version(source)
+        except (OSError, _Error) as exc:
+            detail = _io_hint(exc) if isinstance(exc, OSError) else str(exc)
+            raise _Error(f"Quelle: {detail}") from None
+        if directory is None:
+            directory = opened.enter_context(_created_directory(parent, archive.name, result, archive=True))
+            if _within_directory(source_parent, directory):
+                raise _Error("Quelle muss außerhalb des Archivs liegen.")
+            metadata = _archive_metadata(directory)
+        number = len(metadata) + 1
+        if number > _MAX_REVISIONS:
+            raise _Error("Archiv ist voll (256 Revisionen).")
+        record = dict(format=_FORMAT, version=1, number=number, label=label,
+                      created_utc=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+                      source=source.decode("utf-8"), sha256=_sha(source))
+        record["checksum"] = _sha(_canonical(record))
+        data = _canonical(record)
+        if len(data) > _MAX_CONTAINER:
+            raise _Error("Container überschreitet 512 KiB.")
+        _publish(directory, parent, _filename(number), data, result)
+    return f"Revision {number:04d} gespeichert (V{version})."
+
+
+def _restore(archive, number, new_dir, source, result):
+    with _directory(new_dir.parent, parent=True) as parent:
+        if _within_directory(parent, archive) or _same_entry(parent, new_dir.name, os.fstat(archive)):
+            raise _Error("Restore-Ziel muss außerhalb des Archivs liegen.")
+        with _created_directory(parent, new_dir.name, result) as directory:
+            _publish(directory, parent, "projekt.json", source, result)
+    return f"Revision {number:04d} als projekt.json wiederhergestellt."
+
+
+def _print_success(message):
+    try:
+        print(message, flush=True)
+    except (OSError, ValueError):
+        raise _Error("Erfolgsausgabe fehlgeschlagen.") from None
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name in ("save", "list", "check", "restore"):
+        command = commands.add_parser(name)
+        command.add_argument("archive", metavar="ARCHIV")
+        if name == "save":
+            command.add_argument("source", metavar="QUELLE")
+            command.add_argument("--label", required=True)
+        if name in ("check", "restore"):
+            command.add_argument("number", metavar="NUMMER", type=int)
+        if name == "restore":
+            command.add_argument("new_dir", metavar="NEUER_ORDNER")
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exc:
+        return exc.code
+
+    result = _Publication()
+    message = None
+    try:
+        archive = _endpoint(args.archive)
+        if args.command == "save":
+            message = _save(archive, _endpoint(args.source), args.label, result)
+        else:
+            with _directory(archive.parent, parent=True) as parent:
+                with _directory(archive.name, dir_fd=parent) as directory:
+                    if args.command == "list":
+                        rows = _archive_metadata(directory)
+                        for row in rows:
+                            print("\t".join(row))
+                        if not rows:
+                            print("Archiv ist leer.")
+                    else:
+                        if not 1 <= args.number <= _MAX_REVISIONS:
+                            raise _Error("Revisionsnummer muss zwischen 1 und 256 liegen.")
+                        _, source, version = _read_revision(directory, args.number)
+                        if args.command == "check":
+                            print(f"Revision {args.number:04d}: Container, Prüfsummen und Simulatorprojekt V{version} gültig.")
+                        else:
+                            message = _restore(directory, args.number, _endpoint(args.new_dir), source, result)
+        if message is not None:
+            _print_success(message)
+        return 0
+    except (OSError, _Error, KeyboardInterrupt) as exc:
+        if isinstance(exc, KeyboardInterrupt):
+            detail = "Abgebrochen."
+            if not result.name:
+                detail += " Ziel vor erneutem Versuch prüfen."
+        else:
+            detail = _io_hint(exc) if isinstance(exc, OSError) else str(exc)
+        if result.name and not isinstance(exc, _Published):
+            detail = f"{result.name} angelegt; {detail} Ziel vor erneutem Versuch prüfen."
+        try:
+            print(f"Fehler ({args.command}): {detail}", file=sys.stderr, flush=True)
+        except (OSError, ValueError, KeyboardInterrupt):
+            pass  # Ein defekter Ausgabekanal ändert das veröffentlichte Ergebnis nicht.
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

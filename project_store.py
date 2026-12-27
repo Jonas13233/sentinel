@@ -186,6 +186,11 @@ def load_project(path):
         raise ValueError("Projektdatei zu groß.")
     with path.open("rb") as file:
         raw = file.read(MAX_FILE_BYTES + 1)
+    return decode_project(raw)
+
+
+def decode_project(raw: bytes) -> Runtime:
+    """Validate complete project bytes and build a runtime without file access."""
     if len(raw) > MAX_FILE_BYTES:
         raise ValueError("Projektdatei zu groß.")
     data = parse_project_json(raw.decode("utf-8"), graph_diagnostics=True)

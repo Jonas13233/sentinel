@@ -27,6 +27,14 @@ stattdessen `python3 server.py --bind <IPv4-Adresse-des-Pi>` starten und
 keine Benutzeranmeldung: Erreichbare Clients können den Simulationszustand ändern.
 Keine Portweiterleitung am Router einrichten.
 
+## Simulatorprojekte offline versionieren
+
+Mit `project_versions.py` lokale Stände gültiger Simulatorprojekte (V1–V5)
+speichern, auflisten, prüfen und eine ausdrücklich gewählte Revision bytegleich
+in einen neuen Ordner wiederherstellen. Kein Server, kein RUN, kein Zugriff auf
+Master 2 oder PROFIBUS-DP. Archive und wiederhergestellte Projektdateien sind
+Klartext: nicht hochladen. Siehe [Befehle, Offline-Beispiel und Grenzen](PROJEKTVERSIONEN.md).
+
 ## Ein ST-Programm ausprobieren
 
 In STOP dieses Programm in das ST-Arbeitsblatt übernehmen und speichern. Ist ein

@@ -4,10 +4,55 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from project_store import build_runtime, load_project, project_of, save_project
+from project_store import MAX_FILE_BYTES, build_runtime, decode_project, load_project, project_of, save_project
+from runtime import Runtime, ValidationError
 
 
 class ProjectFiles(unittest.TestCase):
+    def test_decode_and_load_accept_exact_byte_limit(self):
+        raw = b'{\r\n  "program": "S9.Q15 := S5.I0;",\r\n  "addresses": [5, 9], "version": 1\r\n}\r\n'
+        raw = raw.ljust(MAX_FILE_BYTES, b" ")
+        expected = {"addresses": [5, 9], "program": "S9.Q15 := S5.I0;"}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "p.json"
+            path.write_bytes(raw)
+            self.assertEqual(project_of(decode_project(raw)), expected)
+            self.assertEqual(project_of(load_project(path)), expected)
+            self.assertEqual(path.read_bytes(), raw)
+
+    def test_decode_and_load_report_same_validation_errors(self):
+        cases = (
+            (b"", json.JSONDecodeError, "Expecting value"),
+            (b"\xff", UnicodeDecodeError, "invalid start byte"),
+            (b"\xff" + b" " * MAX_FILE_BYTES, ValueError, "Projektdatei zu groß."),
+            (b'{"version":true}', ValueError, "Unbekannte Projektversion."),
+            (b'{"version":2,"program":"","addresses":[5],"symbols":[]}', ValueError,
+             "Projektversion 2 benötigt addresses, program und nichtleere symbols."),
+            (b'{"version":5,"graph":{"language":"SFC","language":"SFC"}}', ValidationError,
+             "SFC-Graph: Doppelter JSON-Schlüssel (language)."),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "p.json"
+            for raw, error, message in cases:
+                with self.subTest(error=error, message=message):
+                    path.write_bytes(raw)
+                    with self.assertRaises(error) as direct:
+                        decode_project(raw)
+                    with self.assertRaises(error) as loaded:
+                        load_project(path)
+                    self.assertIs(type(direct.exception), error)
+                    self.assertIs(type(loaded.exception), error)
+                    self.assertIn(message, str(direct.exception))
+                    self.assertEqual(str(loaded.exception), str(direct.exception))
+
+    def test_load_falls_back_to_demo_only_without_existing_path(self):
+        demo = project_of(Runtime())
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = Path(tmp) / "missing.json"
+            for path in (None, "", missing):
+                with self.subTest(path=path):
+                    self.assertEqual(project_of(load_project(path)), demo)
+
     def test_roundtrip_starts_stopped_with_zero_inputs_outputs(self):
         project = {"addresses": [5, 9], "program": "S9.Q15 := S5.I0;"}
         r = build_runtime(project)
