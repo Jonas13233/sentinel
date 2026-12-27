@@ -60,6 +60,11 @@ const simulatorFreshnessMs = 1500;
 const simulatorListeners = new Set();
 let simulatorDeadline = null;
 let simulatorExpiryTimer = null;
+let simulatorReadCount = 0;
+let hmiReadCutoff = 0;
+let simulatorObservation = null;
+const noSimulatorStamp = { readId: null, receivedAt: null, runEpoch: null };
+const noSimulatorObservation = { stations: null, mode: null, ...noSimulatorStamp };
 let simulatorPageActive = true;
 let simulatorEpoch = 0;
 let simulatorDraft = null;
@@ -176,28 +181,28 @@ function getSimulatorSnapshot() {
     project: null,
     error: ({ KOP: "Kontaktpläne", FUP: "Funktionspläne", SFC: "Schrittketten" })[draftGraph?.language ?? projectKind(state)]
       + " sind nicht für die ST-E/A-Zuordnung verfügbar.",
-    stations: null, mode: null,
+    ...noSimulatorObservation,
   };
   if (importing) return {
     project: null, error: "ST-Projektdatei wird importiert. Warten Sie, bis der Import abgeschlossen ist.",
-    stations: null, mode: null,
+    ...noSimulatorObservation,
   };
   const draft = readDraft();
   const error = !validAddresses(draft.addresses) ? addressMessage
     : draft.symbols.length === 0 || draft.symbols.length > 256 ? "Für das Mapping sind 1 bis 256 Symbole erforderlich."
     : symbolProblem(draft.symbols, draft.addresses)?.message ?? null;
   const project = error === null ? draft : null;
-  let stations = null;
-  let mode = null;
-  if (project && state && baseline && online && !writing && !state.scan_error
-      && simulatorPageVisible() && simulatorDeadline !== null && performance.now() < simulatorDeadline) {
+  if (project && state && baseline && online && !writing && !stopQueued && !operandDirty
+      && simulatorObservation?.source === state && simulatorPageVisible() && performance.now() < simulatorDeadline) {
     const confirmed = projectOf(state);
     if (sameProject(baseline, confirmed) && sameProject(project, confirmed)) {
-      stations = state.stations.map(({ address, inputs, outputs }) => ({ address, inputs, outputs }));
-      mode = state.mode;
+      const stamp = simulatorObservation.stamp;
+      return { project, error,
+        stations: state.stations.map(({ address, inputs, outputs }) => ({ address, inputs, outputs })),
+        mode: state.mode, ...(stamp.readId > hmiReadCutoff ? stamp : noSimulatorStamp) };
     }
   }
-  return { project, error, stations, mode };
+  return { project, error, ...noSimulatorObservation };
 }
 
 window.SentinelSimulatorSnapshot = {
@@ -225,6 +230,7 @@ function notifySimulatorSnapshot() {
 
 function clearSimulatorConfirmation() {
   simulatorDeadline = null;
+  simulatorObservation = null;
   sfcConfirmation = null;
   if (simulatorExpiryTimer !== null) clearTimeout(simulatorExpiryTimer);
   simulatorExpiryTimer = null;
@@ -267,12 +273,26 @@ function readSFCStatus({ graph, mode, sfc, stations, symbols }) {
   return { active, executed, mode };
 }
 
-function confirmSimulatorRead({ started, epoch, offlineEpoch }) {
+function confirmSimulatorRead({ started, epoch, offlineEpoch, readId, receivedAt }) {
+  const expiredST = simulatorObservation && performance.now() >= simulatorDeadline;
   clearSimulatorConfirmation();
+  // If the timer was delayed, publish the gap before publishing another observation.
+  if (expiredST) notifySimulatorSnapshot();
   const deadline = started + simulatorFreshnessMs;
-  if (!simulatorPageVisible() || importing || epoch !== simulatorEpoch || performance.now() >= deadline) return;
-  if (!stToolsAvailable()) {
-    if (offlineEpoch !== simulatorOfflineEpoch || !graphEditors.SFC.view || !sfcMatchesSimulator(readDraft())) return;
+  if (!simulatorPageVisible() || importing || epoch !== simulatorEpoch || offlineEpoch !== simulatorOfflineEpoch
+      || performance.now() >= deadline) return;
+  if (stToolsAvailable()) {
+    const word = (mask) => Number.isInteger(mask) && mask >= 0 && mask <= 0xffff;
+    if (writing || stopQueued || operandDirty || Object.hasOwn(state, "scan_error") || readId === null
+        || !Number.isSafeInteger(receivedAt) || receivedAt < 0
+        || !state.stations.every(({ inputs, outputs }) => word(inputs) && word(outputs))) return;
+    // Older servers still provide the E/A mapping image, but not an HMI epoch.
+    simulatorObservation = {
+      source: state,
+      stamp: { readId, receivedAt, runEpoch: Object.hasOwn(state, "run_epoch") ? state.run_epoch : null },
+    };
+  } else {
+    if (!graphEditors.SFC.view || !sfcMatchesSimulator(readDraft())) return;
     sfcConfirmation = readSFCStatus(state);
     if (!sfcConfirmation) return;
   }
@@ -1088,6 +1108,8 @@ function poll() {
   }
   const simulatorRead = {
     started,
+    // Count all started polls so an unpublished GET leaves a sequence gap.
+    readId: simulatorReadCount < Number.MAX_SAFE_INTEGER ? ++simulatorReadCount : null,
     graphClockAtStart,
     epoch: simulatorPageVisible() && !importing ? simulatorEpoch : null,
     offlineEpoch: simulatorOfflineEpoch,
@@ -1096,7 +1118,7 @@ function poll() {
     runEpochAtStart: state?.run_epoch,
   };
   reading = requestState("state")
-    .then((next) => applyState(next, { simulatorRead }))
+    .then((next) => applyState(next, { simulatorRead: { ...simulatorRead, receivedAt: Date.now() } }))
     .catch((error) => {
       const prefix = state ? "Zustand nicht aktuell: " : "Zustand nicht verfügbar: ";
       markOffline(prefix + errorText(error));
@@ -1738,6 +1760,8 @@ byId("discard").addEventListener("click", () => {
   const draft = readDraft();
   const prompt = switchPrompt(draft, projectKind(state)) ?? ((operandDirty || dirty(draft)) ? "Entwurf verwerfen und Serverstand laden?" : null);
   if (!confirmDraftReplacement(prompt)) return;
+  // Keep the fresh mapping image, but require a GET started after adoption for HMI samples.
+  if (projectKind(state) === "ST") hmiReadCutoff = simulatorReadCount;
   if (hasPowerFlow(projectKind(draft)) || hasPowerFlow(projectKind(state))) invalidateSimulatorConfirmation();
   applyState(state, { discard: true });
   setText(byId("feedback"), "Serverstand geladen.");
@@ -2128,12 +2152,13 @@ window.addEventListener("pageshow", () => {
 window.addEventListener("offline", () => {
   // A later GET can still reach the local simulator regardless of browser online status.
   simulatorOfflineEpoch++;
+  clearSimulatorConfirmation();
   syncEvents(false);
   syncTrace(false);
-  if (sfcConfirmation) clearSimulatorConfirmation();
   clearGraphConfirmation();
   clearSFCStatusView();
   showGraphObservation();
+  notifySimulatorSnapshot();
 });
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) invalidateSimulatorPage();

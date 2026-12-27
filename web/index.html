@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="/flow.css">
   <link rel="stylesheet" href="trace.css">
   <link rel="stylesheet" href="/events.css">
+  <link rel="stylesheet" href="hmi.css">
   <script src="st-editor.js" defer></script>
   <script src="kop.js" defer></script>
   <script src="fup.js" defer></script>
@@ -24,6 +25,8 @@
   <script src="dp-diagnosis-panel.js" defer></script>
   <script src="io-map.js" defer></script>
   <script src="io-map-panel.js" defer></script>
+  <script src="hmi-model.js" defer></script>
+  <script src="hmi-panel.js" defer></script>
 </head>
 <body class="simulator">
   <a class="skip-link" href="#workspace">Zum Arbeitsbereich</a>
@@ -73,6 +76,7 @@
               <summary>ET 200L-Stationen</summary>
               <ul id="station-links"><li>Warte auf Zustand …</li></ul>
             </details></li>
+            <li><a href="#hmi-panel">HMI-Bild</a></li>
             <li><a href="#stationen">E/A-Monitor</a></li>
             <li><a href="#trace-panel">Signalaufzeichnung</a></li>
             <li><a href="#events-panel">Fehlerhistorie</a></li>
@@ -557,6 +561,10 @@ S5.Q0 := M.Aktiv;</code></pre>
           </div>
         </div>
         <noscript>Für die lokale E/A-Zuordnung muss JavaScript aktiviert sein.</noscript>
+      </section>
+      <section id="hmi-panel" class="panel" aria-labelledby="hmi-title" tabindex="-1">
+        <h2 id="hmi-title">HMI-Bild</h2>
+        <div id="hmi-root"><p class="hint">Der lokale HMI-Bildeditor ist nicht verfügbar. Prüfen Sie, ob JavaScript aktiviert ist.</p></div>
       </section>
       <section id="stationen" class="panel" aria-labelledby="stations-title" tabindex="-1">
         <header class="module-head">

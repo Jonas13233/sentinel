@@ -219,6 +219,21 @@ von Groß-/Kleinschreibung eindeutig sein. ST-Schlüsselwörter und Namen wie `S
 Bit) darf nur einmal in der Symboltabelle vorkommen. Wie bei direkten Adressen
 sind `I`-Symbole nur lesbar und `Q`-Symbole nur als Zuweisungsziel erlaubt.
 
+## HMI-Bild im Simulator ausprobieren
+
+In **STOP** [`examples/symbolik.json`](examples/symbolik.json) als ST-Entwurf
+importieren und **Projekt speichern** wählen. Dann unter **HMI-Bild**
+[`examples/symbolik.hmi.json`](examples/symbolik.hmi.json) auswählen, die Vorschau
+prüfen und **Bild übernehmen** wählen. Nach **RUN (Start)** im **E/A-Monitor**
+`S5.I0` umschalten: Startsignal und Betrieb folgen nach dem nächsten bestätigten
+Abruf, der Lampenverlauf sammelt die letzten bis zu 64 GET-Beobachtungen.
+**Verläufe leeren** leert nur den lokalen HMI-Verlauf, nicht die Signalaufzeichnung.
+
+Das Bild ist eine getrennte lokale Datei, keine Simulator- oder Anlagensteuerung.
+**Neues Bild** bindet ein leeres Raster an den aktuellen symbolischen ST-Entwurf;
+bei abweichendem oder nicht bestätigtem Projekt gibt es keine Livewerte. Siehe
+[HMI-Bild: Nachbau, Prüfschritte, Grenzen und Tests](HMI.md).
+
 ## GSD-Gerätekatalog ausprobieren
 
 Im Simulator im Projektbaum **GSD-Gerätekatalog → GSD-Datei auswählen**
@@ -975,8 +990,9 @@ nicht öffnen. Einzelheiten und Grenzen: [LIVE.md](LIVE.md).
 - `python3 -B -m unittest -v test_events`: Simulator-Fehlerhistorie mit
   kontrollierten Uhren und HTTP-Handler im Speicher, ohne Socket, Geräte oder
   Projektdatei. Referenzfolge und erwartete Ereignisse: [FEHLERHISTORIE.md](FEHLERHISTORIE.md#beispiel-wiederkehr-nach-einem-scanfehler).
-- Gezielt `python3 -m unittest -v test_engineering`: Symbolik,
-  Projektformate und Validierungs-API.
+- `python3 -B -m unittest test_engineering`: Symbolik, Projektformate,
+  Validierungs-API und HMI-Assetgrenzen (Simulator liefert die Assets aus,
+  Live-/Hardware-Handler nicht; Handler-Aufrufe im Speicher ohne Listener).
 - `python3 -B -m unittest -v test_kop`: V3-Auswertung, Projektdatei, Grenzen,
   Konfliktprüfung und Profilwechsel (temporäre Dateien und HTTP-Handler ohne
   Listener oder Geräte). Manuelle Bedienprobe: [KOP-Signalfolge](KOP.md#referenzsignalfolge).
@@ -998,6 +1014,9 @@ nicht öffnen. Einzelheiten und Grenzen: [LIVE.md](LIVE.md).
 - `node --test io-map.test.cjs`: Modell, Kanalprofil und Dateiformat der
   virtuellen E/A-Zuordnung, ohne Server oder Geräte. Bedien- und Fehlerprüfungen:
   [EA-ZUORDNUNG.md](EA-ZUORDNUNG.md).
+- `node --test hmi-model.test.cjs hmi-panel.test.cjs engineering-ui.test.cjs io-map-panel.test.cjs`:
+  HMI-Dateimodell, Beispielbindung, HMI-Oberfläche, ST-Snapshot und virtuelle
+  E/A-Zuordnung ohne Server oder Geräte. Manuelle Bedienproben: [HMI.md](HMI.md).
 - Prüfstandsentwurf: Browser-Ablauf oben im Simulator auf Loopback prüfen;
   für Regressionen `python3 -B -m unittest -v test_engineering test_st_program`
   und `node --test engineering-ui.test.cjs test_live_panel.cjs`.

@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 from urllib.parse import urljoin, urlsplit
 
+from live_service import LiveHandler
 from project_store import MAX_FILE_BYTES, build_runtime, load_project, project_of, save_project
 from runtime import Runtime, ValidationError
 from server import Handler
@@ -20,6 +21,7 @@ LAMP = {"name": "Lamp", "address": 6, "port": "Q", "bit": 15}
 SYMBOLIC = {"addresses": [5, 6], "program": "Lamp := Start;", "symbols": [START, LAMP]}
 CONFLICT = {"error": "Serverprojekt wurde inzwischen geändert."}
 EPOCH_CONFLICT = {"error": "RUN-Epoche fehlt oder ist nicht mehr aktuell."}
+HMI_ASSETS = ("/hmi-model.js", "/hmi-panel.js", "/hmi.css")
 
 
 class EngineeringRuntimeTest(unittest.TestCase):
@@ -183,9 +185,9 @@ class EngineeringHTTPTest(unittest.TestCase):
             def handle_starttag(self, tag, attrs):
                 attrs = dict(attrs)
                 if tag == "script" and attrs.get("src"):
-                    self.assets.append((attrs["src"], "text/javascript"))
+                    self.assets.append((attrs["src"], "text/javascript", "defer" in attrs and "async" not in attrs))
                 if tag == "link" and "stylesheet" in (attrs.get("rel") or "").lower().split() and attrs.get("href"):
-                    self.assets.append((attrs["href"], "text/css"))
+                    self.assets.append((attrs["href"], "text/css", False))
 
         origin = "http://192.0.2.1:8080"
         web = Path(__file__).with_name("web")
@@ -197,8 +199,9 @@ class EngineeringHTTPTest(unittest.TestCase):
                 parser = BrowserAssets()
                 parser.feed(html.decode("utf-8"))
                 parser.close()
-                paths = set()
-                for ref, mime in parser.assets:
+                paths = []
+                scripts = []
+                for ref, mime, deferred in parser.assets:
                     url = urlsplit(urljoin(origin + entry, ref))
                     if (url.scheme, url.netloc) != ("http", "192.0.2.1:8080"):
                         continue
@@ -208,8 +211,33 @@ class EngineeringHTTPTest(unittest.TestCase):
                         self.assertEqual(status, 200)
                         self.assertEqual(headers["Content-Type"], mime + "; charset=utf-8")
                         self.assertEqual(body, (web / url.path.lstrip("/")).read_bytes())
-                    paths.add(url.path)
+                    paths.append(url.path)
+                    if mime == "text/javascript":
+                        scripts.append((url.path, deferred))
                 self.assertIn("/st-editor.js", paths)
+                for path in HMI_ASSETS:
+                    self.assertEqual(paths.count(path), 1, path)
+                required_scripts = ("/app.js", "/io-map.js", *HMI_ASSETS[:2])
+                self.assertEqual([script for script in scripts if script[0] in required_scripts],
+                                 [(path, True) for path in required_scripts])
+
+    def test_hmi_section_has_tree_link_and_fallback_before_station_monitor(self):
+        status, _, body = self.request_bytes("/")
+        self.assertEqual(status, 200)
+        html = body.decode("utf-8")
+        self.assertRegex(html, r'(?s)<nav\b[^>]*>.*?<a href="#hmi-panel">HMI-Bild</a>.*?</nav>')
+        self.assertRegex(html, r'<section id="hmi-panel" class="panel" aria-labelledby="hmi-title" tabindex="-1">\s*'
+                               r'<h2 id="hmi-title">HMI-Bild</h2>\s*'
+                               r'<div id="hmi-root"><p class="hint">Der lokale HMI-Bildeditor ist nicht verfügbar\.[^<]*'
+                               r'</p></div>\s*</section>\s*<section id="stationen"(?=\s|>)')
+
+    def test_live_handler_does_not_expose_hmi_assets(self):
+        for path in HMI_ASSETS:
+            with self.subTest(path=path):
+                replies = []
+                handler = SimpleNamespace(path=path, local=lambda: True, reply=lambda *args: replies.append(args))
+                LiveHandler.do_GET(handler)
+                self.assertEqual(replies, [(404, {"error": "Unbekannter Pfad."})])
 
     def test_validate_in_stop_and_run_is_read_only_with_lf_codepoint_diagnostic(self):
         runtime = self.server.runtime = build_runtime(SYMBOLIC)

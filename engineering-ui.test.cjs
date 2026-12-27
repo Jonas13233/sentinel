@@ -103,6 +103,8 @@ class Element extends EventTarget {
 const RUN_EPOCH = "0123456789ab4def8123456789abcdef";
 const NEXT_RUN_EPOCH = "fedcba98765443218876543210fedcba";
 const THIRD_RUN_EPOCH = "0123456789ab4def8123456789abcdee";
+const WALL_START = 1704067200123;
+const NO_SNAPSHOT_OBSERVATION = { stations: null, mode: null, readId: null, receivedAt: null, runEpoch: null };
 const runPost = (expected, runEpoch) => ({
   path: "/api/mode",
   payload: { mode: "RUN", expected, ...(runEpoch === undefined ? {} : { run_epoch: runEpoch }) },
@@ -235,6 +237,7 @@ async function fixture(state = stateOf(), {
   const intervals = [];
   const timers = new Map();
   let now = 0;
+  let wallTime = WALL_START;
   let nextTimer = 0;
   const exports = [];
   const replies = new Map([
@@ -253,6 +256,7 @@ async function fixture(state = stateOf(), {
   const context = {
     document, window, navigator: window.navigator, location: { hostname: "sentinel.invalid" },
     performance: { now: () => now },
+    Date: class extends Date { static now() { return wallTime; } },
     setInterval: (callback) => intervals.push(callback),
     setTimeout(callback, delay) {
       const id = ++nextTimer;
@@ -309,6 +313,7 @@ async function fixture(state = stateOf(), {
     snapshot: window.SentinelSimulatorSnapshot,
     advance(ms, runTimers = true) {
       now += ms;
+      wallTime += ms;
       if (runTimers) {
         for (const [id, { callback, at }] of timers) {
           if (at > now) continue;
@@ -318,6 +323,7 @@ async function fixture(state = stateOf(), {
       }
     },
     setClock(ms) { now = ms; },
+    setWallClock(ms) { wallTime = ms; },
     startStatePoll(next) {
       state = next;
       intervals[0]();
@@ -1395,7 +1401,7 @@ test("Mapping-Snapshot stellt Kopien ohne Requests bereit und isoliert Listenerf
   const calls = f.calls.length;
   const expected = { project: BASE, error: null, mode: "STOP", stations: [
     { address: 5, inputs: 3, outputs: 9 }, { address: 6, inputs: 0, outputs: 0 },
-  ] };
+  ], readId: 1, receivedAt: WALL_START, runEpoch: null };
   assert.deepEqual(structuredClone(snapshot.get()), expected);
   const copy = snapshot.get();
   copy.project.addresses.push(42);
@@ -1432,7 +1438,7 @@ test("Mapping-Snapshot prüft Entwurfsdaten und gibt Runtime-Daten nur für den 
   edit($("editor"), program);
   assert.deepEqual(observed.at(-1), [program, null]);
   assert.deepEqual(structuredClone(snapshot.get()), {
-    project: { ...BASE, program }, error: null, stations: null, mode: null,
+    project: { ...BASE, program }, error: null, ...NO_SNAPSHOT_OBSERVATION,
   });
   edit($("editor"), BASE.program);
   assert.deepEqual(observed.at(-1), [BASE.program, null]);
@@ -1490,7 +1496,7 @@ for (const [field, change] of [
       assert.equal(snapshot.get().stations, null);
       if (!beforeEdit) f.startStatePoll(pending.promise);
       change(f, false);
-      assert.deepEqual(structuredClone(snapshot.get()), { project: BASE, error: null, stations: null, mode: null });
+      assert.deepEqual(structuredClone(snapshot.get()), { project: BASE, error: null, ...NO_SNAPSHOT_OBSERVATION });
       pending.resolve(stateOf(BASE, { mode: "RUN", io: { 5: { outputs: 1 } } }));
       await flush();
       assert.equal(f.$("mode").textContent, "Modus: RUN");
@@ -1571,7 +1577,7 @@ test("Mapping-Snapshot blendet Schreiben, Konflikt, Scanfehler und Offline aus",
   assert.equal(modes.at(-1), "STOP");
   await f.poll(new Error("Offline"));
   assert.equal(modes.at(-1), null);
-  assert.deepEqual(structuredClone(snapshot.get()), { project: changed, error: null, stations: null, mode: null });
+  assert.deepEqual(structuredClone(snapshot.get()), { project: changed, error: null, ...NO_SNAPSHOT_OBSERVATION });
 });
 
 for (const beforeImport of [true, false]) {
@@ -1596,7 +1602,7 @@ for (const beforeImport of [true, false]) {
     if (!beforeImport) f.startStatePoll(pending.promise);
     importing.resolve(JSON.stringify({ version: 2, ...BASE }));
     await flush();
-    const unconfirmed = { project: BASE, error: null, stations: null, mode: null };
+    const unconfirmed = { project: BASE, error: null, ...NO_SNAPSHOT_OBSERVATION };
     assert.deepEqual(observed.at(-1), unconfirmed);
     pending.resolve(stateOf(BASE, { mode: "RUN" }));
     await flush();
@@ -1635,6 +1641,231 @@ test("Mapping-Snapshot entwertet beim Verlassen und akzeptiert keine alten Seite
   assert.equal(snapshot.get().mode, null);
   await f.poll(stateOf());
   assert.equal(modes.at(-1), "STOP");
+});
+
+test("ST-Snapshot: GET-Kennung und lokale Empfangszeit bleiben bis zur Frist unverändert", async () => {
+  const stopped = stateOf(BASE, { runEpoch: RUN_EPOCH });
+  const running = stateOf(BASE, { mode: "RUN", runEpoch: NEXT_RUN_EPOCH });
+  const f = await fixture(stopped);
+  const { $, snapshot } = f;
+  const samples = [];
+  snapshot.subscribe(() => samples.push(snapshot.get().readId));
+  assert.deepEqual(samples, [], "Abonnieren ersetzt das initiale get() nicht");
+  const check = (readId, receivedAt, mode, runEpoch) => {
+    const current = snapshot.get();
+    assert.deepEqual([current.readId, current.receivedAt, current.mode, current.runEpoch], [readId, receivedAt, mode, runEpoch]);
+  };
+  const initialCalls = f.calls.length;
+  check(1, WALL_START, "STOP", RUN_EPOCH);
+  f.advance(750);
+  const pending = deferred();
+  f.startStatePoll(pending.promise);
+  f.advance(749);
+  $("editor").dispatchEvent(new Event("input")); // Benachrichtigung ohne Projektänderung oder GET.
+  check(1, WALL_START, "STOP", RUN_EPOCH);
+  assert.deepEqual(samples, [1]);
+  assert.equal(f.calls.length, initialCalls + 1);
+  f.advance(1, false); // Die GET-Antwort kommt vor dem fälligen Ablauf-Timer.
+  check(null, null, null, null);
+  pending.resolve(running);
+  await flush();
+  assert.deepEqual(samples, [1, null, 2], "Auch ein verzögerter Timer lässt die Lücke sichtbar");
+  check(2, WALL_START + 1500, "RUN", NEXT_RUN_EPOCH);
+  f.advance(749);
+  check(2, WALL_START + 1500, "RUN", NEXT_RUN_EPOCH);
+  f.advance(1);
+  check(null, null, null, null);
+  assert.deepEqual(samples, [1, null, 2, null]);
+  assert.equal(f.calls.length, initialCalls + 1);
+  const late = deferred();
+  f.startStatePoll(late.promise);
+  f.advance(1500, false);
+  late.resolve(stopped);
+  await flush();
+  check(null, null, null, null);
+  assert.deepEqual(samples, [1, null, 2, null, null]);
+  assert.deepEqual(f.posts(), []);
+});
+
+test("ST-Snapshot: nach Konfliktübernahme liefert erst ein neu gestarteter GET HMI-Metadaten", async () => {
+  const changed = { ...BASE, program: "S5.Q0 := NOT Start;" };
+  const server = stateOf(changed, { runEpoch: NEXT_RUN_EPOCH, io: { 5: { outputs: 8 } } });
+  const f = await fixture(stateOf(BASE, { runEpoch: RUN_EPOCH }));
+  const { $, snapshot } = f;
+  const samples = [];
+  snapshot.subscribe(() => samples.push(snapshot.get().readId));
+  const stateGetCount = () => f.calls.filter(({ method, path }) => method === "GET" && path === "/api/state").length;
+  const initialStateGets = stateGetCount();
+  assert.equal(snapshot.get().readId, 1);
+
+  edit($("editor"), changed.program);
+  f.advance(100);
+  await f.poll(server);
+  assert.match($("draft").textContent, /Serverprojekt geändert/);
+  assert.deepEqual(structuredClone(snapshot.get()), { project: changed, error: null, ...NO_SNAPSHOT_OBSERVATION });
+
+  f.advance(100);
+  const pending = deferred();
+  f.startStatePoll(pending.promise);
+  assert.equal(stateGetCount(), initialStateGets + 2);
+  const callsBeforeDiscard = f.calls.length;
+  $("discard").click();
+  assert.doesNotMatch($("draft").textContent, /Serverprojekt geändert/);
+  assert.deepEqual(structuredClone(snapshot.get()), { project: changed, error: null,
+    stations: server.stations, mode: "STOP", readId: null, receivedAt: null, runEpoch: null });
+  assert.equal(f.calls.length, callsBeforeDiscard, "Die Übernahme startet keine Anfrage");
+
+  f.advance(100);
+  const running = stateOf(changed, { mode: "RUN", runEpoch: NEXT_RUN_EPOCH, io: { 5: { outputs: 16 } } });
+  pending.resolve(running);
+  await flush();
+  assert.equal($("mode").dataset.mode, "RUN", "Der Host nimmt den alten GET weiterhin an");
+  assert.deepEqual(samples, [null, null, null, null]);
+  const { readId, receivedAt, runEpoch } = snapshot.get();
+  assert.deepEqual([readId, receivedAt, runEpoch], [null, null, null]);
+
+  f.advance(100);
+  await f.poll(running);
+  assert.deepEqual(samples, [null, null, null, null, 4]);
+  assert.deepEqual(structuredClone(snapshot.get()), { project: changed, error: null, stations: running.stations,
+    mode: "RUN", readId: 4, receivedAt: WALL_START + 400, runEpoch: NEXT_RUN_EPOCH });
+  assert.equal(stateGetCount(), initialStateGets + 3);
+  assert.deepEqual(f.posts(), []);
+});
+
+test("ST-Snapshot: nur vollständige UInt16-Abbilder und gültige Zeitdaten; Legacy ohne Epoch bleibt lesbar", async () => {
+  const stopped = stateOf(BASE, { runEpoch: RUN_EPOCH });
+  const f = await fixture(stopped);
+  const { snapshot } = f;
+  const noObservation = { project: BASE, error: null, ...NO_SNAPSHOT_OBSERVATION };
+  const goodImage = stateOf(BASE, { mode: "RUN", runEpoch: NEXT_RUN_EPOCH,
+    io: { 5: { inputs: 0, outputs: 0xffff }, 6: { inputs: 0xffff, outputs: 0 } } });
+  const checkNoObservation = () => assert.deepEqual(structuredClone(snapshot.get()), noObservation);
+  for (const bad of [
+    ...[-1, 0x10000, 1.5, "1", undefined].flatMap((mask) => [
+      stateOf(BASE, { runEpoch: RUN_EPOCH, io: { 6: { inputs: mask } } }),
+      stateOf(BASE, { runEpoch: RUN_EPOCH, io: { 6: { outputs: mask } } }),
+    ]),
+    { ...stopped, stations: [...stopped.stations, stopped.stations[0]] },
+    { ...stopped, run_epoch: RUN_EPOCH.toUpperCase() },
+    { ...stopped, run_epoch: `${RUN_EPOCH.slice(1)}\n` },
+    { ...stopped, run_epoch: null },
+    { ...stopped, scan_error: "" },
+  ]) {
+    await f.poll(bad);
+    checkNoObservation();
+    await f.poll(stopped);
+    assert.equal(snapshot.get().runEpoch, RUN_EPOCH, "Ein gültiger GET bestätigt wieder");
+  }
+  // Ein lokaler Entwurf verhindert, dass die geänderte Stationsliste als Projekt übernommen wird.
+  const program = `${BASE.program} (* lokal *)`;
+  edit(f.$("editor"), program);
+  await f.poll({ ...stopped, stations: stopped.stations.slice(0, 1) });
+  assert.deepEqual(structuredClone(snapshot.get()), { ...noObservation, project: { ...BASE, program } });
+  edit(f.$("editor"), BASE.program);
+  checkNoObservation();
+  for (const invalid of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1, NaN]) {
+    f.setWallClock(invalid);
+    await f.poll(stopped);
+    checkNoObservation();
+  }
+  f.setWallClock(100);
+  await f.poll(goodImage);
+  const first = snapshot.get();
+  assert.deepEqual(structuredClone(first.stations), goodImage.stations);
+  assert.equal(first.receivedAt, 100);
+  assert.equal(first.runEpoch, NEXT_RUN_EPOCH);
+  await f.poll(new Error("Offline-Fixture"));
+  checkNoObservation();
+  f.setWallClock(0);
+  await f.poll(goodImage);
+  const second = snapshot.get();
+  assert.equal(second.readId, first.readId + 2, "Der fehlgeschlagene GET hinterlässt eine Lücke");
+  assert.equal(second.receivedAt, 0, "Die empfangene Wandzeit bleibt auch bei Rücksprung unverfälscht");
+  assert.equal(second.runEpoch, NEXT_RUN_EPOCH);
+  await f.poll(stateOf());
+  const legacy = snapshot.get();
+  assert.equal(legacy.readId, second.readId + 1);
+  assert.equal(legacy.receivedAt, 0);
+  assert.equal(legacy.runEpoch, null);
+  assert.equal(legacy.mode, "STOP");
+  assert.deepEqual(structuredClone(legacy.stations), stopped.stations);
+});
+
+test("ST-Snapshot: Offline, pagehide und hidden sperren laufende GETs; nur ein späterer GET bestätigt", async (t) => {
+  for (const [name, lose, restore] of [
+    ["offline", ({ window }) => { window.navigator.onLine = false; window.dispatchEvent(new Event("offline")); }, () => {}],
+    ["pagehide", ({ window }) => window.dispatchEvent(new Event("pagehide")), ({ window }) => window.dispatchEvent(new Event("pageshow"))],
+    ["hidden", ({ document }) => { document.hidden = true; document.dispatchEvent(new Event("visibilitychange")); },
+      ({ document }) => { document.hidden = false; document.dispatchEvent(new Event("visibilitychange")); }],
+  ]) {
+    await t.test(name, async () => {
+      const stopped = stateOf(BASE, { runEpoch: RUN_EPOCH });
+      const late = stateOf(BASE, { mode: "RUN", runEpoch: NEXT_RUN_EPOCH });
+      const f = await fixture(stopped);
+      const { snapshot } = f;
+      const samples = [];
+      snapshot.subscribe(() => samples.push(snapshot.get().readId));
+      const pending = deferred();
+      const initialCalls = f.calls.length;
+      f.startStatePoll(pending.promise);
+      assert.equal(snapshot.get().readId, 1);
+      const noObservation = { project: BASE, error: null, ...NO_SNAPSHOT_OBSERVATION };
+      lose(f);
+      assert.deepEqual(structuredClone(snapshot.get()), noObservation);
+      assert.deepEqual(samples, [null]);
+      restore(f);
+      assert.deepEqual(structuredClone(snapshot.get()), noObservation);
+      pending.resolve(late);
+      await flush();
+      assert.equal(f.$("mode").dataset.mode, "RUN", "Der normale Host nimmt den Zustand weiterhin an");
+      assert.deepEqual(structuredClone(snapshot.get()), noObservation);
+      assert.deepEqual(samples, [null, null]);
+      assert.equal(f.calls.length, initialCalls + 1, "Weder Ereignisse noch get() starten einen Request");
+      await f.poll(stopped);
+      assert.deepEqual(samples, [null, null, 3]);
+      assert.equal(snapshot.get().runEpoch, RUN_EPOCH);
+      assert.deepEqual(f.posts(), []);
+    });
+  }
+});
+
+test("ST-Snapshot: Schreiben unterdrückt den bereits laufenden GET und POST bestätigt keine Beobachtung", async (t) => {
+  const changed = { ...BASE, program: "S5.Q0 := NOT Start;" };
+  for (const [button, path, finalProject, mode, post] of [
+    ["run", "mode", BASE, "RUN", runPost(BASE, RUN_EPOCH)],
+    ["save", "project", changed, "STOP", { path: "/api/project", payload: { ...changed, expected: BASE } }],
+  ]) {
+    await t.test(button, async () => {
+      const stopped = stateOf(BASE, { runEpoch: RUN_EPOCH });
+      const next = stateOf(finalProject, { mode, runEpoch: NEXT_RUN_EPOCH });
+      const f = await fixture(stopped);
+      const { $, snapshot } = f;
+      if (button === "save") edit($("editor"), changed.program);
+      const pendingGET = deferred();
+      const pendingPOST = deferred();
+      f.startStatePoll(pendingGET.promise);
+      f.reply(path, () => pendingPOST.promise);
+      const samples = [];
+      snapshot.subscribe(() => samples.push(snapshot.get().readId));
+      $(button).click();
+      const noObservation = { project: finalProject, error: null, ...NO_SNAPSHOT_OBSERVATION };
+      assert.deepEqual(structuredClone(snapshot.get()), noObservation);
+      assert.deepEqual(f.posts(), []);
+      pendingGET.resolve(stopped);
+      await flush();
+      assert.deepEqual(f.posts(), [post]);
+      pendingPOST.resolve(next);
+      await flush();
+      assert.deepEqual(structuredClone(snapshot.get()), noObservation);
+      assert.ok(samples.length > 0 && samples.every((readId) => readId === null));
+      await f.poll(next);
+      assert.equal(samples.at(-1), 3);
+      assert.equal(snapshot.get().runEpoch, NEXT_RUN_EPOCH);
+      assert.equal(snapshot.get().mode, mode);
+      assert.deepEqual(f.posts(), [post]);
+    });
+  }
 });
 
 test("Symbol hinzufügen, lokal prüfen, zur fehlenden Station springen und entfernen", async () => {

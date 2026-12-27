@@ -368,6 +368,7 @@ button:disabled { opacity: .6; }
   font-weight: 650;
   padding-block: .2rem;
 }
+.simulator #programm { grid-template-columns: minmax(0, 1fr); }
 .simulator .station-config {
   display: grid;
   grid-template-columns: max-content minmax(7rem, 14rem) minmax(0, 1fr);
@@ -1337,7 +1338,7 @@ button:disabled { opacity: .6; }
 .simulator #open-live[href="#hardware"] { display: none; }
 
 @media (max-width: 72rem) {
-  .simulator .station-config { grid-template-columns: max-content minmax(0, 14rem); }
+  .simulator .station-config { grid-template-columns: minmax(0, max-content) minmax(0, 14rem); }
   .simulator #addresses-help { grid-column: 1 / -1; }
 }
 @media (max-width: 52rem) {

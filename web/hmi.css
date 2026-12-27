@@ -1,0 +1,209 @@
+.simulator #hmi-panel {
+  --hmi-outline: #637b92;
+  --hmi-gap: #a0440c;
+  min-width: 0;
+}
+
+.simulator #hmi-panel #hmi-root,
+.simulator #hmi-panel #hmi-view,
+.simulator #hmi-panel #hmi-editor,
+.simulator #hmi-panel .hmi-file,
+.simulator #hmi-panel .hmi-preview,
+.simulator #hmi-panel .hmi-form {
+  display: grid;
+  gap: .55rem;
+  min-width: 0;
+}
+
+.simulator #hmi-panel #hmi-root [hidden] { display: none; }
+.simulator #hmi-panel .hmi-note { color: var(--muted); font-size: .9rem; overflow-wrap: anywhere; }
+.simulator #hmi-panel .hmi-note:empty { display: none; }
+.simulator #hmi-panel .hmi-runtime { font-weight: 600; }
+
+.simulator #hmi-panel .hmi-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .4rem;
+}
+
+.simulator #hmi-panel .hmi-file,
+.simulator #hmi-panel #hmi-view,
+.simulator #hmi-panel #hmi-editor {
+  border-top: 1px solid var(--edge);
+  padding-top: .6rem;
+}
+
+.simulator #hmi-panel .hmi-file-field {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .25rem .65rem;
+}
+
+.simulator #hmi-panel .hmi-preview,
+.simulator #hmi-panel .hmi-form {
+  background: var(--wash);
+  border: 1px solid var(--hmi-outline);
+  border-radius: .4rem;
+  padding: .6rem;
+}
+
+.simulator #hmi-panel #hmi-add { justify-self: start; }
+.simulator #hmi-panel button {
+  min-height: 2.75rem;
+  min-width: 2.75rem;
+  max-width: 100%;
+  border-color: var(--hmi-outline);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.simulator #hmi-panel button[aria-pressed="true"] {
+  color: var(--active);
+  background: var(--active-bg);
+  border-color: #34775e;
+}
+.simulator #hmi-panel :focus-visible {
+  outline: 3px solid #1469aa;
+  outline-offset: 2px;
+}
+.simulator #hmi-panel input,
+.simulator #hmi-panel select { font: inherit; max-width: 100%; min-width: 0; }
+.simulator #hmi-panel input[type="file"] { width: min(100%, 24rem); }
+.simulator #hmi-panel input::file-selector-button {
+  font: inherit;
+  min-height: 2.75rem;
+  margin-inline-end: .4rem;
+  border: 1px solid var(--hmi-outline);
+  border-radius: .35rem;
+  color: inherit;
+  background: var(--wash);
+}
+
+.simulator #hmi-panel .hmi-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+  gap: .5rem;
+}
+
+.simulator #hmi-panel .hmi-fields > div { min-width: 0; }
+.simulator #hmi-panel .hmi-fields label { display: block; }
+.simulator #hmi-panel .hmi-fields :is(input, select) {
+  width: 100%;
+  min-height: 2.75rem;
+  color: inherit;
+  background: var(--panel);
+  border: 1px solid var(--hmi-outline);
+  border-radius: .35rem;
+  padding: .35rem .5rem;
+}
+
+.simulator #hmi-panel .hmi-scroll {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  padding: .4rem;
+}
+
+.simulator #hmi-panel :is(.hmi-edit-grid, .hmi-picture-grid) {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: .45rem;
+}
+
+.simulator #hmi-panel .hmi-edit-grid { min-width: 26rem; }
+.simulator #hmi-panel .hmi-edit-grid button { text-align: start; }
+.simulator #hmi-panel .hmi-picture-grid { min-width: 34rem; grid-auto-rows: minmax(4rem, auto); }
+
+.simulator #hmi-panel .hmi-tile {
+  min-width: 0;
+  align-self: stretch;
+  padding: .45rem;
+  border: 1px solid var(--hmi-outline);
+  border-radius: .35rem;
+  background: var(--wash);
+  overflow-wrap: anywhere;
+}
+
+.simulator #hmi-panel .hmi-tile[data-type="button"] { border-style: dashed; }
+.simulator #hmi-panel .hmi-tile[data-type="chart"] { container-type: inline-size; }
+.simulator #hmi-panel .hmi-signal { font: .85rem/1.5 var(--mono); color: var(--ink-blue); }
+.simulator #hmi-panel .hmi-value { font-weight: 700; }
+.simulator #hmi-panel .hmi-tile[data-state="unknown"] .hmi-value { color: var(--muted); }
+.simulator #hmi-panel .hmi-tile[data-type="lamp"] .hmi-value::before {
+  content: "";
+  display: inline-block;
+  width: .8em;
+  height: .8em;
+  margin-inline-end: .4em;
+  border-radius: 50%;
+  border: 1px solid currentColor;
+  vertical-align: baseline;
+}
+.simulator #hmi-panel .hmi-tile[data-type="lamp"][data-state="on"] .hmi-value { color: var(--active); }
+.simulator #hmi-panel .hmi-tile[data-type="lamp"][data-state="on"] .hmi-value::before { background: currentColor; }
+.simulator #hmi-panel .hmi-tile[data-type="lamp"][data-state="off"] .hmi-value::before { background: #657b91; }
+.simulator #hmi-panel .hmi-tile[data-type="lamp"][data-state="unknown"] .hmi-value::before { border-style: dashed; }
+
+.simulator #hmi-panel .hmi-plot-frame {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: .35rem;
+  margin-block: .3rem;
+  padding-inline: .3rem;
+  border: 1px solid var(--hmi-outline);
+  border-radius: .25rem;
+  background: var(--panel);
+}
+.simulator #hmi-panel .hmi-plot-axis {
+  display: grid;
+  grid-template-rows: 1fr 1fr;
+  align-items: center;
+  font: 650 .8rem/1 var(--mono);
+}
+.simulator #hmi-panel .hmi-plot-scroll {
+  /* Der Scrollursprung liegt bei der neuesten Probe; Polls ändern ihn nicht. */
+  direction: rtl;
+  padding: 0;
+}
+.simulator #hmi-panel :is(.hmi-plot, .hmi-plot-axis) { height: max(60px, 3.75rem); }
+.simulator #hmi-panel .hmi-plot { display: block; width: 100%; }
+.simulator #hmi-panel .hmi-plot line { vector-effect: non-scaling-stroke; }
+.simulator #hmi-panel .hmi-plot .hmi-guide { stroke: var(--hmi-outline); }
+.simulator #hmi-panel .hmi-plot .hmi-break { stroke: var(--hmi-gap); stroke-width: 1.5px; stroke-dasharray: 4 3; }
+.simulator #hmi-panel .hmi-plot .hmi-true { fill: var(--active); }
+.simulator #hmi-panel .hmi-plot .hmi-false { fill: var(--ink-blue); }
+.simulator #hmi-panel .hmi-tile details summary { min-height: 2.75rem; padding-block: .25rem; }
+.simulator #hmi-panel .hmi-tile details .hmi-scroll { max-height: 16rem; overflow: auto; }
+.simulator #hmi-panel .hmi-samples { width: 100%; border-collapse: collapse; font-size: .85rem; overflow-wrap: break-word; }
+.simulator #hmi-panel .hmi-samples caption { text-align: start; color: var(--muted); }
+.simulator #hmi-panel .hmi-samples :is(th, td) { padding: .25rem .35rem; text-align: start; border-bottom: 1px solid var(--edge); }
+.simulator #hmi-panel .hmi-samples td { vertical-align: top; }
+.simulator #hmi-panel .hmi-samples [data-break="true"] { border-top: 2px dashed var(--hmi-gap); }
+.simulator #hmi-panel .hmi-sample-label { display: none; }
+
+/* Maßgeblich ist die Diagrammkachel, nicht die Breite des Browserfensters. */
+@container (max-width: 26rem) {
+  .simulator #hmi-panel .hmi-samples,
+  .simulator #hmi-panel .hmi-samples :is(caption, tbody, tbody tr, td) { display: block; }
+  .simulator #hmi-panel .hmi-samples { position: relative; }
+  .simulator #hmi-panel .hmi-samples caption { margin-block-end: .35rem; }
+  .simulator #hmi-panel .hmi-samples thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .simulator #hmi-panel .hmi-samples tbody tr {
+    padding: .25rem .35rem;
+    border: 1px solid var(--edge);
+    border-radius: .25rem;
+  }
+  .simulator #hmi-panel .hmi-samples tbody tr + tr { margin-block-start: .35rem; }
+  .simulator #hmi-panel .hmi-samples td { padding: 0; border: 0; }
+  .simulator #hmi-panel .hmi-samples td + td { margin-block-start: .15rem; }
+  .simulator #hmi-panel .hmi-sample-label { display: inline; font-weight: 650; }
+  .simulator #hmi-panel .hmi-sample-label::before { content: attr(data-label) ": "; }
+}
