@@ -11,6 +11,9 @@ from live_wire import WireError, _Stop
 from shadow_events import reason
 
 
+_FRESH_NS = 300_000_000
+
+
 class Progress:
     """Ein Schreiber veröffentlicht unveränderliche Momentaufnahmen ohne Bus-Lock."""
 
@@ -23,12 +26,12 @@ class Progress:
     def scan(self, number, stamp, intervals=None):
         self.current = ("Nullprüfbetrieb", number, stamp, intervals)
 
-    def describe(self, identity, rounds):
+    def describe(self, identity, rounds, now=None):
         phase, count, stamp, intervals = self.current
         age = ""
         if stamp is not None:
-            elapsed = monotonic_ns() - stamp
-            if 0 <= elapsed < 300_000_000:
+            elapsed = (monotonic_ns() if now is None else now) - stamp
+            if 0 <= elapsed < _FRESH_NS:
                 age = f" · letzter Scanstart vor {elapsed / 1e6:.6f} ms"
                 if intervals is None:
                     age += " · noch kein Startabstand"
@@ -113,9 +116,15 @@ def supervise(exchange, cancelled, terminal, identity, rounds):
                 break
             if thread.is_alive() and not cancelled():
                 snapshot = progress.current
-                message = progress.describe(identity, rounds)
+                stamp = snapshot[2]
+                checked = monotonic_ns()
+                message = progress.describe(identity, rounds, checked)
+                # Auch ohne eine neuere Veröffentlichung kann der Status beim
+                # Formatieren überaltern, etwa wenn der Busarbeiter gerade wartet.
+                expired = (stamp is not None and 0 <= checked - stamp < _FRESH_NS
+                           and not checked <= monotonic_ns() < stamp + _FRESH_NS)
                 if thread.is_alive() and not cancelled():
-                    if progress.current is not snapshot:
+                    if expired or progress.current is not snapshot:
                         message = "Momentaufnahme überholt · stand erneut anfordern."
                     terminal.show(message)
     except Exception as exc:

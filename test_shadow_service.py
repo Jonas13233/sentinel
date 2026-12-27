@@ -166,6 +166,48 @@ class ServiceTests(unittest.TestCase):
         progress.phase("Abschluss")
         self.assertNotIn("Min/Mittel", progress.describe("Test", 10))
 
+    def test_scan_expires_during_formatting_while_worker_waits_at_write_boundary(self):
+        self.marker = 12
+        describe = service.Progress.describe
+
+        def delayed(progress, *args):
+            message = describe(progress, *args)
+            self.bus.now += .301
+            return message
+
+        with patch.object(service.Progress, "describe", delayed):
+            code, _, err, _, _ = self.invoke(args=[*ARGS[:-1], "3"])
+        self.assertEqual((code, self.bus.dx), (1, 18))
+        self.assertIn("Zeitgrenze", err)
+        self.terminal.show.assert_called_once_with("Momentaufnahme überholt · stand erneut anfordern.")
+
+    def test_status_age_boundary_and_clock_reversal_before_publication(self):
+        for last, valid in ((300_000_099, True), (300_000_100, False), (199, False)):
+            with self.subTest(last=last):
+                ready, release = threading.Event(), threading.Event()
+                terminal = Mock()
+
+                def exchange(cancel, progress):
+                    progress.scan(2, 100, (1, 1, 1))
+                    ready.set()
+                    self.assertTrue(release.wait(2))
+                    return "complete"
+
+                def read(timeout):
+                    if timeout and not release.is_set():
+                        self.assertTrue(ready.wait(2))
+                        return b"stand\n"
+                    return None
+
+                terminal.read.side_effect = read
+                terminal.show.side_effect = lambda text: release.set()
+                with patch.object(service, "monotonic_ns", side_effect=[200, last]):
+                    self.assertEqual(service.supervise(exchange, lambda: False, terminal, "Test", 3), "complete")
+                terminal.show.assert_called_once()
+                text = terminal.show.call_args.args[0]
+                self.assertEqual("Min/Mittel/Max" in text, valid)
+                self.assertEqual("Momentaufnahme überholt" in text, not valid)
+
     def test_sigterm_while_formatting_discards_status_but_completes_shutdown(self):
         describe = service.Progress.describe
 

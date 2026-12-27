@@ -467,7 +467,10 @@ Umleitung, keinen zweiten Leser, keine gemeinsam genutzte Sitzung.
    des Versuchs. Keine Prozesswerte in der Momentaufnahme.
    Ab 300 ms seit dem letzten Scanstart, bei rückläufiger Prüfuhr oder
    in der Abschlussphase werden keine aktuellen Abstände angezeigt.
-   Bei „Momentaufnahme überholt“ bei Bedarf erneut `stand` eingeben.
+   Nach dem Formatieren prüft der Dienst den Stand erneut. Ist der
+   Scan inzwischen zu alt, die Uhr zurückgesprungen oder der Stand
+   ersetzt worden, erscheint statt der Zwischenwerte „Momentaufnahme
+   überholt“. Bei Bedarf erneut `stand` eingeben.
    Die Zeile altert nach der Ausgabe; sie ist weder eine laufende Anzeige
    noch eine elektrische Rückmeldung oder die abschließende Vergleichszeile.
 4. `stop` und Enter, `ende`, Ctrl+C, SIGTERM oder SIGHUP fordern den
