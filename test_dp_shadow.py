@@ -12,6 +12,7 @@ from unittest.mock import patch
 import dp_shadow as cli
 from dp_profile import ProfileScan
 import live_wire
+import shadow_events
 from rust_scan import LIBRARY, RustScan
 from test_dp_identify import Medium
 from test_dp_profile import encode
@@ -360,10 +361,104 @@ class ShadowTests(unittest.TestCase):
                     code = exc.code
         return code, out.getvalue(), err.getvalue(), device.call_count
 
+    def confirmed(self):
+        key = f"NULLRUN M0 S1 S2 S3 2 {sha256(encode()).hexdigest()[:12]} " + "ab"*8
+        code, result, err, calls = self.invoke(["--port", "/synthetic", "--rounds", "2"],
+                                               tty=True, answer=key)
+        self.assertEqual(calls, 1)
+        self.assertTrue(self.bus.closed)
+        self.assertNotIn(key, result + err)
+        if code:
+            self.assertNotIn("vollständige Scans", result)
+            self.assertNotIn(" IW=", result + err)
+            self.assertNotIn("Versuch beendet", result + err)
+        return code, result, err
+
+    def test_first_fault_and_shutdown_failure_are_separate_and_ordered(self):
+        self.bus.before_reply = lambda req: setattr(self.bus, "lost", self.bus.dx >= 7)
+        stamps = [2_999_999_999, 1_000_000_000] + [0]*6
+        with patch.object(shadow_events, "time_ns", side_effect=stamps):
+            code, out, err = self.confirmed()
+        self.assertEqual(code, 1)
+        self.assertNotIn("Prüfprotokoll", out)
+        self.assertIn("01 · 1970-01-01T00:00:02.999Z · Start bestätigt", err)
+        self.assertIn("02 · 1970-01-01T00:00:01.000Z · Bereitschaft bestätigt · S1", err)
+        self.assertLess(err.index("Rechenrunde 1 · S2: Data_Exchange"), err.index("Abschlussfehler"))
+        self.assertIn("nicht bestätigt: S1: Data_Exchange", err)
+        self.assertEqual(err.count("Data_Exchange"), 2)
+        self.assertIn("Versuch fehlgeschlagen", err)
+        self.assertNotIn("Beide Abschlussrunden beantwortet", err)
+
+    def test_partial_readiness_never_claims_full_shutdown(self):
+        self.bus.before_reply = lambda req: setattr(self.bus, "fail_ack", req.kind == "cfg" and req.da == 2)
+        code, _, err = self.confirmed()
+        self.assertEqual(code, 1)
+        self.assertIn("Parametrierung · S2", err)
+        self.assertIn("Nulltransfer nicht bestätigt", err)
+        self.assertIn("Beide Abschlussrunden beantwortet · nur Stationen mit bestätigter Bereitschaft", err)
+        self.assertEqual(err.count("Bereitschaft bestätigt · S"), 1)
+        self.assertEqual([r.da for r in self.bus.requests if r.kind == "dx"], [1, 1])
+
+    def test_no_os_details_in_wrapped_configuration_and_shutdown_errors(self):
+        for stage in ("cfg", "dx"):
+            self.bus = Bus()
+
+            def fail(req):
+                if req.kind == stage and (stage == "cfg" or self.bus.dx == 12):
+                    raise OSError("interner Pfad")
+
+            self.bus.before_reply = fail
+            code, _, err = self.confirmed()
+            self.assertEqual(code, 1)
+            self.assertNotIn("interner Pfad", err)
+            self.assertIn("Lokaler E/A-Fehler", err)
+            self.assertIn("Parametrierung" if stage == "cfg" else "Abschlussfehler", err)
+
+    def test_wall_clock_failure_neither_stops_scan_nor_prevents_shutdown(self):
+        with patch.object(shadow_events, "time_ns", side_effect=OSError):
+            code, out, err = self.confirmed()
+        self.assertEqual((code, err, self.bus.dx), (0, "", 18))
+        self.assertIn("UTC unbekannt", out)
+        self.assertIn("Versuch beendet · Rechenrunden: 2", out)
+        self.assertIn("Dateiaufruf · Datei SHA-256: " + sha256(encode()).hexdigest(), out)
+
+    def test_report_rendered_only_after_close_and_distinct_per_attempt(self):
+        render = shadow_events.ShadowEvents.report
+        states = []
+
+        def closed(log):
+            states.append(self.bus.closed)
+            return render(log)
+
+        with patch.object(shadow_events.ShadowEvents, "report", closed):
+            first = self.confirmed()[1]
+            self.bus = Bus()
+            self.bus.foreign = True
+            second = self.confirmed()[2]
+        self.assertEqual(states, [True, True])
+        self.assertNotEqual(first.partition("Lauf ")[2][:16], second.partition("Lauf ")[2][:16])
+        self.assertIn("Vorrunde 1", second)
+        self.assertIn("nicht exklusiv", second)
+        self.assertEqual(self.bus.dx, 1)
+
+    def test_bounded_events_control_characters_and_no_os_error_details(self):
+        events = shadow_events.ShadowEvents("a"*64, None)
+        events.mark("Fehler", error=cli.WireError("\x1b[2J\n" + "x"*500))
+        events.mark("E/A", error=OSError("interner Pfad"))
+        for i in range(20):
+            events.mark("Phase", number=i)
+        report = events.report()
+        self.assertNotIn("\x1b", report)
+        self.assertNotIn("x"*321, report)
+        self.assertNotIn("interner Pfad", report)
+        self.assertEqual(len(report.splitlines()), 18)
+        self.assertTrue(report.endswith("Protokoll unvollständig."))
+
     def test_cli_plan_only_and_confirmation_binds_project_and_rounds(self):
         code, result, _, calls = self.invoke([])
         self.assertEqual((code, calls), (0, 0))
         self.assertIn("Nur Plananzeige", result)
+        self.assertNotIn("Prüfprotokoll", result)
         args = ["--port", "/synthetic", "--rounds", "2"]
         key = f"NULLRUN M0 S1 S2 S3 2 {sha256(encode()).hexdigest()[:12]} " + "ab"*8
         self.assertEqual(self.invoke(args, answer=key)[0], 2)

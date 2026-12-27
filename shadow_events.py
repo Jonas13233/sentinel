@@ -1,0 +1,78 @@
+"""Kurzes lokales Ereignisprotokoll eines bestätigten Mischprofil-Versuchs."""
+
+from datetime import datetime, timezone
+from os import urandom
+from time import time_ns
+
+from live_wire import WireError, _Stop
+from runtime import ScanError
+
+
+def _utc(stamp):
+    try:
+        seconds, nanos = divmod(stamp, 1_000_000_000)
+        dt = datetime.fromtimestamp(seconds, timezone.utc)
+        return f"{dt:%Y-%m-%dT%H:%M:%S}.{nanos // 1_000_000:03d}Z"
+    except (ValueError, TypeError, OSError, OverflowError):
+        return "UTC unbekannt"
+
+
+def reason(error):
+    if isinstance(error, (_Stop, KeyboardInterrupt)):
+        return "Abbruch angefordert"
+    if isinstance(error, (WireError, ScanError)):
+        return "".join(c if c.isprintable() else "?" for c in str(error)[:320])
+    if isinstance(error, OSError):
+        return "Lokaler E/A-Fehler"
+    if isinstance(error, ImportError):
+        return "Transportbibliothek fehlt"
+    if isinstance(error, ValueError):
+        return "Ungültige Parameter oder kein Zeichengerät"
+    return "Prüfung nicht abgeschlossen"
+
+
+class ShadowEvents:
+    """Nur kurze Phasenwechsel im RAM; keine Ausgabe im Buskontext."""
+
+    def __init__(self, digest, installation):
+        self._id = urandom(8).hex()
+        self._digest = digest
+        self._installation = installation
+        self._rows = []
+        self._incomplete = False
+        self.mark("Start bestätigt")
+
+    def mark(self, phase, *, address=None, number=None, error=None):
+        # Auch eine unbrauchbare Wanduhr darf die Abschaltung nicht verhindern.
+        try:
+            if len(self._rows) >= 16:
+                self._incomplete = True
+                return
+            try:
+                stamp = time_ns()
+            except Exception:
+                stamp = None
+            self._rows.append((stamp, phase, address, number, error))
+        except Exception:
+            self._incomplete = True
+
+    def failed(self, error):
+        already_reported = any(row[-1] is error for row in self._rows)
+        self.mark("Versuch fehlgeschlagen · Zustand vor Ort prüfen",
+                  error=None if already_reported else error)
+
+    def report(self):
+        stand = "RAM-Stand " + self._installation if self._installation else "Dateiaufruf"
+        lines = [f"Prüfprotokoll · Lauf {self._id} · {stand} · Datei SHA-256: {self._digest}"]
+        for seq, (stamp, phase, address, number, error) in enumerate(self._rows, 1):
+            detail = f"{seq:02} · {_utc(stamp)} · {phase}"
+            if number is not None:
+                detail += f" {number}"
+            if address is not None:
+                detail += f" · S{address}"
+            if error is not None:
+                detail += " · " + reason(error)
+            lines.append(detail)
+        if self._incomplete:
+            lines.append("Protokoll unvollständig.")
+        return "\n".join(lines)

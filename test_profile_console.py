@@ -175,6 +175,8 @@ class ProfileConsoleTests(unittest.TestCase):
             if req.kind == "dx":
                 self.assertEqual(req.du, bytes(2) if req.da != 3 else b"")
         self.assertIn(f"Geprüfter RAM-Stand: {JOB} · Datei SHA-256: {sha256(self.raw).hexdigest()}", result)
+        self.assertRegex(result, rf"Prüfprotokoll · Lauf [0-9a-f]{{16}} · RAM-Stand {JOB} · Datei SHA-256: "
+                                 + sha256(self.raw).hexdigest())
         self.assertIn("berechnet=32768", result)
 
     def test_missing_opt_in_stale_id_or_wrong_dialog_never_opens_port(self):

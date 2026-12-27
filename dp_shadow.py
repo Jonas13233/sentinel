@@ -16,6 +16,7 @@ from live_wire import _DiagnosticLink, _REPLY, _Stop, WireError
 from project_versions import read_regular_file
 from runner_shadow import ShadowTrace
 from runtime import ScanError
+from shadow_events import ShadowEvents, reason
 
 
 _SYNC_NS = 4_000_000_000
@@ -27,12 +28,17 @@ _END_NS = 600_000_000
 class _ShadowLink(_DiagnosticLink):
     """Eigener, einmaliger Buskontext. Die E/A-Methode nimmt keinen Sollwert an."""
 
-    def __init__(self, port, scan):
+    def __init__(self, port, scan, events=None):
         super().__init__(port)
+        self._events = events
         self._scan = scan
         self._master = scan.plan.master
         self._stations = scan.plan.stations
         self._used = False
+
+    def _mark(self, phase, **details):
+        if self._events is not None:
+            self._events.mark(phase, **details)
 
     def _exchange(self, request, *, diagnostic=False):
         frame = super()._exchange(request, diagnostic=diagnostic)
@@ -129,7 +135,7 @@ class _ShadowLink(_DiagnosticLink):
                 try:
                     self._finish(uncertain)
                 except Exception as exc:
-                    raise WireError(f"Abschluss-Nulltransfer nicht bestätigt: {exc}") from exc
+                    raise WireError(f"Abschluss-Nulltransfer nicht bestätigt: {reason(exc)}") from exc
 
     def run(self, rounds, cancel):
         with self._exclusive():
@@ -146,9 +152,11 @@ class _ShadowLink(_DiagnosticLink):
             self._deadline = self._now() + _SYNC_NS
             trace = ShadowTrace()
             trace.claim()
-            touched = complete = False
+            configuring = None
+            complete = False
             self._verified = []
             self._cycle_write_cancel = self._write_guard
+            phase, number = "Busruhe und Typabgleich", None
             try:
                 self._guard()
                 self._start(self._guard)
@@ -157,22 +165,28 @@ class _ShadowLink(_DiagnosticLink):
                         self._verify(address, layout, ready=False)
                 for address, layout in self._stations:
                     self._guard()
-                    touched = True
+                    phase = "Parametrierung und Bereitschaft"
+                    configuring = address
                     self._configure(address, layout)
                     self._verify(address, layout, ready=True)
                     self._verified.append((address, layout))
+                    configuring = None
                     if len(self._verified) == 1:
                         self._deadline = min(self._deadline, self._now() + _FRESH_NS)
+                    self._mark("Bereitschaft bestätigt", address=address)
                 self._guard()
                 end = self._last + _RUN_NS
                 previous = None
                 for index in range(rounds + 2):
+                    phase, number = ("Vorrunde", index + 1) if index < 2 else ("Rechenrunde", index - 1)
                     self._guard()
                     self._deadline = min(end, self._last + _FRESH_NS)
                     if previous is not None:
                         self._deadline = min(self._deadline, previous + _FRESH_NS)
                     replies = self._round()
                     if index < 2:
+                        if index == 1:
+                            self._mark("Beide Vorrunden beantwortet")
                         continue  # zwei vollständige Nullrunden vor RUN, keine Altwerte übernehmen
                     self._guard()
                     stamp = self._last
@@ -187,13 +201,24 @@ class _ShadowLink(_DiagnosticLink):
                     previous = stamp
                 complete = True
             except Exception as exc:
-                if touched and len(self._verified) != len(self._stations):
-                    raise WireError("Parametrierung begonnen, Bereitschaft und Nulltransfer nicht bestätigt: "
-                                    f"{str(exc) or 'Abbruch'}") from exc
+                if configuring is not None:
+                    failure = WireError("Parametrierung begonnen, Bereitschaft und Nulltransfer nicht bestätigt: "
+                                        f"{reason(exc)}")
+                    self._mark("Parametrierung", address=configuring, error=failure)
+                    raise failure from exc
+                self._mark(phase, number=number, error=exc)
                 raise
             finally:
                 try:
                     self._shutdown(not complete)
+                except Exception as exc:
+                    self._mark("Abschlussfehler", error=exc)
+                    raise
+                else:
+                    if self._verified:
+                        self._mark("Beide Abschlussrunden beantwortet · nur Stationen mit bestätigter Bereitschaft")
+                    else:
+                        self._mark("Keine bestätigte Station für Abschlussrunden")
                 finally:
                     self._cycle_write_cancel = None
             self._stop(cancel)
@@ -212,7 +237,7 @@ def _pinned_port(port):
         os.close(fd)
 
 
-def _run(port, scan, rounds):
+def _run(port, scan, rounds, *, events=None):
     stopped = False
 
     def stop(signum, frame):
@@ -228,7 +253,7 @@ def _run(port, scan, rounds):
         with _pinned_port(port) as pinned:
             if stopped:
                 raise _Stop()
-            link = _ShadowLink(pinned, scan)
+            link = _ShadowLink(pinned, scan, events)
             link._open_cancel = lambda: stopped
             with link:
                 trace = link.run(rounds, lambda: stopped)
@@ -292,7 +317,15 @@ def main(argv=None):
         key += " " + secrets.token_hex(8)
         if input(f"Zum einmaligen Start exakt eingeben: {key}\n") != key:
             raise ValueError("Keine Bestätigung. Kein Adapter geöffnet.")
-        trace = _run(port, scan, rounds)
+        events = ShadowEvents(digest, job.installation if job else None)
+        try:
+            trace = _run(port, scan, rounds, events=events)
+        except (Exception, KeyboardInterrupt) as exc:
+            events.failed(exc)
+            print(events.report(), file=sys.stderr)
+            return 1
+        events.mark("Versuch beendet · Rechenrunden:", number=trace.count)
+        print(events.report())
     except (KeyboardInterrupt, EOFError, _Stop):
         print("Abbruch · kein vollständiger Lauf. Zustand vor Ort prüfen.", file=sys.stderr)
         return 1

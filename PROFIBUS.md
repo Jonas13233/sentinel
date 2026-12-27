@@ -301,6 +301,33 @@ und vertrauenswürdig sein. Der Beispielplan ist kein realer Gerätebefund.
    belegt. `test_dp_shadow.py` nutzt ausschließlich künstliche Frames und
    Speichertransport, keinen realen Codec oder Bus.
 
+### Ereignisse des bestätigten Versuchs
+
+Nach Verlassen des Buskontexts erscheint ein **Prüfprotokoll**:
+bei Erfolg auf der Standardausgabe, bei Fehler auf der Fehlerausgabe
+(Exitcode 1). Es enthält eine neue Lauf-ID, den vollständigen Dateihash
+und bei der Konsole auch die RAM-Stand-ID. Plananzeige und abgelehnte
+Bestätigungen erzeugen kein Laufprotokoll.
+
+Die Folge der Einträge zählt, nicht die Wanduhr. Die UTC-Zeiten in
+Millisekunden sind lokale Beobachtungszeiten, keine Zeitstempel der
+Stationen. Bei Uhrausfall erscheint „UTC unbekannt“. Zeitgrenzen und
+Scanabstände verwenden weiterhin ausschließlich die monotone Uhr.
+
+Beispiel: „Rechenrunde 1 · S2: Data_Exchange fehlt …“ und danach
+„Abschlussfehler · … S1: Data_Exchange fehlt …“ bedeuten **zwei**
+Störungen. Die Abschlussmeldung ersetzt nicht die erste Ursache.
+Beantwortete Abschlussrunden beziehen sich ausschließlich auf zuvor
+als bereit protokollierte Stationen, nicht auf den gesamten Entwurf.
+Bei Fehlern erscheint keine Messreihe; die zuvor gezeigte Offline-
+Rechnung ist keine Busmessung. Vor Ort unabhängig abschalten und prüfen.
+
+Das Protokoll liegt nur für diesen Aufruf im RAM (maximal 16 Einträge,
+Überlauf wird angezeigt). Keine Hintergrunddatei, kein Online-Status,
+keine Garantie einer Ausgabe bei Prozessabbruch oder Terminalverlust.
+`test_dp_shadow.py` und `test_profile_console.py` prüfen unter anderem
+Doppelfehler, Teilbereitschaft und eine rückwärts springende Wanduhr.
+
 ## Ablauf
 
 1. Stationsliste und Programm zunächst in der Web-IDE simulieren. STOP, speichern,
