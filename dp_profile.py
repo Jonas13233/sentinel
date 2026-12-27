@@ -1,0 +1,170 @@
+"""Gemischtes ET-200L-Prüfprofil: vollständige Beispielrunde ohne Buszugriff prüfen."""
+
+import re
+import sys
+from typing import NamedTuple
+
+from project_store import parse_project_json
+from runtime import ScanError, _profile_runtime
+
+
+MAX_BYTES = 65536
+
+
+class Layout(NamedTuple):
+    ident: int
+    config: tuple
+    input_bytes: int
+    output_bytes: int
+
+
+# Bewusst nur die im Prüfpfad vorhandenen Formate. Kein Rückschluss aus Adresse oder GSD.
+_COMBINED = Layout(0x0017, (0x21, 0x11), 2, 2)
+_INPUTS = Layout(0x0015, (0x00, 0x13), 4, 0)
+_LAYOUTS = {layout.ident: layout for layout in (_COMBINED, _INPUTS)}
+
+
+def _address(value):
+    if type(value) is not int or not 0 <= value <= 125:
+        raise ValueError("Für Master und Stationen sind ganzzahlige Adressen 0 bis 125 erforderlich.")
+    return value
+
+
+class Plan(NamedTuple):
+    master: int
+    stations: tuple
+
+    @property
+    def addresses(self):
+        return tuple(address for address, _ in self.stations)
+
+    def zero_payloads(self):
+        """Nutzdaten der Nullanforderung, kein Telegramm und keine Sendefunktion."""
+        return {address: bytes(layout.output_bytes) for address, layout in self.stations}
+
+    def words(self, replies):
+        if (type(replies) is not dict or len(replies) != len(self.stations)
+                or any(type(a) is not int for a in replies)):
+            raise ValueError("Eine eindeutige Eingangsantwort pro Station erforderlich.")
+        words = {}
+        for address, layout in self.stations:
+            data = replies.get(address)
+            if type(data) is not bytes or len(data) != layout.input_bytes:
+                raise ValueError(f"S{address}: genau {layout.input_bytes} Eingangsbytes erwartet.")
+            words[address] = int.from_bytes(data, "little")
+        return words
+
+
+def _plan(master, stations):
+    master = _address(master)
+    if type(stations) is not list or not 1 <= len(stations) <= 32:
+        raise ValueError("1 bis 32 Stationen erforderlich.")
+    entries = {}
+    for station in stations:
+        if type(station) is not dict or set(station) != {"address", "ident"}:
+            raise ValueError("Station benötigt genau address und ident.")
+        address = _address(station["address"])
+        if address == master:
+            raise ValueError(f"S{address} kollidiert mit der Masteradresse.")
+        if address in entries:
+            raise ValueError(f"S{address} ist doppelt belegt.")
+        ident = station["ident"]
+        if type(ident) is not int or ident not in _LAYOUTS:
+            raise ValueError(f"S{address}: nur Ident 23 (0x0017) oder 21 (0x0015) zulässig.")
+        entries[address] = _LAYOUTS[ident]
+    return Plan(master, tuple(entries.items()))
+
+
+class ProfileScan:
+    """Getrennte Auswertung: keine editierbare Simulator-Runtime, kein Ausgangstreiber."""
+
+    def __init__(self, raw):
+        if type(raw) is not bytes or not 0 < len(raw) <= MAX_BYTES:
+            raise ValueError("Prüfprofil benötigt 1 Byte bis 64 KiB.")
+        try:
+            doc = parse_project_json(raw.decode("utf-8"))
+        except (UnicodeError, RecursionError) as exc:
+            raise ValueError("Kein gültiges UTF-8-JSON-Prüfprofil.") from exc
+        if (type(doc) is not dict or set(doc) != {"format", "version", "master", "stations", "program"}
+                or doc["format"] != "sentinel-dp-shadow" or type(doc["version"]) is not int
+                or doc["version"] != 1):
+            raise ValueError("Eigenes Prüfprofil sentinel-dp-shadow Version 1 erforderlich.")
+        self._plan = _plan(doc["master"], doc["stations"])
+        if type(doc["program"]) is not str:
+            raise ValueError("ST-Programm als Text erforderlich.")
+        doc["program"].encode("utf-8")  # Auch isolierte Surrogate aus JSON-Escapes abweisen.
+        bits = {}
+        for address, layout in self._plan.stations:
+            bits[address, "I"] = layout.input_bytes * 8
+            bits[address, "Q"] = layout.output_bytes * 8
+        self._core = _profile_runtime(doc["program"], bits)
+        self._ended = False
+
+    @property
+    def plan(self):
+        return self._plan
+
+    @property
+    def mode(self):
+        return self._core.mode
+
+    def evaluate(self, replies, *, now_ns):
+        if self._ended:
+            raise ValueError("Prüflauf beendet. Für einen neuen Lauf das Profil erneut prüfen.")
+        try:
+            words = self.plan.words(replies)
+            if self.mode == "STOP":
+                self._core.set_mode("RUN")
+            result = self._core.scan(words, now_ns=now_ns)
+            return {a: result[a] for a, layout in self.plan.stations if layout.output_bytes}
+        except BaseException:
+            self.stop()
+            raise
+
+    def stop(self):
+        self._ended = True
+        self._core.set_mode("STOP")
+
+
+def _inputs(args, plan):
+    if not args:
+        return {a: bytes(layout.input_bytes) for a, layout in plan.stations}
+    replies = {}
+    for arg in args:
+        match = re.fullmatch(r"S([0-9]{1,3}):([0-9a-fA-F]{4}|[0-9a-fA-F]{8})", arg)
+        if not match or int(match[1]) in replies:
+            raise ValueError("Pro Station einmal S<Adresse>:<Hexbytes> in Empfangsreihenfolge angeben.")
+        replies[int(match[1])] = bytes.fromhex(match[2])
+    return replies
+
+
+def check(raw, args):
+    scan = ProfileScan(raw)
+    try:
+        replies = _inputs(args, scan.plan)
+        result = scan.evaluate(replies, now_ns=0)
+        lines = [f"Offline-Prüfung · Master {scan.plan.master} · kein Buszugriff",
+                 "Manuelle Beispieldaten" if args else "Alle Eingänge 0"]
+        for a, layout in scan.plan.stations:
+            value = f"berechnet={result[a]}" if a in result else "keine Ausgänge"
+            lines.append(f"S{a} · 0x{layout.ident:04X} · E/A {layout.input_bytes}/{layout.output_bytes} Byte"
+                         f" · Eingang={replies[a].hex(' ')} · {value}")
+        if not args and any(result.values()):
+            lines.append("WARNUNG: Bei Eingängen 0 wären Ausgänge EIN.")
+        return "\n".join(lines)
+    finally:
+        scan.stop()
+
+
+def main():
+    try:
+        result = check(sys.stdin.buffer.read(MAX_BYTES + 1), sys.argv[1:])
+    except (ValueError, OSError, ScanError) as exc:
+        print(f"Prüfung abgelehnt: {exc}", file=sys.stderr)
+        return 1
+    print(result)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

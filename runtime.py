@@ -145,9 +145,10 @@ def _normalize_program_line_endings(text):
 class _Parser:
     """Übersetzt boolesche Ausdrücke in Postfix-Schritte für die SPS-Zyklen."""
 
-    def __init__(self, source, addresses, symbols=()):
+    def __init__(self, source, addresses, symbols=(), *, port_bits=None):
         self.source = source
         self.addresses = frozenset(addresses)
+        self.port_bits = port_bits
         self.symbols = {name.upper(): (port, address, 1 << bit)
                         for name, address, port, bit in symbols}
         self.end = 0
@@ -214,12 +215,15 @@ class _Parser:
                 self.error("Unbekanntes Symbol")
 
         address = self.station_reference()
+        width = _BITS if self.port_bits is None else self.port_bits[address, port]
+        if not width:
+            self.error(f"S{address} hat keine {'Ausgänge' if port == 'Q' else 'Eingänge'}")
         if allow_qw and self.token == "QW" and self.identifier_token():
             self.advance()
             return address, None
         match = re.fullmatch(rf"{port}([0-9]{{1,2}})", self.token or "")
-        if match is None or int(match[1]) >= _BITS:
-            self.error(f"{port}0 bis {port}15 erwartet")
+        if match is None or int(match[1]) >= width:
+            self.error(f"{port}0 bis {port}{width - 1} erwartet")
         mask = 1 << int(match[1])
         self.advance()
         return address, mask
@@ -1002,6 +1006,7 @@ class Runtime:
         self._scan_error = self._scan_error_code = None
         self._cycle_ms = 0.0
         self._inputs = dict.fromkeys(self._addresses, 0)
+        self._input_limits = dict.fromkeys(self._addresses, 0xFFFF)
         self._outputs = dict.fromkeys(self._addresses, 0)
         self._symbols = ()
         self._program = None
@@ -1023,8 +1028,9 @@ class Runtime:
             if type(address) is not int or address not in self._inputs or address in inputs:
                 raise invalid("INPUT", addresses_error)
             word = input_words[address]
-            if type(word) is not int or not 0 <= word <= 0xFFFF:
-                raise invalid("INPUT", "Eingangswort muss int von 0 bis 65535 sein.")
+            limit = self._input_limits[address]
+            if type(word) is not int or not 0 <= word <= limit:
+                raise invalid("INPUT", f"Eingangswort muss int von 0 bis {limit} sein.")
             inputs[address] = word
         if len(inputs) != len(self._addresses):
             raise invalid("INPUT", addresses_error)
@@ -1412,6 +1418,24 @@ class Runtime:
         self._block_types = {}
         self._retained_names = ()
         self._scan_error = self._scan_error_code = None
+
+
+def _profile_runtime(source, port_bits):
+    """Interner Kern für ein bereits geprüftes DP-Prüfprofil, nie für Simulatorprojekte."""
+    if type(source) is not str or len(source) > _MAX_PROGRAM_LENGTH:
+        raise ValidationError("Ungültiger oder zu langer ST-Text.", "program")
+    addresses = tuple(a for a, port in port_bits if port == "I")
+    instructions = _Parser(source, addresses, port_bits=port_bits).compile()
+    targets = {(address, mask) for address, mask, _ in instructions}
+    if not instructions or len(targets) != len(instructions):
+        raise ValidationError("Mindestens eine Zuweisung und nur ein Schreiber je Ausgang.", "program")
+    core = Runtime.__new__(Runtime)
+    core._addresses = addresses
+    core._init_state(monotonic_ns)
+    core._input_limits = {a: (1 << port_bits[a, "I"]) - 1 for a in addresses}
+    core._program = source
+    core._instructions = instructions
+    return core
 
 
 class _BenchScan:

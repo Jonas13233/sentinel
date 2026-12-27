@@ -402,6 +402,11 @@ Siehe [Diagnoseaufzeichnung: Bedienung, Dateiformat und Diagnoseauslegung](DIAGN
 
 ## ET 200L · Kanalzuordnung
 
+**Unterschiedliche Stationstypen?** Im [separaten Offline-Mischprofil](PROFIBUS.md#mischprofil-ohne-bus-prüfen)
+lassen sich Masteradresse, Stationen mit 16 DI/16 DO oder 32 DI und eine
+vollständige Eingangsfolge für einen Scan prüfen. Keine Busöffnung und
+keine Änderung am folgenden Festplan.
+
 Für den **Runner-Festplan V2** gibt es eine eigene lokale Zuordnung.
 Im Busentwurf [Stationen 5 und 9](examples/et200l-runner.bus.json) laden und
 übernehmen, [ST mit Symbolen](examples/symbolik.json) als Entwurf importieren.
@@ -1191,6 +1196,8 @@ Inbetriebnahme. Für die Beispiele hier den Hardware-Prüfstand nicht öffnen.
 - `python3 -B -m unittest test_runner_shadow`: prüft am Bus-Doppel den
   [Prüfbetrieb mit Nullausgängen](PROFIBUS.md#prüfbetrieb-mit-nullausgängen).
   Der echte CLI-Schalter `--shadow` startet dagegen aktive Buskommunikation.
+- `python3 -B -m unittest test_dp_profile`: Offline-Mischprofil, Masterkonflikte,
+  Signalfolge und alle 32 Eingangsbits ohne Bus oder Adapter.
 - `python3 -m unittest -v`: vollständiger Testlauf mit echten lokalen
   HTTP-Listenern auf Loopback, keine reine Offline-Prüfung. Prüft Parser,
   E/A-Zyklen, STOP, Projektdateien, Konfliktbehandlung und Runner-Fehlerpfade.

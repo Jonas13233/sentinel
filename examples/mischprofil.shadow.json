@@ -1,0 +1,11 @@
+{
+  "format": "sentinel-dp-shadow",
+  "version": 1,
+  "master": 0,
+  "stations": [
+    {"address": 5, "ident": 23},
+    {"address": 6, "ident": 23},
+    {"address": 7, "ident": 21}
+  ],
+  "program": "S5.Q15 := S7.I31 AND S6.I0;\nS6.Q0 := S7.I0;"
+}

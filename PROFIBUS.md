@@ -61,6 +61,49 @@ keine fest im Runner vorgegebenen Adressen oder Gerätebefunde. Der Plan ist
 keine Eingabe für die DP-CLI oder den Live-Dienst. Er ändert weder Runner- noch
 Live-Konfiguration und legt keine Zuordnung zum ST- oder Simulatorprojekt an.
 
+## Mischprofil ohne Bus prüfen
+
+Für unterschiedliche Stationen gibt es ein eigenes **Offline-Format**.
+Die Masteradresse wird im Dokument ausdrücklich gewählt; eine Kollision
+mit einer Station ist ein Fehler. Das ändert weder den festen Master 2 der
+DP-CLI noch den Master 0 des Live-Prüfstands. **Eine erfolgreiche Prüfung
+ist kein Grund, den DP-Runner auf einen gemischten Bus loszulassen.**
+
+Das [synthetische Beispiel](examples/mischprofil.shadow.json) nutzt Master 0,
+zwei kombinierte Stationen und eine reine Eingangsstation. Im Projektordner:
+
+```sh
+python3 -B dp_profile.py < examples/mischprofil.shadow.json
+python3 -B dp_profile.py S5:0000 S6:0100 S7:01000080 < examples/mischprofil.shadow.json
+```
+
+Ohne Argumente setzt die Prüfung alle Eingänge auf 0 und warnt bei
+berechneten EIN-Bits. Andernfalls genau eine vollständige Runde als Hexbytes
+in Empfangsreihenfolge angeben. Im zweiten Beispiel sind an S7 sowohl I0
+als auch I31 gesetzt, an S6 ist I0 gesetzt. Die Logik ergibt S5.Q15
+(32768) und S6.Q0 (1). Mit `S7:01000000` entfällt nur S5.Q15.
+Bei `S7:0100` wird die ganze Runde abgelehnt, nicht mit Nullen ergänzt.
+
+| Ident (JSON-Zahl) | Konfigurationsbytes | Eingänge | Ausgänge | Nullanforderung, nur Nutzdaten |
+|---|---|---|---|---|
+| 23 (`0x0017`) | `21 11` | 2 Byte, I0–I15 | 2 Byte, Q0–Q15 | `00 00` |
+| 21 (`0x0015`) | `00 13` | 4 Byte, I0–I31 | keine | leer, **nicht** `00 00` |
+
+Grundlage sind die Formate in [live_wire.py](live_wire.py), dort
+`_IDS`, `_CFG` und `Wire._io`. Der feste Live-Pfad verwendet nur das erste
+Antwortbyte. Die Offline-Prüfung dekodiert alle Bytes (Little Endian).
+Weder die Identnummer noch der Anschluss wird aus der Adresse abgeleitet.
+Das ist kein Hersteller- oder Verdrahtungsnachweis.
+
+UTF-8-JSON bis 64 KiB, genau `format: "sentinel-dp-shadow"`, `version: 1`,
+`master`, `stations` und `program`. 1–32 Einträge mit je `address` und `ident`;
+alle Adressen sind verschiedene ganze Zahlen 0–125. Nur zustandslose
+BOOL-Zuweisungen mit direkten Adressen, mindestens eine, keine doppelten
+Schreiber. Für den gewählten Master ist keine Stationsreferenz zulässig.
+Das Programm läuft auf einem getrennten Kern für die Beispielrunde und
+endet in STOP. Fehler liefern Exitcode 1 ohne Teilbericht. Keine Übernahme
+in Simulator, Live-Dienst, Projektkonsole oder die V1-DP-CLI.
+
 ## Ablauf
 
 1. Stationsliste und Programm zunächst in der Web-IDE simulieren. STOP, speichern,
