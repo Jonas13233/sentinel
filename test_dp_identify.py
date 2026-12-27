@@ -346,6 +346,90 @@ class IdentifyTests(unittest.TestCase):
                          ["SENTINEL-MISCHDIAG", "1", sha256(raw).hexdigest(),
                           sha256(canonical.encode()).hexdigest()])
 
+    def test_receive_during_request_serialization_suppresses_write(self):
+        make = self.medium.request
+
+        def inject(address, master):
+            request = make(address, master)
+            serialize = request.toFdlTelegram
+
+            def raced():
+                self.medium.rx = b"x"
+                return serialize()
+
+            request.toFdlTelegram = raced
+            return request
+
+        self.medium.request = inject
+        with self.assertRaisesRegex(wire.WireError, "Sendevorbereitung"):
+            self.probe()
+        self.assertEqual(self.medium.sent, [])
+
+    def test_codec_cannot_replace_ident_or_status_in_either_window(self):
+        for field, value in (("identNumber", 23), ("masterAddr", 0), ("b0", 2),
+                             ("b1", 12), ("b2", 128), ("b2", False)):
+            self.medium = Medium()
+            self.medium.ident[3] = 21
+            decode = self.medium.diag
+
+            def inconsistent(frame):
+                result = decode(frame)
+                if len(self.medium.sent) == 6:
+                    setattr(result, field, value)
+                return result
+
+            self.medium.diag = inconsistent
+            code, out, err, _, _ = self.invoke(["--port", "/fake"], tty=True,
+                                               answer="DIAGNOSE M0 S1 S2 S3 11223344")
+            self.assertEqual(code, 1)
+            self.assertIn("DP-Decoder", err)
+            self.assertNotIn("Status=", out)
+            self.assertNotIn("SENTINEL-MISCHDIAG", out)
+            self.assertEqual(len(self.medium.sent), 6)
+
+    def test_capture_before_decode_and_extensions_only_in_type_comparison(self):
+        link = self.medium.bind(cli._ProfileLink("fake", self.plan))
+        frame = self.medium.frame(b"\x00\x01\x08\x04\x00\xff\x00\x17\x02\x00")
+        decode = self.medium.diag
+
+        def extended(f):
+            f.du = f.du[:6]
+            return decode(f)
+
+        link._dp.DpTelegram_SlaveDiag_Con.fromFdlTelegram = extended
+        self.assertEqual(link._decode_diag(1, frame), (23, 255, 8, 4, 0))
+
+        def change(f):
+            f.du[-1] = 21
+            return decode(f)
+
+        link._dp.DpTelegram_SlaveDiag_Con.fromFdlTelegram = change
+        frame.du = bytearray(frame.du)
+        with self.assertRaisesRegex(wire.WireError, "DP-Decoder"):
+            link._decode_diag(1, frame)
+        for du in (None, b"", [0, 4, 0, 255, 0], [0, 4, 0, 255, 0, 256],
+                   [0, 4, 0, 255, False, 21], bytes(257)):
+            frame.du = du
+            with self.assertRaises(wire.WireError):
+                link._decode_diag(1, frame)
+
+    def test_optional_check_abort_before_another_write_or_report(self):
+        for failure in ("stop", "reject"):
+            self.medium = Medium()
+            link = self.medium.bind(cli._ProfileLink("fake", self.plan))
+
+            def check(data, master):
+                if failure == "stop":
+                    self.medium.cancel = True
+                    return 23, 2
+                return 23, 3
+
+            link.diagnosis_check = check
+            with self.assertRaises(wire._Stop if failure == "stop" else wire.WireError):
+                link.identify(lambda: self.medium.cancel)
+            self.assertEqual(self.medium.sent, [(1, 0)])
+            self.assertIsNone(link._cycle_write_cancel)
+
     def test_old_confirmation_line_cannot_authorize_another_probe(self):
         for answer in ("DIAGNOSE M0 S1 S2 S3", "DIAGNOSE M0 S1 S2 S3 55667788"):
             status, _, _, checks, handlers = self.invoke(["--port", "/another"], tty=True, answer=answer)

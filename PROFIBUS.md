@@ -299,6 +299,58 @@ veraltet sein und gibt weder Übernahme noch Start frei.
 Eine Profildatei lässt sich [getrennt versionieren und wiederherstellen](PROJEKTVERSIONEN.md#eigenes-archiv-für-mischprofile).
 Das Archivieren startet weder den Scanner noch einen Dienst.
 
+### Gespeicherten Typabgleich am Terminal prüfen
+
+Der folgende Aufruf liest nur zwei Dateien. Er benötigt weder einen
+Adapter noch pyprofibus oder eine laufende Weboberfläche:
+
+```sh
+python3 -B dp_identify.py examples/mischprofil.shadow.json \
+  --replay examples/mischprofil.typabgleich.txt
+```
+
+Erwartet: **Exitcode 1**. S5 passt in beiden Fenstern (trotz Status
+`04 04 00` im ersten), S6 meldet einen anderen Typ, S7 antwortet
+nur einmal. Exitcode 0 bedeutet ausschließlich, dass jede geplante Station
+zweimal die passende Identnummer hatte. Er bestätigt keine Betriebsbereitschaft.
+
+- Genau eine vollständige `SENTINEL-MISCHDIAG 1`-Zeile, höchstens
+  1200 ASCII-Bytes, optional mit LF oder CRLF. Nur reguläre Dateien.
+  `--replay` und `--port` schließen sich aus.
+- Die CLI vergleicht den Dateihash mit den tatsächlichen Profilbytes,
+  der Editor mit seinem neu erzeugten Download. Unterschiedliche
+  JSON-Formatierung ist zulässig. Der Planhash muss in beiden Fällen
+  zu Master, Stationsreihenfolge, Typen und vollständigem ST passen.
+  Bei ungültigen Fenstern, Fremdbindung oder Planabweichung gibt es
+  keine Stationsauswertung. Eine Kopie erzeugt keine neue Abschlusszeile.
+- Die Hashes decken die Diagnoseantworten **nicht** ab. Eine geänderte,
+  aber plausible Kopie kann den Vergleich bestehen. Keine aktuelle
+  Beobachtung, Herkunftsbestätigung oder Freigabe.
+- Für die unabhängige [Rust-Gegenprüfung](RUST.md#dp-standarddiagnose)
+  nach lokalem Neubau `--rust-diagnosis` ergänzen. Das prüft bei
+  gespeicherten Zeilen nur die sechs wiedergegebenen Standardbytes,
+  nicht den FDL-Rahmen oder erweiterte Blöcke.
+
+### Prüfung der Standardbytes im Mischprofil
+
+`dp_identify.py` und `dp_shadow.py` sichern vor dem DP-Decoder die ersten
+sechs Nutzbytes des erhaltenen FDL-Objekts. Status, Masteradresse und
+Identnummer (High/Low) müssen exakt mit seinen Feldern übereinstimmen.
+Die Prüfung des Adressrahmens, der Dienstzugänge und des Pflichtbits
+bleibt erforderlich. Nur der Typabgleich darf zusätzliche Diagnosedaten
+enthalten. Der Nullversuch verlangt weiterhin genau sechs Bytes und die
+zur jeweiligen Phase passenden Zustände. Fremdbindung oder Master-Sperre
+in den Standardbytes oder im Decoder sperrt auch Abschlussübertragungen.
+Bei anderem Teilabbruch bleiben die bisherigen Abschlussregeln für schon
+bestätigte Stationen bestehen.
+
+Der Typabgleich prüft wie der Nullversuch unmittelbar nach der
+Sendevorbereitung erneut, ob bereits Empfang ansteht. Bei einem solchen
+Hinweis auf Fremdverkehr wird nicht geschrieben. Das schließt die Lücke
+zwischen letzter Prüfung und einem bereits begonnenen Systemaufruf nicht.
+Weder diese Änderungen noch `--rust-diagnosis` erteilen eine Freigabe
+für einen aktiven Versuch.
+
 ## V2-Symbole im Mischprofil zuordnen
 
 1. Im Projektbaum **ET 200L · Mischprofil → Beispiel laden** wählen und

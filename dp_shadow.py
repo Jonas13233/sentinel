@@ -8,8 +8,9 @@ import signal
 import sys
 from time import monotonic_ns
 
+from dp_diagnosis import MixedDiagnosticLink, RustDiagnosis, UNBOUND, WATCHDOG
 from dp_profile import MAX_BYTES, ProfileScan, check
-from live_wire import _DiagnosticLink, _pinned_port, _REPLY, _Stop, WireError
+from live_wire import _pinned_port, _REPLY, _Stop, WireError
 from project_versions import read_regular_file
 from runner_shadow import ShadowTrace
 from runtime import ScanError
@@ -23,8 +24,10 @@ _RUN_NS = 10_000_000_000
 _END_NS = 600_000_000
 
 
-class _ShadowLink(_DiagnosticLink):
+class _ShadowLink(MixedDiagnosticLink):
     """Eigener, einmaliger Buskontext. Die E/A-Methode nimmt keinen Sollwert an."""
+
+    _standard_only = True
 
     def __init__(self, port, scan, events=None, progress=None):
         super().__init__(port)
@@ -46,22 +49,15 @@ class _ShadowLink(_DiagnosticLink):
             self._mark("Schließen des Adapters fehlgeschlagen", error=exc)
             raise
 
-    def _exchange(self, request, *, diagnostic=False):
-        frame = super()._exchange(request, diagnostic=diagnostic)
-        if diagnostic and frame is not None and len(frame.du or b"") != 6:
-            raise WireError(f"S{request.da}: keine reine Standarddiagnose.")
-        return frame
-
     def _verify(self, a, layout, *, ready):
         self._guard()
         d = self._diag(a)
-        if d is None or d.identNumber != layout.ident:
+        if d is None or d.ident != layout.ident:
             raise WireError(f"S{a}: Identnummer fehlt oder weicht ab.")
         if ready:
-            if d.masterAddr != self._master or d.b0 or d.b2 or d.b1 != (d.B1_ONE | d.B1_WD):
+            if d.master != self._master or d.phase() != WATCHDOG:
                 raise WireError(f"S{a}: Betriebsbereitschaft/Watchdog nicht bestätigt.")
-        elif (d.masterAddr != 255 or d.b0 not in (0, 2) or d.b2
-              or d.b1 not in (d.B1_ONE, d.B1_ONE | 1)):
+        elif d.phase() != UNBOUND:
             raise WireError(f"S{a}: bereits gebunden oder unklarer Ausgangszustand.")
 
     def _ack(self, request):
@@ -108,8 +104,7 @@ class _ShadowLink(_DiagnosticLink):
 
     def _write_guard(self):
         # Nach der Serialisierung auch den Empfang erneut prüfen, dann STOP und Zeit.
-        if self._contended or self._serial.in_waiting:
-            self._activity("Unerwarteter Empfang während der Sendevorbereitung.")
+        self._check_receive()
         return self._guard()
 
     def _guard(self):
@@ -243,7 +238,7 @@ class _ShadowLink(_DiagnosticLink):
             return trace
 
 
-def _run(port, scan, rounds, *, events=None, service=False):
+def _run(port, scan, rounds, *, events=None, service=False, diagnosis=None):
     stopped = False
 
     def stop(signum, frame):
@@ -260,6 +255,7 @@ def _run(port, scan, rounds, *, events=None, service=False):
             if cancel():
                 raise _Stop()
             link = _ShadowLink(pinned, scan, events, progress)
+            link.diagnosis_check = diagnosis
             link._open_cancel = cancel
             with link:
                 return link.run(rounds, cancel)
@@ -295,6 +291,7 @@ def main(argv=None):
     parser.add_argument("--port", type=Path, action="append")
     parser.add_argument("--rounds", type=int, action="append")
     parser.add_argument("--rust-scan", action="store_true")
+    parser.add_argument("--rust-diagnosis", action="store_true", help="Standarddiagnose zusätzlich mit Rust prüfen")
     args = parser.parse_args(argv)
     active = args.port is not None or args.rounds is not None
     if args.service and not (args.console and active):
@@ -308,6 +305,9 @@ def main(argv=None):
         port, rounds = args.port[0], args.rounds[0]
     job = None
     try:
+        diagnosis = RustDiagnosis() if args.rust_diagnosis else None
+        if diagnosis is not None:
+            print("Rust-Gegenprüfung der Standarddiagnose gewählt.")
         backend = None
         if args.rust_scan:
             from rust_scan import RustScan
@@ -355,7 +355,7 @@ def main(argv=None):
             raise ValueError("Keine Bestätigung. Kein Adapter geöffnet.")
         events = ShadowEvents(digest, job.installation if job else None, target_digest=target_digest)
         try:
-            trace = _run(port, scan, rounds, events=events, service=args.service)
+            trace = _run(port, scan, rounds, events=events, service=args.service, diagnosis=diagnosis)
         except (Exception, KeyboardInterrupt, SystemExit) as exc:
             events.failed(exc)
             print(events.report(), file=sys.stderr)

@@ -45,7 +45,7 @@ BOOL-Bausteine verwenden weiterhin die bisherigen Schnittstellen.
 Für eigene Definitionen mit Skalierer oder PID, auch zusammen mit
 Standard-FBs, gilt dasselbe für `sentinel_pou_analog_scan_v1`.
 `scan_kernel.rs` bindet `scan_blocks.rs`, `scan_analog.rs`, `scan_dp.rs`, `scan_sfc.rs`, `modbus_codec.rs`,
-`mqtt_codec.rs` und `station_image.rs` aus demselben Verzeichnis ein.
+`mqtt_codec.rs`, `dp_diagnosis.rs` und `station_image.rs` aus demselben Verzeichnis ein.
 Nur der [Modbus-Codec](MODBUS.md#optionaler-rust-codec) benötigt zusätzlich
 `sentinel_modbus_reply_v1`, nur der [MQTT-Encoder](MQTT.md#optionaler-rust-encoder)
 `sentinel_mqtt_publish_v1`. Sie teilen sich das Format für die Übergabe der
@@ -72,6 +72,55 @@ Ohne Option bleibt Python aktiv. Bei fehlender Bibliothek oder fehlendem
 Pflicht-Einstiegspunkt bricht der angeforderte Start vor dem Listener ab.
 Die Startmeldung bestätigt nur das Laden. Mit der Option verlangt jeder RUN
 den passenden Projektstand und die aktuelle RUN-Epoche. STOP bleibt unabhängig.
+
+## DP-Standarddiagnose
+
+`dp_identify.py` und `dp_shadow.py` können unabhängig von `--rust-scan`
+die Option `--rust-diagnosis` verwenden. Standardmäßig aus. Sie verlangt
+`sentinel_dp_diagnosis_v1` aus der lokal gebauten Bibliothek. Fehlt das
+Symbol, scheitert die explizite Auswahl vor der Adapteröffnung, auch
+bei einer reinen Plananzeige. Diese prüft nur die Verfügbarkeit, keine
+Geräte. Ohne diese Option bleibt die bisherige Bibliothek nutzbar.
+
+Nach dem Bau ohne Netzwerk oder Geräte prüfen:
+
+```sh
+python3 -B -m unittest -v test_dp_diagnosis test_dp_identify test_dp_shadow
+python3 -B dp_identify.py examples/mischprofil.shadow.json \
+  --replay examples/mischprofil.typabgleich.txt --rust-diagnosis
+```
+
+Der [historische Vergleich](PROFIBUS.md#gespeicherten-typabgleich-am-terminal-prüfen)
+endet beim mitgelieferten Fehlerszenario absichtlich mit Code 1.
+Die Python-Prüfung bleibt immer aktiv. Rust erhält die sechs Standardbytes
+in den unteren 48 Bit eines Ganzzahlwerts und die geplante Masteradresse.
+Es verwirft ungültige Identnummern, fehlendes Pflichtbit, Master-Sperre
+und Fremdbindung. Identnummer und Zustandsklasse (anderes Muster,
+ungebundenes Ausgangsmuster, eigenes Watchdog-Muster) müssen mit der
+Python-Auswertung übereinstimmen. Eine Abweichung bricht den Versuch ab.
+Keine alternative Freigabe: Weder Solltyp noch Phase, Hardwarezustand
+oder Alter folgen allein aus der Klasse. Transport, FDL-Decoder,
+STOP und Zeitgrenzen bleiben außerhalb des Rust-Aufrufs.
+
+Lokale Kosten: `taskset -c 3 python3 -B bench_dp_diagnosis.py` nach
+Build mit `-O -C codegen-units=1`, Linux x86-64, Python 3.14.10,
+rustc 1.100.1. Jeweils zwei vollständige Typfenster aus denselben
+synthetischen FDL-Objekten mit DP-API-Double, inklusive Anforderung
+im Speicher, Decoder, Felderübergabe und Vergleich der Ergebnisse vor
+der Messung. Median von sechs rotierenden Messblöcken, zweite Hälfte
+umgekehrt, je Block abgerundet 4096 / Stationszahl Durchläufe pro Variante.
+
+| Stationen | Bisheriger Decoder (µs) | Mit Rohabgleich (µs) | Rohabgleich + Rust (µs) |
+|---:|---:|---:|---:|
+| 1 | 3,12 | 5,94 | 7,99 |
+| 3 | 8,78 | 18,40 | 23,65 |
+| 32 | 92,70 | 195,85 | 251,27 |
+
+Beide Zusatzprüfungen kosten Zeit. Die Rust-Variante dient als zweite
+Auswertung, **nicht** als Beschleunigung. Die Diagnose liegt außerhalb
+des zyklischen Scans. Keine pyprofibus-, UART-, Bus-, Pi- oder
+Echtzeitmessung. 32 Stationen gelten nur für den Typabgleich, nicht
+für den aktiven Nullversuch.
 
 ## DP-Eingangsabbild und BOOL in einem Aufruf
 

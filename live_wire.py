@@ -211,6 +211,12 @@ class _DiagnosticLink:
         f = self._exchange(q, diagnostic=True)
         if f is None:
             return None
+        d = self._decode_diag(address, f)
+        self._accepted(q)
+        return d
+
+    def _decode_diag(self, address, f):
+        dp = self._dp
         if (f.fc != 0x08 or bytes(f.dae) != b"\x3e"
                 or bytes(f.sae) != b"\x3c" or len(f.du) < 6
                 or not f.du[1] & dp.DpTelegram_SlaveDiag_Con.B1_ONE):
@@ -218,7 +224,6 @@ class _DiagnosticLink:
         d = dp.DpTelegram_SlaveDiag_Con.fromFdlTelegram(f)
         if d.masterAddr not in (self._master, 255) or d.masterLock():
             self._activity(f"S{address}: Fremde Masterbindung (Master {d.masterAddr}).")
-        self._accepted(q)
         return d
 
 

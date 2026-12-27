@@ -1,15 +1,17 @@
-"""Lokaler Typabgleich am isolierten DP-Bus. Ohne --port ausschließlich Plananzeige."""
+"""Lokaler DP-Typabgleich. Ohne --port nur Plananzeige oder Offline-Vergleich."""
 
 import argparse
 from hashlib import sha256
 from pathlib import Path
+import re
 import secrets
 import signal
 import sys
 from typing import NamedTuple
 
+from dp_diagnosis import MixedDiagnosticLink, RustDiagnosis, standard
 from dp_profile import MAX_BYTES, ProfileScan
-from live_wire import _DiagnosticLink, _pinned_port, _Stop, WireError
+from live_wire import _pinned_port, _Stop, WireError
 from project_store import parse_project_json
 from project_versions import read_regular_file
 from runner_service import canonical_json
@@ -36,7 +38,7 @@ class Observation(NamedTuple):
         return len(self.seen) == 2 and all(value is not None and value[0] == self.expected for value in self.seen)
 
 
-class _ProfileLink(_DiagnosticLink):
+class _ProfileLink(MixedDiagnosticLink):
     """Genau zwei Diagnoserunden, kein Suchlauf außerhalb des Plans."""
 
     def __init__(self, port, plan):
@@ -46,11 +48,15 @@ class _ProfileLink(_DiagnosticLink):
         self._used = False
 
     def identify(self, cancel):
+        def write_guard():
+            self._check_receive()
+            return cancel()
+
         with self._exclusive():
             if self._used:
                 raise WireError("Diagnoseversuch bereits beendet.")
             self._used = True
-            self._cycle_write_cancel = cancel
+            self._cycle_write_cancel = write_guard
             try:
                 self._start(cancel)
                 seen = {a: [] for a in self._plan.addresses}
@@ -59,12 +65,7 @@ class _ProfileLink(_DiagnosticLink):
                         self._stop(cancel)
                         diag = self._diag(address)
                         self._stop(cancel)
-                        if diag is None:
-                            seen[address].append(None)
-                            continue
-                        if not 1 <= diag.identNumber <= 0xFFFE:
-                            raise WireError(f"S{address}: ungültige Identnummer.")
-                        seen[address].append((diag.identNumber, diag.masterAddr, diag.b0, diag.b1, diag.b2))
+                        seen[address].append(diag)
                 return tuple(Observation(a, layout.ident, tuple(seen[a]))
                              for a, layout in self._plan.stations)
             finally:
@@ -85,23 +86,55 @@ def _standard(value):
     return bytes((b0, b1, b2, master, ident >> 8, ident & 255)).hex().upper()
 
 
+def _hashes(raw):
+    plan = canonical_json(parse_project_json(raw.decode("utf-8")))
+    return sha256(raw).hexdigest(), sha256(plan).hexdigest()
+
+
 def _comparison_line(raw, rows):
     """Nur die sechs Standardbytes je Beobachtung, nach Abschluss beider Runden."""
-    plan = canonical_json(parse_project_json(raw.decode("utf-8")))
     fields = [f"S{row.address}=" + "/".join(map(_standard, row.seen)) for row in rows]
-    return " ".join(["SENTINEL-MISCHDIAG", "1", sha256(raw).hexdigest(), sha256(plan).hexdigest(), *fields])
+    return " ".join(["SENTINEL-MISCHDIAG", "1", *_hashes(raw), *fields])
 
 
-def _report(raw, rows):
+def replay(raw, record, check=None):
+    """Nur vollständige Vergleichszeilen an den neu geprüften Plan binden."""
+    plan = ProfileScan(raw).plan
+    invalid = "Vollständige Vergleichszeile des Typabgleichs erforderlich."
+    if type(record) is not bytes or not record.isascii() or not 1 <= len(record) <= 1200:
+        raise ValueError(invalid)
+    fields = re.sub(r"\r?\n\Z", "", record.decode("ascii")).split(" ")
+    if (len(fields) != 4 + len(plan.stations) or fields[:2] != ["SENTINEL-MISCHDIAG", "1"]
+            or not all(re.fullmatch("[0-9a-f]{64}", digest) for digest in fields[2:4])):
+        raise ValueError(invalid)
+    source, target = _hashes(raw)
+    if target != fields[3]:
+        raise ValueError("Plan oder ST weichen vom Typabgleich ab. Keine Stationszuordnung.")
+    rows = []
+    for (address, layout), field in zip(plan.stations, fields[4:]):
+        match = re.fullmatch(f"S{address}=" + r"(-|[0-9A-F]{12})/(-|[0-9A-F]{12})", field)
+        if not match:
+            raise ValueError(invalid)
+        try:
+            seen = tuple(None if v == "-" else standard(bytes.fromhex(v), plan.master, check)
+                         for v in match.groups())
+        except WireError as exc:
+            raise WireError(f"S{address}: {exc}") from exc
+        rows.append(Observation(address, layout.ident, seen))
+    return source == fields[2], tuple(rows)
+
+
+def _report(raw, rows, *, historical=False):
     for row in rows:
         readings = " / ".join(map(_describe, row.seen))
         print(f"S{row.address} erwartet 0x{row.expected:04X}: {readings} · {row.result()}")
     print("Nur Typabgleich. Kein Nachweis für Betriebsbereitschaft, eindeutige Belegung oder sichere Ausgänge.")
     print("Verspätete doppelte Antworten sind nicht sicher unterscheidbar.")
-    print(_comparison_line(raw, rows))
+    if not historical:
+        print(_comparison_line(raw, rows))
 
 
-def _probe(port, plan):
+def _probe(port, plan, *, check=None):
     stopped = False
 
     def stop(signum, frame):
@@ -121,6 +154,7 @@ def _probe(port, plan):
             if stopped:
                 raise _Stop()
             link = _ProfileLink(pinned, plan)
+            link.diagnosis_check = check
             link._open_cancel = cancelled
             with link:
                 rows = link.identify(cancelled)
@@ -135,10 +169,24 @@ def _probe(port, plan):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("profile", type=Path, help="Lokales sentinel-dp-shadow-Profil")
-    parser.add_argument("--port", type=Path, action="append", help="Aktive Diagnose nach Bestätigung am Terminal")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--port", type=Path, action="append", help="Aktive Diagnose nach Bestätigung am Terminal")
+    mode.add_argument("--replay", type=Path, action="append", help="Historische Vergleichszeile offline prüfen")
+    parser.add_argument("--rust-diagnosis", action="store_true", help="Standarddiagnose zusätzlich mit Rust prüfen")
     args = parser.parse_args(argv)
     try:
         raw = read_regular_file(args.profile, MAX_BYTES)
+        check = RustDiagnosis() if args.rust_diagnosis else None
+        if check is not None:
+            print("Rust-Gegenprüfung der Standarddiagnose gewählt.")
+        if args.replay is not None:
+            if len(args.replay) != 1:
+                parser.error("Genau eine Vergleichsdatei erforderlich.")
+            same, rows = replay(raw, read_regular_file(args.replay[0], 1200), check)
+            print("Historische Kopie · nicht authentifiziert · kein Adapter geöffnet.")
+            print("Plan und ST: gleich · Profildatei: " + ("gleich" if same else "abweichend"))
+            _report(raw, rows, historical=True)
+            return 0 if all(row.matches() for row in rows) else 1
         plan = ProfileScan(raw).plan
         print(f"Sollplan · Master {plan.master} · 19200 Baud 8E1")
         for a, layout in plan.stations:
@@ -161,7 +209,7 @@ def main(argv=None):
         if input(f"Zum Bestätigen exakt eingeben: {confirmation}\n") != confirmation:
             print("Abgebrochen. Kein Adapter geöffnet.", file=sys.stderr)
             return 1
-        rows = _probe(port, plan)
+        rows = _probe(port, plan, check=check)
     except (KeyboardInterrupt, EOFError, _Stop):
         print("Diagnose abgebrochen, kein vollständiger Befund.", file=sys.stderr)
         return 1

@@ -531,6 +531,9 @@ mit Portoption sendet Diagnoseanfragen und erfordert eine eigene Freigabe.
 Im Editor lassen sich [kopierte Stationsbefunde](PROFIBUS.md#stationsbefund-vor-der-übernahme-im-editor-prüfen)
 lokal mit dem Entwurf vergleichen. Das synthetische Beispiel zeigt eine
 falsche Bauart, einen Timeout und einen Statusfehler trotz passender Typnummer.
+Ohne Browser lässt sich [dieselbe Zeile am Terminal prüfen](PROFIBUS.md#gespeicherten-typabgleich-am-terminal-prüfen):
+`python3 -B dp_identify.py examples/mischprofil.shadow.json --replay examples/mischprofil.typabgleich.txt`
+(offline, erwarteter Exitcode 1). Eine zusätzliche Rust-Gegenprüfung ist optional.
 
 `python3 -B dp_shadow.py examples/mischprofil.shadow.json` zeigt offline
 den Plan, den Datei-Hash und das Rechenergebnis für Eingänge null.
@@ -1454,7 +1457,7 @@ Inbetriebnahme. Für die Beispiele hier den Hardware-Prüfstand nicht öffnen.
 - `node --test dp-profile.test.cjs` und `python3 -B -m unittest test_runner_preview_service`:
   Mischprofil-Editor, statische Kanalbelegung, grafische Kanalwahl, Einzelbitprobe, doppelte Schreiber,
   getrennte Beispielrunde und Nullbild, V2-Kanaldatei, Übersetzung und veraltete Antworten; DOM und Speicher-HTTP.
-- `python3 -B -m unittest test_dp_identify test_wire_stop`: Typabgleich,
+- `python3 -B -m unittest test_dp_diagnosis test_dp_identify test_wire_stop`: Typabgleich,
   Ablehnungen und STOP an der Schreibgrenze mit Speichertransport.
 - `python3 -m unittest -v`: vollständiger Testlauf mit echten lokalen
   HTTP-Listenern auf Loopback, keine reine Offline-Prüfung. Prüft Parser,

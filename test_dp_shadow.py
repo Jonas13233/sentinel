@@ -232,6 +232,99 @@ class ShadowTests(unittest.TestCase):
                 self.drive()
             self.assertTrue(all(r.kind == "diag" for r in self.bus.requests))
 
+    def test_codec_cannot_hide_missing_watchdog_or_raw_foreign_master(self):
+        for error in ("watchdog", "master", "lock", "extension", "extended_lock"):
+            self.bus = Bus()
+            original = self.bus.write
+            decode = self.bus.diag
+
+            def write(data):
+                count = original(data)
+                if self.bus.pending.kind == "diag" and self.bus.configured == {1, 2}:
+                    du = bytearray(self.bus.frame.du)
+                    if error == "master":
+                        du[3] = 9
+                    if error == "lock":
+                        du[0] = 128
+                    if error == "watchdog":
+                        du[1] = 4
+                    if error in ("extension", "extended_lock"):
+                        du.append(170)
+                        self.bus.locked = error == "extended_lock"
+                    self.bus.frame.du = du
+                return count
+
+            def misleading(frame):
+                value = decode(frame)
+                if self.bus.configured == {1, 2}:
+                    value.masterAddr, value.b0, value.b1 = 0, 0, 12
+                return value
+
+            self.bus.write = write
+            self.bus.diag = misleading
+            conflict = error in ("lock", "master", "extended_lock")
+            with self.assertRaisesRegex(cli.WireError, "nicht exklusiv" if conflict else "nicht bestätigt"):
+                self.drive()
+            self.assertEqual(self.link._contended, conflict)
+            self.assertEqual([r.da for r in self.bus.requests if r.kind == "dx"], [] if conflict else [1, 1])
+            self.assertEqual(self.bus.configured, {1, 2})
+            self.assertTrue(self.bus.closed)
+
+    def test_first_station_decoder_watchdog_mismatch_blocks_data_exchange(self):
+        self.bus.watchdog = False
+        decode = self.bus.diag
+
+        def false_watchdog(frame):
+            value = decode(frame)
+            if value.masterAddr == 0:
+                value.b1 |= 8
+            return value
+
+        self.bus.diag = false_watchdog
+        with self.assertRaisesRegex(cli.WireError, "DP-Decoder"):
+            self.drive()
+        self.assertEqual(self.bus.dx, 0)
+        self.assertEqual(self.bus.configured, {1})
+
+    @unittest.skipUnless(LIBRARY.is_file(), "Optionalen Rust-Kern zuerst lokal bauen.")
+    def test_cli_rust_diagnosis_separate_from_scan_stop_deadline_lockout(self):
+        execute = cli.RustDiagnosis.__call__
+        for failure in ("", "reject", "stop", "deadline"):
+            self.bus = Bus()
+            root = TemporaryDirectory()
+            self.addCleanup(root.cleanup)
+            calls = []
+
+            def probe(check, raw, master):
+                result = execute(check, raw, master)
+                calls.append(result)
+                if len(calls) == 8:
+                    if failure == "reject":
+                        return 23, 2
+                    if failure == "stop":
+                        cli.signal.signal.call_args_list[0].args[1](cli.signal.SIGINT, None)
+                    if failure == "deadline":
+                        self.bus.now += .301
+                return result
+
+            key = f"NULLRUN M0 S1 S2 S3 2 {sha256(encode()).hexdigest()[:12]} " + "ab"*8
+            args = ["--rust-diagnosis", "--port", "/synthetic", "--rounds", "2"]
+            with (patch.object(cli.shadow_lock, "_ROOT", Path(root.name)),
+                  patch.object(cli.RustDiagnosis, "__call__", probe)):
+                code, out, err, opened = self.invoke(args, tty=True, answer=key)
+            self.assertEqual((opened, self.bus.closed), (1, True))
+            self.assertEqual(calls[:6], [(23, 2), (23, 2), (21, 2)] * 2)
+            self.assertEqual(calls[6:], [(23, 3), (23, 3)] + ([] if failure else [(21, 3)]))
+            self.assertEqual(code, int(bool(failure)), err)
+            self.assertEqual(bool(list(Path(root.name).iterdir())), bool(failure))
+            self.assertIn("Scankern: Python", out)
+            self.assertEqual("SENTINEL-MISCHLAUF" in out, not failure)
+            if failure:
+                self.assertNotIn(" IW=", out + err)
+                self.assertNotIn(3, self.bus.configured)
+            self.assertEqual(self.bus.dx, 18 if not failure else 2 if failure == "reject" else 4)
+            self.assertTrue(all(not any(r.du) for r in self.bus.requests if r.kind == "dx"))
+
     def test_missing_ack_or_watchdog_means_no_process_data(self):
         for field in ("fail_ack", "watchdog"):
             self.bus = Bus()
