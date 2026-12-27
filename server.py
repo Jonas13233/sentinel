@@ -20,6 +20,7 @@ from bench_transfer import inspect_project, prepare_transfer
 from event_store import EventStore
 from modbus_read import ModbusReader, report_to_stderr
 from mqtt_publish import MqttPublisher
+from opcua_read import OpcUaReader
 from project_store import (build_runtime, load_project, parse_project_json, project_of,
                            save_project, validate_project)
 from retain_store import RetainError, restore_checkpoint, save_checkpoint
@@ -989,8 +990,8 @@ def _close_modbus_reader(reader):
             _report_modbus("Adapter konnte nicht sauber beendet werden.")
 
 
-def _mqtt_callbacks(server, stations, stopping):
-    """Bind one sample at a time to the Runtime instance it came from."""
+def _station_callbacks(server, stopping, copy_words):
+    """Give each adapter its own one-shot binding to the sampled Runtime."""
     sampled_runtime = None
 
     def snapshot():
@@ -1005,8 +1006,8 @@ def _mqtt_callbacks(server, stations, stopping):
             runtime = getattr(server, "runtime", None)
             if runtime is None:
                 return None
-            words = tuple(row for row in runtime.station_words() if row[0] in stations)
-            if stopping():
+            words = copy_words(runtime)
+            if words is None or stopping():
                 return None
             sampled_runtime = runtime
             return words
@@ -1028,6 +1029,35 @@ def _mqtt_callbacks(server, stations, stopping):
     return snapshot, current
 
 
+def _mqtt_callbacks(server, stations, stopping):
+    return _station_callbacks(server, stopping, lambda runtime: tuple(
+        row for row in runtime.station_words() if row[0] in stations))
+
+
+def _opcua_callbacks(server, stations, stopping):
+    def copy_words(runtime):
+        # Reject inconsistent rows before projecting onto the allowlist.
+        rows = runtime.station_words()
+        if type(rows) is not tuple:
+            return None
+        selected = []
+        seen = set()
+        for row in rows:
+            if type(row) is not tuple or len(row) != 3:
+                return None
+            address, inputs, outputs = row
+            if (type(address) is not int or not 0 <= address <= 125 or address == 2
+                    or address in seen or type(inputs) is not int or not 0 <= inputs <= 65535
+                    or type(outputs) is not int or not 0 <= outputs <= 65535):
+                return None
+            seen.add(address)
+            if address in stations:
+                selected.append(row)
+        return tuple(selected)
+
+    return _station_callbacks(server, stopping, copy_words)
+
+
 def _report_mqtt(message):
     report_to_stderr(f"MQTT: {message}")
 
@@ -1038,6 +1068,18 @@ def _close_mqtt_publisher(publisher):
             publisher.close()
         except Exception:
             _report_mqtt("Adapter konnte nicht sauber beendet werden.")
+
+
+def _report_opcua(message):
+    report_to_stderr(f"OPC UA: {message}")
+
+
+def _close_opcua_reader(reader):
+    if reader is not None:
+        try:
+            reader.close()
+        except Exception:
+            _report_opcua("Adapter konnte nicht sauber beendet werden.")
 
 
 def main(argv=None):
@@ -1057,7 +1099,15 @@ def main(argv=None):
         "aktuell konfigurierten Adressen der separaten statischen MQTT-Freigabe, auch nach "
         "Projektersatz; ohne Treffer ist die Stationsliste leer. Die letzte Prüfung vor dem "
         "Senden ist nicht atomar mit Projektersatz oder Beenden. Der Simulator kontrolliert "
-        "weder Brokerzugriff noch Weiterleitung und bestätigt keine Zustellung."
+        "weder Brokerzugriff noch Weiterleitung und bestätigt keine Zustellung. "
+        "OPC UA ist standardmäßig aus und erfordert --local-opcua-port, mindestens ein "
+        "--opcua-station und separat bereitgestelltes asyncua 3.0.1. Endpoint: "
+        "opc.tcp://127.0.0.1:<port>/sentinel/. Nur für ein anonymes lokales Leselabor ohne "
+        "Verschlüsselung oder Rollenabnahme. IW und Soll-QW (0 in STOP, keine physische "
+        "Rückmeldung) haben eine separate statische Freigabe. Getrennte Lesezugriffe auf "
+        "mehrere Knoten ergeben kein garantiert gemeinsames Abbild. Keine bestätigte "
+        "Interoperabilität oder Zertifizierung. Beim Beenden wartet der Join höchstens "
+        "0,5 s auf den OPC-UA-Worker, ohne vollständiges Aufräumen zu garantieren."
     ))
     parser.add_argument("--bind", help="Konkrete Heimnetz-IP oder Loopback (Standard: 127.0.0.1)")
     parser.add_argument("--project", type=Path, default=ROOT.parent / "data/project.json")
@@ -1072,6 +1122,10 @@ def main(argv=None):
                         help="MQTT-Testbroker auf 127.0.0.1 (1024–65535; nicht der Web- oder Modbus-Port)")
     parser.add_argument("--mqtt-station", type=int, action="append", metavar="ADRESSE",
                         help="Stationsadresse separat für MQTT freigeben (0–125 außer 2; wiederholbar)")
+    parser.add_argument("--local-opcua-port", type=int, metavar="PORT",
+                        help="Lesendes OPC UA nur auf 127.0.0.1 (1024–65535; eigener Port)")
+    parser.add_argument("--opcua-station", type=int, action="append", metavar="ADRESSE",
+                        help="Stationsadresse separat für OPC UA freigeben (0–125 außer 2; wiederholbar)")
     args = parser.parse_args(argv)
     if args.local_recipes and args.bind != "127.0.0.1":
         parser.error("--local-recipes erfordert ein explizites --bind 127.0.0.1.")
@@ -1110,6 +1164,22 @@ def main(argv=None):
             parser.error("--mqtt-station muss zwischen 0 und 125 liegen (außer 2).")
         if len(mqtt_stations) != len(selected_mqtt_stations):
             parser.error("--mqtt-station darf dieselbe Adresse nicht mehrfach freigeben.")
+    opcua_port = args.local_opcua_port
+    selected_opcua_stations = args.opcua_station or ()
+    opcua_stations = frozenset(selected_opcua_stations)
+    if (opcua_port is not None) != bool(selected_opcua_stations):
+        parser.error("--local-opcua-port und mindestens ein --opcua-station sind gemeinsam erforderlich.")
+    if opcua_port is not None:
+        if not 1024 <= opcua_port <= 65535:
+            parser.error("--local-opcua-port muss zwischen 1024 und 65535 liegen.")
+        if bind != "127.0.0.1":
+            parser.error("--local-opcua-port ist nur bei Simulator-Bind 127.0.0.1 zulässig.")
+        if opcua_port in (_WEB_PORT, modbus_port, mqtt_port):
+            parser.error("--local-opcua-port darf nicht dem Web-, Modbus- oder MQTT-Port entsprechen.")
+        if any(not 0 <= address <= 125 or address == 2 for address in opcua_stations):
+            parser.error("--opcua-station muss zwischen 0 und 125 liegen (außer 2).")
+        if len(opcua_stations) != len(selected_opcua_stations):
+            parser.error("--opcua-station darf dieselbe Adresse nicht mehrfach freigeben.")
     stopping = False
 
     def request_stop(_signum, _frame):
@@ -1132,7 +1202,7 @@ def main(argv=None):
             def adapters_stopping():
                 return stopping or server.done.is_set()
 
-            reader = publisher = None
+            reader = publisher = opcua_reader = None
             try:
                 if modbus_port is not None and not adapters_stopping():
                     try:
@@ -1157,14 +1227,28 @@ def main(argv=None):
                         _close_mqtt_publisher(publisher)
                         publisher = None
                         _report_mqtt("Adapter konnte nicht gestartet werden; der Websimulator läuft weiter.")
+                if opcua_port is not None and server._ready.is_set() and not adapters_stopping():
+                    try:
+                        opcua_snapshot, opcua_current = _opcua_callbacks(server, opcua_stations, adapters_stopping)
+                        opcua_reader = OpcUaReader(opcua_port, opcua_stations, opcua_snapshot,
+                                                   current=opcua_current, stopping=adapters_stopping)
+                        if not adapters_stopping():
+                            opcua_reader.start()
+                    except Exception:
+                        _close_opcua_reader(opcua_reader)
+                        opcua_reader = None
+                        _report_opcua("Adapter konnte nicht gestartet werden; der Websimulator läuft weiter.")
                 done = getattr(server, "done", None)
                 while not (done is not None and done.is_set()) and not stopping:
                     server.handle_request()
             finally:
                 try:
-                    _close_mqtt_publisher(publisher)
+                    _close_opcua_reader(opcua_reader)
                 finally:
-                    _close_modbus_reader(reader)
+                    try:
+                        _close_mqtt_publisher(publisher)
+                    finally:
+                        _close_modbus_reader(reader)
     except RetainError as exc:
         parser.exit(1, f"SENTINEL Simulator: {exc}\n")
     finally:

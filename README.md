@@ -54,6 +54,21 @@ Hardwarefreigabe. Siehe [Startoptionen, Datenformat und Protokollbelege](MQTT.md
 Die gezielte Offline-Prüfung lautet
 `python3 -B -m unittest test_mqtt_publish test_mqtt_service` (keine echten Sockets).
 
+## Simulator-Stationswörter lokal über OPC UA lesen
+
+Der OPC-UA-Server ist standardmäßig vollständig aus. Er benötigt beim
+Simulator-Bind `127.0.0.1` sowohl `--local-opcua-port PORT` als auch mindestens
+ein `--opcua-station ADRESSE`. Nur dieser getrennte Worker benötigt Python ab
+3.11 und separat bereitgestelltes `asyncua==3.0.1`; der Grundbetrieb bleibt
+bei Python ab 3.9 und Standardbibliothek. Das anonyme, unverschlüsselte
+Loopback-Leselabor bietet je freigegebener Station ein simuliertes
+Eingangswort (`IW`) und Sollausgangswort (`QW`), keine physische Rückmeldung
+und keinen Zugriff auf Live, PROFIBUS-DP oder Hardware.
+Siehe [Startoptionen, Knoten, Status und Bedienfolge](OPCUA.md).
+Die gezielte Offline-Prüfung mit In-Memory-Doubles lautet
+`python3 -B -m unittest test_opcua_read test_opcua_service`. Echte
+SDK-Ausführung und Interoperabilität sind nicht nachgewiesen.
+
 ## Simulatorprojekte offline versionieren
 
 Mit `project_versions.py` lokale Stände gültiger Simulatorprojekte (V1–V5)
