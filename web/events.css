@@ -1,0 +1,51 @@
+/* Nur die historische Ereignisanzeige des Simulators. */
+#events-panel {
+  min-width: 0;
+  scroll-margin-block: .5rem;
+  overflow-wrap: anywhere;
+}
+#events-panel [hidden] { display: none; }
+#events-panel #events-fetch { min-height: 2.75rem; max-width: 100%; }
+#events-panel #events-fetch[aria-disabled="true"] { cursor: default; opacity: .7; }
+#events-status { color: var(--muted); }
+#events-status[data-error="true"] { color: #842737; font-weight: 650; }
+#events-list {
+  display: grid;
+  min-width: 0;
+  gap: .45rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+#events-list .events-entry {
+  --events-ink: #244e72;
+  --events-bg: #f0f5fa;
+  display: grid;
+  min-width: 0;
+  gap: .3rem;
+  padding: .5rem .65rem;
+  border: 1px solid var(--edge);
+  border-inline-start: .25rem solid var(--events-ink);
+  border-radius: .3rem;
+  background: var(--events-bg);
+}
+#events-list .events-entry[data-kind="SCAN_ERROR"] { --events-ink: #842737; --events-bg: #fff3f4; }
+#events-list .events-entry[data-kind="RECOVERED"] { --events-ink: #185c47; --events-bg: #eef8f3; }
+#events-list .events-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: .8rem;
+  row-gap: .15rem;
+  min-width: 0;
+  font-size: .85rem;
+}
+#events-list .events-meta > * { min-width: 0; }
+#events-list .events-sequence, #events-list .events-time { font-variant-numeric: tabular-nums; }
+#events-list .events-kind { color: var(--events-ink); font-weight: 750; }
+#events-list .events-mode { font-weight: 650; }
+#events-list .events-message { white-space: pre-wrap; }
+@media (max-width: 31rem) {
+  #events-list .events-time { flex-basis: 100%; }
+  #events-panel #events-fetch { width: 100%; }
+}

@@ -15,6 +15,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from bench_transfer import inspect_project, prepare_transfer
+from event_store import EventStore
 from project_store import (build_runtime, load_project, parse_project_json, project_of,
                            save_project, validate_project)
 from retain_store import RetainError, restore_checkpoint, save_checkpoint
@@ -44,6 +45,8 @@ ASSETS = {
     "/io-map-panel.js": ("io-map-panel.js", "text/javascript"),
     "/trace.js": ("trace.js", "text/javascript"),
     "/trace.css": ("trace.css", "text/css"),
+    "/events.js": ("events.js", "text/javascript"),
+    "/events.css": ("events.css", "text/css"),
     "/style.css": ("style.css", "text/css"),
     "/flow.css": ("flow.css", "text/css"),
 }
@@ -169,6 +172,33 @@ class _SimulatorStopping(Exception):
     pass
 
 
+def _mark_trace_broken(server, trace):
+    # The recorder may also fail to mark itself. Keep it disabled until replacement.
+    server._broken_trace = trace
+    try:
+        trace.mark_broken()
+    except Exception:
+        pass
+
+
+def _trace_broken(server, trace):
+    if trace is getattr(server, "_broken_trace", None):
+        return True
+    try:
+        return bool(trace.broken)
+    except Exception:
+        _mark_trace_broken(server, trace)
+        return True
+
+
+def _new_event_store():
+    try:
+        return EventStore()
+    except Exception:
+        # Fail open for the runtime, but never offer an incomplete history.
+        return None
+
+
 class Simulator(ThreadingHTTPServer):
     def __init__(self, port=8080, bind="127.0.0.1", project=None, hardware_status=None):
         address = IPv4Address(bind)
@@ -199,6 +229,7 @@ class Simulator(ThreadingHTTPServer):
             else:
                 self.runtime = load_project(self._checkpoint_project)
             self.trace = TraceStore(project_of(self.runtime)["addresses"])
+            self.events = _new_event_store()
             # Start the thread before consuming a checkpoint, but don't allow a
             # tick until restore succeeded. serve_forever/handle_request are not
             # called until the constructor returns.
@@ -219,31 +250,48 @@ class Simulator(ThreadingHTTPServer):
                 if self.done.is_set():
                     break
                 runtime, trace = self.runtime, self.trace
-                if trace.broken:
+                events = getattr(self, "events", None)
+                if events is not None:
+                    before_mode, generation = runtime.mode, runtime.stop_generation
+                recording = trace is not None and not _trace_broken(self, trace)
+                if recording:
+                    try:
+                        before_seq = trace.sequence
+                        record = trace.record
+                    except Exception:
+                        _mark_trace_broken(self, trace)
+                        recording = False
+                if recording:
+                    # Runtime isolates recorder exceptions from execution and STOP.
+                    runtime.tick(record=record)
+                else:
                     runtime.tick()
+                if events is not None:
+                    try:
+                        # A failed scan calls STOP even if the simulator was already in STOP.
+                        failed = runtime.stop_generation != generation
+                        detail = getattr(runtime, "scan_error_code", None) if failed else None
+                        if type(detail) is not str or detail not in ("TIME", "INPUT", "MODE"):
+                            detail = None
+                        events.tick(before_mode, runtime.mode, failed, detail)
+                    except Exception:
+                        # No retry or restart: recording may have partially succeeded.
+                        self.events = None
+                if not recording:
                     continue
-                try:
-                    before = trace.sequence
-                except Exception:
-                    trace.mark_broken()
-                    runtime.tick()
-                    continue
-
-                # Runtime isolates recorder exceptions from execution and STOP.
-                runtime.tick(record=trace.record)
                 try:
                     after = trace.sequence
-                    if after == before and getattr(runtime, "trace_error", None):
+                    if after == before_seq and getattr(runtime, "trace_error", None):
                         try:
                             trace.record_gap(runtime.stop_generation)
                         except Exception:
                             # Even the repair could raise after committing; check before giving up.
                             pass
                         after = trace.sequence
-                    if after != before + 1:
-                        trace.mark_broken()
+                    if after != before_seq + 1:
+                        _mark_trace_broken(self, trace)
                 except Exception:
-                    trace.mark_broken()
+                    _mark_trace_broken(self, trace)
 
     def server_close(self):
         with self._close_lock:
@@ -275,7 +323,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         super().log_request(code, size)
 
-    def send(self, code, body, mime="application/json"):
+    def send(self, code, body, mime="application/json", *, event_project=None):
         if mime == "application/json":
             body = json.dumps(body, allow_nan=False).encode()
         self.send_response(code)
@@ -284,6 +332,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
+        if event_project is not None:
+            self.send_header("X-Sentinel-Event-Project", event_project)
         try:
             self.end_headers()
             self.wfile.write(body)
@@ -318,9 +368,21 @@ class Handler(BaseHTTPRequestHandler):
             server._run_epoch_stop_generation = generation
         return epoch
 
-    def _state_locked(self):
+    def _state_response_locked(self):
         epoch = self._run_epoch_locked()
-        return {**self.server.runtime.state(), "run_epoch": epoch}
+        state = {**self.server.runtime.state(), "run_epoch": epoch}
+        try:
+            event_project = getattr(getattr(self.server, "events", None), "project_id", None)
+        except Exception:
+            event_project = None
+        if type(event_project) is not str or re.fullmatch(r"[0-9a-f]{32}", event_project) is None:
+            event_project = None
+        return state, event_project
+
+    def _send_state(self, status, state, event_project):
+        if event_project is None:
+            return self.send(status, state)
+        return self.send(status, state, event_project=event_project)
 
     def _trace(self, query):
         match = re.fullmatch(r"address=(0|[1-9][0-9]{0,2})", query)
@@ -332,8 +394,16 @@ class Handler(BaseHTTPRequestHandler):
         try:
             with self.server.lock:
                 trace = getattr(self.server, "trace", None)
-                broken = trace is not None and trace.broken
-                snapshot = trace.snapshot(address) if trace is not None and not broken else None
+                broken = trace is not None and _trace_broken(self.server, trace)
+                snapshot = None
+                if trace is not None and not broken:
+                    try:
+                        snapshot = trace.snapshot(address)
+                    except ValueError:
+                        raise  # Nicht konfigurierte Stationsadresse.
+                    except Exception:
+                        _mark_trace_broken(self.server, trace)
+                        broken = True
                 if snapshot is not None and getattr(self.server.runtime, "trace_error", None):
                     snapshot["recorder_error"] = True
         except ValueError:
@@ -344,16 +414,31 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(503, {"error": "Signalaufzeichnung nicht verfügbar."})
         return self.send(200, snapshot)
 
+    def _events(self):
+        try:
+            with self.server.lock:
+                events = getattr(self.server, "events", None)
+                snapshot = events.snapshot() if events is not None else None
+        except RuntimeError:
+            snapshot = None
+        if snapshot is None:
+            return self.send(503, {"error": "Fehlerhistorie wegen eines internen Fehlers nicht verfügbar."})
+        return self.send(200, snapshot)
+
     def do_GET(self):
         if not self.local():
             return
         if self.path == "/api/state":
             with self.server.lock:
-                state = self._state_locked()
-            return self.send(200, state)
-        path, _, query = self.path.partition("?")
+                state, event_project = self._state_response_locked()
+            return self._send_state(200, state, event_project)
+        path, separator, query = self.path.partition("?")
         if path == "/api/trace":
             return self._trace(query)
+        if path == "/api/events":
+            if separator:
+                return self.send(400, {"error": "Die Fehlerhistorie erwartet keine Parameter."})
+            return self._events()
         if self.path == "/api/hardware":
             empty = {"active": False, "stations": [], "timestamp": None}
             try:
@@ -388,7 +473,7 @@ class Handler(BaseHTTPRequestHandler):
         with server.lock:
             self._require_active_locked()
             if getattr(server, "project_read_only", False):
-                return 503, {"error": "Projekt ist schreibgeschützt; Speichern ist deaktiviert."}
+                return 503, {"error": "Projekt ist schreibgeschützt; Speichern ist deaktiviert."}, None
             runtime = server.runtime
             current = project_of(runtime)
             has_graph = "graph" in current
@@ -406,7 +491,7 @@ class Handler(BaseHTTPRequestHandler):
                                  and _normalize_line_endings(expected) == current["program"]))
                 draft = {"addresses": current["addresses"], "program": data["program"], "symbols": symbols}
             if not matches:
-                return 409, {"error": "Serverprojekt wurde inzwischen geändert."}
+                return 409, {"error": "Serverprojekt wurde inzwischen geändert."}, None
             if method == "set_program" and has_graph:
                 language = current["graph"]["language"]
                 raise ValueError(f"{language}-Projekte können nur über /api/project bearbeitet werden.")
@@ -414,19 +499,23 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Projektänderungen sind nur in STOP erlaubt.")
             stop_generation = runtime.stop_generation
 
-        # Prepare the new runtime and ring (including its ID) outside the scan lock.
+        # Prepare the new runtime and rings (including their IDs) outside the scan lock.
         replacement = build_runtime(draft)
         candidate = project_of(replacement)
         trace = TraceStore(candidate["addresses"])
+        has_events = hasattr(server, "events")
+        events = _new_event_store() if has_events else None
+        if has_events and events is None:
+            return 503, {"error": "Neue Fehlerhistorie konnte nicht angelegt werden; Projekt nicht übernommen."}, None
         with server.lock:
             self._require_active_locked()
             if server.runtime.mode != "STOP":
                 raise ValueError("Projektänderungen sind nur in STOP erlaubt.")
             # The confirmation only applies to this runtime in this STOP generation.
             if server.runtime is not runtime:
-                return 409, {"error": "Serverprojekt wurde inzwischen geändert."}
+                return 409, {"error": "Serverprojekt wurde inzwischen geändert."}, None
             if runtime.stop_generation != stop_generation:
-                return 409, {"error": "STOP-Zustand wurde inzwischen geändert."}
+                return 409, {"error": "STOP-Zustand wurde inzwischen geändert."}, None
             state = runtime.state()
             if candidate == current:
                 replacement.restore_retained(runtime.retained_values())
@@ -440,9 +529,13 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 save_project(server.project, replacement)
             except OSError:
-                return 503, {"error": "Projekt konnte nicht gespeichert werden."}
+                return 503, {"error": "Projekt konnte nicht gespeichert werden."}, None
             server.runtime, server.trace = replacement, trace
-            return 200, self._state_locked()
+            server._broken_trace = None
+            if has_events:
+                server.events = events
+            state, event_project = self._state_response_locked()
+            return 200, state, event_project
 
     def do_POST(self):
         if not self.local():
@@ -496,9 +589,9 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(data, dict) or set(data) - optional != set(keys):
                 raise ValueError("Unerwartete Felder.")
             if method in ("set_program", "set_project"):
-                status, state = self._replace_project(method, data)
+                status, state, event_project = self._replace_project(method, data)
             else:
-                status = 200
+                status, event_project = 200, None
                 with self.server.lock:
                     self._require_active_locked()
                     runtime = self.server.runtime
@@ -514,11 +607,18 @@ class Handler(BaseHTTPRequestHandler):
                                   and data.get("run_epoch") != self._run_epoch_locked()):
                                 status, state = 409, {"error": "RUN-Epoche fehlt oder ist nicht mehr aktuell."}
                         if status == 200:
+                            events = getattr(self.server, "events", None)
+                            before = runtime.mode if events is not None else None
                             runtime.set_mode(mode)
+                            if events is not None and runtime.mode != before:
+                                try:
+                                    events.mode_change(before, runtime.mode)
+                                except Exception:
+                                    self.server.events = None
                     else:
                         getattr(runtime, method)(*(data[k] for k in keys))
                     if status == 200:
-                        state = self._state_locked()
+                        state, event_project = self._state_response_locked()
         except _SimulatorStopping:
             return self.send(503, {"error": "Simulator wird beendet."})
         except (ValueError, TypeError, RecursionError) as exc:
@@ -526,7 +626,7 @@ class Handler(BaseHTTPRequestHandler):
             if isinstance(exc, ValidationError) and exc.diagnostic["field"] == "graph":
                 error["field"] = "graph"
             return self.send(400, error)
-        self.send(status, state)
+        self._send_state(status, state, event_project)
 
 
 def main(argv=None):

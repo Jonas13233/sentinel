@@ -63,6 +63,17 @@ RUN-Startabstände (Zeitstempel mit µs-Auflösung), getrennt von der Live-Stati
 Die Zahl der Abstände über 100 ms ist rein informativ, kein Watchdog und keine
 harte Frist. Siehe [Bedienung, API und reproduzierbare Referenzfolgen](AUFZEICHNUNG.md).
 
+## Simulator-Fehlerhistorie ansehen
+
+Im Simulator **Fehlerhistorie → Historie abrufen** wählen. Die Anzeige ist
+eine historische Momentaufnahme des geladenen Projekts, keine aktuelle
+Diagnose. Der Server sammelt bis zu 128 Scanfehler, Moduswechsel und
+Wiederkehrereignisse insgesamt im RAM, auch ohne geöffneten Browser. Die
+Ereignisnummer bestimmt die Reihenfolge; in der Liste steht das neueste
+Ereignis zuerst. Der Abruf schaltet nichts. Ein neuer RUN-Befehl ist noch
+keine Wiederkehr: Erst ein erfolgreicher RUN-Zyklus nach einem Fehler zählt.
+Siehe [Bedienung, API und Offline-Referenzfolge](FEHLERHISTORIE.md).
+
 ## Kontaktplan (KOP) ausprobieren
 
 In **STOP** [`examples/kontaktplan.json`](examples/kontaktplan.json) über
@@ -955,6 +966,9 @@ nicht öffnen. Einzelheiten und Grenzen: [LIVE.md](LIVE.md).
   E/A-Zyklen, STOP, Projektdateien, Konfliktbehandlung und Runner-Fehlerpfade. Mit pyprofibus 1.13 und pySerial
   im Interpreter zusätzlich DPM1 mit zwei virtuellen ET 200L auf einer
   rein emulierten seriellen Leitung (keine echten Geräte).
+- `python3 -B -m unittest -v test_events`: Simulator-Fehlerhistorie mit
+  kontrollierten Uhren und HTTP-Handler im Speicher, ohne Socket, Geräte oder
+  Projektdatei. Referenzfolge und erwartete Ereignisse: [FEHLERHISTORIE.md](FEHLERHISTORIE.md#offline-referenzfolge).
 - Gezielt `python3 -m unittest -v test_engineering`: Symbolik,
   Projektformate und Validierungs-API.
 - `python3 -B -m unittest -v test_kop`: V3-Auswertung, Projektdatei, Grenzen,

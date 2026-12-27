@@ -45,8 +45,9 @@ class MemoryHandler(Handler):
         else:
             self.do_GET()
 
-    def send(self, code, body, mime="application/json"):
+    def send(self, code, body, mime="application/json", *, event_project=None):
         self.response = code, body
+        self.event_project = event_project
 
 
 class RetainServiceTest(unittest.TestCase):

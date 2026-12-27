@@ -7,11 +7,13 @@
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="/flow.css">
   <link rel="stylesheet" href="trace.css">
+  <link rel="stylesheet" href="/events.css">
   <script src="st-editor.js" defer></script>
   <script src="kop.js" defer></script>
   <script src="fup.js" defer></script>
   <script src="sfc.js" defer></script>
   <script src="trace.js" defer></script>
+  <script src="/events.js" defer></script>
   <script src="app.js" defer></script>
   <script src="logic-builder.js" defer></script>
   <script src="gsd.js" defer></script>
@@ -73,6 +75,7 @@
             </details></li>
             <li><a href="#stationen">E/A-Monitor</a></li>
             <li><a href="#trace-panel">Signalaufzeichnung</a></li>
+            <li><a href="#events-panel">Fehlerhistorie</a></li>
             <li><a href="#hardware">Hardwarediagnose</a></li>
           </ul>
         </details></li>
@@ -621,6 +624,24 @@ S5.Q0 := M.Aktiv;</code></pre>
           </div>
         </div>
         <noscript>Für den manuellen Abruf der Signalaufzeichnung muss JavaScript aktiviert sein.</noscript>
+      </section>
+      <section id="events-panel" class="panel" aria-labelledby="events-title" tabindex="-1">
+        <header class="module-head">
+          <div>
+            <p class="eyebrow">Simulation / Ereignisse</p>
+            <h2 id="events-title">Fehlerhistorie</h2>
+          </div>
+        </header>
+        <p id="events-help"><strong>Historische Momentaufnahme, keine aktuelle Diagnose.</strong> Der Simulator
+          hält für das jeweils geladene Projekt bis zu 128 Ereignisse im Arbeitsspeicher: Scanfehler,
+          Moduswechsel und den ersten erfolgreichen RUN-Zyklus nach einem Fehler. Die Ereignisnummer bestimmt
+          die Reihenfolge (neueste zuerst), auch bei abweichender Uhrzeit. Der Abruf ändert den Simulator nicht.</p>
+        <div class="actions">
+          <button id="events-fetch" type="button" aria-describedby="events-help" aria-controls="events-list" disabled>Historie abrufen</button>
+        </div>
+        <p id="events-status" role="status" aria-atomic="true">Warte auf einen bestätigten Simulatorstand …</p>
+        <ol id="events-list" role="list" aria-label="Simulatorereignisse, neueste zuerst" reversed hidden></ol>
+        <noscript>Für den manuellen Abruf der Fehlerhistorie muss JavaScript aktiviert sein.</noscript>
       </section>
       <section id="hardware" class="panel diagnosis" aria-labelledby="hardware-title" tabindex="-1">
         <h2 id="hardware-title">Hardwarediagnose · Nur Anzeige</h2>

@@ -873,7 +873,7 @@ class Runtime:
         self._observation_clock_ns = None  # Letzte gültige Altersmessung im selben RUN.
         self._tick_capture = None
         self._trace_error = None
-        self._scan_error = None
+        self._scan_error = self._scan_error_code = None
         self._cycle_ms = 0.0
         self._inputs = dict.fromkeys(self._addresses, 0)
         self._outputs = dict.fromkeys(self._addresses, 0)
@@ -887,21 +887,21 @@ class Runtime:
         self._block_types = {}
         self._retained_names = ()
 
-    def _copy_inputs(self, input_words):
+    def _copy_inputs(self, input_words, invalid):
         addresses_error = "Eingangsabbild muss genau die konfigurierten Stationsadressen enthalten."
         if not isinstance(input_words, Mapping) or len(input_words) != len(self._addresses):
-            raise ValueError(addresses_error)
+            raise invalid("INPUT", addresses_error)
         inputs = {}
         for address in input_words:
             # Auch bei inkonsistenten Mapping-Implementierungen bleibt die Kopie begrenzt.
             if type(address) is not int or address not in self._inputs or address in inputs:
-                raise ValueError(addresses_error)
+                raise invalid("INPUT", addresses_error)
             word = input_words[address]
             if type(word) is not int or not 0 <= word <= 0xFFFF:
-                raise ValueError("Eingangswort muss int von 0 bis 65535 sein.")
+                raise invalid("INPUT", "Eingangswort muss int von 0 bis 65535 sein.")
             inputs[address] = word
         if len(inputs) != len(self._addresses):
-            raise ValueError(addresses_error)
+            raise invalid("INPUT", addresses_error)
         return inputs
 
     def scan(self, input_words: Mapping[int, int], *, now_ns: int | None = None) -> dict[int, int]:
@@ -917,14 +917,22 @@ class Runtime:
         running = mode == "RUN"
         sfc_cursor = self._sfc_cursor
         sfc_plan = self._instructions if sfc_cursor is not None else None
+        error_code = None
+
+        def invalid(code, message):
+            # Nur die eigenen Prüfstellen setzen den Code dieses Scans.
+            nonlocal error_code
+            error_code = code
+            return ValueError(message)
+
         try:
             start = perf_counter()
             now = self._clock_ns() if now_ns is None else now_ns
             if type(now) is not int or now < 0:
-                raise ValueError("Scanzeit muss eine nichtnegative ganze Zahl sein (int).")
+                raise invalid("TIME", "Scanzeit muss eine nichtnegative ganze Zahl sein (int).")
             if running and self._last_scan_ns is not None and now < self._last_scan_ns:
-                raise ValueError("Scanzeit ist in RUN rückläufig.")
-            inputs = self._copy_inputs(input_words)
+                raise invalid("TIME", "Scanzeit ist in RUN rückläufig.")
+            inputs = self._copy_inputs(input_words, invalid)
             outputs = dict.fromkeys(self._addresses, 0)
             pending = self._locals
             observation = None
@@ -948,7 +956,7 @@ class Runtime:
             cycle_ms = (perf_counter() - start) * 1000
             # Auch STOP mit anschließendem RUN verwirft den begonnenen Zyklus.
             if self._mode != mode or self._stop_generation != stop_generation:
-                raise ValueError("Modus oder STOP-Generation hat sich während des Scans geändert.")
+                raise invalid("MODE", "Modus oder STOP-Generation hat sich während des Scans geändert.")
         except Exception as exc:
             self.set_mode("STOP")
             try:
@@ -956,6 +964,7 @@ class Runtime:
             except Exception:
                 detail = ""
             self._scan_error = f"Scan fehlgeschlagen: {detail or type(exc).__name__}"
+            self._scan_error_code = error_code
             raise ScanError(self._scan_error) from exc
         # Erst hier gehören Probe und E/A-Abbild zum übernommenen Scan.
         self._cycle_ms = cycle_ms
@@ -1114,6 +1123,16 @@ class Runtime:
         return self._addresses
 
     @property
+    def scan_error(self) -> str | None:
+        """Letzte Scandiagnose, ohne eine Zustandsprobe oder Uhrabfrage auszulösen."""
+        return self._scan_error
+
+    @property
+    def scan_error_code(self) -> str | None:
+        """Klassifiziert nur eigene Scanvalidierungen, ohne die Rohdiagnose offenzulegen."""
+        return self._scan_error_code
+
+    @property
     def trace_error(self) -> str | None:
         """Letzte interne Aufzeichnungsdiagnose, unabhängig von SPS-Modus und state()."""
         return self._trace_error
@@ -1143,7 +1162,7 @@ class Runtime:
             self._observation = None
             self._observation_clock_ns = None
         else:
-            self._scan_error = None
+            self._scan_error = self._scan_error_code = None
 
     def set_input(self, address, bit, value):
         if type(address) is not int or address not in self._inputs:
@@ -1175,7 +1194,7 @@ class Runtime:
                 and (text == previous
                      or _normalize_program_line_endings(text) == _normalize_program_line_endings(previous))):
             self._program = text
-            self._scan_error = None
+            self._scan_error = self._scan_error_code = None
             return
         parser = _Parser(text, self._addresses, mapping)
         local_initial, block_types, retained_names, definitions = None, {}, (), _NO_POUS
@@ -1194,7 +1213,7 @@ class Runtime:
         self._definitions = definitions
         self._block_types = block_types
         self._retained_names = retained_names
-        self._scan_error = None
+        self._scan_error = self._scan_error_code = None
 
     def set_graph(self, graph, *, symbols):
         """Übernimmt ein vollständig geprüftes KOP-, FUP- oder SFC-Programm; nur in STOP."""
@@ -1218,7 +1237,7 @@ class Runtime:
         self._definitions = _NO_POUS
         self._block_types = {}
         self._retained_names = ()
-        self._scan_error = None
+        self._scan_error = self._scan_error_code = None
 
 
 class _BenchScan:

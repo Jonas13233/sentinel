@@ -164,7 +164,21 @@ function tracePanel(document, nodes) {
   add("dl", "bits", view);
 }
 
-async function fixture(state = stateOf(), { kop = false, fup = false, sfc = false, trace = false } = {}) {
+function eventsPanel(document, nodes) {
+  const root = Object.assign(document.createElement("section"), { id: "events-panel" });
+  nodes.set(root.id, root);
+  for (const [tag, name, props] of [
+    ["button", "fetch", { disabled: true }], ["p", "status", {}], ["ol", "list", { hidden: true }],
+  ]) {
+    const node = Object.assign(document.createElement(tag), { id: `events-${name}`, ...props });
+    nodes.set(node.id, node);
+    root.append(node);
+  }
+}
+
+async function fixture(state = stateOf(), {
+  kop = false, fup = false, sfc = false, trace = false, events = false, stateHeaders,
+} = {}) {
   const nodes = new Map();
   const downloads = [];
   const document = Object.assign(new EventTarget(), {
@@ -192,6 +206,7 @@ async function fixture(state = stateOf(), { kop = false, fup = false, sfc = fals
     for (const id of ids.split(" ")) nodes.set(id, document.createElement(tag));
   }
   if (trace) tracePanel(document, nodes);
+  if (events) eventsPanel(document, nodes);
   const $ = document.getElementById;
   for (const prefix of [...(fup ? ["fup"] : []), ...(sfc ? ["sfc"] : [])]) {
     for (const [suffix, tag] of [["new", "button"], ["panel", "section"], ["editor", "div"]]) {
@@ -225,7 +240,8 @@ async function fixture(state = stateOf(), { kop = false, fup = false, sfc = fals
   const replies = new Map([
     ["GET /api/state", async () => {
       if (state instanceof Error) throw state;
-      return { data: await state };
+      const headers = stateHeaders;
+      return { data: await state, headers };
     }],
     ["GET /api/hardware", () => ({ data: { active: false, stations: [], message: "Offline-Fixture", timestamp: null } })],
   ]);
@@ -253,20 +269,21 @@ async function fixture(state = stateOf(), { kop = false, fup = false, sfc = fals
     async fetch(path, { method, body, mode, redirect, cache, signal }) {
       const payload = body === undefined ? undefined : JSON.parse(body);
       const request = { method, path, payload, mode, redirect };
-      if (path.startsWith("/api/trace")) Object.assign(request, { cache, signal });
+      if (path.startsWith("/api/trace") || path.startsWith("/api/events")) Object.assign(request, { cache, signal });
       calls.push(request);
       const reply = replies.get(`${method} ${path}`);
       if (!reply) throw new Error(`Keine Mock-Antwort für ${method} ${path}`);
-      const { data, status = 200, json = async () => data } = await reply(payload);
-      return { ok: status >= 200 && status < 300, status, json };
+      const { data, status = 200, json = async () => data, headers } = await reply(payload);
+      return { ok: status >= 200 && status < 300, status, json,
+        ...(headers === undefined ? {} : { headers: new Headers(headers) }) };
     },
   };
-  if (trace) {
+  if (trace || events) {
     document.defaultView = window;
     const { fetch, setTimeout, clearTimeout } = context;
     Object.assign(window, { fetch, setTimeout, clearTimeout, AbortController });
   }
-  for (const [name, enabled] of [["kop", kop], ["fup", fup], ["sfc", sfc], ["trace", trace]]) {
+  for (const [name, enabled] of [["kop", kop], ["fup", fup], ["sfc", sfc], ["trace", trace], ["events", events]]) {
     if (enabled) runInNewContext(readFileSync(join(__dirname, "web", `${name}.js`), "utf8"), context, { filename: `web/${name}.js` });
   }
   if (trace) {
@@ -313,8 +330,9 @@ async function fixture(state = stateOf(), { kop = false, fup = false, sfc = fals
     },
     posts: () => calls.filter(({ method }) => method === "POST").map(({ path, payload }) => ({ path, payload })),
     replyTrace: (address, handler) => replies.set(`GET /api/trace?address=${address}`, handler),
-    reply: (path, handler, status = 200) => replies.set(`POST /api/${path}`, async (payload) => ({
-      data: await handler(payload), status,
+    replyEvents: (handler) => replies.set("GET /api/events", handler),
+    reply: (path, handler, status = 200, headers) => replies.set(`POST /api/${path}`, async (payload) => ({
+      data: await handler(payload), status, headers,
     })),
     setState(next) { state = next; },
     async importProject(project) {
@@ -323,8 +341,9 @@ async function fixture(state = stateOf(), { kop = false, fup = false, sfc = fals
       field.dispatchEvent(new Event("change"));
       await flush();
     },
-    async poll(next) {
+    async poll(next, headers) {
       state = next;
+      stateHeaders = headers;
       for (const callback of intervals) callback();
       await flush();
     },
@@ -337,6 +356,583 @@ function edit(control, value) {
   assert.equal(control.value, value);
   control.dispatchEvent(new Event(control.tag === "select" ? "change" : "input"));
 }
+
+const EVENTS_PROJECT_A = "1".repeat(31) + "a";
+const EVENTS_PROJECT_B = "2".repeat(31) + "b";
+const EVENTS_UTC = 1704067200123;
+const changeEvent = (seq, kind = "RUN", utc_ms = EVENTS_UTC) => ({
+  seq, utc_ms, kind, mode: kind === "RUN" || kind === "RECOVERED" ? "RUN" : "STOP",
+  message: { RUN: "Simulator in RUN.", STOP: "Simulator in STOP.", SCAN_ERROR: "Scanfehler im Simulator.",
+    RECOVERED: "Erster erfolgreicher RUN-Zyklus nach dem Scanfehler." }[kind],
+});
+const eventData = (events = [changeEvent(1)], project_id = EVENTS_PROJECT_A, discarded = 0) =>
+  ({ version: 1, project_id, capacity: 128, discarded, events });
+const eventCalls = (f) => f.calls.filter(({ path }) => path.startsWith("/api/events"));
+const eventRows = ({ $ }) => $("events-list").children.map(({ textContent }) => textContent);
+const eventSequences = ({ $ }) => $("events-list").children.map((row) => row.querySelector(".events-sequence").textContent);
+const eventProjectHeaders = (id) => ({ "X-Sentinel-Event-Project": id });
+
+async function getEvents(f, data) {
+  f.replyEvents(() => ({ data }));
+  f.$("events-fetch").click();
+  await flush();
+}
+
+async function beginEventsJSON(f) {
+  const body = deferred(); // Simuliert JSON-Lesen, das auch nach Abort noch fertig wird.
+  let reading = false;
+  f.replyEvents(() => ({ json() { reading = true; return body.promise; } }));
+  f.$("events-fetch").click();
+  await flush();
+  assert.ok(reading, "Der Abruf hat mit dem JSON-Lesen begonnen");
+  return { body, request: eventCalls(f).at(-1) };
+}
+
+test("Fehlerhistorie: Simulator-HTML bindet eigenen Abschnitt, Navigation und Modul vor dem Host ein", () => {
+  const html = readFileSync(join(__dirname, "web", "index.html"), "utf8");
+  const scripts = [...html.matchAll(/<script\b[^>]*\bsrc="\/?([^"]+)"[^>]*\bdefer\b[^>]*>/g)].map(([, src]) => src);
+  assert.ok(scripts.includes("events.js") && scripts.includes("app.js") && scripts.indexOf("events.js") < scripts.indexOf("app.js"));
+  assert.match(html, /<link\b[^>]*rel="stylesheet"[^>]*href="\/?events\.css"/);
+  assert.match(html, /<a\b[^>]*href="#events-panel"[^>]*>Fehlerhistorie<\/a>/);
+  const panel = html.match(/<section\b[^>]*id="events-panel"[^>]*>[\s\S]*?<\/section>/)?.[0];
+  assert.ok(panel);
+  assert.match(panel, /Historische Momentaufnahme, keine aktuelle Diagnose/);
+  assert.match(panel, /<button\b[^>]*id="events-fetch"[^>]*>Historie abrufen<\/button>/);
+  assert.match(panel, /<p\b[^>]*id="events-status"[^>]*role="status"/);
+  assert.match(panel, /<ol\b[^>]*id="events-list"[^>]*\bhidden\b/);
+  assert.equal((panel.match(/<button\b/g) ?? []).length, 1, "Kein Löschen oder Schalten in der Historie");
+});
+
+test("Fehlerhistorie: echter Host ohne Trace, nur manueller GET und keine aus Status oder Entwurf gebildeten Zeilen", async () => {
+  const running = stateOf(BASE, { mode: "RUN", runEpoch: RUN_EPOCH });
+  const failed = stateOf(BASE, { scanError: "Nur aktuelle Diagnose", runEpoch: NEXT_RUN_EPOCH });
+  const f = await fixture(running, { events: true });
+  const { $ } = f;
+  assert.equal(f.window.SentinelTrace, undefined);
+  assert.equal($("events-fetch").disabled, false);
+  await f.poll(failed);
+  assert.match($("scan-error").textContent, /Nur aktuelle Diagnose/);
+  assert.equal($("events-list").hidden, true);
+  assert.deepEqual(eventRows(f), []);
+  assert.deepEqual(eventCalls(f), []);
+
+  await getEvents(f, eventData([]));
+  assert.match($("events-status").textContent, /Historische Momentaufnahme.*keine Ereignisse.*verworfen: 0/i);
+  assert.equal($("events-list").hidden, true);
+  const message = '<img src=x alt="Nur Text"> & '.padEnd(240, "ä");
+  await getEvents(f, eventData([
+    changeEvent(1), { ...changeEvent(2, "SCAN_ERROR", EVENTS_UTC - 123), message },
+    changeEvent(3, "STOP", EVENTS_UTC - 123), changeEvent(4, "RUN", null),
+    changeEvent(5, "RECOVERED", EVENTS_UTC - 123),
+  ]));
+  for (const { method, path, payload, cache, redirect, signal } of eventCalls(f)) {
+    assert.deepEqual({ method, path, payload, cache, redirect },
+      { method: "GET", path: "/api/events", payload: undefined, cache: "no-store", redirect: "error" });
+    assert.ok(signal instanceof AbortSignal && !signal.aborted);
+  }
+  assert.equal($("events-list").hidden, false);
+  const rows = eventRows(f);
+  assert.deepEqual(eventSequences(f), ["#5", "#4", "#3", "#2", "#1"]);
+  assert.match(rows[0], /01\.01\.2024 00:00:00\.000 UTC.*Wiederkehr.*Modus: RUN/);
+  assert.match(rows[1], /Zeit unbekannt.*Moduswechsel.*Modus: RUN/);
+  assert.match(rows[2], /Moduswechsel.*Modus: STOP/);
+  assert.match(rows[3], /Scanfehler.*Modus: STOP/);
+  assert.ok(rows[3].endsWith(message), "Auch die vollständige Meldung mit Markup bleibt Text");
+  assert.equal($("events-list").querySelector("img"), null);
+  assert.match(rows[4], /01\.01\.2024 00:00:00\.123 UTC/);
+  assert.doesNotMatch($("events-list").textContent, /Nur aktuelle Diagnose|Offline-Fixture/);
+  assert.match($("scan-error").textContent, /Nur aktuelle Diagnose/);
+
+  edit($("editor"), "S5.Q0 := FALSE;");
+  await f.importProject({ version: 2, ...BASE, addresses: [5, 9], program: "S5.Q0 := TRUE;" });
+  assert.match($("feedback").textContent, /Nur als Entwurf importiert/);
+  await f.poll(stateOf(BASE, { runEpoch: NEXT_RUN_EPOCH }));
+  assert.equal($("addresses").value, "5, 9");
+  assert.equal($("scan-error").textContent, "");
+  assert.deepEqual(eventRows(f), rows);
+  assert.equal(eventCalls(f).length, 2);
+  assert.deepEqual(f.posts(), []);
+});
+
+test("Fehlerhistorie: erst bestätigtes Speichern entfernt die alte Aufnahme, auch bei verspätetem JSON", async () => {
+  const initial = stateOf(BASE, { runEpoch: RUN_EPOCH });
+  const f = await fixture(initial, { events: true });
+  const { $ } = f;
+  const next = { ...BASE, program: "S5.Q0 := FALSE;" };
+  await getEvents(f, eventData());
+  const historical = eventRows(f);
+  edit($("editor"), next.program);
+  f.reply("project", () => ({ error: "Übernahme abgelehnt" }), 409);
+  $("save").click();
+  await flush();
+  assert.match($("feedback").textContent, /Übernahme abgelehnt/);
+  assert.deepEqual(eventRows(f), historical);
+  assert.equal($("events-list").hidden, false);
+  assert.equal(eventCalls(f).length, 1);
+
+  const old = await beginEventsJSON(f);
+  const saved = deferred();
+  f.reply("project", () => saved.promise);
+  $("save").click();
+  await flush();
+  const post = { path: "/api/project", payload: { ...next, expected: BASE } };
+  assert.deepEqual(f.posts(), [post, post]);
+  assert.equal(old.request.signal.aborted, false, "Ein offener POST ist noch kein Projektwechsel");
+  assert.deepEqual(eventRows(f), historical);
+
+  saved.resolve(stateOf(next, { runEpoch: NEXT_RUN_EPOCH }));
+  await flush();
+  assert.match($("feedback").textContent, /Projekt gespeichert/);
+  assert.equal(old.request.signal.aborted, true);
+  assert.equal($("events-list").hidden, true);
+  assert.deepEqual(eventRows(f), []);
+  assert.equal(eventCalls(f).length, 2);
+  await getEvents(f, eventData([changeEvent(1, "SCAN_ERROR", null)], EVENTS_PROJECT_B));
+  const fresh = eventRows(f);
+  assert.equal(fresh.length, 1);
+  assert.deepEqual(eventSequences(f), ["#1"]);
+  assert.match(fresh[0], /Zeit unbekannt.*Scanfehler/);
+  const status = $("events-status").textContent;
+  old.body.resolve(eventData([changeEvent(1), changeEvent(2, "STOP")]));
+  await flush();
+  assert.deepEqual(eventRows(f), fresh);
+  assert.equal($("events-status").textContent, status);
+  assert.equal(eventCalls(f).length, 3);
+});
+
+test("Fehlerhistorie: neue Laufepoche entwertet den Abruf, extern bestätigter Inhalt trennt die Projekte", async () => {
+  const initial = stateOf(BASE, { runEpoch: RUN_EPOCH });
+  const f = await fixture(initial, { events: true });
+  const { $ } = f;
+  const oldData = eventData([changeEvent(1), changeEvent(2, "STOP")]);
+  await getEvents(f, oldData);
+  const historical = eventRows(f);
+  const old = await beginEventsJSON(f);
+  await f.poll(initial);
+  assert.equal(old.request.signal.aborted, false);
+  await f.poll(stateOf(BASE, { runEpoch: NEXT_RUN_EPOCH }));
+  assert.equal(old.request.signal.aborted, true);
+  assert.match($("events-status").textContent, /abgebrochen.*historische Momentaufnahme/i);
+  assert.deepEqual(eventRows(f), historical, "Eine Laufepoche allein kann auch nur STOP bedeuten");
+  old.body.resolve(eventData([], EVENTS_PROJECT_B));
+  await flush();
+  assert.deepEqual(eventRows(f), historical);
+  assert.equal(eventCalls(f).length, 2);
+
+  await getEvents(f, eventData([changeEvent(1, "SCAN_ERROR")], EVENTS_PROJECT_B));
+  assert.equal(eventRows(f).length, 1, "Neue Server-ID ersetzt die Historie auch bei gleichem Inhalt");
+  assert.match(eventRows(f)[0], /Scanfehler/);
+  const external = { ...BASE, program: "S5.Q0 := TRUE;" };
+  edit($("editor"), "S5.Q0 := FALSE;");
+  const pending = await beginEventsJSON(f);
+  await f.poll(stateOf(external, { runEpoch: NEXT_RUN_EPOCH })); // Nur der bestätigte Inhalt wechselt.
+  assert.equal(pending.request.signal.aborted, true);
+  assert.equal($("events-list").hidden, true);
+  assert.equal($("editor").value, "S5.Q0 := FALSE;");
+  pending.body.resolve(eventData([changeEvent(1, "SCAN_ERROR")], EVENTS_PROJECT_B));
+  await flush();
+  assert.deepEqual(eventRows(f), []);
+  assert.equal(eventCalls(f).length, 4);
+});
+
+test("Fehlerhistorie: Zustandsheader trennt selbst inhaltsgleiche Projekte und sperrt abweichende Abrufe", async () => {
+  const stopped = () => stateOf(BASE, { runEpoch: RUN_EPOCH });
+  const f = await fixture(stopped(), { events: true, stateHeaders: eventProjectHeaders(EVENTS_PROJECT_A) });
+  const { $ } = f;
+  const fromA = eventData([changeEvent(1), changeEvent(2, "STOP")]);
+  await getEvents(f, fromA);
+  assert.deepEqual(eventSequences(f), ["#2", "#1"]);
+  const old = await beginEventsJSON(f);
+
+  await f.poll(stopped(), eventProjectHeaders(EVENTS_PROJECT_B)); // Weder Inhalt noch Laufepoche ändern sich.
+  assert.equal(old.request.signal.aborted, true);
+  assert.equal($("events-list").hidden, true);
+  assert.deepEqual(eventRows(f), []);
+  assert.equal(eventCalls(f).length, 2, "Der Zustandswechsel löst keinen Historienabruf aus");
+  const status = $("events-status").textContent;
+  old.body.resolve(fromA);
+  await flush();
+  assert.deepEqual(eventRows(f), []);
+  assert.equal($("events-status").textContent, status);
+
+  await getEvents(f, eventData([changeEvent(1, "STOP")], "c".repeat(32))); // Gültige, aber nie bestätigte ID.
+  assert.equal($("events-list").hidden, true);
+  assert.deepEqual(eventRows(f), []);
+  assert.match($("events-status").textContent, /unbestätigt|nicht bestätigt/i);
+  assert.equal($("events-status").dataset.error, "true");
+  await getEvents(f, eventData([changeEvent(1, "SCAN_ERROR")], EVENTS_PROJECT_B));
+  assert.deepEqual(eventSequences(f), ["#1"]);
+  assert.match(eventRows(f)[0], /Scanfehler im Simulator\./);
+  assert.equal(eventCalls(f).length, 4);
+});
+
+test("Fehlerhistorie: bestätigtes STOP mit gleicher Projekt-ID behält Zeilen, nicht den ausstehenden Abruf", async () => {
+  const headers = eventProjectHeaders(EVENTS_PROJECT_A);
+  const f = await fixture(stateOf(BASE, { mode: "RUN", runEpoch: RUN_EPOCH }), { events: true, stateHeaders: headers });
+  const { $ } = f;
+  await getEvents(f, eventData());
+  const historical = eventRows(f);
+  assert.deepEqual(eventSequences(f), ["#1"]);
+  const old = await beginEventsJSON(f);
+  f.reply("mode", () => stateOf(BASE, { runEpoch: NEXT_RUN_EPOCH }), 200, headers);
+  $("stop").click();
+  await flush();
+  assert.match($("feedback").textContent, /STOP bestätigt/);
+  assert.equal($("mode").textContent, "Modus: STOP");
+  assert.deepEqual(f.posts(), [stopPost]);
+  assert.equal(old.request.signal.aborted, true);
+  assert.equal($("events-list").hidden, false);
+  assert.deepEqual(eventRows(f), historical);
+  assert.match($("events-status").textContent, /abgebrochen.*historische Momentaufnahme/i);
+
+  const latest = eventData([changeEvent(1), changeEvent(2, "STOP")]);
+  old.body.resolve(latest);
+  await flush();
+  assert.deepEqual(eventRows(f), historical);
+  assert.equal(eventCalls(f).length, 2);
+  await getEvents(f, latest);
+  assert.deepEqual(eventSequences(f), ["#2", "#1"]);
+});
+
+test("Fehlerhistorie: erfolgreiche Projekt-POST-Antwort bindet den Abruf vor dem nächsten Zustandspoll", async () => {
+  const f = await fixture(stateOf(BASE, { runEpoch: RUN_EPOCH }), {
+    events: true, stateHeaders: eventProjectHeaders(EVENTS_PROJECT_A),
+  });
+  const { $ } = f;
+  await getEvents(f, eventData());
+  const next = { ...BASE, program: "S5.Q0 := FALSE;" };
+  edit($("editor"), next.program);
+  f.reply("project", () => stateOf(next, { runEpoch: NEXT_RUN_EPOCH }), 200, eventProjectHeaders(EVENTS_PROJECT_B));
+  $("save").click();
+  await flush();
+  assert.match($("feedback").textContent, /Projekt gespeichert/);
+  assert.deepEqual(f.posts(), [{ path: "/api/project", payload: { ...next, expected: BASE } }]);
+  assert.deepEqual(structuredClone(f.snapshot.get().project), next);
+  assert.deepEqual(eventRows(f), []);
+  await getEvents(f, eventData([changeEvent(1, "SCAN_ERROR")], EVENTS_PROJECT_B));
+  assert.deepEqual(eventSequences(f), ["#1"]);
+  assert.match(eventRows(f)[0], /Scanfehler im Simulator\./);
+  assert.equal(f.calls.filter(({ path }) => path === "/api/state").length, 1);
+});
+
+test("Fehlerhistorie: fehlende oder ungültige Projektbindung kann nach bekanntem Header keinen Abruf bestätigen", async () => {
+  for (const [failure, headers] of [
+    ["fehlender Header", {}],
+    ["Großbuchstaben", eventProjectHeaders(EVENTS_PROJECT_A.toUpperCase())],
+    ["zu kurze Kennung", eventProjectHeaders(EVENTS_PROJECT_A.slice(1))],
+    ["mehrdeutiger Header", eventProjectHeaders(`${EVENTS_PROJECT_A}, ${EVENTS_PROJECT_B}`)],
+  ]) {
+    const stopped = () => stateOf(BASE, { runEpoch: RUN_EPOCH });
+    const confirmed = eventProjectHeaders(EVENTS_PROJECT_A);
+    const f = await fixture(stopped(), { events: true, stateHeaders: confirmed });
+    const { $ } = f;
+    const old = await beginEventsJSON(f);
+    await f.poll(stopped(), headers);
+    assert.equal($("connection").textContent, "Simulator verbunden", failure);
+    old.body.resolve(eventData());
+    await flush();
+    assert.deepEqual(eventRows(f), [], failure);
+    await getEvents(f, eventData());
+    assert.deepEqual(eventRows(f), [], failure);
+    assert.match($("events-status").textContent, /unbestätigt|nicht bestätigt/i, failure);
+
+    await f.poll(stopped(), confirmed);
+    await getEvents(f, eventData());
+    assert.deepEqual(eventSequences(f), ["#1"], failure);
+  }
+});
+
+test("Fehlerhistorie: eine abgelöste Kennung bleibt bei A → B → A gesperrt", async () => {
+  const stopped = () => stateOf(BASE, { runEpoch: RUN_EPOCH });
+  const projectA = eventProjectHeaders(EVENTS_PROJECT_A);
+  const f = await fixture(stopped(), { events: true, stateHeaders: projectA });
+  const fromA = eventData([changeEvent(1), changeEvent(2, "STOP")]);
+  await getEvents(f, fromA);
+  assert.deepEqual(eventSequences(f), ["#2", "#1"]);
+  await f.poll(stopped(), eventProjectHeaders(EVENTS_PROJECT_B));
+  await getEvents(f, eventData([changeEvent(1, "SCAN_ERROR")], EVENTS_PROJECT_B));
+  assert.deepEqual(eventSequences(f), ["#1"]);
+
+  await f.poll(stopped(), projectA);
+  assert.equal(f.$("events-list").hidden, true);
+  assert.deepEqual(eventRows(f), []);
+  await getEvents(f, fromA);
+  assert.equal(f.$("events-list").hidden, true);
+  assert.deepEqual(eventRows(f), []);
+});
+
+test("Fehlerhistorie: Offline entwertet offene Antworten und ein alter Zustandspoll verbindet nicht neu", async () => {
+  for (const failure of ["browser", "state"]) {
+    const initial = stateOf(BASE, { runEpoch: RUN_EPOCH });
+    const f = await fixture(initial, { events: true });
+    const { $, window } = f;
+    await getEvents(f, eventData());
+    const historical = eventRows(f);
+    const old = await beginEventsJSON(f);
+    if (failure === "browser") {
+      const stale = deferred();
+      f.startStatePoll(stale.promise);
+      window.navigator.onLine = false;
+      window.dispatchEvent(new Event("offline"));
+      stale.resolve(initial);
+      await flush();
+      assert.equal($("events-fetch").disabled, true, "Ein vor Offline begonnener Poll darf nicht reaktivieren");
+    } else await f.poll(new Error("Offline-Fixture"));
+    assert.equal(old.request.signal.aborted, true, failure);
+    assert.equal($("events-fetch").disabled, true, failure);
+    assert.match($("events-status").textContent, /nicht verbunden.*historische Momentaufnahme/i, failure);
+    assert.deepEqual(eventRows(f), historical, failure);
+    $("events-fetch").click();
+    window.navigator.onLine = true;
+    window.dispatchEvent(new Event("online"));
+    assert.equal($("events-fetch").disabled, true, failure);
+    await f.poll(initial);
+    assert.equal($("events-fetch").disabled, false, failure);
+    assert.equal(eventCalls(f).length, 2, failure);
+    await getEvents(f, eventData([changeEvent(1), changeEvent(2, "STOP")]));
+    const fresh = eventRows(f);
+    assert.equal(fresh.length, 2, failure);
+    old.body.resolve(eventData([changeEvent(1), changeEvent(2, "STOP"), changeEvent(3)]));
+    await flush();
+    assert.deepEqual(eventRows(f), fresh, failure);
+    assert.equal(eventCalls(f).length, 3, failure);
+  }
+});
+
+test("Fehlerhistorie: verspäteter Zustands-GET blendet nach Offline oder pagehide das abgelöste Projekt aus", async () => {
+  for (const disconnect of ["offline", "pagehide"]) {
+    const stopped = () => stateOf(BASE, { runEpoch: RUN_EPOCH });
+    const projectA = eventProjectHeaders(EVENTS_PROJECT_A);
+    const projectB = eventProjectHeaders(EVENTS_PROJECT_B);
+    const f = await fixture(stopped(), { events: true, stateHeaders: projectA });
+    const { $, window } = f;
+    const fromA = eventData([changeEvent(1), changeEvent(2, "STOP")]);
+    await getEvents(f, fromA);
+    assert.deepEqual(eventSequences(f), ["#2", "#1"], disconnect);
+    const historical = eventRows(f);
+    const old = await beginEventsJSON(f);
+
+    const late = deferred();
+    await f.poll(late.promise, projectB);
+    if (disconnect === "offline") window.navigator.onLine = false;
+    window.dispatchEvent(new Event(disconnect));
+    assert.equal(old.request.signal.aborted, true, disconnect);
+    assert.equal($("events-fetch").disabled, true, disconnect);
+    assert.equal($("events-list").hidden, false, disconnect);
+    assert.match($("events-status").textContent, /nicht verbunden.*historische Momentaufnahme/i, disconnect);
+    assert.deepEqual(eventRows(f), historical, disconnect);
+
+    late.resolve(stopped()); // Bestätigtes B bei unverändertem Inhalt und unveränderter Laufepoche.
+    await flush();
+    assert.equal($("events-fetch").disabled, true, disconnect);
+    assert.equal($("events-list").hidden, true, disconnect);
+    assert.deepEqual(eventRows(f), [], disconnect);
+    $("events-fetch").click();
+    assert.equal(eventCalls(f).length, 2, disconnect);
+    old.body.resolve(fromA);
+    await flush();
+    assert.deepEqual(eventRows(f), [], disconnect);
+
+    window.navigator.onLine = true;
+    window.dispatchEvent(new Event(disconnect === "offline" ? "online" : "pageshow"));
+    assert.equal($("events-fetch").disabled, true, disconnect);
+    await f.poll(stopped(), projectA);
+    assert.equal($("connection").textContent, "Simulator verbunden", disconnect);
+    assert.equal($("events-fetch").disabled, true, disconnect);
+    await getEvents(f, fromA);
+    assert.deepEqual(eventRows(f), [], disconnect);
+    assert.equal(eventCalls(f).length, 2, disconnect);
+
+    await f.poll(stopped(), projectB);
+    assert.equal($("events-fetch").disabled, false, disconnect);
+    await getEvents(f, eventData([changeEvent(1, "SCAN_ERROR")], EVENTS_PROJECT_B));
+    assert.match(eventRows(f)[0], /Scanfehler im Simulator\./, disconnect);
+    assert.equal(eventCalls(f).length, 3, disconnect);
+  }
+});
+
+test("Fehlerhistorie: erstmals im verspäteten Offline-GET bestätigte Kennung bindet spätere Statusantworten", async () => {
+  const stopped = () => stateOf(BASE, { runEpoch: RUN_EPOCH });
+  const f = await fixture(stopped(), { events: true });
+  const { $, window } = f;
+  assert.equal($("events-fetch").disabled, false, "Echter Legacy-Status ohne Header");
+
+  const late = deferred();
+  const projectA = eventProjectHeaders(EVENTS_PROJECT_A);
+  await f.poll(late.promise, projectA);
+  window.navigator.onLine = false;
+  window.dispatchEvent(new Event("offline"));
+  late.resolve(stopped());
+  await flush();
+  assert.equal($("events-fetch").disabled, true);
+
+  window.navigator.onLine = true;
+  window.dispatchEvent(new Event("online"));
+  await f.poll(stopped(), {});
+  assert.equal($("connection").textContent, "Simulator verbunden");
+  assert.equal($("events-fetch").disabled, true, "Ein fehlender Header ist nun keine Legacy-Antwort mehr");
+  assert.match($("events-status").textContent, /unbestätigt|nicht bestätigt/i);
+  await getEvents(f, eventData());
+  assert.deepEqual(eventCalls(f), []);
+  assert.deepEqual(eventRows(f), []);
+
+  await f.poll(stopped(), eventProjectHeaders(EVENTS_PROJECT_B));
+  assert.equal($("events-fetch").disabled, false);
+  await f.poll(stopped(), projectA);
+  assert.equal($("events-fetch").disabled, true, "B hat die offline bestätigte Kennung A abgelöst");
+  await getEvents(f, eventData());
+  assert.deepEqual(eventCalls(f), []);
+  assert.deepEqual(eventRows(f), []);
+});
+
+test("Fehlerhistorie: ein ungültiger Header schon im ersten Status ist keine Legacy-Antwort", async () => {
+  const stopped = () => stateOf(BASE, { runEpoch: RUN_EPOCH });
+  // Der Host übersetzt den vorhandenen, aber ungültigen Header in eventProject: null.
+  const f = await fixture(stopped(), { events: true, stateHeaders: eventProjectHeaders("") });
+  const { $ } = f;
+  assert.equal($("events-fetch").disabled, true);
+  assert.match($("events-status").textContent, /unbestätigt|nicht bestätigt/i);
+  await getEvents(f, eventData());
+  assert.deepEqual(eventCalls(f), []);
+  assert.deepEqual(eventRows(f), []);
+
+  await f.poll(stopped(), {});
+  assert.equal($("events-fetch").disabled, true);
+  await getEvents(f, eventData());
+  assert.deepEqual(eventCalls(f), []);
+  assert.deepEqual(eventRows(f), []);
+
+  await f.poll(stopped(), eventProjectHeaders(EVENTS_PROJECT_A));
+  assert.equal($("events-fetch").disabled, false);
+  await getEvents(f, eventData());
+  assert.deepEqual(eventSequences(f), ["#1"]);
+  assert.equal(eventCalls(f).length, 1);
+});
+
+test("Fehlerhistorie: Überlauf, Überlappung und Rückschritt derselben Projekt-ID", async () => {
+  const f = await fixture(stateOf(), { events: true });
+  const { $ } = f;
+  const sequence = Array.from({ length: 130 }, (_, i) => changeEvent(i + 1, i % 2 ? "STOP" : "RUN"));
+  const prior = eventData(sequence.slice(0, 3));
+  const overflow = eventData(sequence.slice(2), EVENTS_PROJECT_A, 2); // #3 überlappt den vorherigen Stand.
+  await getEvents(f, prior);
+  await getEvents(f, overflow);
+  const historical = eventRows(f);
+  assert.equal(historical.length, 128);
+  assert.deepEqual(eventSequences(f), Array.from({ length: 128 }, (_, i) => `#${130 - i}`));
+  assert.match($("events-status").textContent, /128 von 128.*Ringüberlauf verworfen: 2/);
+
+  const inconsistent = structuredClone(overflow);
+  inconsistent.events[0].utc_ms++;
+  for (const data of [prior, inconsistent]) {
+    await getEvents(f, data);
+    assert.match($("events-status").textContent, /veraltet|widersprüchlich/i);
+    assert.match($("events-status").textContent, /historische Momentaufnahme/i);
+    assert.deepEqual(eventRows(f), historical);
+  }
+  assert.equal(eventCalls(f).length, 4);
+});
+
+test("Fehlerhistorie: Abruf- und Fristfehler bleiben lokal; STOP und Prüfung sind weiter bedienbar", async () => {
+  const f = await fixture(stateOf(BASE, { mode: "RUN", runEpoch: RUN_EPOCH }), { events: true });
+  const { $ } = f;
+  const good = eventData();
+  await getEvents(f, good);
+  const historical = eventRows(f);
+  const assertFailure = (pattern) => {
+    const status = $("events-status").textContent;
+    assert.match(status, pattern);
+    assert.match(status, /historische Momentaufnahme/i);
+    assert.equal($("events-status").dataset.error, "true");
+    assert.equal($("events-list").hidden, false);
+    assert.deepEqual(eventRows(f), historical);
+    assert.equal($("connection").textContent, "Simulator verbunden");
+    assert.equal($("mode").textContent, "Modus: RUN");
+    assert.equal($("stop").disabled, false);
+    assert.equal($("validate").disabled, false);
+  };
+  for (const [reply, message] of [
+    [() => { throw new Error("Technischer Transportfehler"); }, /fehlgeschlagen/i],
+    [() => ({ status: 500, data: good }), /nicht abgerufen/i],
+    [() => ({ status: 503, data: good }), /nicht verfügbar/i],
+    [() => ({ json: async () => { throw new SyntaxError("JSON-Fehler"); } }), /ungültig/i],
+    [() => ({ data: { ...good, events: [{ ...good.events[0], extra: true }] } }), /ungültig/i],
+  ]) {
+    f.replyEvents(reply);
+    $("events-fetch").click();
+    await flush();
+    assertFailure(message);
+    assert.doesNotMatch($("events-status").textContent, /Technischer Transportfehler|JSON-Fehler/);
+  }
+  const pending = await beginEventsJSON(f);
+  $("events-fetch").click();
+  assert.equal(eventCalls(f).length, 7, "Kein paralleler Abruf durch Doppelklick");
+  f.advance(60_000);
+  assert.equal(pending.request.signal.aborted, true);
+  assertFailure(/Zeitlimit/i);
+  assert.equal($("events-fetch").getAttribute("aria-disabled"), "false");
+  pending.body.resolve(eventData([changeEvent(1), changeEvent(2, "STOP")]));
+  await flush();
+  assertFailure(/Zeitlimit/i);
+
+  f.reply("mode", () => stateOf(BASE, { runEpoch: NEXT_RUN_EPOCH }));
+  $("stop").click();
+  await flush();
+  assert.equal($("mode").textContent, "Modus: STOP");
+  assert.match($("feedback").textContent, /STOP bestätigt/);
+  assert.deepEqual(eventRows(f), historical, "Die STOP-Antwort ergänzt keinen lokalen Verlaufseintrag");
+  f.reply("validate", () => ({ valid: true, diagnostics: [] }));
+  $("validate").click();
+  await flush();
+  assert.match($("diagnostics").textContent, /Entwurf ist gültig/);
+  assert.deepEqual(f.posts(), [stopPost, { path: "/api/validate", payload: BASE }]);
+  assert.equal(eventCalls(f).length, 7);
+});
+
+test("Fehlerhistorie: Parser prüft exaktes Schema und liefert eine unabhängige Kopie", async () => {
+  const { window } = await fixture(stateOf(), { events: true });
+  const { parse } = window.SentinelEvents;
+  const good = eventData([changeEvent(1, "RUN", 253402300799999), changeEvent(2, "SCAN_ERROR", 0),
+    changeEvent(3, "STOP", 0), changeEvent(4, "RUN", null), changeEvent(5, "RECOVERED", null)]);
+  const normalized = parse(good);
+  assert.deepEqual(structuredClone(normalized), good);
+  assert.notEqual(normalized, good);
+  assert.notEqual(normalized.events, good.events);
+  assert.notEqual(normalized.events[0], good.events[0]);
+  const empty = eventData([]);
+  assert.deepEqual(structuredClone(parse(empty)), empty);
+  for (const [name, mutate] of [
+    ["Version", (data) => { data.version = "1"; }],
+    ["ID", (data) => { data.project_id = data.project_id.toUpperCase(); }],
+    ["Zusatzfeld", (data) => { data.run_epoch = RUN_EPOCH; }],
+    ["Kapazität", (data) => { data.capacity = 127; }],
+    ["Teilring mit Überlauf", (data) => { data.discarded = 1; }],
+    ["Negativer Zähler", (data) => { data.discarded = -1; }],
+    ["Zu viele Ereignisse", (data) => { data.events = Array.from({ length: 129 }, (_, i) => changeEvent(i + 1)); }],
+    ["Unsichere Sequenz nach Überlauf", (data) => {
+      data.discarded = Number.MAX_SAFE_INTEGER;
+      data.events = Array.from({ length: 128 }, (_, i) => changeEvent(data.discarded + i + 1));
+    }],
+    ["Sequenzsprung", (data) => { data.events[2].seq++; }],
+    ["Falscher Sequenzstart", (data) => { data.events[0].seq = 0; }],
+    ["Zeit zu groß", (data) => { data.events[0].utc_ms++; }],
+    ["Negative Zeit", (data) => { data.events[1].utc_ms = -1; }],
+    ["Gebrochene Zeit", (data) => { data.events[1].utc_ms = 0.1; }],
+    ["Zeit als Text", (data) => { data.events[1].utc_ms = "0"; }],
+    ["Feld fehlt", (data) => { delete data.events[3].utc_ms; }],
+    ["Rohdetail", (data) => { data.events[1].detail = "Technisches Fehlerdetail"; }],
+    ["Art", (data) => { data.events[1].kind = "RECORDER_ERROR"; }],
+    ["Geerbte Art", (data) => { data.events[1].kind = "constructor"; }],
+    ["Modus zur Art", (data) => { data.events[1].mode = "RUN"; }],
+    ["Leere Meldung", (data) => { data.events[1].message = "  "; }],
+    ["Zu lange Meldung", (data) => { data.events[1].message = "ä".repeat(241); }],
+    ["Steuerzeichen", (data) => { data.events[1].message = "Scanfehler\nRohdetail"; }],
+  ]) {
+    const data = structuredClone(good);
+    mutate(data);
+    assert.throws(() => parse(data), /Ungültige Fehlerhistorie/, name);
+  }
+});
 
 const TRACE_PROJECT_A = "1234567890abcdef1234567890abcdef";
 const TRACE_PROJECT_B = "fedcba0987654321fedcba0987654321";

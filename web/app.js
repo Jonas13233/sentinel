@@ -75,6 +75,8 @@ const retiredGraphEpochs = new Set();
 const retiredGraphEpochLimit = 32;
 let graphClockFloor = 0;
 let syncingGraphEditors = false;
+let eventsProject = null;
+const stateEventProjects = new WeakMap();
 
 const bitSet = (mask, bit) => (mask & (1 << bit)) !== 0;
 const normalizeProgram = (program) => program.replace(/\r\n?/g, "\n");
@@ -924,7 +926,31 @@ function syncTrace(connected, acceptedProject, previous, projectReplaced = false
   }
 }
 
-function applyState(next, { discard = false, savedDraft = null, simulatorRead = null, projectReplaced = false } = {}) {
+function syncEvents(connected, project, epoch, projectReplaced = false, eventProject) {
+  if (!eventsView) return;
+  const accepted = project !== undefined;
+  const previous = eventsProject;
+  const previousID = previous?.eventProject;
+  // Omit the binding only for offline notifications and genuinely headerless legacy responses.
+  if (accepted && eventProject === undefined && previousID !== undefined) eventProject = null;
+  const hasID = typeof eventProject === "string";
+  if (accepted) eventsProject = { project, epoch, eventProject: hasID ? eventProject : previousID ?? eventProject };
+  try {
+    eventsView.sync({
+      online: connected,
+      projectChanged: accepted && (hasID ? eventProject !== previousID
+        : projectReplaced || previous === null || !sameProject(previous.project, project)),
+      epochChanged: accepted && previous !== null && previous.epoch !== epoch,
+      ...(eventProject === undefined ? {} : { eventProject }),
+    });
+  } catch {
+    // History is independent of the current status, recorder and STOP handling.
+    console.error("Fehlerhistorie konnte nicht synchronisiert werden.");
+  }
+}
+
+function applyState(next, { discard = false, savedDraft = null, simulatorRead = null, projectReplaced = false,
+  offlineEpoch = simulatorRead?.offlineEpoch ?? simulatorOfflineEpoch } = {}) {
   const previous = state;
   clearGraphConfirmation();
   adoptGraphEpoch(next.run_epoch);
@@ -950,7 +976,12 @@ function applyState(next, { discard = false, savedDraft = null, simulatorRead = 
   }
   state = next;
   online = true;
-  if (!discard) syncTrace(true, project, previous, projectReplaced);
+  if (!discard) {
+    const eventsOnline = simulatorPageActive && offlineEpoch === simulatorOfflineEpoch;
+    // Even a late state response can invalidate history, but must not re-enable it after an offline signal.
+    syncEvents(eventsOnline, project, next.run_epoch, projectReplaced, stateEventProjects.get(next));
+    syncTrace(true, project, previous, projectReplaced);
+  }
   setText(byId("connection"), "Simulator verbunden");
   renderRuntime();
   if (simulatorRead) {
@@ -976,6 +1007,7 @@ function renderRuntime() {
 
 function markOffline(message) {
   online = false;
+  syncEvents(false);
   syncTrace(false);
   clearSimulatorConfirmation();
   clearGraphConfirmation();
@@ -983,7 +1015,7 @@ function markOffline(message) {
   renderRuntime();
 }
 
-async function requestJSON(path, payload, options = {}) {
+async function requestJSON(path, payload, { onResponse, ...options } = {}) {
   const response = await fetch("/api/" + path, {
     method: payload === undefined ? "GET" : "POST",
     headers: payload === undefined ? undefined : { "Content-Type": "application/json" },
@@ -998,11 +1030,20 @@ async function requestJSON(path, payload, options = {}) {
   }
   if (typeof data?.error === "string") throw new Error(data.error);
   if (!response.ok) throw new Error("HTTP " + response.status);
+  onResponse?.(response);
   return data;
 }
 
 async function requestState(path, payload) {
-  const data = await requestJSON(path, payload);
+  let eventProject;
+  const data = await requestJSON(path, payload, { onResponse(response) {
+    try {
+      const id = response.headers?.get?.("X-Sentinel-Event-Project");
+      if (id != null) eventProject = typeof id === "string" && id.length === 32 && !/[^0-9a-f]/.test(id) ? id : null;
+    } catch {
+      eventProject = null;
+    }
+  } });
   if (!data || !["RUN", "STOP"].includes(data.mode) || !Number.isFinite(data.cycle_ms)
       || typeof data.program !== "string" || !Array.isArray(data.stations)
       || (Object.hasOwn(data, "scan_error") && typeof data.scan_error !== "string")
@@ -1026,6 +1067,7 @@ async function requestState(path, payload) {
     const { api } = graphEditors[kind];
     if (typeof api?.normalize === "function") api.normalize(data.graph);
   }
+  stateEventProjects.set(data, eventProject);
   return data;
 }
 
@@ -1111,6 +1153,7 @@ async function write(path, payload, savedDraft = null, runNotice = "") {
     }
     // A write may change the observed values. Only the next fresh GET confirms them again.
     clearSimulatorConfirmation();
+    const offlineEpoch = simulatorOfflineEpoch;
     const next = await requestState(path, payload);
     const failedStart = starting && next.mode === "STOP" && next.scan_error;
     const graphInvolved = [next, payload, payload.expected].some((project) => projectKind(project) !== "ST");
@@ -1121,7 +1164,7 @@ async function write(path, payload, savedDraft = null, runNotice = "") {
       throw new Error("RUN-Antwort stimmt nicht mit dem erwarteten Projekt und Modus überein.");
     }
     if (stopping && next.mode !== "STOP") throw new Error("STOP wurde nicht bestätigt.");
-    applyState(next, { savedDraft, projectReplaced: operation === "project" || operation === "program" });
+    applyState(next, { savedDraft, offlineEpoch, projectReplaced: operation === "project" || operation === "program" });
     if (failedStart) runFailure = "RUN fehlgeschlagen: Simulator bleibt in STOP.";
     report(savedDraft
       ? ((operandDirty || dirty()) ? "Projekt gespeichert. Neuere Änderungen bleiben im Entwurf." : "Projekt gespeichert.")
@@ -2026,9 +2069,21 @@ function mountTrace() {
   }
 }
 
+function mountEvents() {
+  const root = byId("events-panel");
+  if (!root || typeof window.SentinelEvents?.mount !== "function") return null;
+  try {
+    return window.SentinelEvents.mount(root);
+  } catch {
+    console.error("Fehlerhistorie konnte nicht initialisiert werden.");
+    return null;
+  }
+}
+
 const bench = byId("bench-transfer") ? mountBenchTransfer() : null;
 const library = byId("library") ? mountLibrary() : null;
 const trace = mountTrace();
+const eventsView = mountEvents();
 const stOnly = new Set(document.querySelectorAll?.(".st-only") ?? []);
 const legacySTHooks = stOnly.size === 0;
 // An older host may lack the class hooks. Keep the shared diagnosis visible.
@@ -2063,6 +2118,7 @@ for (const [language, graphEditor] of graphKinds) {
 }
 window.addEventListener("pagehide", () => {
   simulatorPageActive = false;
+  syncEvents(false);
   invalidateSimulatorPage();
 });
 window.addEventListener("pageshow", () => {
@@ -2072,6 +2128,7 @@ window.addEventListener("pageshow", () => {
 window.addEventListener("offline", () => {
   // A later GET can still reach the local simulator regardless of browser online status.
   simulatorOfflineEpoch++;
+  syncEvents(false);
   syncTrace(false);
   if (sfcConfirmation) clearSimulatorConfirmation();
   clearGraphConfirmation();

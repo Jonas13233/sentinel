@@ -41,9 +41,9 @@ class MemoryHandler(Handler):
         self.connection = Mock()
         self.send_under_lock = []
 
-    def send(self, code, body, mime="application/json"):
+    def send(self, code, body, mime="application/json", *, event_project=None):
         self.send_under_lock.append(self.server.lock.locked())
-        return super().send(code, body, mime)
+        return super().send(code, body, mime, event_project=event_project)
 
     def finish(self):
         pass
