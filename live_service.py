@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import secrets
 import signal
 import ssl
@@ -12,7 +13,9 @@ from collections import deque
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ipaddress import IPv4Address
+from math import ulp
 from pathlib import Path
+from typing import NamedTuple, Optional
 
 from server import LAN_NETWORKS, ROOT
 from runtime import _BenchScan, compile_bench_program
@@ -24,6 +27,19 @@ _RECORD_RETRIES = 5
 _WAIT_SLICE_MS = 100
 _WAIT_SLICES = 8
 _WAIT_MAX_MS = _WAIT_SLICE_MS * _WAIT_SLICES
+_MAX_SAFE_INTEGER = (1 << 53) - 1
+_RUN_ID = re.compile(r"[0-9a-f]{32}")
+
+
+class _FeedbackSample(NamedTuple):
+    run_id: str
+    cycle: int
+    acknowledged_at: float
+    sample_to_ack_ms: float
+    expected: Optional[bool]
+    actual: bool
+    command: bool
+    waiting: bool
 
 
 class _ProgramRun:
@@ -44,6 +60,10 @@ class _ProgramRun:
         self.cycles = self.intervals = 0
         self.min_ms = self.max_ms = None
         self.total_ms = 0.0
+        self.feedback = None
+        self._feedback_first_record = True
+        self._feedback_origin = None
+        self._feedback_time_floor = None
         self.final_note = None
         self._scan = _BenchScan(program)
 
@@ -65,6 +85,51 @@ class _ProgramRun:
             self.total_ms += cycle_ms
             self.min_ms = cycle_ms if self.min_ms is None else min(self.min_ms, cycle_ms)
             self.max_ms = cycle_ms if self.max_ms is None else max(self.max_ms, cycle_ms)
+
+    def record_feedback(self, elapsed, bits, submitted, acknowledged, acknowledged_at):
+        previous, first = self.feedback, self._feedback_first_record
+        self.feedback, self._feedback_first_record = None, False
+        run_id = self.identity.get("id") if type(self.identity) is dict else None
+        if (type(run_id) is not str or _RUN_ID.fullmatch(run_id) is None
+                or type(self.cycles) is not int or not 1 <= self.cycles <= _MAX_SAFE_INTEGER
+                or type(bits) is not tuple or len(bits) != 4
+                or any(type(bit) is not bool for bit in bits)):
+            return
+        _, command, actual, waiting = bits
+        if (any(type(t) not in (int, float) for t in (elapsed, submitted, acknowledged, acknowledged_at))
+                or not 0 <= elapsed <= submitted <= acknowledged <= acknowledged_at <= _MAX_SAFE_INTEGER):
+            return
+        sample_to_ack = acknowledged - elapsed
+        start = acknowledged_at - acknowledged
+        # Wire leitet beide Zeiten aus derselben Quittung ab. Nur Rundungsreste
+        # in der Auflösung der absoluten Uhr zulassen, auch über Probenlücken.
+        resolution = ulp(acknowledged_at)
+        origin = self._feedback_origin
+        if origin is not None and abs(start - origin[0]) > max(resolution, origin[1]):
+            return
+        # Eine Lücke verwirft den Sollvorgänger, nicht die letzte valide Quittungszeit.
+        if self._feedback_time_floor is not None:
+            floor_elapsed, floor_at = self._feedback_time_floor
+            tolerance = max(resolution, ulp(floor_at))
+            ack_gap = acknowledged_at - floor_at
+            if (elapsed < floor_elapsed or ack_gap < 0 or sample_to_ack - ack_gap > tolerance
+                    or (previous is not None and abs(start - (floor_at - floor_elapsed)) > tolerance)):
+                return
+        expected = False if first and self.cycles == 1 else None  # bestätigte Nullphase
+        if previous is not None:
+            if previous.run_id != run_id or previous.cycle + 1 != self.cycles:
+                return
+            expected = previous.command
+        if ((self.cycles == 1 and (actual or waiting))
+                or (waiting and (command or expected is True))):
+            return
+        if origin is None:
+            self._feedback_origin = start, resolution
+        self._feedback_time_floor = acknowledged, acknowledged_at
+        # Nach einer Lücke bestätigt dieser Record erst den Befehl für die
+        # nächste Abtastung; er selbst hat noch keinen belegten Sollwert.
+        self.feedback = _FeedbackSample(run_id, self.cycles, acknowledged_at, sample_to_ack * 1000,
+                                        expected, actual, command, waiting)
 
 
 class Bench:
@@ -122,13 +187,15 @@ class Bench:
         with self.lock:
             message = ("Reset bereits entschieden; Bereinigung noch nicht abgeschlossen. "
                        "Sperre bleibt bis dahin aktiv." if self._reset_decided else self.message)
-            return {"enabled": self.enabled(), "busy": self.busy, "message": message,
-                    "edges": list(self.edges), "cycle_ms": self.cycle_ms, "peak_ms": self.peak_ms,
-                    "edge_revision": self.edge_revision, "wait_ms": 0,
-                    "locked": self.lockout, "can_reset": self.lockout and self.ready(),
-                    "scanned_at": self.scanned_at, "scan_error": self.scan_error, "ticket": self.ticket,
-                    "stations": [{"address": a, "ident": i} for a, i in sorted(self.stations.items())],
-                    "program_status": self._program_status()}
+            state = {"enabled": self.enabled(), "busy": self.busy, "message": message,
+                     "edges": list(self.edges), "cycle_ms": self.cycle_ms, "peak_ms": self.peak_ms,
+                     "edge_revision": self.edge_revision, "wait_ms": 0,
+                     "locked": self.lockout, "can_reset": self.lockout and self.ready(),
+                     "scanned_at": self.scanned_at, "scan_error": self.scan_error, "ticket": self.ticket,
+                     "stations": [{"address": a, "ident": i} for a, i in sorted(self.stations.items())],
+                     "program_status": self._program_status()}
+            state["feedback_status"] = self._feedback_status(state["program_status"])
+            return state
 
     def _program_status(self):
         active, history = self.program_run, self.last_program
@@ -154,6 +221,23 @@ class Bench:
                 "min_ms": run.min_ms if run is not None else None,
                 "mean_ms": run.total_ms / run.intervals if run is not None and run.intervals else None,
                 "max_ms": run.max_ms if run is not None else None}
+
+    def _feedback_status(self, program_status):
+        run = self.program_run
+        if (program_status["phase"] != "running" or run is None or self.busy != "program"
+                or self.lockout or self.scan_error is not None):
+            return None
+        sample = run.feedback
+        if (sample is None or sample.expected is None or sample.run_id != program_status["current"].get("id")
+                or sample.cycle != program_status["cycles"] or sample.acknowledged_at != run.acknowledged_at):
+            return None
+        # Dieselbe Momentaufnahme wie beim Quittungsalter; kein weiterer Uhrzugriff.
+        status = {"run_id": sample.run_id, "cycle": sample.cycle,
+                  "age_ms": program_status["age_ms"] + sample.sample_to_ack_ms,
+                  "expected": sample.expected, "actual": sample.actual,
+                  "command": sample.command, "waiting": sample.waiting}
+        # Wire-Ende und STOP können auch bei gehaltener Bench-Sperre eintreten.
+        return None if run.ended or self._stops_in_flight or self._abort_requested(run) else status
 
     def program(self, source, ticket, confirmed):
         if confirmed is not True:
@@ -308,6 +392,7 @@ class Bench:
                     run.record(acknowledged_at, cycle_ms)
                     if run.identity is not None:
                         self.last_program = run
+                run.record_feedback(elapsed, bits, submitted, acknowledged, acknowledged_at)
             self.cycle_ms = None if cycle_ms is None else round(cycle_ms, 1)
             if self.cycle_ms is not None:
                 self.peak_ms = max(self.peak_ms or 0, self.cycle_ms)

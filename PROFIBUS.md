@@ -5,7 +5,9 @@ Diese Seite beschreibt die lokale DP-CLI `dp_runner.py`. RUN/STOP im
 hat keine Web-Route zum Schalten realer Ausgänge; seine Hardwarediagnose liest
 nur die lokale Statusdatei. Der separate HTTPS-Live-Prüfstand auf Port 8443
 hat dagegen eigene Bedienelemente für seinen fest verdrahteten Schütz-Prüfpfad.
-Er nutzt dieselbe ST-Auswertung, aber nicht `Runtime.scan()` oder die CLI.
+Er nutzt `Runtime.scan()` für das feste Prüfstandsprofil, aber nicht den
+DP-Runner. Der [Soll/Ist-Vergleich](LIVE.md#sollist-vergleich-am-prüfstand) ist
+nur eine Diagnose des Live-Dienstes, keine Funktion der DP-CLI.
 Sein Programm und damit auch ein dauerhafter EIN-Befehl haben keine feste
 Laufzeitgrenze: Das Programm läuft unabhängig vom Browser bis STOP oder
 Schutzabschaltung; Zyklusüberwachung, Kontaktprüfung und Gerätewatchdog

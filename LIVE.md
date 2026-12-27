@@ -96,8 +96,9 @@ prüft Zeit und Rückmeldung und hält bei Bedarf den Ausgang auf null (Anzeige
 **Warte auf stabil offenen S3.I1**). Nach AUS muss S3.I1 in zwei aufeinanderfolgenden Abtastungen offen sein.
 Dann zählt der aktuelle Sollwert; kurze EIN-Wünsche werden nicht gespeichert.
 Auch konstantes `TRUE` kann nach bestandener Ruhelage im ersten Zyklus anziehen.
-Die Anzeige unterscheidet den befohlenen Ausgang, Warten und die Rückmeldung des
-Hilfskontakts. Eine Busquittung ist keine Kontaktbestätigung.
+Die [Soll/Ist-Anzeige](#sollist-vergleich-am-prüfstand) trennt den bei der
+Abtastung gültigen Befehl, die Rückmeldung des Hilfskontakts und den danach
+quittierten Befehl. Eine Busquittung ist keine Kontaktbestätigung.
 
 Der Pi führt den Lauf ohne Browser bis STOP oder Schutzabschaltung weiter; ein
 dauerhaftes EIN hat im Web-Programmbetrieb kein Zeitlimit. Rückmeldeprüfung,
@@ -150,7 +151,10 @@ und danach Änderungen von Schalter, Ausgangssoll, Hilfskontakt oder Wartestatus
 Einträge enthalten die S3-Abtastzeit, den Beginn des S2-Auftrags und den Empfang
 der geprüften Busantwort, jeweils relativ zum Programmzyklusbeginn. Das sind
 Beobachtungszeitpunkte am Pi, keine exakten mechanischen Schaltzeitpunkte.
-Busquittung ist keine Rückmeldung. Impulse vollständig zwischen zwei
+Die Zeilen und die Statusmeldung (`message`) stehen getrennt vom aktuellen
+Soll/Ist-Vergleich. Sie zeigen bisherige Ereignisse bzw. Meldungen, keine
+frische Probe; auch die bisherigen Fehlermeldungen bei Schutzabschaltung oder
+fehlender S3-Antwort bleiben sichtbar. Impulse vollständig zwischen zwei
 PROFIBUS-Abtastungen werden nicht erfasst.
 
 ### Programmstatus und ST-Textvergleich
@@ -227,6 +231,88 @@ gehören zum aktiven Lauf, sonst zu `last` (ohne Lauf: `cycles` ist `0`).
 jetzt. Weder Busquittung noch Textübereinstimmung belegen die Stellung des
 Hilfskontakts. Lauf-ID und Hash sind keine Authentifizierung. Status und Vergleich
 schalten nichts ab und ersetzen keine unabhängige physische Abschaltung.
+
+### Soll/Ist-Vergleich am Prüfstand
+
+Die Live-Seite vergleicht **S2.Q0 Soll bei Abtastung** mit **S3.I1 Hilfskontakt
+(Ist)**. Das Soll ist der Befehl, der beim S3-Lesen bereits galt: im ersten
+quittierten Zyklus nach stabil bestätigter Nullphase AUS, danach der zuletzt
+quittierte S2-Befehl. Der Istwert ist das Bit I1 aus der geprüften S3-Antwort
+für diese Abtastung. Der **neue S2.Q0-Befehl** steht separat: Er wurde erst
+nach diesem Lesen an S2 gesendet und vom Bus quittiert. Er kann vom rohen
+ST-Soll abweichen; beim Warten auf stabil offenen S3.I1 bleibt er AUS.
+
+Bei übereinstimmenden Soll- und Istbits zeigt der Vergleich „Stimmt überein“,
+bei unterschiedlichen „Abweichung – Nachführung ausstehend“. Das Warten vor Wiedereinschalten
+ist eine eigene Angabe, keine Bewertung der Abweichung. Eine Busquittung
+bestätigt nicht die Stellung des Kontakts; die Diagnose ist weder eine
+physische Verifikation noch ein Nachweis sicherer Abschaltung.
+
+Beide Status-GETs liefern zusätzlich `feedback_status` auf oberster JSON-Ebene.
+Das Feld ist `null`, wenn keine gültige Probe vorliegt. Ein Beispiel für einen
+vollständig quittierten Zyklus:
+
+```json
+{"run_id":"0123456789abcdef0123456789abcdef","cycle":1,"age_ms":12.3,"expected":false,"actual":false,"command":true,"waiting":false}
+```
+
+`run_id` besteht aus 32 kleingeschriebenen Hexzeichen und muss mit
+`program_status.current.id` übereinstimmen. `cycle` ist eine positive, in
+JavaScript sicher darstellbare Ganzzahl und entspricht `program_status.cycles`
+desselben Laufs. `expected`, `actual`, `command` und `waiting` sind boolesch
+und bezeichnen in dieser Reihenfolge Abtast-Soll, Istwert, neuen quittierten
+Befehl und die bestehende Wartebedingung. Nur der aktive bestätigte Lauf in
+`program_status.phase == "running"` kann eine Probe liefern. Nur vollständige,
+akzeptierte Wire-Records mit plausiblen Zeit-, BOOL- und Laufdaten zählen;
+auch bei unveränderten Bits zählt ein neuer gültiger Record. Die Diagnose
+leitet keine Rückmeldung aus der Flankenhistorie oder dem ST-Soll ab und
+rekonstruiert nach einem ungültigen Record keine unbekannten Vorgängerbefehle.
+Bei fehlenden oder widersprüchlichen Daten liefert die neue Diagnose `null`,
+ohne selbst eine Schutzreaktion auszulösen. Das ist keine Zusage für die
+Verarbeitung beliebiger ungültiger interner Records: Beispielsweise kann ein
+Record mit `NaN` und einer Flanke bereits in der bestehenden Flankenhistorie
+scheitern; er ist keine reguläre Probe.
+Beim ersten quittierten Zyklus müssen Abtast-Soll, Istwert und Warteanzeige AUS
+sein. Eine Warteanzeige ist weder bei Abtast-Soll EIN noch bei quittiertem Befehl
+EIN plausibel. Die relativen und absoluten Zeiten aufeinanderfolgender
+Quittungen müssen bis auf Rundungsreste zum selben Laufbeginn passen.
+
+Das endliche, nichtnegative `feedback_status.age_ms` läuft ab der
+**softwareseitigen S3-Abtastung**, nicht erst ab der S2-Quittung wie
+`program_status.age_ms`. Zur bis zum Snapshot gemessenen Zeit seit dem
+monotonen S2-Quittungszeitpunkt (`acknowledged_at`) kommt der Abstand zwischen
+S3-Abtastung (`elapsed`) und S2-Quittung (`acknowledged`) aus demselben Record
+hinzu. `submitted` liegt dazwischen und dient der Plausibilitätsprüfung.
+Für beide Altersangaben gilt dieselbe Snapshot-Uhr; es gibt dafür keinen
+zusätzlichen Uhrabruf im Zyklus. Das sind Softwarezeitpunkte, keine mechanischen
+Schaltzeiten.
+
+Der Browser übernimmt nur aktuelle, plausible GET-Daten bei sichtbarer Seite,
+intakter Verbindung und laufender passender Programmidentität und Zykluszahl.
+Bei laufendem Vergleich müssen Probenalter beim Snapshot, korrigierte
+Anfragedauer und verstrichene Browserzeit seit Empfang zusammen strikt unter
+350 ms liegen. Für die Anfragedauer gilt dieselbe `wait_ms`-Korrektur wie beim
+Programmstatus. Der Browser verwirft auch unplausible Signalangaben. Ein weiterer
+GET desselben Zyklus verlängert die Gültigkeit nicht. Ändert sich dabei der
+Abstand zwischen Proben- und Quittungsalter über reine Rundungsreste hinaus,
+ist die Antwort widersprüchlich. Widersprüche und Rückschritte gelten nicht als
+neue Bestätigung. Beim Rendern und beim Ablauf-Callback gilt: Ab 350 ms bleibt
+nur die neutrale Anzeige. Der Timer stößt diese Prüfung auch ohne Folgeantwort
+an, etwa während eines längeren Longpolls. Ohne gültige Probe zeigt die Seite
+„Rückmeldung fehlt“ oder, bei abgelaufener Probe, „Rückmeldung veraltet“.
+Antworten ohne das neue Feld bleiben nutzbar, liefern aber keinen Vergleich.
+
+START, STOP oder Reset in Bearbeitung, Laufwechsel, bestätigte Abschaltung,
+Sperre, Scan- oder Verbindungsfehler und ein Hintergrundtab entwerten die Anzeige;
+ohne bestätigten laufenden Zustand bleibt sie neutral. Erst ein konsistent
+bestätigter neuer Lauf löst den bisherigen ab. Eine widersprüchliche fremde
+Laufkennung macht die aktuelle Antwort unbrauchbar, sperrt aber nicht spätere
+gültige Proben des bisherigen Laufs. Der Vergleich ändert weder Bedienfreigabe
+noch STOP, Ticket, Locks oder Nullphase. Signalabfolge, Solltakte für Bus,
+Proben, Polling und Ausgabe sowie die bestehenden 350-/700-ms-Sollgrenzen
+bleiben unverändert, ebenso Rückmeldeprüfung, Zyklusüberwachung und
+Gerätewatchdog. Der zusätzliche synchrone Diagnoseaufwand wurde nicht real
+vermessen; daraus folgt keine Aussage über identische tatsächliche Takte.
 
 ### Offline-Prüfweg mit Testdoubles
 

@@ -938,8 +938,14 @@ Eingangsabbild in RUN und berechnet die Sollausgänge mit `Runtime.scan()`.
 Ungültige Ein- oder Ausgangsabbilder ergeben keinen Programmbefehl, und
 ungültige S3-Antworten bestätigen auch außerhalb des Zyklus keine Ruhelage.
 STOP wird vor der Auswertung und bis unmittelbar vor dem seriellen Schreiben
-geprüft, auch bei zyklischen Nullbefehlen. Statusstatistik und Busquittungen
-sind keine physische Rückmeldung.
+geprüft, auch bei zyklischen Nullbefehlen. Der lesende
+[Soll/Ist-Vergleich](LIVE.md#sollist-vergleich-am-prüfstand) stellt den bei der
+S3-Abtastung gültigen S2.Q0-Befehl dem gelesenen S3.I1-Hilfskontakt gegenüber.
+Der erst danach busquittierte S2.Q0-Befehl und das Warten auf einen stabil offenen
+Kontakt stehen separat. Die Anzeige gilt nur für einen frisch bestätigten
+Zyklus (strikt unter 350 ms ab S3-Abtastung) und ändert weder Bedienung noch
+Schutzlogik. Eine Busquittung, ein fehlender oder ein veralteter Vergleich sind
+kein Nachweis einer physischen Abschaltung.
 
 Der Browser fordert den Start an und zeigt Status, authentifiziert aber keine
 Benutzer. Der Dienst läuft ohne Browser bis STOP oder Schutzabschaltung, anders
@@ -968,7 +974,7 @@ nicht öffnen. Einzelheiten und Grenzen: [LIVE.md](LIVE.md).
   rein emulierten seriellen Leitung (keine echten Geräte).
 - `python3 -B -m unittest -v test_events`: Simulator-Fehlerhistorie mit
   kontrollierten Uhren und HTTP-Handler im Speicher, ohne Socket, Geräte oder
-  Projektdatei. Referenzfolge und erwartete Ereignisse: [FEHLERHISTORIE.md](FEHLERHISTORIE.md#offline-referenzfolge).
+  Projektdatei. Referenzfolge und erwartete Ereignisse: [FEHLERHISTORIE.md](FEHLERHISTORIE.md#beispiel-wiederkehr-nach-einem-scanfehler).
 - Gezielt `python3 -m unittest -v test_engineering`: Symbolik,
   Projektformate und Validierungs-API.
 - `python3 -B -m unittest -v test_kop`: V3-Auswertung, Projektdatei, Grenzen,

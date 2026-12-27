@@ -6,6 +6,7 @@
   const STALE_MS = 60000;
   const PROGRAM_FRESH_MS = 1500;
   const PROGRAM_ACK_MS = 350;
+  const RETIRED_FEEDBACK_LIMIT = 32;
   const MAX_WAIT_MS = 800;
   const API = "/api/live";
   const PATH = "Ausgang S2.Q0 → Eingang S3.I1";
@@ -18,6 +19,9 @@
     stale: "Keine frische Zyklusquittung",
   };
   const ET200L = 0x0017;
+  const FEEDBACK_NEUTRAL = "Rückmeldung nicht bestätigt.";
+  const FEEDBACK_MISSING = "Rückmeldung fehlt.";
+  const FEEDBACK_STALE = "Rückmeldung veraltet.";
 
   function programClock(wall = Date.now()) {
     return { wall, monotonic: globalThis.performance?.now() ?? wall };
@@ -51,6 +55,17 @@
           && value.min_ms <= value.mean_ms && value.mean_ms <= value.max_ms));
   }
 
+  function validFeedbackStatus(value, program) {
+    const bits = ["expected", "actual", "command", "waiting"];
+    return value && typeof value === "object" && Object.keys(value).length === 7
+      && ["run_id", "cycle", "age_ms", ...bits].every((key) => Object.hasOwn(value, key))
+      && value.run_id === program.current.id && value.cycle === program.cycles
+      && Number.isFinite(value.age_ms) && value.age_ms >= program.age_ms
+      && bits.every((key) => typeof value[key] === "boolean")
+      && (value.cycle !== 1 || (!value.expected && !value.actual && !value.waiting))
+      && (!value.waiting || (!value.command && !value.expected));
+  }
+
   function validStatus(data) {
     return data && typeof data.busy === "string" && Object.hasOwn(BUSY, data.busy)
       && typeof data.enabled === "boolean" && typeof data.ticket === "string" && typeof data.message === "string"
@@ -77,9 +92,21 @@
     const scan = element("p");
     const details = element("p");
     const cycle = element("p");
+    const feedback = element("section");
+    const feedbackHeading = element("h3", "Aktueller Soll/Ist-Vergleich am Prüfstand");
+    feedbackHeading.id = "live-feedback-heading";
+    feedback.setAttribute("aria-labelledby", feedbackHeading.id);
+    const feedbackResult = element("p", FEEDBACK_NEUTRAL);
+    feedbackResult.setAttribute("role", "status");
+    const feedbackValues = element("p");
+    const feedbackCommand = element("p");
+    const feedbackWaiting = element("p");
+    feedbackValues.hidden = feedbackCommand.hidden = feedbackWaiting.hidden = true;
+    feedback.append(feedbackHeading, feedbackResult, feedbackValues, feedbackCommand, feedbackWaiting,
+      element("p", "Busquittung ist keine Kontaktbestätigung. Softwarediagnose, keine physische Verifikation."));
     const history = element("details");
     const trace = element("pre");
-    history.append(element("summary", "Letzte 32 erfasste E/A-Wechsel (seit RUN)"), trace);
+    history.append(element("summary", "Historische E/A-Wechsel (bis zu 32, seit RUN)"), trace);
     const stations = element("ul");
     stations.setAttribute("aria-label", "Reale PROFIBUS-Stationen");
     const stop = element("button", "Programm stoppen");
@@ -144,7 +171,7 @@
     root.replaceChildren(
       element("h2", "Programmsteuerung · Reale Hardware (kein Simulator)"),
       element("p", "Verdrahtung: " + PATH + ". Der Web-Stopp ersetzt keinen Not-Halt."),
-      status, scan, details, cycle, history, stations,
+      status, scan, feedback, details, cycle, history, stations,
       element("h2", "Hardware programmieren · Structured Text"),
       element("p", "Eine Zuweisung an S2.Q0; Eingänge: S3.I0 (Schalter) und S3.I1 (Hilfskontakt). AND, OR, XOR, NOT, TRUE, FALSE und Klammern sind möglich. Der Entwurf startet nicht automatisch."),
       importLabel, importResult, editorLabel, programInfo, programStats, comparison,
@@ -165,6 +192,11 @@
     let lastQuery = -Infinity;
     let stationVersion = "";
     let programSample = null;
+    let feedbackRun = null;
+    const retiredFeedbackRuns = new Set();
+    let feedbackProbe = null;
+    let feedbackNote = FEEDBACK_NEUTRAL;
+    let feedbackTimer = null;
     let visibilityRevision = 0;
     let pageHidden = false;
     let fingerprint = null;
@@ -242,6 +274,148 @@
       if (comparison.textContent !== result) comparison.textContent = result;
     }
 
+    function clearFeedback(note = FEEDBACK_NEUTRAL) {
+      if (feedbackTimer !== null) clearTimeout(feedbackTimer);
+      feedbackTimer = feedbackProbe = null;
+      feedbackNote = note;
+    }
+
+    function feedbackAge(probe, now) {
+      const wall = now.wall - probe.at.wall;
+      const monotonic = now.monotonic - probe.at.monotonic;
+      return wall >= 0 && monotonic >= 0 ? probe.age + Math.max(wall, monotonic) : Infinity;
+    }
+
+    function renderFeedback() {
+      if (document.hidden || pageHidden || connection || starting || stopping) clearFeedback();
+      else if (feedbackProbe && feedbackAge(feedbackProbe, programClock()) >= PROGRAM_ACK_MS) clearFeedback(FEEDBACK_STALE);
+      const probe = feedbackProbe?.record;
+      const bit = (value) => value ? "EIN" : "AUS";
+      const result = probe ? (probe.expected === probe.actual ? "Stimmt überein"
+        : "Abweichung – Nachführung ausstehend") : feedbackNote;
+      if (feedbackResult.textContent !== result) feedbackResult.textContent = result;
+      const values = probe ? "Zyklus " + probe.cycle + ": S2.Q0 Soll bei Abtastung: " + bit(probe.expected)
+        + " ↔ S3.I1 Hilfskontakt (Ist): " + bit(probe.actual) : "";
+      const command = probe ? "Danach gesendeter und busquittierter S2-Befehl (S2.Q0): " + bit(probe.command) : "";
+      const waiting = probe?.waiting ? "Warten vor Wiedereinschalten: S3.I1 noch nicht stabil offen." : "";
+      for (const [node, text] of [[feedbackValues, values], [feedbackCommand, command], [feedbackWaiting, waiting]]) {
+        if (node.textContent !== text) {
+          node.textContent = text;
+          node.hidden = !text;
+        }
+      }
+    }
+
+    function armFeedbackExpiry(probe) {
+      feedbackTimer = setTimeout(() => {
+        if (feedbackProbe !== probe) return;
+        feedbackTimer = null;
+        // Der Timer weckt nur; renderFeedback prüft das tatsächliche Alter erneut.
+        renderFeedback();
+        if (feedbackProbe === probe) armFeedbackExpiry(probe);
+      }, Math.max(0, PROGRAM_ACK_MS - feedbackAge(probe, programClock())));
+    }
+
+    function rememberRetiredFeedbackRun(id) {
+      retiredFeedbackRuns.add(id);
+      if (retiredFeedbackRuns.size > RETIRED_FEEDBACK_LIMIT) {
+        retiredFeedbackRuns.delete(retiredFeedbackRuns.values().next().value);
+      }
+    }
+
+    function retireFeedbackRun() {
+      if (feedbackRun) rememberRetiredFeedbackRun(feedbackRun.id);
+      feedbackRun = null;
+      clearFeedback();
+    }
+
+    function confirmFeedback(program, at, responseDelay, timely) {
+      // Sperre oder Busstatus allein entwerten nur die Anzeige, nicht die Laufkennung.
+      const idle = data.busy === "idle";
+      const ended = timely && typeof data.locked === "boolean"
+        && ((program?.phase === "idle" && data.busy !== "program")
+          || (program?.phase === "stopping" && data.busy === "program" && data.scan_error === null))
+        && program.current === null && program.candidate === null
+        && (!data.enabled || (idle && !data.locked && data.scan_error === null))
+        && (data.can_reset !== true || (idle && data.locked && data.scan_error === null))
+        && (!feedbackRun || program.last?.id !== feedbackRun.id || program.last.sha256 === feedbackRun.sha256);
+      if (ended) {
+        retireFeedbackRun();
+        if (program.last) rememberRetiredFeedbackRun(program.last.id);
+        return;
+      }
+      if (data.locked !== false || data.busy !== "program" || data.scan_error !== null
+          || data.enabled !== false || data.can_reset === true) {
+        clearFeedback();
+        return;
+      }
+      if (program?.phase !== "running" || !program.current || program.candidate !== null || !program.last
+          || program.last.id !== program.current.id || program.last.sha256 !== program.current.sha256
+          || !program.cycles || program.age_ms === null || (program.cycles === 1) !== (program.min_ms === null)) {
+        clearFeedback(program?.phase === "stale" ? FEEDBACK_STALE : FEEDBACK_NEUTRAL);
+        return;
+      }
+
+      const identity = program.current;
+      if (retiredFeedbackRuns.has(identity.id) || (feedbackRun?.id === identity.id && feedbackRun.sha256 !== identity.sha256)) {
+        clearFeedback();
+        return;
+      }
+      const record = data.feedback_status;
+      const valid = validFeedbackStatus(record, program);
+      if (feedbackRun?.id !== identity.id) {
+        // Erst ein konsistent quittierter Lauf löst den bisherigen ab, nicht ein Kandidat oder ein fremder Record.
+        if (!valid) {
+          clearFeedback(FEEDBACK_MISSING);
+          return;
+        }
+        if (feedbackRun && (!timely || program.age_ms + responseDelay >= PROGRAM_ACK_MS)) {
+          clearFeedback(FEEDBACK_STALE);
+          return;
+        }
+        retireFeedbackRun();
+        feedbackRun = { ...identity, cycle: 0, record: null, ackAge: null, sampleToAck: null };
+      }
+      const run = feedbackRun;
+      const repeated = program.cycles === run.cycle;
+      if (program.cycles < run.cycle) {
+        clearFeedback(FEEDBACK_MISSING);
+        return;
+      }
+      const previous = !repeated && program.cycles - run.cycle === 1 ? run.record : null;
+      const same = repeated ? run.record : null;
+      const sampleToAck = valid ? record.age_ms - program.age_ms : null;
+      run.cycle = program.cycles;
+      if (!valid || (previous !== null && record.expected !== previous.command)
+          || (repeated && (!same || record.age_ms < same.age_ms || program.age_ms < run.ackAge
+            // Dieselbe S3-Abtastung und dieselbe S2-Quittung; nur Float-Rundungsrest zulassen.
+            || Math.abs(sampleToAck - run.sampleToAck) > 2 * Number.EPSILON * record.age_ms
+            || ["expected", "actual", "command", "waiting"].some((key) => record[key] !== same[key])))) {
+        run.record = null;
+        clearFeedback(FEEDBACK_MISSING);
+        return;
+      }
+      run.record = record;
+      run.ackAge = program.age_ms;
+      if (!repeated) run.sampleToAck = sampleToAck;
+      let age = record.age_ms + responseDelay;
+      if (repeated) {
+        // Ein GET desselben Zyklus kann die ursprüngliche Frist nur verkürzen.
+        if (!feedbackProbe) {
+          clearFeedback(age >= PROGRAM_ACK_MS || !timely || feedbackNote === FEEDBACK_STALE ? FEEDBACK_STALE : FEEDBACK_MISSING);
+          return;
+        }
+        age = Math.max(age, feedbackAge(feedbackProbe, at));
+      }
+      if (!timely || age >= PROGRAM_ACK_MS) {
+        clearFeedback(FEEDBACK_STALE);
+        return;
+      }
+      clearFeedback();
+      feedbackProbe = { record, at, age };
+      armFeedbackExpiry(feedbackProbe);
+    }
+
     function scanState(now) {
       if (data?.scanned_at == null) return "Kein Scan vorhanden";
       const age = serverTime - data.scanned_at * 1000 + (now - received);
@@ -270,6 +444,7 @@
         || !!connection || scanState(Date.now()) !== "Aktuell";
       stop.disabled = stopping;
       renderProgram();
+      renderFeedback();
     }
 
     async function request(url, options = {}) {
@@ -297,6 +472,7 @@
       const visibility = visibilityRevision;
       const queried = programClock(lastQuery);
       const visible = !document.hidden && !pageHidden;
+      const feedbackAllowed = !starting && !stopping;
       try {
         const wait = data?.busy === "program" && Number.isSafeInteger(data.edge_revision) && !connection;
         const response = await request(wait ? API + "/wait?after=" + data.edge_revision : API, { method: "GET" });
@@ -307,15 +483,16 @@
         connection = "";
         received = Date.now();
         const at = programClock(received);
-        programSample = visible && !document.hidden && !pageHidden && visibility === visibilityRevision
-          && freshProgramTime(queried, at)
-          ? {
-            at,
-            status: validProgramStatus(next.program_status) ? next.program_status : null,
-            responseDelay: programResponseDelay(queried, at, wait ? next.wait_ms : 0),
-          } : null;
+        const visibleReply = visible && !document.hidden && !pageHidden && visibility === visibilityRevision;
+        const program = visibleReply && validProgramStatus(next.program_status) ? next.program_status : null;
+        const timely = visibleReply && freshProgramTime(queried, at);
+        const responseDelay = visibleReply ? programResponseDelay(queried, at, wait ? next.wait_ms : 0) : 0;
+        programSample = timely ? { at, status: program, responseDelay } : null;
+        if (visibleReply && feedbackAllowed && !starting && !stopping) confirmFeedback(program, at, responseDelay, timely);
+        else clearFeedback();
         serverTime = Date.parse(response.headers?.get("Date") || "") || received;
-        details.textContent = [data.message, data.scan_error === null ? "" : "Scanfehler: " + data.scan_error]
+        details.textContent = [data.message ? "Letzte Statusmeldung (historisch): " + data.message : "",
+          data.scan_error === null ? "" : "Scanfehler: " + data.scan_error]
           .filter(Boolean).join(" · ");
         cycle.textContent = data.busy === "program" && Number.isFinite(data.cycle_ms)
           ? "Letzter gemessener Eingangszyklus: " + data.cycle_ms + " ms"
@@ -341,6 +518,7 @@
         if (version === generation) {
           connection = "Live-Status nicht verfügbar · Start gesperrt";
           programSample = null;
+          clearFeedback();
         }
       } finally {
         reading = false;
@@ -351,6 +529,7 @@
     function invalidateStatus() {
       generation++;
       programSample = null;
+      clearFeedback();
       connection = "Warte auf aktuellen Live-Status …";
       render();
     }
@@ -447,7 +626,9 @@
     document.addEventListener("visibilitychange", () => {
       visibilityRevision++;
       programSample = null;
+      clearFeedback();
       renderProgram();
+      renderFeedback();
     });
     window.addEventListener("pagehide", () => {
       pageHidden = true;
@@ -461,6 +642,7 @@
     void poll();
     setInterval(() => {
       renderProgram();
+      renderFeedback();
       if (reading || document.hidden) return;
       const interval = data?.busy !== "program" ? POLL_MS
         : Number.isSafeInteger(data.edge_revision) && !connection ? 50 : RUN_POLL_MS;
