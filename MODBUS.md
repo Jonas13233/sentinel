@@ -37,6 +37,68 @@ Zum Abschalten den Simulator beenden und ohne beide Optionen neu starten.
 Diese Anleitung wurde nicht ausgeführt; echte TCP-Interoperabilität mit
 einem Client ist nicht geprüft und der Verbindungstest bleibt gesperrt.
 
+## Optionaler Rust-Codec
+
+Ohne Zusatzoption beantwortet Python die Anfragen. Wer den lokalen Adapter
+ausdrücklich betreiben darf, kann dem Startbefehl oben `--rust-modbus`
+hinzufügen. Dazu die Bibliothek zuvor [lokal bauen](RUST.md#bauen-und-prüfen).
+Fehlt `sentinel_modbus_reply_v1`, bricht dieser Start **vor dem Öffnen
+der Listener** ab. Eine ältere Bibliothek kann für `--rust-scan` weiter
+verwendet werden. Beide Optionen sind unabhängig. Für kleine Abbilder
+kann der Python-Codec schneller sein.
+
+- Der Python-Worker begrenzt das Einlesen über den MBAP-Header. Er behält
+  Stationsfreigabe, nicht blockierende Kopie, Zeitbudget und Stoppprüfung
+  vor dem Senden. Der Rust-Code hat weder Socket noch Zugriff auf die Runtime.
+- `modbus_codec.rs` prüft das vollständige Telegramm. Nur eine zulässige
+  FC04-Anfrage fordert ein Abbild an. Erst dann ruft `rust_modbus.py`
+  die Abbildfunktion einmal auf. Für die zweite Auswertung erhält Rust
+  dieselbe Anfrage und maximal 125 Zeilen (Adresse, IW, QW als lokale
+  16-Bit-Werte). Das gesamte Abbild muss gültig sein. Die Antwort entsteht
+  in einem eigenen Puffer in Netzwerk-Bytefolge. Kein Wiederholen bei Fehler.
+- Eine leere Freigabeschnittmenge ergibt `02`, ein nicht verfügbares Abbild
+  `04`. STOP der Runtime lässt IW lesbar und setzt Soll-QW auf null.
+  Beenden des Adapters ist davon getrennt. Wie beim Python-Codec kann sich
+  der Zustand seit der Momentaufnahme geändert haben.
+
+### Offline-Vergleich
+
+Im vertrauenswürdigen, separaten Arbeitsverzeichnis ohne laufenden Dienst:
+
+```sh
+rustc -C codegen-units=1 --edition=2021 -D warnings -O --crate-type cdylib scan_kernel.rs -o libsentinel_scan.so
+python3 -B -m unittest test_modbus_read test_modbus_service test_rust_modbus
+MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B bench_rust_modbus.py
+```
+
+Der letzte Befehl setzt einen verfügbaren logischen CPU-Kern 3 voraus.
+Die Tests prüfen unter anderem alle 65.536 Startadressen für zwei Register,
+alle Funktionsbytes, Lücken, das Maximum von 125 Registern, ungültige
+Abbilder, Projektwechsel, Zeitüberschreitung und Stopp während der
+Abbildabfrage. Ohne Bibliothek werden native Tests übersprungen.
+
+Lokale Messung auf x86-64, Python 3.14.10 und rustc 1.100.1, **µs pro
+vollständigem Antwortaufruf**. Pro Zeile zuerst 256 Telegramme mit
+wechselnden Transaktions- und Unit-IDs byteweise verglichen, dann Median
+aus sechs Blöcken zu je 2.048 Anfragen mit wechselnder Reihenfolge.
+Bei FC04 einschließlich `Simulator.modbus_snapshot`, freier Sperre,
+Stationsfilter, Datenübergabe und Antwortbytes. Alle angegebenen Stationen
+waren freigegeben. FC06 wird ohne Abbild abgewiesen.
+
+| Anfrage | Stationen | Register | Python | Rust inkl. Übergabe |
+|---|---:|---:|---:|---:|
+| FC04 | 1 | 2 | 3,07 | 3,97 |
+| FC04 | 16 | 2 | 9,30 | 7,81 |
+| FC04 | 16 | 32 | 10,41 | 8,10 |
+| FC04 | 63 | 125 | 30,24 | 17,78 |
+| FC04 | 125 | 2 | 47,97 | 33,54 |
+| FC04 | 125 | 125 | 53,34 | 33,40 |
+| FC06 abgewiesen | 1 | 1 | 0,80 | 1,13 |
+
+Die Messung betrifft nur die Antwortbildung bei konstantem Prozessabbild,
+nicht den SPS-Zyklus, den Stream-Empfang oder die Übertragung. Kein
+Nachweis für Raspberry Pi, TCP-Interoperabilität oder Echtzeit.
+
 ## Register und E/A-Bindungen
 
 | Nullbasierte Adresse | Bindung | Inhalt |

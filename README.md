@@ -50,8 +50,10 @@ Port und einzelnen Stationsfreigaben einschalten. **FC04** liest gehaltene
 Eingangswörter (`IW`) und Sollausgangswörter (`QW`), keine physische Rückmeldung;
 Schreibfunktionen, Live, PROFIBUS-DP und Hardware werden nicht unterstützt.
 Siehe [Startoptionen, Registerbelegung, Klartextgrenzen und Offline-Testvektoren](MODBUS.md).
-Für die Modbus-Offline-Prüfung nur gezielt
-`python3 -B -m unittest test_modbus_read test_modbus_service` ausführen.
+Optional verarbeitet ein [lokal gebauter Rust-Codec](MODBUS.md#optionaler-rust-codec)
+die Telegramme. `--rust-modbus` ersetzt keine Port- oder Stationsfreigabe.
+Für die Modbus-Offline-Prüfung gezielt
+`python3 -B -m unittest test_modbus_read test_modbus_service test_rust_modbus` ausführen.
 Die manuelle Verbindung wurde nicht erprobt; echte TCP-Interoperabilität ist
 nicht nachgewiesen.
 

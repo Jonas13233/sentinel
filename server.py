@@ -20,7 +20,7 @@ from bench_transfer import inspect_project, prepare_transfer
 from dp_profile import channel_usage, check_request as check_profile
 from event_store import EventStore
 from hardware_report import read_hardware_report
-from modbus_read import ModbusReader, report_to_stderr
+from modbus_read import ModbusReader, reply as modbus_reply, report_to_stderr
 from mqtt_publish import MqttPublisher
 from opcua_read import OpcUaReader
 from project_store import (build_runtime, load_project, parse_project_json, project_of,
@@ -1186,6 +1186,8 @@ def main(argv=None):
     parser.add_argument("--local-recipes", action="store_true", help="Rezeptübernahme nur auf 127.0.0.1 freischalten")
     parser.add_argument("--local-modbus-port", type=int, metavar="PORT",
                         help="Lesendes Modbus-TCP nur auf 127.0.0.1 (1024–65535; nicht der Web-Port)")
+    parser.add_argument("--rust-modbus", action="store_true",
+                        help="Für den explizit freigegebenen Modbus-Leseadapter den lokalen Rust-Codec nutzen")
     parser.add_argument("--modbus-station", type=int, action="append", metavar="ADRESSE",
                         help="Stationsadresse statisch freigeben (0–125 außer 2; wiederholbar)")
     parser.add_argument("--local-mqtt-port", type=int, metavar="PORT",
@@ -1205,6 +1207,8 @@ def main(argv=None):
     modbus_port = args.local_modbus_port
     selected_stations = args.modbus_station or ()
     modbus_stations = frozenset(selected_stations)
+    if args.rust_modbus and modbus_port is None:
+        parser.error("--rust-modbus erfordert --local-modbus-port und --modbus-station.")
     if (modbus_port is not None) != bool(selected_stations):
         parser.error("--local-modbus-port und mindestens ein --modbus-station sind gemeinsam erforderlich.")
     if modbus_port is not None:
@@ -1252,6 +1256,14 @@ def main(argv=None):
             parser.error("--opcua-station darf dieselbe Adresse nicht mehrfach freigeben.")
     stopping = False
 
+    codec = modbus_reply
+    if args.rust_modbus:
+        try:
+            from rust_modbus import RustModbus
+            codec = RustModbus()
+        except (ImportError, ValueError) as exc:
+            parser.exit(1, f"SENTINEL Simulator: Modbus-Codec nicht geladen: {exc}\n")
+
     rust_backend = None
     if args.rust_scan:
         try:
@@ -1289,7 +1301,7 @@ def main(argv=None):
                     try:
                         # Nur die Freigabe bleibt fest, nicht die beim Start aktive Runtime.
                         reader = ModbusReader(modbus_port, lambda: server.modbus_snapshot(modbus_stations),
-                                              stopping=adapters_stopping)
+                                              stopping=adapters_stopping, codec=codec)
                         if not adapters_stopping():
                             reader.start()
                     except Exception:

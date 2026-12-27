@@ -130,7 +130,7 @@ def _read_exact(client, size, is_stopping, deadline, clock) -> Optional[bytes]:
     return bytes(data)
 
 
-def serve_client(client, snapshot, stop, *, clock=time.monotonic,
+def serve_client(client, snapshot, stop, *, clock=time.monotonic, codec=reply,
                  stopping: Optional[Callable[[], bool]] = None) -> None:
     """Serve a bounded connection; the caller owns and closes the socket."""
     def is_stopping():
@@ -150,7 +150,7 @@ def serve_client(client, snapshot, stop, *, clock=time.monotonic,
             body = _read_exact(client, length, is_stopping, deadline, clock)
             if body is None or is_stopping() or clock() >= deadline:
                 return
-            answer = reply(header + body, snapshot)
+            answer = codec(header + body, snapshot)
             if not _prepare_io(client, is_stopping, deadline, clock):
                 return
             client.sendall(answer)
@@ -184,12 +184,13 @@ def report_to_stderr(message: str) -> None:
 class ModbusReader:
     """One-shot, loopback-only listener, explicitly started by its owner."""
 
-    def __init__(self, port, snapshot, *, socket_factory=None, report=report_to_stderr,
+    def __init__(self, port, snapshot, *, socket_factory=None, report=report_to_stderr, codec=reply,
                  stopping: Optional[Callable[[], bool]] = None):
         if type(port) is not int or not 1024 <= port <= 65535:
             raise ValueError("Der Modbus-TCP-Port muss zwischen 1024 und 65535 liegen.")
         self._port = port
         self._snapshot = snapshot
+        self._codec = codec
         self._socket_factory = socket_factory
         self._report_callback = report
         self._stopping = stopping
@@ -260,7 +261,8 @@ class ModbusReader:
                     continue
                 try:
                     if not self._is_stopping() and peer[0] == _HOST:
-                        serve_client(client, self._snapshot, self._stop, stopping=self._stopping)
+                        serve_client(client, self._snapshot, self._stop,
+                                     stopping=self._stopping, codec=self._codec)
                 finally:
                     client.close()
         except Exception:

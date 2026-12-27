@@ -13,9 +13,10 @@ import threading
 import unittest
 from unittest.mock import Mock, patch
 
-from modbus_read import serve_client
+from modbus_read import reply, serve_client
 from project_store import build_runtime, project_of
 from runtime import Runtime
+from rust_modbus import LIBRARY, RustModbus
 from server import Handler, Simulator, main
 
 
@@ -68,6 +69,8 @@ class NonblockingLock:
 
 
 class ModbusServiceTest(unittest.TestCase):
+    codec = staticmethod(reply)
+
     def setUp(self):
         mocks = ExitStack()
         self.addCleanup(mocks.close)
@@ -202,6 +205,7 @@ class ModbusServiceTest(unittest.TestCase):
         self.steps.append("reader.init")
         self.reader_context = self.sim._ready.is_set(), self.sim.done.is_set()
         self.snapshot = snapshot
+        self.codec = kwargs["codec"]
         self.assertTrue(callable(stopping), "CLI muss den aktuellen Stopzustand bereitstellen")
         self.stopping = stopping
         return self.reader
@@ -230,7 +234,8 @@ class ModbusServiceTest(unittest.TestCase):
     def exchange(self, snapshot, *requests):
         stream = MemoryStream(b"".join(requests))
         millis = count()
-        serve_client(stream, snapshot, threading.Event(), clock=lambda: next(millis) / 1000)
+        serve_client(stream, snapshot, threading.Event(), clock=lambda: next(millis) / 1000,
+                     codec=self.codec)
         self.assertLessEqual(stream.reads, 96)
         self.assertEqual(stream.data, b"")
         self.assertEqual(len(stream.sent), len(requests))
@@ -248,7 +253,8 @@ class ModbusServiceTest(unittest.TestCase):
 
     def test_bad_opt_in_is_rejected_before_either_listener(self):
         bind, port, station = OPT_IN[:2], OPT_IN[2:4], OPT_IN[4:]
-        cases = [bind + port, bind + station, OPT_IN + station,
+        cases = [bind + port, bind + station, OPT_IN + station, ["--rust-modbus"],
+                 bind + port + ["--rust-modbus"], bind + station + ["--rust-modbus"],
                  ["--bind", "127.0.0.2"] + port + station,
                  ["--bind", "192.168.10.1"] + port + station,
                  ["--bind", "localhost"] + port + station]
@@ -297,7 +303,26 @@ class ModbusServiceTest(unittest.TestCase):
             state.assert_not_called()
             clock.assert_not_called()
 
+    def test_missing_rust_codec_fails_before_listeners(self):
+        for error in (OSError, AttributeError):
+            with patch("rust_modbus.ctypes.CDLL", side_effect=error), self.assertRaises(SystemExit) as exc:
+                main(OPT_IN + ["--rust-modbus"])
+            self.assertEqual(exc.exception.code, 1)
+        self.web_bind.assert_not_called()
+        self.reader_cls.assert_not_called()
+        self.thread.assert_not_called()
+
     def test_fc04_stream_reads_current_simulator_words_without_mutation(self):
+        self._check_stream(OPT_IN)
+        self.assertIs(self.reader_cls.call_args.kwargs["codec"], reply)
+
+    @unittest.skipUnless(LIBRARY.is_file(), "Optionalen Rust-Codec zuerst lokal bauen.")
+    def test_native_fc04_held_words_and_stop(self):
+        self._check_stream(OPT_IN + ["--rust-modbus"])
+        self.assertIsInstance(self.reader_cls.call_args.kwargs["codec"], RustModbus)
+        self.assertIsNone(self.sim.rust_backend)
+
+    def _check_stream(self, argv):
         def read_current(sim):
             runtime = sim.runtime
             runtime.set_mode("RUN")
@@ -329,13 +354,22 @@ class ModbusServiceTest(unittest.TestCase):
                              [bytes.fromhex("1234 0000 0007 ff 04 04 8004 0000")])
 
         self.on_web_request = read_current
-        main(OPT_IN)
+        main(argv)
         self.assertEqual(self.reader_context, (True, False))
         self.assertEqual(self.reader_cls.call_args.args[0], PORT)
         self.reader.start.assert_called_once_with()
         self.assert_closed()
 
     def test_project_replacement_uses_same_static_allowlist_on_new_runtime(self):
+        self._check_replacement(OPT_IN)
+
+    @unittest.skipUnless(LIBRARY.is_file(), "Optionalen Rust-Codec zuerst lokal bauen.")
+    def test_native_allowlist_on_new_runtime(self):
+        self._check_replacement(OPT_IN + ["--rust-modbus", "--rust-scan"])
+        self.assertIsInstance(self.reader_cls.call_args.kwargs["codec"], RustModbus)
+        self.assertIsNotNone(self.sim.rust_backend)
+
+    def _check_replacement(self, argv):
         def replace_project(sim):
             original = sim.runtime
             original.set_input(4, 1, True)
@@ -361,7 +395,7 @@ class ModbusServiceTest(unittest.TestCase):
                               bytes.fromhex("1234 0000 0005 ff 04 02 0001")])
 
         self.on_web_request = replace_project
-        main(OPT_IN + ["--modbus-station", "4", "--modbus-station", "9"])
+        main(argv + ["--modbus-station", "4", "--modbus-station", "9"])
         self.reader_cls.assert_called_once()
 
     def test_busy_or_inactive_simulator_does_not_supply_a_snapshot(self):

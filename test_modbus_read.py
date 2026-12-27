@@ -32,10 +32,12 @@ def exception(function, code, **mbap):
 
 
 class ReplyTests(unittest.TestCase):
+    codec = staticmethod(reply)
+
     def test_fc04_spec_example(self):
         # MODBUS Application Protocol V1.1b3, §6.4, Beispiel; eigener TCP-MBAP.
         snapshot = Mock(return_value=WORDS)
-        self.assertEqual(reply(REFERENCE_REQUEST, snapshot), REFERENCE_REPLY)
+        self.assertEqual(self.codec(REFERENCE_REQUEST, snapshot), REFERENCE_REPLY)
         snapshot.assert_called_once_with()
 
     def test_maximum_read_and_echo_for_distinct_unit_ids(self):
@@ -49,17 +51,17 @@ class ReplyTests(unittest.TestCase):
             with self.subTest(unit=unit):
                 snapshot = Mock(return_value=rows)
                 expected = struct.pack('>HHHBBB', tx, 0, 253, unit, 4, 250) + data
-                self.assertEqual(reply(read_request(7, 125, unit=unit, transaction=tx),
-                                       snapshot), expected)
+                frame = read_request(7, 125, unit=unit, transaction=tx)
+                self.assertEqual(self.codec(frame, snapshot), expected)
                 snapshot.assert_called_once_with()
 
     def test_each_reply_uses_current_snapshot_and_preserves_a_zero_qw(self):
         snapshot = Mock(side_effect=[((0, 0xABCD, 0),), ((0, 0x1234, 0x5678),)])
         request = read_request(0, 2)
-        self.assertEqual(reply(request, snapshot), adu(bytes.fromhex('04 04 AB CD 00 00')))
-        self.assertEqual(reply(request, snapshot), adu(bytes.fromhex('04 04 12 34 56 78')))
+        self.assertEqual(self.codec(request, snapshot), adu(bytes.fromhex('04 04 AB CD 00 00')))
+        self.assertEqual(self.codec(request, snapshot), adu(bytes.fromhex('04 04 12 34 56 78')))
         self.assertEqual(snapshot.call_count, 2)
-        self.assertEqual(reply(read_request(250, 2), lambda: ((125, 0xFFFF, 0),)),
+        self.assertEqual(self.codec(read_request(250, 2), lambda: ((125, 0xFFFF, 0),)),
                          adu(bytes.fromhex('04 04 FF FF 00 00')))
 
     def test_holes_absent_stations_and_overflow_have_no_partial_answer(self):
@@ -68,7 +70,7 @@ class ReplyTests(unittest.TestCase):
                                     (251, 2, rows), (0xFFFF, 2, rows), (8, 1, ())):
             with self.subTest(start=start, count=count):
                 snapshot = Mock(return_value=words)
-                self.assertEqual(reply(read_request(start, count), snapshot), exception(4, 2))
+                self.assertEqual(self.codec(read_request(start, count), snapshot), exception(4, 2))
                 self.assertLessEqual(snapshot.call_count, 1)
 
     def test_bad_fc04_shape_or_quantity_is_exception_03_without_snapshot(self):
@@ -77,7 +79,7 @@ class ReplyTests(unittest.TestCase):
                     struct.pack('>BHH', 4, 8, 0xFFFF)):
             with self.subTest(pdu=pdu):
                 snapshot = Mock(return_value=WORDS)
-                self.assertEqual(reply(adu(pdu, transaction=0xCDEF, unit=0x11), snapshot),
+                self.assertEqual(self.codec(adu(pdu, transaction=0xCDEF, unit=0x11), snapshot),
                                  exception(4, 3, transaction=0xCDEF, unit=0x11))
                 snapshot.assert_not_called()
 
@@ -86,14 +88,14 @@ class ReplyTests(unittest.TestCase):
         for fc in range(1, 128):
             if fc != 4:
                 with self.subTest(fc=fc):
-                    self.assertEqual(reply(adu(bytes((fc,))), snapshot), exception(fc, 1))
+                    self.assertEqual(self.codec(adu(bytes((fc,))), snapshot), exception(fc, 1))
         # Volle Anfragen zum Schreiben eines bzw. mehrerer Register.
         for pdu in ('06 00 08 12 34', '10 00 08 00 02 04 12 34 56 78'):
             body = bytes.fromhex(pdu)
-            self.assertEqual(reply(adu(body), snapshot), exception(body[0], 1))
+            self.assertEqual(self.codec(adu(body), snapshot), exception(body[0], 1))
         largest = adu(b'\x7f' + bytes(252))
         self.assertEqual(len(largest), 260)
-        self.assertEqual(reply(largest, snapshot), exception(0x7F, 1))
+        self.assertEqual(self.codec(largest, snapshot), exception(0x7F, 1))
         snapshot.assert_not_called()
 
     def test_unavailable_or_inconsistent_snapshot_is_exception_04(self):
@@ -106,10 +108,10 @@ class ReplyTests(unittest.TestCase):
         for words in bad:
             with self.subTest(words=words):
                 snapshot = Mock(return_value=words)
-                self.assertEqual(reply(REFERENCE_REQUEST, snapshot), exception(4, 4))
+                self.assertEqual(self.codec(REFERENCE_REQUEST, snapshot), exception(4, 4))
                 snapshot.assert_called_once_with()
         snapshot = Mock(side_effect=RuntimeError('nicht im Protokoll ausgeben'))
-        self.assertEqual(reply(REFERENCE_REQUEST, snapshot), exception(4, 4))
+        self.assertEqual(self.codec(REFERENCE_REQUEST, snapshot), exception(4, 4))
         snapshot.assert_called_once_with()
 
     def test_invalid_mbap_and_reserved_function_codes_raise_without_snapshot(self):
@@ -122,7 +124,7 @@ class ReplyTests(unittest.TestCase):
                       adu(b'\x80'), adu(b'\x84'), adu(b'\xff')):
             with self.subTest(frame=frame):
                 with self.assertRaises(ModbusProtocolError):
-                    reply(frame, snapshot)
+                    self.codec(frame, snapshot)
         snapshot.assert_not_called()
 
 
@@ -212,12 +214,14 @@ class Client:
 
 
 class StreamTests(unittest.TestCase):
+    codec = staticmethod(reply)
+
     def serve(self, client, snapshot=None, stop=None):
         if snapshot is None:
             snapshot = Mock(return_value=WORDS)
         if stop is None:
             stop = threading.Event()
-        serve_client(client, snapshot, stop, clock=client.clock)
+        serve_client(client, snapshot, stop, clock=client.clock, codec=self.codec)
         return snapshot
 
     def test_fragmented_and_coalesced_adus_are_read_and_replied_to_separately(self):

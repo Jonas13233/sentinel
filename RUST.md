@@ -35,7 +35,11 @@ Standard- und Analogbausteinen kommt `sentinel_mixed_scan_v1` hinzu.
 Fehlt nur dieser siebte Einstiegspunkt, meldet Python beim Laden eine
 Warnung. Die bisherigen sechs Pfade bleiben nutzbar; solche Mischprogramme
 laufen dann wie zuvor vollständig in Python. Für die neuen Tests neu bauen.
-`scan_kernel.rs` bindet `scan_blocks.rs` und `scan_analog.rs` aus demselben Verzeichnis ein.
+`scan_kernel.rs` bindet `scan_blocks.rs`, `scan_analog.rs` und `modbus_codec.rs`
+aus demselben Verzeichnis ein. Nur der getrennt aktivierte
+[Modbus-Codec](MODBUS.md#optionaler-rust-codec) benötigt zusätzlich
+`sentinel_modbus_reply_v1`. Das Laden des Scankerns aktiviert keinen
+Kommunikationsadapter. Umgekehrt stellt `--rust-modbus` keine Scans auf Rust um.
 Getestet unter Linux mit rustc 1.100.1 (Edition 2021) und lokalem Linker, ohne Cargo-Download.
 
     rustc --edition=2021 -D warnings -O --crate-type cdylib scan_kernel.rs -o libsentinel_scan.so
