@@ -49,6 +49,17 @@ Der grafische Logik-Assistent verknüpft zwei Eingänge mit einem Gatter,
 zeigt die Vorschau und fügt die daraus erzeugte Anweisung ausschließlich
 dem Entwurf hinzu. Er startet keine Steuerung.
 
+## Simulator-Signalaufzeichnung ausprobieren
+
+Im Simulator **Signalaufzeichnung** öffnen, eine bestätigte Station wählen
+und **Aufzeichnung abrufen** klicken. Standardmäßig erscheinen `I0` und `Q0`;
+über die **Tick**-Auswahl lässt sich jeder Wert genau ablesen. Der Abruf zeigt
+nur eine historische Momentaufnahme: Der Simulator hält die letzten bis zu
+512 Ticks (auch STOP und Fehlerlücken) im RAM fest, unabhängig vom Browser.
+Ein Abruf startet keinen Tick. `Q` bezeichnet einen simulierten Sollausgang,
+keine physische Rückmeldung. Siehe [Bedienung, API und reproduzierbare
+Referenzfolge](AUFZEICHNUNG.md).
+
 ## Kontaktplan (KOP) ausprobieren
 
 In **STOP** [`examples/kontaktplan.json`](examples/kontaktplan.json) über

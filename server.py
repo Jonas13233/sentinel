@@ -5,6 +5,7 @@ from fcntl import LOCK_EX, LOCK_NB, flock
 from ipaddress import IPv4Address, IPv4Network
 import json
 import os
+import re
 import signal
 import stat
 import threading
@@ -19,6 +20,7 @@ from project_store import (build_runtime, load_project, parse_project_json, proj
 from retain_store import RetainError, restore_checkpoint, save_checkpoint
 from runtime import ValidationError
 from st_library import preview_library
+from trace_store import TraceStore
 
 
 ROOT = Path(__file__).parent / "web"
@@ -40,6 +42,8 @@ ASSETS = {
     "/dp-diagnosis-panel.js": ("dp-diagnosis-panel.js", "text/javascript"),
     "/io-map.js": ("io-map.js", "text/javascript"),
     "/io-map-panel.js": ("io-map-panel.js", "text/javascript"),
+    "/trace.js": ("trace.js", "text/javascript"),
+    "/trace.css": ("trace.css", "text/css"),
     "/style.css": ("style.css", "text/css"),
     "/flow.css": ("flow.css", "text/css"),
 }
@@ -194,6 +198,7 @@ class Simulator(ThreadingHTTPServer):
                 self.project_read_only = True
             else:
                 self.runtime = load_project(self._checkpoint_project)
+            self.trace = TraceStore(project_of(self.runtime)["addresses"])
             # Start the thread before consuming a checkpoint, but don't allow a
             # tick until restore succeeded. serve_forever/handle_request are not
             # called until the constructor returns.
@@ -213,7 +218,32 @@ class Simulator(ThreadingHTTPServer):
             with self.lock:
                 if self.done.is_set():
                     break
-                self.runtime.tick()
+                runtime, trace = self.runtime, self.trace
+                if trace.broken:
+                    runtime.tick()
+                    continue
+                try:
+                    before = trace.sequence
+                except Exception:
+                    trace.mark_broken()
+                    runtime.tick()
+                    continue
+
+                # Runtime isolates recorder exceptions from execution and STOP.
+                runtime.tick(record=trace.record)
+                try:
+                    after = trace.sequence
+                    if after == before and getattr(runtime, "trace_error", None):
+                        try:
+                            trace.record_gap(runtime.stop_generation)
+                        except Exception:
+                            # Even the repair could raise after committing; check before giving up.
+                            pass
+                        after = trace.sequence
+                    if after != before + 1:
+                        trace.mark_broken()
+                except Exception:
+                    trace.mark_broken()
 
     def server_close(self):
         with self._close_lock:
@@ -292,6 +322,28 @@ class Handler(BaseHTTPRequestHandler):
         epoch = self._run_epoch_locked()
         return {**self.server.runtime.state(), "run_epoch": epoch}
 
+    def _trace(self, query):
+        match = re.fullmatch(r"address=(0|[1-9][0-9]{0,2})", query)
+        if match is None:
+            return self.send(400, {"error": "Genau eine kanonische Dezimaladresse angeben."})
+        address = int(match[1])
+        if address == 2 or address > 125:
+            return self.send(400, {"error": "Stationsadresse muss zwischen 0 und 125 liegen, außer 2."})
+        try:
+            with self.server.lock:
+                trace = getattr(self.server, "trace", None)
+                broken = trace is not None and trace.broken
+                snapshot = trace.snapshot(address) if trace is not None and not broken else None
+                if snapshot is not None and getattr(self.server.runtime, "trace_error", None):
+                    snapshot["recorder_error"] = True
+        except ValueError:
+            return self.send(400, {"error": "Stationsadresse ist nicht konfiguriert."})
+        if broken:
+            return self.send(503, {"error": "Signalaufzeichnung wegen eines Recorderfehlers nicht verfügbar."})
+        if snapshot is None:
+            return self.send(503, {"error": "Signalaufzeichnung nicht verfügbar."})
+        return self.send(200, snapshot)
+
     def do_GET(self):
         if not self.local():
             return
@@ -299,6 +351,9 @@ class Handler(BaseHTTPRequestHandler):
             with self.server.lock:
                 state = self._state_locked()
             return self.send(200, state)
+        path, _, query = self.path.partition("?")
+        if path == "/api/trace":
+            return self._trace(query)
         if self.path == "/api/hardware":
             empty = {"active": False, "stations": [], "timestamp": None}
             try:
@@ -322,6 +377,72 @@ class Handler(BaseHTTPRequestHandler):
             name, mime = ASSETS[self.path]
             return self.send(200, (ROOT / name).read_bytes(), mime)
         self.send(404, {"error": "Unbekannter Pfad."})
+
+    def _require_active_locked(self):
+        done = getattr(self.server, "done", None)
+        if done is not None and done.is_set():
+            raise _SimulatorStopping
+
+    def _replace_project(self, method, data):
+        server = self.server
+        with server.lock:
+            self._require_active_locked()
+            if getattr(server, "project_read_only", False):
+                return 503, {"error": "Projekt ist schreibgeschützt; Speichern ist deaktiviert."}
+            runtime = server.runtime
+            current = project_of(runtime)
+            has_graph = "graph" in current
+            if method == "set_project":
+                matches = _matches_project(data["expected"], current)
+                # Replacing a symbolic ST or graphical project with ST requires
+                # an explicit symbol list (possibly empty).
+                matches = matches and ("graph" in data or "symbols" in data or "symbols" not in current)
+                draft = {key: value for key, value in data.items() if key != "expected"}
+            else:
+                symbols = current.get("symbols", [])
+                expected = data["expected"]
+                matches = (_matches_project(expected, current) if isinstance(expected, dict)
+                           else (not has_graph and not symbols and isinstance(expected, str)
+                                 and _normalize_line_endings(expected) == current["program"]))
+                draft = {"addresses": current["addresses"], "program": data["program"], "symbols": symbols}
+            if not matches:
+                return 409, {"error": "Serverprojekt wurde inzwischen geändert."}
+            if method == "set_program" and has_graph:
+                language = current["graph"]["language"]
+                raise ValueError(f"{language}-Projekte können nur über /api/project bearbeitet werden.")
+            if runtime.mode != "STOP":
+                raise ValueError("Projektänderungen sind nur in STOP erlaubt.")
+            stop_generation = runtime.stop_generation
+
+        # Prepare the new runtime and ring (including its ID) outside the scan lock.
+        replacement = build_runtime(draft)
+        candidate = project_of(replacement)
+        trace = TraceStore(candidate["addresses"])
+        with server.lock:
+            self._require_active_locked()
+            if server.runtime.mode != "STOP":
+                raise ValueError("Projektänderungen sind nur in STOP erlaubt.")
+            # The confirmation only applies to this runtime in this STOP generation.
+            if server.runtime is not runtime:
+                return 409, {"error": "Serverprojekt wurde inzwischen geändert."}
+            if runtime.stop_generation != stop_generation:
+                return 409, {"error": "STOP-Zustand wurde inzwischen geändert."}
+            state = runtime.state()
+            if candidate == current:
+                replacement.restore_retained(runtime.retained_values())
+            # Preserve the latest simulated inputs for unchanged stations.
+            keep = set(candidate["addresses"])
+            for station in state["stations"]:
+                if station["address"] in keep:
+                    for bit in range(16):
+                        if station["inputs"] & (1 << bit):
+                            replacement.set_input(station["address"], bit, True)
+            try:
+                save_project(server.project, replacement)
+            except OSError:
+                return 503, {"error": "Projekt konnte nicht gespeichert werden."}
+            server.runtime, server.trace = replacement, trace
+            return 200, self._state_locked()
 
     def do_POST(self):
         if not self.local():
@@ -374,71 +495,30 @@ class Handler(BaseHTTPRequestHandler):
                         "set_mode": {"expected", "run_epoch"}}.get(method, set())
             if not isinstance(data, dict) or set(data) - optional != set(keys):
                 raise ValueError("Unerwartete Felder.")
-            status = 200
-            with self.server.lock:
-                done = getattr(self.server, "done", None)
-                if done is not None and done.is_set():
-                    raise _SimulatorStopping
-                runtime = self.server.runtime
-                if method == "set_mode":
-                    mode = data["mode"]
-                    if mode == "RUN":
-                        current = project_of(runtime)
-                        matches = (_matches_project(data["expected"], current) if "expected" in data
-                                   else not ({"symbols", "graph"} & current.keys()))
-                        if not matches:
-                            status, state = 409, {"error": "Serverprojekt wurde inzwischen geändert."}
-                        elif (("graph" in current or "run_epoch" in data)
-                              and data.get("run_epoch") != self._run_epoch_locked()):
-                            status, state = 409, {"error": "RUN-Epoche fehlt oder ist nicht mehr aktuell."}
+            if method in ("set_program", "set_project"):
+                status, state = self._replace_project(method, data)
+            else:
+                status = 200
+                with self.server.lock:
+                    self._require_active_locked()
+                    runtime = self.server.runtime
+                    if method == "set_mode":
+                        mode = data["mode"]
+                        if mode == "RUN":
+                            current = project_of(runtime)
+                            matches = (_matches_project(data["expected"], current) if "expected" in data
+                                       else not ({"symbols", "graph"} & current.keys()))
+                            if not matches:
+                                status, state = 409, {"error": "Serverprojekt wurde inzwischen geändert."}
+                            elif (("graph" in current or "run_epoch" in data)
+                                  and data.get("run_epoch") != self._run_epoch_locked()):
+                                status, state = 409, {"error": "RUN-Epoche fehlt oder ist nicht mehr aktuell."}
+                        if status == 200:
+                            runtime.set_mode(mode)
+                    else:
+                        getattr(runtime, method)(*(data[k] for k in keys))
                     if status == 200:
-                        runtime.set_mode(mode)
-                elif method in ("set_program", "set_project"):
-                    if getattr(self.server, "project_read_only", False):
-                        return self.send(503, {"error": "Projekt ist schreibgeschützt; Speichern ist deaktiviert."})
-                    current = project_of(runtime)
-                    has_graph = "graph" in current
-                    if method == "set_project":
-                        matches = _matches_project(data["expected"], current)
-                        # Replacing a symbolic ST or graphical project with ST
-                        # requires an explicit symbol list (possibly empty).
-                        matches = matches and ("graph" in data or "symbols" in data or "symbols" not in current)
-                        draft = {key: value for key, value in data.items() if key != "expected"}
-                    else:
-                        symbols = current.get("symbols", [])
-                        expected = data["expected"]
-                        matches = (_matches_project(expected, current) if isinstance(expected, dict)
-                                   else (not has_graph and not symbols and isinstance(expected, str)
-                                         and _normalize_line_endings(expected) == current["program"]))
-                        draft = {"addresses": current["addresses"], "program": data["program"], "symbols": symbols}
-                    if not matches:
-                        return self.send(409, {"error": "Serverprojekt wurde inzwischen geändert."})
-                    if method == "set_program" and has_graph:
-                        language = current["graph"]["language"]
-                        raise ValueError(f"{language}-Projekte können nur über /api/project bearbeitet werden.")
-                    if runtime.state()["mode"] != "STOP":
-                        raise ValueError("Projektänderungen sind nur in STOP erlaubt.")
-                    replacement = build_runtime(draft)
-                    candidate = project_of(replacement)
-                    if candidate == current:
-                        replacement.restore_retained(runtime.retained_values())
-                    # Preserve simulated inputs for unchanged stations.
-                    keep = set(candidate["addresses"])
-                    for station in runtime.state()["stations"]:
-                        if station["address"] in keep:
-                            for bit in range(16):
-                                if station["inputs"] & (1 << bit):
-                                    replacement.set_input(station["address"], bit, True)
-                    try:
-                        save_project(self.server.project, replacement)
-                    except OSError:
-                        status, state = 503, {"error": "Projekt konnte nicht gespeichert werden."}
-                    else:
-                        self.server.runtime = replacement
-                else:
-                    getattr(runtime, method)(*(data[k] for k in keys))
-                if status == 200:
-                    state = self._state_locked()
+                        state = self._state_locked()
         except _SimulatorStopping:
             return self.send(503, {"error": "Simulator wird beendet."})
         except (ValueError, TypeError, RecursionError) as exc:

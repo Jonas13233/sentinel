@@ -50,6 +50,8 @@ class Element extends EventTarget {
     this.#value = this.tag !== "select" || this.options.some((option) => option.value === value)
       ? value : "";
   }
+  get selectedIndex() { return this.options.findIndex((option) => option.value === this.value); }
+  set selectedIndex(index) { this.value = this.options[index]?.value ?? ""; }
   append(...nodes) {
     for (const node of nodes) {
       if (node?.tag === "#fragment") {
@@ -78,7 +80,7 @@ class Element extends EventTarget {
   }
   querySelector(selector) {
     for (const child of this.children) {
-      if (selector === child.tag || selector === `.${child.className}`) return child;
+      if (selector === child.tag || selector === `.${child.className}` || (child.id && selector === `#${child.id}`)) return child;
       const found = child.querySelector(selector);
       if (found) return found;
     }
@@ -135,7 +137,34 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-async function fixture(state = stateOf(), { kop = false, fup = false, sfc = false } = {}) {
+function tracePanel(document, nodes) {
+  function add(tag, name, parent, props = {}) {
+    const node = Object.assign(document.createElement(tag), { id: `trace-${name}`, ...props });
+    nodes.set(node.id, node);
+    parent?.append(node);
+    return node;
+  }
+  const root = add("section", "panel");
+  add("select", "address", root, { disabled: true });
+  add("button", "fetch", root, { disabled: true });
+  add("summary", "channel-summary", root);
+  add("p", "channel-status", root);
+  add("div", "channels", root);
+  add("p", "status", root);
+  const result = add("div", "result", root, { hidden: true });
+  add("p", "info", result);
+  const view = add("div", "view", result, { hidden: true });
+  const zoom = add("select", "zoom", view);
+  for (const value of ["0", "128", "32", "1"]) zoom.append(Object.assign(document.createElement("option"), { value }));
+  add("select", "tick", view);
+  add("p", "axis", view);
+  add("div", "chart", view, { scrollLeft: 0, clientWidth: 300 });
+  add("p", "legend", view);
+  add("p", "tick-info", view);
+  add("dl", "bits", view);
+}
+
+async function fixture(state = stateOf(), { kop = false, fup = false, sfc = false, trace = false } = {}) {
   const nodes = new Map();
   const downloads = [];
   const document = Object.assign(new EventTarget(), {
@@ -162,6 +191,7 @@ async function fixture(state = stateOf(), { kop = false, fup = false, sfc = fals
   })) {
     for (const id of ids.split(" ")) nodes.set(id, document.createElement(tag));
   }
+  if (trace) tracePanel(document, nodes);
   const $ = document.getElementById;
   for (const prefix of [...(fup ? ["fup"] : []), ...(sfc ? ["sfc"] : [])]) {
     for (const [suffix, tag] of [["new", "button"], ["panel", "section"], ["editor", "div"]]) {
@@ -185,6 +215,7 @@ async function fixture(state = stateOf(), { kop = false, fup = false, sfc = fals
   }
   $("bench-confirm").checked = false;
   const calls = [];
+  const traceSyncs = [];
   const locations = [];
   const intervals = [];
   const timers = new Map();
@@ -219,23 +250,45 @@ async function fixture(state = stateOf(), { kop = false, fup = false, sfc = fals
       revokeObjectURL() {},
     },
     AbortSignal: { timeout() {} },
-    async fetch(path, { method, body, mode, redirect }) {
+    async fetch(path, { method, body, mode, redirect, cache, signal }) {
       const payload = body === undefined ? undefined : JSON.parse(body);
-      calls.push({ method, path, payload, mode, redirect });
+      const request = { method, path, payload, mode, redirect };
+      if (path.startsWith("/api/trace")) Object.assign(request, { cache, signal });
+      calls.push(request);
       const reply = replies.get(`${method} ${path}`);
       if (!reply) throw new Error(`Keine Mock-Antwort für ${method} ${path}`);
-      const { data, status = 200 } = await reply(payload);
-      return { ok: status >= 200 && status < 300, status, json: async () => data };
+      const { data, status = 200, json = async () => data } = await reply(payload);
+      return { ok: status >= 200 && status < 300, status, json };
     },
   };
-  for (const [name, enabled] of [["kop", kop], ["fup", fup], ["sfc", sfc]]) {
+  if (trace) {
+    document.defaultView = window;
+    const { fetch, setTimeout, clearTimeout } = context;
+    Object.assign(window, { fetch, setTimeout, clearTimeout, AbortController });
+  }
+  for (const [name, enabled] of [["kop", kop], ["fup", fup], ["sfc", sfc], ["trace", trace]]) {
     if (enabled) runInNewContext(readFileSync(join(__dirname, "web", `${name}.js`), "utf8"), context, { filename: `web/${name}.js` });
+  }
+  if (trace) {
+    const { mount, parse } = window.SentinelTrace;
+    window.SentinelTrace = {
+      parse,
+      mount(root) {
+        const panel = mount(root);
+        return {
+          sync(options) {
+            traceSyncs.push({ ...options });
+            panel.sync(options);
+          },
+        };
+      },
+    };
   }
   runInNewContext(source, context, { filename: "web/app.js" });
   await flush();
   assert.equal($("connection").textContent, "Simulator verbunden");
   return {
-    $, document, window, locations, exports, downloads, calls,
+    $, document, window, locations, exports, downloads, calls, traceSyncs,
     snapshot: window.SentinelSimulatorSnapshot,
     advance(ms, runTimers = true) {
       now += ms;
@@ -259,6 +312,7 @@ async function fixture(state = stateOf(), { kop = false, fup = false, sfc = fals
       return { name, address, port, bit, value, remove };
     },
     posts: () => calls.filter(({ method }) => method === "POST").map(({ path, payload }) => ({ path, payload })),
+    replyTrace: (address, handler) => replies.set(`GET /api/trace?address=${address}`, handler),
     reply: (path, handler, status = 200) => replies.set(`POST /api/${path}`, async (payload) => ({
       data: await handler(payload), status,
     })),
@@ -283,6 +337,457 @@ function edit(control, value) {
   assert.equal(control.value, value);
   control.dispatchEvent(new Event(control.tag === "select" ? "change" : "input"));
 }
+
+const TRACE_PROJECT_A = "1234567890abcdef1234567890abcdef";
+const TRACE_PROJECT_B = "fedcba0987654321fedcba0987654321";
+const traceTick = (seq, t_us, { mode = "RUN", stop_generation = 0, inputs = 0, outputs = 0 } = {}) =>
+  ({ seq, t_us, mode, stop_generation, inputs, outputs });
+const errorTick = (seq, generation) => traceTick(seq, null, {
+  mode: "ERROR", stop_generation: generation, inputs: null, outputs: null,
+});
+const traceData = (address = 5, samples = [traceTick(1, 0)], project_id = TRACE_PROJECT_A, discarded = 0) =>
+  ({ version: 1, project_id, address, capacity: 512, discarded, samples });
+const traceCalls = (f) => f.calls.filter(({ path }) => path.startsWith("/api/trace"));
+const traceAddresses = ({ $ }) => $("trace-address").options.map(({ value }) => value);
+const traceBits = ({ $ }) => Object.fromEntries($("trace-bits").children.map(({ children: [label, value] }) =>
+  [label.textContent, value.textContent]));
+
+async function getTrace(f, data) {
+  f.replyTrace(data.address, () => ({ data }));
+  f.$("trace-fetch").click();
+  await flush();
+}
+
+async function beginTraceJSON(f, address) {
+  const body = deferred(); // Der Mock liefert die Antwort selbst nach einem Abort weiter.
+  let reading = false;
+  f.replyTrace(address, () => ({ json() { reading = true; return body.promise; } }));
+  f.$("trace-fetch").click();
+  await flush();
+  assert.ok(reading, "Der Abruf hat mit dem JSON-Lesen begonnen");
+  return { body, request: traceCalls(f).at(-1) };
+}
+
+test("Signalaufzeichnung: ausgeliefertes Simulator-HTML bindet Modul, eigenen Stil und Nav-Ziel ein", () => {
+  const html = readFileSync(join(__dirname, "web", "index.html"), "utf8");
+  const scripts = [...html.matchAll(/<script\b[^>]*\bsrc="([^"]+)"[^>]*\bdefer\b[^>]*>/g)].map(([, src]) => src);
+  assert.ok(scripts.includes("trace.js") && scripts.indexOf("trace.js") < scripts.indexOf("app.js"));
+  assert.match(html, /<link\b[^>]*rel="stylesheet"[^>]*href="trace\.css"/);
+  assert.match(html, /<a\b[^>]*href="#trace-panel"[^>]*>Signalaufzeichnung<\/a>/);
+  const panel = html.match(/<section\b[^>]*id="trace-panel"[^>]*>[\s\S]*?<\/section>/)?.[0];
+  assert.ok(panel);
+  assert.match(panel, /Historische Momentaufnahme, keine Live-Anzeige/);
+  assert.match(panel, /<button\b[^>]*id="trace-fetch"[^>]*>Aufzeichnung abrufen<\/button>/);
+  for (const id of ["address", "tick", "axis", "chart", "bits", "zoom", "status", "channels", "channel-status",
+    "channel-summary", "result", "info", "view", "legend", "tick-info"]) assert.ok(panel.includes(`id="trace-${id}"`), id);
+});
+
+test("Signalaufzeichnung: echte Host-Einbindung benutzt nur bestätigte Stationen und manuelle GETs", async () => {
+  const f = await fixture(stateOf(), { trace: true });
+  const { $ } = f;
+  assert.deepEqual(traceAddresses(f), ["5", "6"]);
+  assert.equal($("trace-fetch").disabled, false);
+  const checks = $("trace-channels").children.flatMap((group) => group.children[1].children.map((label) => label.children[0]));
+  assert.equal(checks.length, 32);
+  assert.deepEqual(checks.flatMap((check, index) => check.checked ? [index] : []), [0, 16]);
+  edit($("addresses"), "5, 9");
+  await f.poll(stateOf(BASE, { mode: "RUN", io: { 5: { outputs: 255 } } }));
+  assert.equal($("addresses").value, "5, 9");
+  assert.equal($("mode").textContent, "Modus: RUN");
+  assert.deepEqual(traceAddresses(f), ["5", "6"]);
+  edit($("trace-address"), "6");
+  edit($("trace-zoom"), "32");
+  assert.equal(traceCalls(f).length, 0);
+  await getTrace(f, traceData(6));
+  const [{ method, path, payload, cache, signal }] = traceCalls(f);
+  assert.deepEqual({ method, path, payload, cache }, { method: "GET", path: "/api/trace?address=6", payload: undefined, cache: "no-store" });
+  assert.ok(signal instanceof AbortSignal && !signal.aborted);
+  assert.match($("trace-info").textContent, /Historische Aufnahme · Station 6/);
+  assert.deepEqual(traceBits(f), { I0: "0", Q0: "0" });
+  assert.equal($("trace-result").hidden, false);
+  await f.poll(stateOf()); // Bestätigter Projektinhalt gleich, obwohl Modus und Entwurf anders sind.
+  assert.equal($("trace-result").hidden, false);
+  await f.poll(stateOf({ ...BASE, addresses: [5, 7] }));
+  assert.deepEqual(traceAddresses(f), ["5", "7"]);
+  assert.equal($("addresses").value, "5, 9");
+  assert.equal($("trace-result").hidden, true);
+  assert.equal($("trace-channels").children.length, 2); // Kein erneutes Mount beim Statuswechsel.
+  assert.equal(traceCalls(f).length, 1);
+  assert.deepEqual(f.posts(), []);
+});
+
+test("Signalaufzeichnung: Stationswechsel verwirft auch bereits in JSON-Lesen befindliche Antworten", async () => {
+  const f = await fixture(stateOf(), { trace: true });
+  const { $ } = f;
+  await getTrace(f, traceData());
+  const old = await beginTraceJSON(f, 5);
+  $("trace-fetch").click();
+  assert.equal(traceCalls(f).length, 2, "Doppelklick startet keinen zweiten offenen Abruf");
+  edit($("trace-address"), "6");
+  assert.ok(old.request.signal.aborted);
+  assert.equal($("trace-result").hidden, true);
+  assert.equal(traceCalls(f).length, 2);
+  await getTrace(f, traceData(6, [traceTick(1, 0, { outputs: 1 })]));
+  old.body.resolve(traceData(5, [traceTick(1, 0), traceTick(2, 1)]));
+  await flush();
+  assert.match($("trace-info").textContent, /Station 6/);
+  assert.match($("trace-tick-info").textContent, /Tick #1/);
+  assert.deepEqual(traceBits(f), { I0: "0", Q0: "1" });
+  assert.equal($("trace-status").dataset.error, "false");
+  assert.deepEqual(traceCalls(f).map(({ path }) => path), [5, 5, 6].map((addr) => `/api/trace?address=${addr}`));
+});
+
+test("Signalaufzeichnung: erst die bestätigte Projektübernahme trennt offene und historische Daten", async () => {
+  const f = await fixture(stateOf(), { trace: true });
+  const { $ } = f;
+  await getTrace(f, traceData());
+  const saved = deferred();
+  f.reply("project", () => saved.promise);
+  const project = { ...BASE, program: "S5.Q0 := NOT Start;" };
+  const old = await beginTraceJSON(f, 5);
+  edit($("editor"), project.program);
+  $("save").click();
+  await flush();
+  assert.deepEqual(f.posts(), [{ path: "/api/project", payload: { ...project, expected: BASE } }]);
+  assert.equal(old.request.signal.aborted, false);
+  assert.equal($("trace-result").hidden, false);
+  saved.resolve(stateOf(project));
+  await flush();
+  assert.match($("feedback").textContent, /Projekt gespeichert/);
+  assert.ok(old.request.signal.aborted);
+  assert.equal($("trace-result").hidden, true);
+  assert.equal(traceCalls(f).length, 2);
+  await getTrace(f, traceData(5, [traceTick(1, 0, { outputs: 1 })], TRACE_PROJECT_B));
+  old.body.resolve(traceData());
+  await flush();
+  assert.deepEqual(traceBits(f), { I0: "0", Q0: "1" });
+  assert.equal($("trace-status").dataset.error, "false");
+  assert.equal(traceCalls(f).length, 3);
+
+  // Abgelehnte Übernahme: erneute Zustandsabfrage liefert unverändert den alten Stand.
+  f.setState(stateOf(project));
+  f.reply("project", () => ({ error: "Speichern abgelehnt" }), 409);
+  edit($("editor"), BASE.program);
+  $("save").click();
+  await flush();
+  assert.match($("feedback").textContent, /Speichern abgelehnt/);
+  assert.equal($("trace-result").hidden, false);
+  assert.deepEqual(traceBits(f), { I0: "0", Q0: "1" });
+  assert.equal(traceCalls(f).length, 3);
+});
+
+test("Signalaufzeichnung: externer Austausch bei gleicher Stationsliste und bei gleichem Inhalt", async () => {
+  const f = await fixture(stateOf(), { trace: true });
+  const { $ } = f;
+  await getTrace(f, traceData(5, [traceTick(1, 0), traceTick(2, 3012)]));
+  const old = await beginTraceJSON(f, 5);
+  edit($("editor"), "S5.Q0 := FALSE;"); // Ein externer Wechsel ist nicht am lokalen Entwurf erkennbar.
+  const external = { ...BASE, program: "S5.Q0 := TRUE;" };
+  await f.poll(stateOf(external));
+  assert.equal(f.traceSyncs.at(-1).projectChanged, true);
+  assert.ok(old.request.signal.aborted);
+  assert.equal($("trace-result").hidden, true);
+  assert.equal($("editor").value, "S5.Q0 := FALSE;");
+  old.body.resolve(traceData());
+  await flush();
+  assert.equal($("trace-result").hidden, true);
+  await getTrace(f, traceData(5, [traceTick(1, 0), traceTick(2, 5005), traceTick(3, 9100)], TRACE_PROJECT_B));
+  await f.poll(stateOf(external, { runEpoch: NEXT_RUN_EPOCH }));
+  assert.equal($("trace-result").hidden, false);
+  assert.equal($("trace-tick").options.length, 3);
+  // Dieselbe Projektkonfiguration, aber neue Runtime: Ein zurückgesetzter Ring ist jetzt zulässig.
+  await getTrace(f, traceData(5, [traceTick(1, 0, { inputs: 1 })], "0123456789abcdef0123456789abcdef"));
+  assert.equal($("trace-tick").options.length, 1);
+  assert.deepEqual(traceBits(f), { I0: "1", Q0: "0" });
+  assert.match($("trace-status").textContent, /neue.+runtime.+historische/i);
+  assert.equal(traceCalls(f).length, 4);
+});
+
+test("Signalaufzeichnung: neue run_epoch bei gleichem Projekt verwirft nur offene Abrufe", async () => {
+  const initial = stateOf(BASE, { runEpoch: RUN_EPOCH });
+  const f = await fixture(initial, { trace: true });
+  const { $ } = f;
+  await getTrace(f, traceData(5, [traceTick(1, 0), traceTick(2, 20, { outputs: 1 })]));
+  const assertHistorical = () => {
+    assert.equal($("trace-result").hidden, false);
+    assert.equal($("trace-tick").options.length, 2);
+    assert.deepEqual(traceBits(f), { I0: "0", Q0: "1" });
+  };
+  const old = await beginTraceJSON(f, 5);
+  await f.poll(initial);
+  assert.notEqual(f.traceSyncs.at(-1).epochChanged, true);
+  assert.equal(old.request.signal.aborted, false);
+
+  // Ein anderes Fenster hat dasselbe Projekt nochmals übernommen: Nur die Epoch hat sich geändert.
+  const external = stateOf(BASE, { runEpoch: NEXT_RUN_EPOCH });
+  await f.poll(external);
+  assert.equal(f.traceSyncs.at(-1).epochChanged, true);
+  assert.equal(f.traceSyncs.at(-1).projectChanged, false);
+  assert.equal(old.request.signal.aborted, true);
+  assert.equal($("trace-fetch").getAttribute("aria-disabled"), "false");
+  const abortMessage = $("trace-status").textContent;
+  assert.match(abortMessage, /abgebrochen|verworfen/i);
+  assertHistorical();
+
+  old.body.resolve(traceData(5, [traceTick(1, 0, { inputs: 1 })], TRACE_PROJECT_B));
+  await f.poll(external);
+  assert.notEqual(f.traceSyncs.at(-1).epochChanged, true);
+  assert.equal($("trace-status").textContent, abortMessage);
+  assertHistorical();
+  assert.equal(traceCalls(f).length, 2, "Kein automatischer Wiederholungsabruf");
+
+  await getTrace(f, traceData(5, [traceTick(1, 0, { inputs: 1 })], TRACE_PROJECT_B));
+  assert.equal(traceCalls(f).length, 3);
+  assert.equal($("trace-tick").options.length, 1);
+  assert.deepEqual(traceBits(f), { I0: "1", Q0: "0" });
+});
+
+test("Signalaufzeichnung: Offline bricht offene Abrufe ab und verbindet sich ohne automatischen Abruf", async () => {
+  for (const failure of ["browser", "state"]) {
+    const f = await fixture(stateOf(), { trace: true });
+    const { $, window } = f;
+    await getTrace(f, traceData());
+    const old = await beginTraceJSON(f, 5);
+    if (failure === "browser") {
+      window.navigator.onLine = false;
+      window.dispatchEvent(new Event("offline"));
+    } else await f.poll(new Error("Offline-Fixture"));
+    assert.ok(old.request.signal.aborted, failure);
+    assert.equal($("trace-fetch").disabled, true, failure);
+    assert.match($("trace-status").textContent, /nicht verbunden.*historische Aufnahme/, failure);
+    assert.equal($("trace-result").hidden, false, failure);
+    $("trace-fetch").click();
+    window.navigator.onLine = true;
+    await f.poll(stateOf());
+    assert.equal($("trace-fetch").disabled, false, failure);
+    assert.equal(traceCalls(f).length, 2, failure);
+    const fresh = traceData(5, [traceTick(1, 0), traceTick(2, 2012, { inputs: 1 })]);
+    await getTrace(f, fresh);
+    old.body.resolve(traceData(5, [...fresh.samples, traceTick(3, 3015, { outputs: 1 })]));
+    await flush();
+    assert.equal($("trace-tick").options.length, 2, failure);
+    assert.deepEqual(traceBits(f), { I0: "1", Q0: "0" }, failure);
+    assert.equal(traceCalls(f).length, 3, failure);
+  }
+});
+
+test("Signalaufzeichnung: HTTP-, Format-, Stale- und Fristfehler bleiben lokal; STOP und Prüfung funktionieren", async () => {
+  const running = stateOf(BASE, { mode: "RUN", runEpoch: RUN_EPOCH });
+  const f = await fixture(running, { trace: true });
+  const { $ } = f;
+  const good = traceData(5, [traceTick(1, 0), traceTick(2, 9703, { outputs: 1 })]);
+  await getTrace(f, good);
+  const expected = { I0: "0", Q0: "1" };
+  const assertFailure = (message) => {
+    assert.match($("trace-status").textContent, message);
+    assert.equal($("trace-status").dataset.error, "true");
+    assert.equal($("trace-result").hidden, false);
+    assert.deepEqual(traceBits(f), expected);
+    assert.equal($("connection").textContent, "Simulator verbunden");
+    assert.equal($("mode").textContent, "Modus: RUN");
+    assert.equal($("stop").disabled, false);
+    assert.equal($("validate").disabled, false);
+  };
+  for (const [reply, message] of [
+    [() => { throw new Error("Transportfehler"); }, /Abruf fehlgeschlagen/],
+    [() => ({ status: 500, data: good }), /nicht abgerufen/],
+    [() => ({ status: 503, data: good }), /nicht verfügbar.*Recorderfehler/i],
+    [() => ({ data: { ...good, address: 6 } }), /Ungültige Signalaufzeichnung/],
+    [() => ({ data: traceData() }), /Veraltete oder widersprüchliche/],
+    [() => ({ data: traceData(5, [traceTick(1, 0, { inputs: 1 }), good.samples[1]]) }), /Veraltete oder widersprüchliche/],
+  ]) {
+    f.replyTrace(5, reply);
+    $("trace-fetch").click();
+    await flush();
+    assertFailure(message);
+  }
+  const pending = await beginTraceJSON(f, 5);
+  f.advance(60_000);
+  assert.ok(pending.request.signal.aborted);
+  assertFailure(/Zeitlimit/);
+  pending.body.resolve(traceData(5, [...good.samples, traceTick(3, 23100)]));
+  await flush();
+  assertFailure(/Zeitlimit/);
+
+  // STOP muss direkt aus dem sichtbaren Recorder-Fehler heraus funktionieren.
+  f.replyTrace(5, () => ({ status: 503, data: { recorder_error: true } }));
+  $("trace-fetch").click();
+  await flush();
+  assertFailure(/nicht verfügbar.*Recorderfehler/i);
+  f.reply("mode", () => stateOf(BASE, { runEpoch: NEXT_RUN_EPOCH }));
+  $("stop").click();
+  await flush();
+  assert.equal($("mode").textContent, "Modus: STOP");
+  assert.match($("feedback").textContent, /STOP bestätigt/);
+  assert.equal(f.traceSyncs.at(-1).epochChanged, true);
+  assert.equal(f.traceSyncs.at(-1).projectChanged, false);
+  assert.equal($("trace-result").hidden, false);
+  assert.deepEqual(traceBits(f), expected);
+  assert.doesNotMatch($("trace-status").textContent, /abgebrochen|verworfen/i);
+  f.reply("validate", () => ({ valid: true, diagnostics: [] }));
+  $("validate").click();
+  await flush();
+  assert.match($("diagnostics").textContent, /Entwurf ist gültig/);
+  assert.deepEqual(f.posts().map(({ path }) => path), ["/api/mode", "/api/validate"]);
+  assert.deepEqual(f.posts()[0], stopPost);
+  assert.equal(traceCalls(f).length, 9);
+});
+
+test("Signalaufzeichnung: Parser prüft exaktes Format, Wörter, Sequenz und Lücken und kopiert Daten", async () => {
+  const { window } = await fixture(stateOf(), { trace: true });
+  const { parse } = window.SentinelTrace;
+  const good = traceData(5, [traceTick(1, 0), errorTick(2, 1), traceTick(3, 29, { stop_generation: 1, inputs: 65535 })]);
+  assert.deepEqual(structuredClone(parse(good, 5)), good);
+  const copy = parse(good, 5);
+  copy.samples[0].inputs = 7;
+  copy.samples.push(traceTick(4, 29));
+  assert.equal(good.samples[0].inputs, 0);
+  assert.equal(good.samples.length, 3);
+  const cases = [
+    ["Version", (data) => { data.version = "1"; }],
+    ["Adressbezug", (data) => { data.address = 6; }],
+    ["ID", (data) => { data.project_id = data.project_id.toUpperCase(); }],
+    ["zusätzliches Feld", (data) => { data.run_epoch = RUN_EPOCH; }],
+    ["Kapazität", (data) => { data.capacity = 513; }],
+    ["Teilring mit Überlauf", (data) => { data.discarded = 1; }],
+    ["Sequenzsprung", (data) => { data.samples[2].seq++; }],
+    ["Startzeit", (data) => { data.samples[0].t_us = 1; }],
+    ["unsichere Zeit", (data) => { data.samples[2].t_us = Number.MAX_SAFE_INTEGER + 1; }],
+    ["Zeit trotz Fehler", (data) => { data.samples[1].t_us = 15; }],
+    ["Wert trotz Fehler", (data) => { data.samples[1].outputs = 0; }],
+    ["fehlendes Fehlerfeld", (data) => { delete data.samples[1].inputs; }],
+    ["Gen. rückläufig", (data) => { data.samples[2].stop_generation = 0; }],
+    ["Modus", (data) => { data.samples[2].mode = "PAUSE"; }],
+    ["Worttyp", (data) => { data.samples[2].inputs = true; }],
+    ["Wortgrenze", (data) => { data.samples[2].outputs = 65536; }],
+  ];
+  for (const [name, mutate] of cases) {
+    const data = structuredClone(good);
+    mutate(data);
+    assert.throws(() => parse(data, 5), /Ungültige Signalaufzeichnung/, name);
+  }
+  const backwards = traceData(5, [traceTick(1, 0), traceTick(2, 60), errorTick(3, 1), traceTick(4, 59, { stop_generation: 1 })]);
+  assert.throws(() => parse(backwards, 5), /Ungültige Signalaufzeichnung/);
+  for (const address of [2, -1, 126, "5"]) assert.throws(() => parse(traceData(address), address), /Ungültige Signalaufzeichnung/);
+  const tooMany = Array.from({ length: 513 }, (_, i) => traceTick(i + 1, i));
+  assert.throws(() => parse(traceData(5, tooMany), 5), /Ungültige Signalaufzeichnung/);
+  assert.deepEqual(structuredClone(parse(traceData(125, []), 125)), traceData(125, []));
+});
+
+function traceSVG({ $ }, className) {
+  const nodes = [];
+  function walk(node) {
+    if (node.getAttribute("class") === className) nodes.push(node);
+    node.children.forEach(walk);
+  }
+  walk($("trace-chart"));
+  return nodes;
+}
+
+test("Signalaufzeichnung: gestufter Einzel-Scan-Impuls, reale Zeitabstände und getrennte Segmente", async () => {
+  const f = await fixture(stateOf(), { trace: true });
+  const { $ } = f;
+  const samples = [traceTick(1, 0), traceTick(2, 7010, { inputs: 32769, outputs: 32769 }), traceTick(3, 20200),
+    traceTick(4, 30000, { mode: "STOP" }), traceTick(5, 35000), traceTick(6, 45000, { stop_generation: 1 }),
+    errorTick(7, 2), traceTick(8, 70046, { mode: "STOP", stop_generation: 2 }),
+    traceTick(9, 100050, { mode: "STOP", stop_generation: 2 })];
+  await getTrace(f, traceData(5, samples));
+  assert.match($("trace-info").textContent, /Fehl-Ticks ohne Messwerte: 1.*Ringüberlauf verworfen: 0/);
+  assert.deepEqual(traceSVG(f, "trace-lane").map(({ textContent }) => textContent), ["I0", "Q0"]);
+  const cursorX = new Map();
+  const cursorY = new Map();
+  for (const [index, sample] of samples.entries()) {
+    edit($("trace-tick"), String(index));
+    const dots = traceSVG(f, "trace-cursor-dot");
+    const tickInfo = $("trace-tick-info").textContent;
+    if (sample.mode === "ERROR") {
+      assert.equal(dots.length, 0);
+      assert.match(tickInfo, /#7.*Fehler.*Zeit und Signalwerte unbekannt/);
+      assert.doesNotMatch(tickInfo, /Eingangswort|Sollausgangswort|0x[\da-f]+/i);
+      assert.deepEqual(traceBits(f), { I0: "—", Q0: "—" });
+    } else {
+      assert.equal(dots.length, 2);
+      cursorX.set(sample.seq, Number(dots[0].getAttribute("cx")));
+      cursorY.set(sample.seq, Number(dots[0].getAttribute("cy")));
+      assert.deepEqual(traceBits(f), { I0: String(sample.inputs & 1), Q0: String(sample.outputs & 1) });
+      if (sample.seq === 2) assert.match(tickInfo, /Eingangswort 0x8001 · Sollausgangswort 0x8001/);
+    }
+  }
+  const x = (seq) => cursorX.get(seq);
+  const y = (seq) => cursorY.get(seq);
+  const ratio = (x(2) - x(1)) / (x(9) - x(1));
+  assert.ok(Math.abs(ratio - 7010 / 100050) < 1e-10, "X-Abstand muss Zeit und nicht Tickindex abbilden");
+  assert.ok(y(2) < y(1) && y(1) === y(3));
+  const steps = traceSVG(f, "trace-step");
+  assert.equal(steps.length, 2);
+  assert.equal(steps[0].getAttribute("d"), `M${x(1)} ${y(1)}H${x(2)}V${y(2)}H${x(3)}V${y(3)}M${x(8)} ${y(8)}H${x(9)}`);
+  assert.equal(traceSVG(f, "trace-break").length, 3);
+  const gaps = traceSVG(f, "trace-gap");
+  assert.equal(gaps.length, 1);
+  assert.equal(Number(gaps[0].getAttribute("x")), x(6));
+  assert.equal(Number(gaps[0].getAttribute("width")), x(8) - x(6));
+  $("trace-chart").dispatchEvent(Object.assign(new Event("click"), { clientX: x(2) }));
+  assert.equal($("trace-tick").value, "1");
+  const checks = $("trace-channels").children.flatMap((group) => group.children[1].children.map((label) => label.children[0]));
+  function check(index, checked) {
+    checks[index].checked = checked;
+    checks[index].dispatchEvent(new Event("change"));
+  }
+  check(16, false);
+  check(0, false);
+  assert.equal(checks[0].checked, true);
+  assert.match($("trace-channel-status").textContent, /Mindestens ein Kanal/);
+  check(31, true);
+  for (let index = 1; index <= 6; index++) check(index, true);
+  check(7, true);
+  assert.equal(checks[7].checked, false);
+  assert.match($("trace-channel-status").textContent, /Höchstens acht Kanäle/);
+  assert.deepEqual(traceBits(f), { I0: "1", I1: "0", I2: "0", I3: "0", I4: "0", I5: "0", I6: "0", Q15: "1" });
+  edit($("trace-zoom"), "1");
+  assert.match($("trace-axis").textContent, /#2–#2/);
+  assert.equal(traceSVG(f, "trace-step").length, 0);
+  assert.equal(traceCalls(f).length, 1);
+});
+
+test("Signalaufzeichnung: voller Überlaufring mit zeitgleichen Ticks bleibt exakt auswählbar", async () => {
+  const f = await fixture(stateOf(), { trace: true });
+  const { $ } = f;
+  const samples = Array.from({ length: 512 }, (_, i) => traceTick(i + 4, [181, 181, 182][i] ?? 181 + 20000 * i,
+    { outputs: i === 1 ? 1 : 0 }));
+  await getTrace(f, traceData(5, samples, TRACE_PROJECT_A, 3));
+  assert.match($("trace-info").textContent, /Ticks 4–515 \(512 von 512\).*Fehl-Ticks ohne Messwerte: 0.*Ringüberlauf verworfen: 3/);
+  assert.equal($("trace-tick").options.length, 512);
+  assert.equal(traceSVG(f, "trace-dense").length, 1);
+  const x = [];
+  const y = [];
+  for (const index of [0, 1, 2]) {
+    edit($("trace-tick"), String(index));
+    const tickInfo = $("trace-tick-info").textContent;
+    assert.match(tickInfo, new RegExp(`#${index + 4}.*${samples[index].t_us} µs`));
+    if (index === 1) assert.match(tickInfo, /Eingangswort 0x0000 · Sollausgangswort 0x0001/);
+    const dots = traceSVG(f, "trace-cursor-dot");
+    assert.equal(dots.length, 2);
+    x.push(Number(dots[1].getAttribute("cx")));
+    y.push(dots.map((dot) => Number(dot.getAttribute("cy"))));
+    assert.deepEqual(traceBits(f), { I0: "0", Q0: index === 1 ? "1" : "0" });
+  }
+  assert.equal(x[0], x[1], "Nur der Wert, nicht der Zeitabstand, unterscheidet diese Ticks");
+  assert.ok(x[2] > x[1] && x[2] - x[1] < 0.5);
+  const [i0Low, q0Low] = y[0];
+  const q0High = y[1][1];
+  assert.ok(q0High < q0Low);
+  assert.equal(y[2][1], q0Low);
+  const steps = traceSVG(f, "trace-step");
+  assert.equal(steps.length, 2);
+  // Bei 181 µs keine Stufe: erst vom letzten dortigen Pegel einmal nach 182 µs verbinden.
+  const starts = [[`M${x[1]} ${i0Low}`, `H${x[2]}`], [`M${x[1]} ${q0High}`, `H${x[2]}`, `V${q0Low}`]];
+  for (const [lane, start] of starts.entries()) {
+    const commands = steps[lane].getAttribute("d").match(/[MHV][^MHV]*/g);
+    assert.deepEqual(commands.slice(0, start.length), start, lane === 0 ? "I0" : "Q0");
+    assert.ok(commands.slice(start.length).every((command) => command.startsWith("H") && Number(command.slice(1)) > x[2]));
+  }
+  assert.equal(traceCalls(f).length, 1);
+});
 
 test("Mapping-Snapshot stellt Kopien ohne Requests bereit und isoliert Listenerfehler", async () => {
   const f = await fixture(stateOf(BASE, { io: { 5: { inputs: 3, outputs: 9, ignored: true } } }));

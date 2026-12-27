@@ -871,6 +871,8 @@ class Runtime:
         self._scan_seq = 0
         self._observation = None
         self._observation_clock_ns = None  # Letzte gültige Altersmessung im selben RUN.
+        self._tick_capture = None
+        self._trace_error = None
         self._scan_error = None
         self._cycle_ms = 0.0
         self._inputs = dict.fromkeys(self._addresses, 0)
@@ -907,6 +909,10 @@ class Runtime:
 
         Explizites now_ns muss für das Probenalter dieselbe Zeitbasis wie clock_ns nutzen.
         """
+        # Ein beobachteter Tick gibt den Slot nur an genau diesen Scan weiter.
+        capture = self._tick_capture
+        if capture is not None:
+            self._tick_capture = None
         mode, stop_generation = self._mode, self._stop_generation
         running = mode == "RUN"
         sfc_cursor = self._sfc_cursor
@@ -960,15 +966,43 @@ class Runtime:
             self._scan_seq += 1
         self._observation = (self._scan_seq, now, *observation) if observation is not None else None
         self._last_scan_ns = now if running else None
+        if capture is not None:
+            try:
+                capture[0] = now, tuple((address, inputs[address], outputs[address])
+                                        for address in self._addresses)
+            except Exception:
+                # Der Scan ist bereits übernommen. Ein Aufzeichnungsfehler
+                # macht nur die Probe unbrauchbar, nicht das E/A-Abbild.
+                pass
         return result
 
-    def tick(self):
-        """Simulatorzyklus mit den über set_input gesetzten Eingängen (Fehler im state)."""
+    def tick(self, *, record=None) -> None:
+        """Simulatorzyklus mit optionaler Aufzeichnung des übernommenen Scans."""
+        capture = [None] if record is not None else None
+        previous_capture = self._tick_capture
+        if capture is not None:
+            self._tick_capture = capture
         try:
             self.scan(self._inputs)
         except ScanError:
             # Der Simulatortakt bleibt aktiv; nur ein ausdrückliches RUN startet neu.
-            pass
+            mode = "ERROR"
+        else:
+            mode = self._mode
+        finally:
+            if capture is not None:
+                self._tick_capture = previous_capture
+        if capture is not None:
+            sample = capture[0] if mode != "ERROR" else None
+            if mode != "ERROR" and sample is None:
+                self._trace_error = "Signalaufzeichnung: Übernommener Scan konnte nicht erfasst werden."
+                mode = "ERROR"
+            try:
+                record(mode, self._stop_generation, sample)
+            except Exception:
+                # Keine Wiederholung: Der Recorder könnte bereits gebucht haben.
+                # Nur eine Diagnose im RAM; der Aufrufer kann sie außerhalb seines Locks melden.
+                self._trace_error = "Signalaufzeichnung: Interner Fehler im Recorder."
 
     def _observation_state(self):
         sample = self._observation
@@ -1074,6 +1108,15 @@ class Runtime:
     def uses_locals(self) -> bool:
         """Kennzeichnet Simulatorlogik, die nicht im DP-Profil ausgeführt werden darf."""
         return self._local_initial is not None or self._graph is not None
+
+    @property
+    def addresses(self) -> tuple[int, ...]:
+        return self._addresses
+
+    @property
+    def trace_error(self) -> str | None:
+        """Letzte interne Aufzeichnungsdiagnose, unabhängig von SPS-Modus und state()."""
+        return self._trace_error
 
     @property
     def mode(self) -> str:

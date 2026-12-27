@@ -1,0 +1,95 @@
+/* Nur die historische Signalaufzeichnung im Simulator. */
+#trace-panel, #trace-result, #trace-view { min-width: 0; }
+#trace-panel [hidden] { display: none; }
+#trace-panel select {
+  min-width: 0;
+  max-width: 100%;
+  min-height: 2.45rem;
+  padding: .3rem .55rem;
+  border: 1px solid #8199af;
+  border-radius: .3rem;
+  background: #fff;
+  color: #17314b;
+  font: inherit;
+}
+#trace-panel select:disabled { background: #edf2f7; color: #53687d; }
+#trace-panel button[aria-disabled="true"] { cursor: default; opacity: .7; }
+#trace-panel summary { font-weight: 650; }
+#trace-channel-status { margin-block: .25rem; }
+#trace-channels { display: grid; gap: .45rem; }
+#trace-channels fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: .35rem .55rem .55rem;
+  border: 1px solid var(--edge);
+  border-radius: .35rem;
+}
+#trace-channels legend { padding-inline: .25rem; font-weight: 650; }
+#trace-panel .trace-channel-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 3.65rem), 1fr));
+  gap: .2rem;
+}
+#trace-channels label {
+  display: flex;
+  min-height: 2.3rem;
+  gap: .25rem;
+  align-items: center;
+  padding-inline: .3rem;
+  border-radius: .25rem;
+  background: #f0f5fa;
+  cursor: pointer;
+  font: .9rem/1.3 var(--mono, monospace);
+}
+#trace-channels input { margin: 0; accent-color: #145a89; }
+#trace-status[data-error="true"] { color: #8d2923; font-weight: 650; }
+#trace-result, #trace-view { display: grid; gap: .6rem; }
+#trace-info { font-weight: 650; }
+#trace-info[data-recorder-error="true"] {
+  padding: .45rem .6rem;
+  border-inline-start: .25rem solid #8d2923;
+  background: #fff3ef;
+  color: #8d2923;
+}
+#trace-chart {
+  overflow: auto;
+  max-width: 100%;
+  overscroll-behavior-inline: contain;
+  border: 1px solid #8199af;
+  border-radius: .35rem;
+  background: #fbfdff;
+}
+#trace-chart svg { display: block; max-width: none; cursor: crosshair; }
+#trace-chart text { fill: #263d53; font: 11px/1 var(--mono, monospace); }
+#trace-chart .trace-lane { font-size: 13px; font-weight: 750; }
+#trace-chart .trace-grid-lines { fill: none; stroke: #ccd9e5; stroke-width: 1; }
+#trace-chart .trace-step { fill: none; stroke: #124e77; stroke-width: 1.75; stroke-linejoin: round; }
+#trace-chart .trace-point { fill: #124e77; }
+#trace-chart .trace-gap { fill: url(#trace-error-hatch); }
+#trace-error-hatch path { fill: none; stroke: #b35e2a; stroke-width: 1.5; }
+#trace-chart .trace-break { fill: none; stroke: #5b4088; stroke-width: 1.5; stroke-dasharray: 4 3; }
+#trace-chart .trace-dense { fill: none; stroke: #417cad; stroke-width: 4; }
+#trace-chart .trace-cursor { fill: none; stroke: #235e51; stroke-width: 1.5; stroke-dasharray: 2 3; }
+#trace-chart .trace-cursor-dot { fill: #fbfdff; stroke: #235e51; stroke-width: 2; }
+#trace-value {
+  display: grid;
+  gap: .35rem;
+  min-width: 0;
+  padding: .55rem;
+  border: 1px solid var(--edge);
+  border-radius: .35rem;
+  background: #f0f5fa;
+  overflow-wrap: anywhere;
+}
+#trace-bits { display: flex; flex-wrap: wrap; gap: .35rem; margin: 0; }
+#trace-bits > div {
+  display: flex;
+  gap: .4rem;
+  padding: .18rem .4rem;
+  border: 1px solid #9db1c5;
+  border-radius: .25rem;
+  background: #fff;
+  font: .9rem/1.35 var(--mono, monospace);
+}
+#trace-bits dt { font-weight: 700; }
+#trace-bits dd { margin: 0; }

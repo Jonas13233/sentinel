@@ -906,7 +906,26 @@ function showDraft(project) {
   setDraftSymbols(project.symbols, project.addresses);
 }
 
-function applyState(next, { discard = false, savedDraft = null, simulatorRead = null } = {}) {
+function syncTrace(connected, acceptedProject, previous, projectReplaced = false) {
+  if (!trace) return;
+  try {
+    trace.sync({
+      addresses: state?.stations.map(({ address }) => address) ?? [],
+      online: connected,
+      projectChanged: acceptedProject !== undefined && (projectReplaced || previous === null
+        || !sameProject(projectOf(previous), acceptedProject)),
+      // STOP can advance the epoch without replacing the project or its recording.
+      ...(acceptedProject !== undefined && previous !== null && state.run_epoch !== undefined
+        && state.run_epoch !== previous.run_epoch ? { epochChanged: true } : {}),
+    });
+  } catch {
+    // The historical view must not interrupt state handling or STOP.
+    console.error("Signalaufzeichnung konnte nicht synchronisiert werden.");
+  }
+}
+
+function applyState(next, { discard = false, savedDraft = null, simulatorRead = null, projectReplaced = false } = {}) {
+  const previous = state;
   clearGraphConfirmation();
   adoptGraphEpoch(next.run_epoch);
   const project = projectOf(next);
@@ -931,6 +950,7 @@ function applyState(next, { discard = false, savedDraft = null, simulatorRead = 
   }
   state = next;
   online = true;
+  if (!discard) syncTrace(true, project, previous, projectReplaced);
   setText(byId("connection"), "Simulator verbunden");
   renderRuntime();
   if (simulatorRead) {
@@ -956,6 +976,7 @@ function renderRuntime() {
 
 function markOffline(message) {
   online = false;
+  syncTrace(false);
   clearSimulatorConfirmation();
   clearGraphConfirmation();
   setText(byId("connection"), message);
@@ -1100,7 +1121,7 @@ async function write(path, payload, savedDraft = null, runNotice = "") {
       throw new Error("RUN-Antwort stimmt nicht mit dem erwarteten Projekt und Modus überein.");
     }
     if (stopping && next.mode !== "STOP") throw new Error("STOP wurde nicht bestätigt.");
-    applyState(next, { savedDraft });
+    applyState(next, { savedDraft, projectReplaced: operation === "project" || operation === "program" });
     if (failedStart) runFailure = "RUN fehlgeschlagen: Simulator bleibt in STOP.";
     report(savedDraft
       ? ((operandDirty || dirty()) ? "Projekt gespeichert. Neuere Änderungen bleiben im Entwurf." : "Projekt gespeichert.")
@@ -1994,8 +2015,20 @@ async function pollHardware() {
   }
 }
 
+function mountTrace() {
+  const root = byId("trace-panel");
+  if (!root || typeof window.SentinelTrace?.mount !== "function") return null;
+  try {
+    return window.SentinelTrace.mount(root);
+  } catch {
+    console.error("Signalaufzeichnung konnte nicht initialisiert werden.");
+    return null;
+  }
+}
+
 const bench = byId("bench-transfer") ? mountBenchTransfer() : null;
 const library = byId("library") ? mountLibrary() : null;
+const trace = mountTrace();
 const stOnly = new Set(document.querySelectorAll?.(".st-only") ?? []);
 const legacySTHooks = stOnly.size === 0;
 // An older host may lack the class hooks. Keep the shared diagnosis visible.
@@ -2039,6 +2072,7 @@ window.addEventListener("pageshow", () => {
 window.addEventListener("offline", () => {
   // A later GET can still reach the local simulator regardless of browser online status.
   simulatorOfflineEpoch++;
+  syncTrace(false);
   if (sfcConfirmation) clearSimulatorConfirmation();
   clearGraphConfirmation();
   clearSFCStatusView();

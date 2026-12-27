@@ -6,10 +6,12 @@
   <title>SENTINEL · ET 200L Simulator</title>
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="/flow.css">
+  <link rel="stylesheet" href="trace.css">
   <script src="st-editor.js" defer></script>
   <script src="kop.js" defer></script>
   <script src="fup.js" defer></script>
   <script src="sfc.js" defer></script>
+  <script src="trace.js" defer></script>
   <script src="app.js" defer></script>
   <script src="logic-builder.js" defer></script>
   <script src="gsd.js" defer></script>
@@ -70,6 +72,7 @@
               <ul id="station-links"><li>Warte auf Zustand …</li></ul>
             </details></li>
             <li><a href="#stationen">E/A-Monitor</a></li>
+            <li><a href="#trace-panel">Signalaufzeichnung</a></li>
             <li><a href="#hardware">Hardwarediagnose</a></li>
           </ul>
         </details></li>
@@ -562,6 +565,61 @@ S5.Q0 := M.Aktiv;</code></pre>
         </header>
         <p class="hint">Eingänge lassen sich umschalten. Ausgänge sind simulierte Sollwerte, keine physische Rückmeldung.</p>
         <div id="station-cards"></div>
+      </section>
+      <section id="trace-panel" class="panel" aria-labelledby="trace-title" tabindex="-1">
+        <header class="module-head">
+          <div>
+            <p class="eyebrow">Simulation / Zyklusverlauf</p>
+            <h2 id="trace-title">Signalaufzeichnung</h2>
+          </div>
+        </header>
+        <p><strong>Historische Momentaufnahme, keine Live-Anzeige.</strong> Der Simulator hält bis zu 512 abgeschlossene
+          Ticks im Arbeitsspeicher. Gezeigt werden simulierte Eingänge und Sollausgänge, keine Messung an Hardware und
+          kein Echtzeitnachweis. Ein Abruf startet keine Messung und ändert den Simulator nicht.</p>
+        <div class="actions">
+          <label for="trace-address">Bestätigte Simulatorstation</label>
+          <select id="trace-address" disabled><option value="">Keine Auswahl</option></select>
+          <button id="trace-fetch" type="button" disabled>Aufzeichnung abrufen</button>
+        </div>
+        <details>
+          <summary id="trace-channel-summary">BOOL-Kanäle wählen (2 von 8)</summary>
+          <p id="trace-channel-status" class="hint" role="status">1 bis 8 Kanäle; die Auswahl ändert nur die Darstellung.</p>
+          <div id="trace-channels"></div>
+        </details>
+        <p id="trace-status" role="status" aria-atomic="true">Warte auf einen bestätigten Simulatorstand …</p>
+        <div id="trace-result" hidden>
+          <p id="trace-info"></p>
+          <div id="trace-view" hidden>
+            <div class="actions">
+              <label for="trace-zoom">Zeitfenster um den gewählten Tick</label>
+              <select id="trace-zoom">
+                <option value="0">Gesamte Aufnahme</option>
+                <option value="128">Bis zu 128 Ticks</option>
+                <option value="32">Bis zu 32 Ticks</option>
+                <option value="8">Bis zu 8 Ticks</option>
+                <option value="2">Bis zu 2 Ticks</option>
+                <option value="1">Ein Tick</option>
+              </select>
+            </div>
+            <p id="trace-axis" class="hint"></p>
+            <div id="trace-chart" role="region" aria-label="Zeitdiagramm (horizontal scrollbar)" tabindex="0"></div>
+            <p id="trace-legend" class="hint">Stufen verbinden nur benachbarte Messwerte im selben Segment und zeigen
+              keine Messung zwischen den Ticks. Gestrichelte Linien markieren Modus- oder STOP-Generationswechsel.
+              Orange Schraffur begrenzt Fehlerlücken; die Fehlerzeit ist unbekannt. Blaue Balken und eckige Marker
+              zeigen Ticks mit identischer Messzeit (in µs) und ihre beobachteten Pegel ohne verbindende Linie.
+              Ein Tipp auf das Diagramm wählt den nächsten zeitlich bekannten Tick. Für genaue Werte, gleiche
+              Messzeiten und Fehl-Ticks die Tickauswahl verwenden.</p>
+            <div class="actions" role="group" aria-label="Exakte Tickauswahl">
+              <label for="trace-tick">Tick</label>
+              <select id="trace-tick"></select>
+            </div>
+            <div id="trace-value" role="status" aria-atomic="true">
+              <p id="trace-tick-info"></p>
+              <dl id="trace-bits"></dl>
+            </div>
+          </div>
+        </div>
+        <noscript>Für den manuellen Abruf der Signalaufzeichnung muss JavaScript aktiviert sein.</noscript>
       </section>
       <section id="hardware" class="panel diagnosis" aria-labelledby="hardware-title" tabindex="-1">
         <h2 id="hardware-title">Hardwarediagnose · Nur Anzeige</h2>
