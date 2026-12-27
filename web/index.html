@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="/flow.css">
   <link rel="stylesheet" href="trace.css">
   <link rel="stylesheet" href="/events.css">
+  <link rel="stylesheet" href="/alarms.css">
   <link rel="stylesheet" href="hmi.css">
   <script src="st-editor.js" defer></script>
   <script src="kop.js" defer></script>
@@ -15,6 +16,7 @@
   <script src="sfc.js" defer></script>
   <script src="trace.js" defer></script>
   <script src="/events.js" defer></script>
+  <script src="/alarms.js" defer></script>
   <script src="app.js" defer></script>
   <script src="logic-builder.js" defer></script>
   <script src="gsd.js" defer></script>
@@ -79,6 +81,7 @@
             <li><a href="#hmi-panel">HMI-Bild</a></li>
             <li><a href="#stationen">E/A-Monitor</a></li>
             <li><a href="#trace-panel">Signalaufzeichnung</a></li>
+            <li><a href="#alarm-panel">Alarme</a></li>
             <li><a href="#events-panel">Fehlerhistorie</a></li>
             <li><a href="#hardware">Hardwarediagnose</a></li>
           </ul>
@@ -632,6 +635,17 @@ S5.Q0 := M.Aktiv;</code></pre>
           </div>
         </div>
         <noscript>Für den manuellen Abruf der Signalaufzeichnung muss JavaScript aktiviert sein.</noscript>
+      </section>
+      <section id="alarm-panel" class="panel" aria-labelledby="alarm-title" tabindex="-1">
+        <header class="module-head">
+          <div>
+            <p class="eyebrow">Simulation / Installierter Stand</p>
+            <h2 id="alarm-title">Alarme</h2>
+          </div>
+        </header>
+        <div id="alarm-root">
+          <p>Alarmanzeige nicht geladen. Quittierung nicht verfügbar.</p>
+        </div>
       </section>
       <section id="events-panel" class="panel" aria-labelledby="events-title" tabindex="-1">
         <header class="module-head">

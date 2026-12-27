@@ -14,6 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from uuid import uuid4
 
+from alarm_store import AlarmStore, CAPACITY as ALARM_CAPACITY
 from bench_transfer import inspect_project, prepare_transfer
 from event_store import EventStore
 from project_store import (build_runtime, load_project, parse_project_json, project_of,
@@ -50,9 +51,19 @@ ASSETS = {
     "/trace.css": ("trace.css", "text/css"),
     "/events.js": ("events.js", "text/javascript"),
     "/events.css": ("events.css", "text/css"),
+    "/alarms.js": ("alarms.js", "text/javascript"),
+    "/alarms.css": ("alarms.css", "text/css"),
     "/style.css": ("style.css", "text/css"),
     "/flow.css": ("flow.css", "text/css"),
 }
+
+
+_ALARM_ACK_PATH = "/api/alarms/ack"
+_ALARM_ID = re.compile(r"[0-9a-f]{32}")
+_ALARM_JSON = re.compile(r'[ \t]*application/json(?:[ \t]*;[ \t]*charset[ \t]*=[ \t]*'
+                         r'(?:utf-8|"utf-8"))?[ \t]*', re.IGNORECASE | re.ASCII)
+_MAX_SAFE_INTEGER = (1 << 53) - 1
+_MAX_UTC_MS = 253402300799999
 
 
 class _PreviewJSONError(ValueError):
@@ -202,9 +213,64 @@ def _new_event_store():
         return None
 
 
+def _new_alarm_store():
+    try:
+        return AlarmStore()
+    except Exception:
+        return None
+
+
+def _alarm_id(value):
+    return type(value) is str and _ALARM_ID.fullmatch(value) is not None
+
+
+def _safe_counter(value):
+    return type(value) is int and 0 <= value <= _MAX_SAFE_INTEGER
+
+
+def _alarm_snapshot(store):
+    # Reject a malformed producer before it can break serialization of /api/state.
+    snapshot = store.snapshot()
+    if (type(snapshot) is not dict
+            or snapshot.keys() != {"version", "project_id", "capacity", "discarded", "revision", "alarms"}
+            or not _alarm_id(snapshot["project_id"])
+            or not all(_safe_counter(snapshot[key]) for key in ("version", "capacity", "discarded", "revision"))
+            or snapshot["version"] != 1 or snapshot["capacity"] != ALARM_CAPACITY):
+        raise ValueError("Ungültiger Alarmstatus.")
+    rows, discarded = snapshot["alarms"], snapshot["discarded"]
+    if (type(rows) is not list or len(rows) > ALARM_CAPACITY
+            or (discarded and len(rows) != ALARM_CAPACITY)):
+        raise ValueError("Ungültiger Alarmring.")
+    newest = discarded + len(rows)
+    # Every alarm was raised and every evicted alarm was cleared. Only the
+    # acknowledgments of evicted alarms are unknown.
+    minimum_revision = newest + discarded
+    copied_rows = []
+    for seq, row in enumerate(rows, discarded + 1):
+        if (type(row) is not dict
+                or row.keys() != {"seq", "kind", "active", "acknowledged", "raised_ms", "cleared_ms", "ack_ms"}
+                or not _safe_counter(row["seq"]) or row["seq"] != seq
+                or type(row["kind"]) is not str or row["kind"] != "SCAN_ERROR"
+                or type(row["active"]) is not bool or type(row["acknowledged"]) is not bool
+                or any(row[key] is not None and not (type(row[key]) is int and 0 <= row[key] <= _MAX_UTC_MS)
+                       for key in ("raised_ms", "cleared_ms", "ack_ms"))
+                or (row["active"] and (seq != newest or row["cleared_ms"] is not None))
+                or (not row["acknowledged"] and row["ack_ms"] is not None)):
+            raise ValueError("Ungültiges Alarmvorkommnis.")
+        minimum_revision += (not row["active"]) + row["acknowledged"]
+        copied_rows.append(row.copy())
+    if not minimum_revision <= snapshot["revision"] <= minimum_revision + discarded:
+        raise ValueError("Ungültige Alarmrevision.")
+    # Keep snapshots independent of any mutable containers the producer returned.
+    return {**snapshot, "alarms": copied_rows}
+
+
 class Simulator(ThreadingHTTPServer):
-    def __init__(self, port=8080, bind="127.0.0.1", project=None, hardware_status=None):
+    def __init__(self, port=8080, bind="127.0.0.1", project=None, hardware_status=None, *, local_alarms=False):
         address = IPv4Address(bind)
+        self.local_alarms = bool(local_alarms)
+        if self.local_alarms and str(address) != "127.0.0.1":
+            raise ValueError("--local-alarms erfordert --bind 127.0.0.1.")
         if not (address.is_loopback or any(address in net for net in LAN_NETWORKS)):
             raise ValueError("Nur Loopback oder eine konkrete private IPv4-Adresse verwenden.")
         self.project = self._checkpoint_project = project.absolute() if project is not None else None
@@ -233,6 +299,8 @@ class Simulator(ThreadingHTTPServer):
                 self.runtime = load_project(self._checkpoint_project)
             self.trace = TraceStore(project_of(self.runtime)["addresses"])
             self.events = _new_event_store()
+            with self.lock:
+                self.alarms = _new_alarm_store() if self.local_alarms else None
             # Start the thread before consuming a checkpoint, but don't allow a
             # tick until restore succeeded. serve_forever/handle_request are not
             # called until the constructor returns.
@@ -254,7 +322,8 @@ class Simulator(ThreadingHTTPServer):
                     break
                 runtime, trace = self.runtime, self.trace
                 events = getattr(self, "events", None)
-                if events is not None:
+                alarms = getattr(self, "alarms", None) if getattr(self, "local_alarms", False) is True else None
+                if events is not None or alarms is not None:
                     before_mode, generation = runtime.mode, runtime.stop_generation
                 recording = trace is not None and not _trace_broken(self, trace)
                 if recording:
@@ -269,17 +338,30 @@ class Simulator(ThreadingHTTPServer):
                     runtime.tick(record=record)
                 else:
                     runtime.tick()
-                if events is not None:
+                if events is not None or alarms is not None:
                     try:
-                        # A failed scan calls STOP even if the simulator was already in STOP.
-                        failed = runtime.stop_generation != generation
-                        detail = getattr(runtime, "scan_error_code", None) if failed else None
-                        if type(detail) is not str or detail not in ("TIME", "INPUT", "MODE"):
-                            detail = None
-                        events.tick(before_mode, runtime.mode, failed, detail)
+                        # A failed scan calls STOP even in STOP; recorder errors do not.
+                        failed, after_mode = runtime.stop_generation != generation, runtime.mode
                     except Exception:
-                        # No retry or restart: recording may have partially succeeded.
-                        self.events = None
+                        if alarms is not None:
+                            self.alarms = None
+                        if events is not None:
+                            self.events = None
+                    else:
+                        if alarms is not None:
+                            try:
+                                alarms.tick(failed=failed, running=not failed and before_mode == after_mode == "RUN")
+                            except Exception:
+                                self.alarms = None
+                        if events is not None:
+                            try:
+                                detail = getattr(runtime, "scan_error_code", None) if failed else None
+                                if type(detail) is not str or detail not in ("TIME", "INPUT", "MODE"):
+                                    detail = None
+                                events.tick(before_mode, after_mode, failed, detail)
+                            except Exception:
+                                # No retry or restart: recording may have partially succeeded.
+                                self.events = None
                 if not recording:
                     continue
                 try:
@@ -356,6 +438,95 @@ class Handler(BaseHTTPRequestHandler):
             self.send(403, {"error": "Host oder Origin nicht erlaubt."})
             return False
         return True
+
+    def _alarms_allowed(self):
+        return (getattr(self.server, "local_alarms", False) is True
+                and (getattr(self.server, "server_address", None) or (None,))[0] == "127.0.0.1"
+                and (getattr(self, "client_address", None) or (None,))[0] == "127.0.0.1")
+
+    def _alarm_snapshot_locked(self):
+        alarms = getattr(self.server, "alarms", None)
+        if alarms is not None:
+            try:
+                return _alarm_snapshot(alarms)
+            except Exception:
+                self.server.alarms = None
+        return None
+
+    def _alarm_header(self, name):
+        get_all = getattr(self.headers, "get_all", None)
+        if get_all is None:
+            return self.headers.get(name)
+        values = get_all(name, [])
+        return values[0] if len(values) == 1 else None
+
+    def _read_alarm_ack(self):
+        content_type = self._alarm_header("Content-Type")
+        length = self._alarm_header("Content-Length")
+        if (content_type is None or _ALARM_JSON.fullmatch(content_type) is None
+                or self.headers.get("Transfer-Encoding") is not None
+                or self.headers.get("Content-Encoding") is not None
+                or length is None or re.fullmatch(r"[0-9]{1,3}", length.strip(" \t")) is None
+                or not 1 <= (size := int(length)) <= 256):
+            raise ValueError("Ungültige Quittieranfrage.")
+        self.connection.settimeout(3)
+        body = self.rfile.read(size)
+        if len(body) != size:
+            raise ValueError("Unvollständige Quittieranfrage.")
+        data = json.loads(body.decode("utf-8"), parse_constant=_reject_json_constant,
+                          object_pairs_hook=lambda pairs: _unique_json_object(pairs, preview="Quittieranfrage"))
+        if (type(data) is not dict or data.keys() != {"project_id", "seq"}
+                or not _alarm_id(data["project_id"]) or not _safe_counter(data["seq"]) or data["seq"] == 0):
+            raise ValueError("Ungültige Quittieranfrage.")
+        return data["project_id"], data["seq"]
+
+    def _ack_alarm_locked(self, project_id, seq):
+        self._require_active_locked()
+        unavailable = (503, {"error": "Alarmanzeige nicht verfügbar."})
+        snapshot = self._alarm_snapshot_locked()
+        if snapshot is None:
+            return unavailable
+        if project_id != snapshot["project_id"]:
+            return 409, {"error": "Alarminstanz wurde inzwischen gewechselt."}
+        index = seq - snapshot["discarded"] - 1
+        if not 0 <= index < len(snapshot["alarms"]):
+            return 409, {"error": "Alarmvorkommnis ist nicht mehr verfügbar."}
+        try:
+            alarms = self.server.alarms
+            if alarms.acknowledge(seq) is not True:
+                raise ValueError("Ungültiger Quittierstatus.")
+            after = _alarm_snapshot(alarms)
+            expected_row = snapshot["alarms"][index]
+            if not expected_row["acknowledged"]:
+                expected_row.update(acknowledged=True, ack_ms=after["alarms"][index]["ack_ms"])
+                snapshot["revision"] += 1
+            if after != snapshot:
+                raise ValueError("Ungültiger Quittierübergang.")
+        except Exception:
+            self.server.alarms = None
+            return unavailable
+        return 200, {"project_id": project_id, "seq": seq, "acknowledged": True, "revision": after["revision"]}
+
+    def _ack_alarm(self):
+        self.close_connection = True
+        host = self._alarm_header("Host") if self._alarms_allowed() else None
+        if not host or self._alarm_header("Origin") != "http://" + host:
+            return self.send(403, {"error": "Quittieren erfordert den freigeschalteten lokalen Simulator mit passendem Origin."})
+        # BaseHTTPRequestHandler normalizes leading slashes in self.path.
+        requestline = getattr(self, "requestline", None)
+        if (self.path != _ALARM_ACK_PATH
+                or (requestline is not None and requestline.split()[:2] != ["POST", _ALARM_ACK_PATH])):
+            return self.send(400, {"error": "Quittieranfrage erwartet den exakten Pfad ohne Parameter."})
+        try:
+            project_id, seq = self._read_alarm_ack()
+        except (ValueError, RecursionError, OSError):
+            return self.send(400, {"error": "Ungültige Quittieranfrage; UTF-8-JSON mit project_id und seq erforderlich."})
+        try:
+            with self.server.lock:
+                status, body = self._ack_alarm_locked(project_id, seq)
+        except _SimulatorStopping:
+            return self.send(503, {"error": "Simulator wird beendet."})
+        return self.send(status, body)
 
     def _run_epoch_locked(self):
         # A scan can STOP without a request; bind the epoch to the same
@@ -434,6 +605,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/state":
             with self.server.lock:
                 state, event_project = self._state_response_locked()
+                if self._alarms_allowed():
+                    state["alarm_status"] = self._alarm_snapshot_locked()
             return self._send_state(200, state, event_project)
         path, separator, query = self.path.partition("?")
         if path == "/api/trace":
@@ -502,7 +675,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Projektänderungen sind nur in STOP erlaubt.")
             stop_generation = runtime.stop_generation
 
-        # Prepare the new runtime and rings (including their IDs) outside the scan lock.
+        # Prepare the new runtime and the existing recorders outside the scan lock.
         replacement = build_runtime(draft)
         candidate = project_of(replacement)
         trace = TraceStore(candidate["addresses"])
@@ -537,12 +710,17 @@ class Handler(BaseHTTPRequestHandler):
             server._broken_trace = None
             if has_events:
                 server.events = events
+            if getattr(server, "local_alarms", False) is True:
+                # Create a new alarm instance only after the project was saved.
+                server.alarms = _new_alarm_store()
             state, event_project = self._state_response_locked()
             return 200, state, event_project
 
     def do_POST(self):
         if not self.local():
             return
+        if self.path.partition("?")[0] == _ALARM_ACK_PATH:
+            return self._ack_alarm()
         routes = {"/api/mode": ("set_mode", ("mode",)),
                   "/api/project": ("set_project", ("addresses", "program", "expected")),
                   "/api/program": ("set_program", ("program", "expected")),
@@ -642,7 +820,10 @@ def main(argv=None):
     parser.add_argument("--bind", default="127.0.0.1", help="Konkrete Heimnetz-IP oder Loopback")
     parser.add_argument("--project", type=Path, default=ROOT.parent / "data/project.json")
     parser.add_argument("--hardware-status", type=Path, default=ROOT.parent / "data/hardware.json")
+    parser.add_argument("--local-alarms", action="store_true", help="Alarmanzeige nur auf 127.0.0.1 freischalten")
     args = parser.parse_args(argv)
+    if args.local_alarms and args.bind != "127.0.0.1":
+        parser.error("--local-alarms erfordert --bind 127.0.0.1.")
     stopping = False
 
     def request_stop(_signum, _frame):
@@ -655,7 +836,8 @@ def main(argv=None):
     try:
         for sig in (signal.SIGTERM, signal.SIGINT):
             previous[sig] = signal.signal(sig, request_stop)
-        with Simulator(bind=args.bind, project=args.project, hardware_status=args.hardware_status) as server:
+        with Simulator(bind=args.bind, project=args.project, hardware_status=args.hardware_status,
+                       local_alarms=args.local_alarms) as server:
             print(f"SENTINEL Simulator: http://{server.server_address[0]}:{server.server_port}", flush=True)
             if server.project_read_only:
                 print("Projekt schreibgeschützt: Projektspeicherung und RETAIN sind deaktiviert.", flush=True)

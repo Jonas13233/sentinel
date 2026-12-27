@@ -1,0 +1,71 @@
+/* Nur die optionale Alarmanzeige auf der Simulatorseite. */
+#alarm-panel {
+  min-width: 0;
+  scroll-margin-block: .5rem;
+}
+#alarm-panel #alarm-root {
+  display: grid;
+  min-width: 0;
+  gap: .55rem;
+  overflow-wrap: anywhere;
+}
+#alarm-panel #alarm-root [hidden] { display: none; }
+#alarm-panel p { margin: 0; }
+#alarm-panel #alarm-help { color: var(--muted, #48596b); }
+#alarm-panel #alarm-status { font-weight: 650; }
+#alarm-panel #alarm-status[data-confirmed="false"] { color: #744321; }
+#alarm-panel #alarm-feedback:empty { margin-block: -.275rem; }
+#alarm-panel #alarm-feedback[data-error="true"] { color: #842737; }
+#alarm-panel #alarm-snapshot { display: grid; min-width: 0; gap: .45rem; }
+#alarm-panel #alarm-project { font-family: var(--mono, monospace); font-size: .85rem; }
+#alarm-panel #alarm-list {
+  display: grid;
+  min-width: 0;
+  gap: .45rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+#alarm-panel .alarm-entry {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  min-width: 0;
+  gap: .3rem .8rem;
+  padding: .55rem .65rem;
+  background: #f3f6fa;
+  color: #20394c;
+  border: 1px solid var(--edge, #b9c9d8);
+  border-inline-start: .25rem solid #617c95;
+  border-radius: .3rem;
+}
+#alarm-panel .alarm-entry-head,
+#alarm-panel .alarm-times {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: .25rem .75rem;
+  min-width: 0;
+  grid-column: 1;
+}
+#alarm-panel .alarm-condition,
+#alarm-panel .alarm-handling { font-size: .88rem; font-weight: 650; }
+#alarm-panel .alarm-times { font-size: .83rem; font-variant-numeric: tabular-nums; }
+#alarm-panel .alarm-ack {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  min-height: 2.75rem;
+  max-width: 100%;
+}
+#alarm-panel .alarm-ack[aria-disabled="true"] {
+  cursor: default;
+  background: #eef2f6;
+  color: #48596b;
+  border-color: #b5c3d0;
+}
+#alarm-panel .alarm-ack:focus-visible { outline: 2px solid #244e72; outline-offset: 2px; }
+@media (max-width: 36rem) {
+  #alarm-panel .alarm-entry { grid-template-columns: minmax(0, 1fr); }
+  #alarm-panel .alarm-ack { grid-column: 1; grid-row: auto; width: 100%; }
+  #alarm-panel .alarm-times { display: grid; }
+}

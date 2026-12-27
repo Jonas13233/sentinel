@@ -74,6 +74,14 @@ Ereignis zuerst. Der Abruf schaltet nichts. Ein neuer RUN-Befehl ist noch
 keine Wiederkehr: Erst ein erfolgreicher RUN-Zyklus nach einem Fehler zählt.
 Siehe [Bedienung, API und Offline-Referenzfolge](FEHLERHISTORIE.md).
 
+## Lokale Simulator-Alarme anzeigen
+
+Standardmäßig aus: Beim Start mit `--bind 127.0.0.1 --local-alarms` zeigt
+**Alarme** Scanfehler des installierten Simulatorstands im bestehenden Statuspoll.
+Quittieren markiert nur das gewählte Vorkommnis als bearbeitet; es behebt die
+Störung nicht und startet nichts. Nicht für LAN, Live oder Hardware.
+Siehe [Bedienung, Grenzen und Offline-Nachweis](ALARME.md).
+
 ## Kontaktplan (KOP) ausprobieren
 
 In **STOP** [`examples/kontaktplan.json`](examples/kontaktplan.json) über

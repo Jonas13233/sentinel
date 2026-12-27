@@ -2,6 +2,8 @@
 
 Das HMI-Bild ist eine lokale Seite für BOOL-Signale eines symbolischen ST-Projekts. Es zeigt simulierte Werte, keine physische Rückmeldung. In der **Bedienansicht** lässt sich das Layout nicht ändern. Der einzige Tastertyp führt **Verläufe leeren** aus – nur im aktuellen Browserbild, ohne Simulatorbefehl und ohne Einfluss auf die serverseitige **Signalaufzeichnung**. Auch bei einer eigenen Tasterbeschriftung steht die lokale Funktion am Taster. Das HMI sendet keine POSTs, startet keinen eigenen Abruf und bietet weder Anlagenbedienung noch Rollen oder Steuerfreigaben. Es gehört nicht zum Live-/Hardwarepfad.
 
+Die optionale [Simulator-Alarmanzeige](ALARME.md) ist eine eigene Seite, kein HMI-Bildelement. Ihre Quittierung markiert ausschließlich die Bearbeitung eines Scanfehler-Vorkommnisses und ändert weder HMI-Verläufe noch Signalwerte.
+
 ## Beispiel laden und bedienen
 
 Für diese manuellen Sollbeobachtungen einen separaten lokalen Simulator mit einer Arbeitskopie verwenden, nicht das laufende Projekt. Ist Port 8080 bereits belegt, diese Probe nicht parallel starten. Im Projektverzeichnis:

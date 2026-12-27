@@ -82,6 +82,12 @@ let graphClockFloor = 0;
 let syncingGraphEditors = false;
 let eventsProject = null;
 const stateEventProjects = new WeakMap();
+let alarmGetId = 0;
+const latestAlarmGetId = () => alarmGetId;
+let alarmGetCutoff = 0;
+let alarmOnline = false;
+let alarmConfirmation = null;
+let alarmUnconfirmed = null;
 
 const bitSet = (mask, bit) => (mask & (1 << bit)) !== 0;
 const normalizeProgram = (program) => program.replace(/\r\n?/g, "\n");
@@ -517,6 +523,7 @@ function invalidateSimulatorConfirmation() {
   simulatorEpoch++;
   clearSimulatorConfirmation();
   clearGraphConfirmation();
+  invalidateAlarmConfirmation();
 }
 
 function invalidateSimulatorPage() {
@@ -618,6 +625,9 @@ function updateControls({ syncGraphs = true } = {}) {
   const incomplete = invalid ? null : graphDraftProblem(draft, tooLarge);
   const changed = dirty(draft);
   const conflict = state && !sameProject(baseline, projectOf(state));
+  if (alarmsView && (!alarmPageVisible() || !online || writing || stopQueued || importing || operandDirty || changed || conflict)) {
+    invalidateAlarmConfirmation();
+  }
   editor.disabled = state === null || kind !== "ST";
   showProjectKind(kind);
   for (const [language, { button, view, api }] of graphKinds) {
@@ -969,6 +979,82 @@ function syncEvents(connected, project, epoch, projectReplaced = false, eventPro
   }
 }
 
+function alarmPageVisible() {
+  return simulatorPageVisible() && (document.visibilityState ?? "visible") === "visible";
+}
+
+function syncAlarms(options) {
+  try {
+    alarmsView.sync(options);
+    return true;
+  } catch {
+    console.error("Alarmanzeige konnte nicht synchronisiert werden.");
+    return false;
+  }
+}
+
+function invalidateAlarmConfirmation({ expired = false } = {}) {
+  const connected = alarmOnline && alarmPageVisible();
+  const reason = !connected ? "offline" : expired ? "expired" : "online";
+  // Age alone expires the snapshot, not a newer GET with its own deadline.
+  if (reason !== "expired") alarmGetCutoff = latestAlarmGetId();
+  if (!alarmsView) return;
+  if (alarmConfirmation) clearTimeout(alarmConfirmation.timer);
+  alarmConfirmation = null;
+  // A hard invalidation must still reach the view after an age-only expiry.
+  if (alarmUnconfirmed === reason) return;
+  alarmUnconfirmed = reason;
+  syncAlarms(reason === "expired" ? { online: true, confirmed: false, expired: true }
+    : { online: connected, confirmed: false });
+}
+
+function alarmMatchesSimulator() {
+  return alarmOnline && online && alarmPageVisible() && !writing && !stopQueued && !importing && !operandDirty
+    && state !== null && baseline !== null && sameProject(baseline, projectOf(state)) && !dirty();
+}
+
+function confirmAlarmRead({ getId, alarmStarted, alarmVisibleAtStart }, projectChanged, firstState) {
+  if (!alarmsView) return;
+  if (getId === null || getId <= alarmGetCutoff || !alarmVisibleAtStart) {
+    if (projectChanged) invalidateAlarmConfirmation();
+    return;
+  }
+  const deadline = alarmStarted + simulatorFreshnessMs;
+  const remaining = () => {
+    const now = performance.now();
+    return Number.isFinite(alarmStarted) && Number.isFinite(now) && now >= alarmStarted ? deadline - now : NaN;
+  };
+  const matches = alarmMatchesSimulator();
+  const remainingMs = remaining();
+  if (!matches || !Number.isFinite(remainingMs)) {
+    invalidateAlarmConfirmation();
+    return;
+  }
+  if (remainingMs <= 0 && firstState) {
+    // There is no earlier alarm instance or pending ACK to check on the first state.
+    invalidateAlarmConfirmation({ expired: !projectChanged });
+    return;
+  }
+  if (alarmConfirmation) clearTimeout(alarmConfirmation.timer);
+  const source = state;
+  const candidate = { timer: null };
+  const matchesCandidate = () => alarmConfirmation === candidate && state === source && alarmMatchesSimulator();
+  const fresh = () => matchesCandidate() && remaining() > 0;
+  // The panel separately checks the alarm status and its instance before accepting an age-only expiry.
+  const expiredOnly = () => !projectChanged && matchesCandidate() && remaining() <= 0;
+  function expire() {
+    if (alarmConfirmation !== candidate) return;
+    const left = remaining();
+    if (left > 0) candidate.timer = setTimeout(expire, Math.ceil(left));
+    else invalidateAlarmConfirmation({ expired: left <= 0 && matchesCandidate() });
+  }
+  alarmConfirmation = candidate;
+  alarmUnconfirmed = null;
+  if (remainingMs > 0) candidate.timer = setTimeout(expire, Math.ceil(remainingMs));
+  if (!syncAlarms({ status: source.alarm_status, online: true, confirmed: true, fresh, expiredOnly,
+    remainingMs: Math.max(0, remainingMs), getId, latestGetId: latestAlarmGetId })) invalidateAlarmConfirmation();
+}
+
 function applyState(next, { discard = false, savedDraft = null, simulatorRead = null, projectReplaced = false,
   offlineEpoch = simulatorRead?.offlineEpoch ?? simulatorOfflineEpoch } = {}) {
   const previous = state;
@@ -996,6 +1082,7 @@ function applyState(next, { discard = false, savedDraft = null, simulatorRead = 
   }
   state = next;
   online = true;
+  if (simulatorRead?.alarmVisibleAtStart && alarmPageVisible() && offlineEpoch === simulatorOfflineEpoch) alarmOnline = true;
   if (!discard) {
     const eventsOnline = simulatorPageActive && offlineEpoch === simulatorOfflineEpoch;
     // Even a late state response can invalidate history, but must not re-enable it after an offline signal.
@@ -1009,6 +1096,11 @@ function applyState(next, { discard = false, savedDraft = null, simulatorRead = 
     confirmGraphRead(simulatorRead, project);
   }
   updateControls();
+  if (simulatorRead && alarmsView) {
+    // Auto-adoption can leave the draft clean even though this GET switched projects.
+    const projectChanged = projectReplaced || (previous !== null && !sameProject(projectOf(previous), project));
+    confirmAlarmRead(simulatorRead, projectChanged, previous === null);
+  }
 }
 
 function renderRuntime() {
@@ -1027,6 +1119,8 @@ function renderRuntime() {
 
 function markOffline(message) {
   online = false;
+  alarmOnline = false;
+  invalidateAlarmConfirmation();
   syncEvents(false);
   syncTrace(false);
   clearSimulatorConfirmation();
@@ -1117,8 +1211,15 @@ function poll() {
     projectAtStart: state ? projectOf(state) : null,
     runEpochAtStart: state?.run_epoch,
   };
+  const alarmVisibleAtStart = !!alarmsView && alarmPageVisible();
+  const alarmStarted = alarmsView ? performance.now() : started;
+  // Count actual GET starts, including responses that never become eligible for confirmation.
+  if (alarmGetId === Number.MAX_SAFE_INTEGER) invalidateAlarmConfirmation();
+  const getId = alarmGetId < Number.MAX_SAFE_INTEGER ? ++alarmGetId : null;
   reading = requestState("state")
-    .then((next) => applyState(next, { simulatorRead: { ...simulatorRead, receivedAt: Date.now() } }))
+    .then((next) => applyState(next, { simulatorRead: {
+      ...simulatorRead, getId, alarmStarted, alarmVisibleAtStart, receivedAt: Date.now(),
+    } }))
     .catch((error) => {
       const prefix = state ? "Zustand nicht aktuell: " : "Zustand nicht verfügbar: ";
       markOffline(prefix + errorText(error));
@@ -1175,6 +1276,7 @@ async function write(path, payload, savedDraft = null, runNotice = "") {
     }
     // A write may change the observed values. Only the next fresh GET confirms them again.
     clearSimulatorConfirmation();
+    invalidateAlarmConfirmation();
     const offlineEpoch = simulatorOfflineEpoch;
     const next = await requestState(path, payload);
     const failedStart = starting && next.mode === "STOP" && next.scan_error;
@@ -1763,6 +1865,7 @@ byId("discard").addEventListener("click", () => {
   // Keep the fresh mapping image, but require a GET started after adoption for HMI samples.
   if (projectKind(state) === "ST") hmiReadCutoff = simulatorReadCount;
   if (hasPowerFlow(projectKind(draft)) || hasPowerFlow(projectKind(state))) invalidateSimulatorConfirmation();
+  invalidateAlarmConfirmation();
   applyState(state, { discard: true });
   setText(byId("feedback"), "Serverstand geladen.");
 });
@@ -2104,10 +2207,22 @@ function mountEvents() {
   }
 }
 
+function mountAlarms() {
+  const root = byId("alarm-root");
+  try {
+    if (!root || typeof window.SentinelAlarms?.mount !== "function") return null;
+    return window.SentinelAlarms.mount(root, window);
+  } catch {
+    console.error("Alarmanzeige konnte nicht initialisiert werden.");
+    return null;
+  }
+}
+
 const bench = byId("bench-transfer") ? mountBenchTransfer() : null;
 const library = byId("library") ? mountLibrary() : null;
 const trace = mountTrace();
 const eventsView = mountEvents();
+const alarmsView = mountAlarms();
 const stOnly = new Set(document.querySelectorAll?.(".st-only") ?? []);
 const legacySTHooks = stOnly.size === 0;
 // An older host may lack the class hooks. Keep the shared diagnosis visible.
@@ -2146,12 +2261,16 @@ window.addEventListener("pagehide", () => {
   invalidateSimulatorPage();
 });
 window.addEventListener("pageshow", () => {
+  const wasActive = simulatorPageActive;
   simulatorPageActive = true;
+  if (!wasActive) invalidateAlarmConfirmation();
   showGraphObservation();
 });
 window.addEventListener("offline", () => {
   // A later GET can still reach the local simulator regardless of browser online status.
   simulatorOfflineEpoch++;
+  alarmOnline = false;
+  invalidateAlarmConfirmation();
   clearSimulatorConfirmation();
   syncEvents(false);
   syncTrace(false);
@@ -2162,7 +2281,10 @@ window.addEventListener("offline", () => {
 });
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) invalidateSimulatorPage();
-  else showGraphObservation();
+  else {
+    invalidateAlarmConfirmation();
+    showGraphObservation();
+  }
 });
 updateControls();
 poll();
