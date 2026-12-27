@@ -450,7 +450,11 @@ Umleitung, keinen zweiten Leser, keine gemeinsam genutzte Sitzung.
    ausdrücklich übernehmen und die Stand-ID kontrollieren. Weder der
    Prozessstart noch die Übernahme öffnet den Adapter.
 2. Erst nach `nulllauf ID` und dem separaten Bestätigungsdialog mit dem
-   Zusatz `DIENST` darf genau ein Busarbeiter starten. Bei schon anstehender
+   Zusatz `DIENST` darf genau ein Busarbeiter starten. Vor dem Startdialog
+   rekonstruiert der Dienst aus dem vorbereiteten Scan den Master, die
+   geordneten Stationsadressen mit Identnummern und den ST-Quelltext.
+   Weicht das Ergebnis vom übernommenen RAM-Ziel ab, gibt es keinen
+   Startdialog und keine Adapteröffnung. Bei schon anstehender
    Terminaleingabe bricht der Dienst vor der Adapteröffnung ab. Der
    Arbeiter führt Prüfung, Nullrunden, Berechnung und Abschluss unabhängig
    von Browser und weiteren Befehlen aus. Die Grenzen **1–256 Runden,
@@ -490,6 +494,28 @@ ersetzen eine unabhängige Abschaltung. Kein Hintergrundbetrieb, kein
 automatischer Wiederanlauf und keine neue Fernsteuerung oder Rollenprüfung.
 `test_shadow_service.py` verwendet Testterminals, eine lokale anonyme Pipe
 und Speichertransport – kein reales Terminal, Gerät oder PROFIBUS-Netz.
+
+### Kopierten Dienststand lokal vergleichen
+
+Ohne Bus und ohne Dienst ausprobieren:
+
+1. Im Simulator unter **ET 200L · Mischprofil** den
+   [Beispielplan](examples/mischprofil.shadow.json) öffnen.
+2. Die vollständige Zeile der [synthetischen Dienstkopie](examples/mischprofil.dienststand.txt)
+   in **Vergleichszeile aus dem Terminal** einfügen und **Entwurf lokal
+   vergleichen** wählen. Erwartet: „damals 3/5 Scans“, Plan und ST gleich,
+   Download abweichend (anderes JSON-Layout).
+3. Master von 0 auf 9 ändern. Das Ergebnis verschwindet. Erneut vergleichen:
+   Plan und ST jetzt abweichend. Der Vergleich nutzt nur lokales WebCrypto.
+
+Für eine vorhandene `stand`-Kopie die ganze Zeile von „Momentaufnahme“
+bis „keine AUS-Bestätigung“ verwenden. Nur die Phase „Nullprüfbetrieb“
+mit damals frischem Scanstart zählt. Keine Vor- oder Abschlussrunde,
+keine überholte Meldung. Die Kopie ist **kein Online-Status und kein
+Abschlussnachweis**, auch nicht bei gleicher Scan- und Rundenzahl.
+Die Hashes betreffen nur Datei und Plan mit ST, nicht die Herkunft,
+Zeitangaben oder Laufkennung. Ein Abbruch nach der Kopie ist möglich.
+Die abschließende Vergleichszeile und der Signalverlauf bleiben getrennt.
 
 ### Ereignisse des bestätigten Versuchs
 

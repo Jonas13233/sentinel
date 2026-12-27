@@ -140,6 +140,23 @@ class ServiceTests(unittest.TestCase):
         self.assertIn("keine AUS-Bestätigung", text)
         self.assertEqual(result.splitlines()[-1], f"SENTINEL-MISCHLAUF 1 {run} {STAND} 2 {digest} {plan}")
 
+    def test_example_moment_matches_the_selected_scans_plan_and_actual_status_format(self):
+        from runner_service import canonical_json
+        examples = Path(__file__).resolve().with_name("examples")
+        raw = (examples / "mischprofil.shadow.json").read_bytes()
+        scan = cli.ProfileScan(raw)
+        document = scan.document()
+        self.assertEqual(document, json.loads(raw))
+        document["stations"].clear()
+        target = canonical_json(scan.document())
+        self.assertEqual(target, canonical_json(json.loads(raw)))
+        with patch("shadow_events.urandom", return_value=(2).to_bytes(8, "big")):
+            events = cli.ShadowEvents(sha256(raw).hexdigest(), "a"*32, target_digest=sha256(target).hexdigest())
+        progress = service.Progress()
+        progress.scan(3, 90_000_000, (40_000_000, 45_000_000, 50_000_000))
+        line = progress.describe(events.service_identity, 5, now=102_000_000)
+        self.assertEqual(line + "\n", (examples / "mischprofil.dienststand.txt").read_text(encoding="utf-8"))
+
     def test_running_intervals_up_to_last_completed_scan_and_no_extra_frames(self):
         self.marker = 12
         code, result, err, _, _ = self.invoke(args=[*ARGS[:-1], "3"])

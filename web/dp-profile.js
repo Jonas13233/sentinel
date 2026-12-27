@@ -80,6 +80,41 @@
     return { installation, ...await compareHashes(doc, source, target, subtle) };
   }
 
+  // Bestehende stand-Ausgabe des Dienstes, kein weiterer Befehl im Busbetrieb.
+  // Das Alter galt bei der Ausgabe. Eine Kopie kann nie Aktualität bestätigen.
+  async function compareService(text, doc, subtle) {
+    const invalid = () => { throw Error("Vollständige Momentaufnahme eines damals frischen Dienstscans erforderlich."); };
+    if (typeof text !== "string" || text.length > 512) invalid();
+    const parts = text.replace(/\r?\n$/, "").split(" · ");
+    if (parts.length !== 10 || parts[0] !== "Momentaufnahme" || parts[5] !== "Nullprüfbetrieb"
+        || parts[9] !== "keine AUS-Bestätigung") invalid();
+    const run = /^Lauf ([0-9a-f]{16})$/.exec(parts[1])?.[1];
+    const installation = /^RAM-Stand ([0-9a-f]{32})$/.exec(parts[2])?.[1];
+    const source = /^Datei SHA-256: ([0-9a-f]{64})$/.exec(parts[3])?.[1];
+    const target = /^Plan und ST SHA-256: ([0-9a-f]{64})$/.exec(parts[4])?.[1];
+    const counts = /^([1-9]\d{0,2})\/([1-9]\d{0,2}) Scans$/.exec(parts[6]);
+    if (!run || !installation || !source || !target || !counts) invalid();
+    const scans = Number(counts[1]), rounds = Number(counts[2]);
+    const ms = /^(?:0|[1-9]\d?|[12]\d\d)\.\d{6}$/;
+    const age = /^letzter Scanstart vor (\S+) ms$/.exec(parts[7])?.[1];
+    if (scans > rounds || rounds > 256 || !ms.test(age)) invalid();
+    if (scans === 1) {
+      if (parts[8] !== "noch kein Startabstand") invalid();
+    } else {
+      const times = /^Startabstände bisher Min\/Mittel\/Max \[ms\]: (\S+) \/ (\S+) \/ (\S+)$/.exec(parts[8]);
+      if (!times || !times.slice(1).every(value => ms.test(value))) invalid();
+      const [min, mean, max] = times.slice(1).map(value => Number(value.replace(".", "")));
+      // Auf ganze ns gerundetes Mittel; Minimum und Maximum müssen beide vorkommen.
+      const n = scans - 1, total = mean * n, tolerance = Math.floor(n / 2);
+      const lower = Math.max(total - tolerance, (n - 1) * min + max);
+      const upper = Math.min(total + tolerance, (n - 1) * max + min);
+      if (min > mean || mean > max || lower > upper || lower >= 1e10) invalid();
+    }
+    const result = await compareHashes(doc, source, target, subtle);
+    if (result.samePlan && doc.stations.length > 3) invalid();
+    return { run, installation, scans, rounds, ...result };
+  }
+
   async function compareDiagnosis(text, doc, subtle) {
     const invalid = () => { throw Error("Vollständige Vergleichszeile des Typabgleichs erforderlich."); };
     if (typeof text !== "string" || text.length > 1200) invalid();
@@ -573,7 +608,8 @@
         const {doc, profile} = snapshot();
         const stopped = text.startsWith("SENTINEL-MISCHSTAND");
         const diagnosis = text.startsWith("SENTINEL-MISCHDIAG");
-        const compareLine = diagnosis ? compareDiagnosis : stopped ? compareStand : compareReceipt;
+        const service = text.startsWith("Momentaufnahme");
+        const compareLine = service ? compareService : diagnosis ? compareDiagnosis : stopped ? compareStand : compareReceipt;
         const result = await compareLine(text, doc, browser.crypto?.subtle);
         if (id !== comparisonId) return;
         if (text !== receipt.value || profile !== snapshot().profile) return clearComparison();
@@ -584,6 +620,8 @@
         const stand = result.installation === "-" ? "Dateiaufruf" : "RAM-Stand " + result.installation;
         comparison.dataset.error = String(!result.samePlan);
         const title = stopped ? "Kopie aus der STOP-Konsole · kein Online-Status\n" + stand
+          : service ? "Kopie aus dem Nullprüfbetrieb · kein Online-Status und kein Abschlussnachweis\nLauf " +
+            result.run + " · " + stand + " · damals " + result.scans + "/" + result.rounds + " Scans"
           : "Historischer Vergleich · kein Online-Status\nLauf " + result.run +
             " · " + stand + " · Rechenrunden: " + result.rounds;
         comparison.textContent = title +
@@ -700,7 +738,7 @@
     });
   }
 
-  const api = Object.freeze({ encode, decode, results, compareReceipt, compareStand, compareDiagnosis, directLink, mount });
+  const api = Object.freeze({ encode, decode, results, compareReceipt, compareStand, compareService, compareDiagnosis, directLink, mount });
   if (typeof module === "object" && module.exports) module.exports = api;
   else {
     const root = document.getElementById("dp-profile");

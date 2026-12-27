@@ -603,6 +603,69 @@ test("Typabgleich: verspätete Antwort nach stiller ST- oder Zeilenänderung ver
   }
 });
 
+const moment = "Momentaufnahme · Lauf " + run + " · RAM-Stand " + stand +
+  " · Datei SHA-256: " + original + " · Plan und ST SHA-256: " + plan +
+  " · Nullprüfbetrieb · 1/3 Scans · letzter Scanstart vor 299.999999 ms" +
+  " · noch kein Startabstand · keine AUS-Bestätigung";
+const second = moment.replace("1/3", "2/3").replace("noch kein Startabstand",
+  "Startabstände bisher Min/Mittel/Max [ms]: 45.000000 / 45.000000 / 45.000000");
+
+test("Dienstkopie: beide Hashes, kein Ersatz für Stand, Abschluss oder Verlauf", async () => {
+  const check = (text, draft = doc) => profile.compareService(text, draft, webcrypto.subtle);
+  const expected = { run, installation: stand, scans: 1, rounds: 3, sameBytes: false, samePlan: true };
+  const sample = fs.readFileSync(__dirname + "/examples/mischprofil.dienststand.txt", "utf8");
+  assert.deepEqual(await check(sample), { ...expected, run: "0000000000000002", scans: 3, rounds: 5 });
+  assert.deepEqual(await check(moment + "\r\n"), expected);
+  assert.deepEqual(await check(second.replace(original, exported)), { ...expected, sameBytes: true, scans: 2 });
+  assert.deepEqual(await check(moment, { ...doc, program: doc.program + " " }), { ...expected, samePlan: false });
+  const third = second.replace("2/3", "3/3").replace("45.000000 / 45.000000", "44.999999 / 45.000000");
+  assert.equal((await check(third)).scans, 3); // Mittel gerundet
+  await assert.rejects(check(moment.replace(original, exported).replace(plan, original)), /Widersprüchlich/);
+  await assert.rejects(profile.compareService(moment, doc), /Browserkontext/);
+  await assert.rejects(profile.compareReceipt(moment, doc, webcrypto.subtle), /Vergleichszeile/);
+  await assert.rejects(profile.compareStand(moment, doc, webcrypto.subtle), /Vergleichszeile/);
+  await assert.rejects(decodePast(past.slice(0, past.indexOf("SENTINEL-MISCHLAUF")) + moment), /Vergleichszeile/);
+  for (const invalid of [line, stopLine, typeLine, moment + " ", moment + "\n\n", moment.slice(0, -1),
+    moment.replace(stand, "-"), moment.replace(run, "Test"), moment.replace("Nullprüfbetrieb", "Abschluss"),
+    moment.replace("1/3", "0/3"), moment.replace("1/3", "1/257"), moment.replace("1/3", "4/3"),
+    moment.replace("1/3", "2/3"), second.replace("2/3", "1/3"), second.replace("45.000000", "44.000000"),
+    second.replace("2/3", "256/256"), second.replace("299.999999", "300.000000"),
+    second.replace("299.999999", "NaN"), second.replace("45.000000", "045.000000"),
+    moment.replace(/letzter Scanstart.*Startabstand/, "kein frischer Scan bestätigt")]) {
+    await assert.rejects(check(invalid), /Momentaufnahme/);
+  }
+});
+
+test("Dienstkopie: exakt erzwungene zehn Sekunden sind trotz gerundetem Mittel nicht möglich", async () => {
+  const fixed = second.replace("2/3", "101/101").replaceAll("45.000000", "100.000000");
+  await assert.rejects(profile.compareService(fixed, doc, webcrypto.subtle), /Momentaufnahme/);
+  const below = fixed.replaceAll("100.000000", "99.999999");
+  assert.equal((await profile.compareService(below, doc, webcrypto.subtle)).scans, 101);
+});
+
+test("Dienstkopie: Anzeige nur lokal, kein Aktualitätsversprechen und kein nachträglicher Entwurfswechsel", async () => {
+  const f = fixture();
+  f.sample();
+  const result = f.get("comparison"), receipt = f.get("receipt");
+  f.win.crypto = { subtle: { digest: async (_, data) => Buffer.from(sha(data), "hex") } };
+  f.edit(receipt, second);
+  f.click("compare");
+  await flush();
+  assert.equal(f.document.activeElement, result);
+  for (const part of ["kein Online-Status", "kein Abschlussnachweis", run, stand, "damals 2/3 Scans",
+    "Plan und ST: gleich", "Laufdatei: abweichend"]) assert.ok(result.textContent.includes(part));
+  assert.doesNotMatch(result.textContent, /letzter Scanstart|45\.000000/);
+  f.edit(f.get("master"), "1");
+  f.click("compare");
+  await flush();
+  assert.match(result.textContent, /Plan und ST: abweichend/);
+  f.click("compare");
+  f.edit(receipt, stopLine);
+  await flush();
+  assert.equal(result.textContent, "Kein Vergleich durchgeführt.");
+  assert.equal(f.calls.length, 0);
+});
+
 test("STOP-Stand: Stand-ID und beide Hashes, kein Ersatz für abgeschlossene Läufe", async () => {
   const check = (text, draft = doc) => profile.compareStand(text, draft, webcrypto.subtle);
   const expected = {installation: stand, sameBytes: false, samePlan: true};
@@ -630,6 +693,7 @@ test("STOP-Stand: 32 Stationen im RAM, kein passender Prüflauf oberhalb von dre
   assert.deepEqual(await profile.compareStand(change(stopLine), large, webcrypto.subtle),
     { installation: stand, sameBytes: true, samePlan: true });
   await assert.rejects(profile.compareReceipt(change(line), large, webcrypto.subtle), /Vergleichszeile/);
+  await assert.rejects(profile.compareService(change(moment), large, webcrypto.subtle), /Momentaufnahme/);
 });
 
 test("STOP-Stand: lokale Anzeige ohne Laufbehauptung, alte Antwort überschreibt keinen Laufvergleich", async () => {

@@ -97,13 +97,21 @@ class ProfileScan:
         for address, layout in self._plan.stations:
             bits[address, "I"] = layout.input_bytes * 8
             bits[address, "Q"] = layout.output_bytes * 8
-        self._core = _profile_runtime(doc["program"], bits)
+        self._program = doc["program"]
+        self._core = _profile_runtime(self._program, bits)
         self.native = rust_backend is not None and self._core.enable_rust_scan(rust_backend)
         self._ended = False
 
     @property
     def plan(self):
         return self._plan
+
+    def document(self):
+        """Geordneter Plan und unveränderter ST-Quelltext dieses Scans, ohne Prozesswerte."""
+        return {"format": "sentinel-dp-shadow", "version": 1, "master": self.plan.master,
+                "stations": [{"address": address, "ident": layout.ident}
+                             for address, layout in self.plan.stations],
+                "program": self._program}
 
     @property
     def mode(self):

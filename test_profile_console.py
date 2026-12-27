@@ -203,6 +203,23 @@ class ProfileConsoleTests(unittest.TestCase):
                          f"{sha256(self.raw).hexdigest()} {sha256(canonical).hexdigest()}")
         self.assertIn("berechnet=32768", result)
 
+    def test_mismatching_ram_target_rejected_before_start_dialog(self):
+        select = ProfileStation.select
+        for change in (dict(master=9), dict(program="S2.Q0 := FALSE;"),
+                       dict(stations=list(reversed(json.loads(self.raw)["stations"])))):
+            foreign = json.dumps(json.loads(encode(**change)), sort_keys=True, separators=(",", ":")).encode()
+
+            def inconsistent(station, installation):
+                return select(station, installation)._replace(target=foreign)
+
+            with self.subTest(change=change), patch.object(ProfileStation, "select", inconsistent):
+                self.path.write_bytes(self.raw)
+                status, prompts, opens, bus, result, error = self.invoke()
+                self.assertEqual((status, prompts, opens), (1, 0, 0))
+                self.assertFalse(bus.requests)
+                self.assertNotIn("SENTINEL-MISCHLAUF", result)
+                self.assertIn("RAM-Ziel", error)
+
     def test_missing_opt_in_stale_id_or_wrong_dialog_never_opens_port(self):
         for kwargs, expected in ((dict(active=False), (0, 0, 0)), (dict(tty=False), (2, 0, 0)),
                                  (dict(selection="alt"), (0, 0, 0)), (dict(confirmation="alt"), (1, 1, 0))):

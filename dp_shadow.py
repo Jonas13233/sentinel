@@ -324,9 +324,10 @@ def main(argv=None):
             return 0
         if len(scan.plan.stations) > 3:
             parser.error("Maximal drei Stationen im aktiven Prüflauf.")
-        from project_store import parse_project_json
         from runner_service import canonical_json
-        target = job.target if job else canonical_json(parse_project_json(raw.decode("utf-8")))
+        target = canonical_json(scan.document())
+        if job is not None and job.target != target:
+            raise ValueError("RAM-Ziel passt nicht zum Prüfprofil des Scans. Kein Adapter geöffnet.")
         target_digest = sha256(target).hexdigest()
         print(f"AKTIVER BUSZUGRIFF · {str(port)!r} · {rounds} Rechenrunden · 19200 Baud 8E1")
         print("Parametriert Stationen mit Watchdog und sendet Nullanforderungen. Ausgänge können abschalten!")

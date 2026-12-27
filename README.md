@@ -497,6 +497,8 @@ während genau eines bestätigten Nullversuchs für `stand` und `stop` bedienbar
 `stand` zeigt die Hashes des übernommenen Profils und bei frischer
 Momentaufnahme ab dem zweiten Scan die bisherigen Scan-Startabstände.
 Nur mit Testdoubles geprüft, keine Inbetriebnahmefreigabe.
+Eine [kopierte Momentaufnahme des Dienstes](PROFIBUS.md#kopierten-dienststand-lokal-vergleichen)
+lässt sich lokal mit dem Entwurf vergleichen, auch mit einem Beispiel ohne Bus.
 Die letzte Zeile eines erfolgreichen Prüflaufs lässt sich im Mischprofil-Editor
 [lokal mit dem Entwurf vergleichen](PROFIBUS.md#entwurf-mit-abgeschlossenem-lauf-vergleichen).
 Mit den zugehörigen Runden ab #1 zeigt die [lokale Nachschau](PROFIBUS.md#signalverlauf-im-mischprofil)
