@@ -406,8 +406,13 @@ Unter **ET 200L · Kanalzuordnung → Neu verbinden** an Station **ID 2,
 Busadresse 9** die Kacheln `S9.I3` und `S9.Q5` nacheinander auswählen und
 `Start` bzw. `Lampe` ausdrücklich zuordnen. Alternativ die
 [Zuordnungsdatei](examples/et200l-runner.map.json) auswählen, Vorschau prüfen
-und übernehmen. Weder ST noch E/A werden umgeschrieben oder übertragen.
+und übernehmen. Weder das laufende Programm noch die E/A ändern sich.
 Die Datei enthält den Quelltext. [Bedienung, Dateiformat und Sperren](KANALZUORDNUNG.md).
+
+**Am Simulatorserver prüfen** sendet nach gesonderter Bestätigung den
+gesamten Entwurf inkl. Quelltext zum Simulator dieser Seite. Nur mit einem
+dafür freigegebenen Server verwenden. Die [Zielvorschau](KANALZUORDNUNG.md#aktuellen-entwurf-am-simulatorserver-prüfen)
+prüft auch die Sollausgänge bei Eingängen 0, installiert oder startet aber nichts.
 
 **Zieltext ohne Bus prüfen:** `python3 -B runner_preview.py < examples/et200l-runner.map.json`
 zeigt für den eingebetteten Stand `S9.Q5 := S9.I3;` und die Mehrstationssperre.
@@ -1205,8 +1210,9 @@ Inbetriebnahme. Für die Beispiele hier den Hardware-Prüfstand nicht öffnen.
   Diagnoseblöcke und Verlauf mit synthetischen Daten, ohne Server oder Geräte.
 - `node --test runner-map.test.cjs runner-map-panel.test.cjs`: ET-200L-Kanäle,
   explizite Verbindungen, Standvergleich, Import und Wiederherstellung.
-- `python3 -B -m unittest test_runner_preview`: Offline-Übersetzung,
-  Gegenprüfung im Runner-Decoder, Eingangsfolgen, CLI- und Fehlerfälle.
+- `python3 -B -m unittest test_runner_preview test_runner_preview_service`:
+  Offline-Übersetzung, Gegenprüfung im Runner-Decoder, Eingangsfolgen,
+  CLI- und Fehlerfälle sowie Simulator-Prüfanfragen über Speicherstreams.
 - `node --test io-map.test.cjs`: Modell, Kanalprofil und Dateiformat der
   virtuellen E/A-Zuordnung, ohne Server oder Geräte. Bedien- und Fehlerprüfungen:
   [EA-ZUORDNUNG.md](EA-ZUORDNUNG.md).

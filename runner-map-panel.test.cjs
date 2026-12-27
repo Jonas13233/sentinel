@@ -98,7 +98,7 @@ function visibleText(node) {
   return result + text.slice(offset);
 }
 
-function fixture(t, { project = draft(), currentPlan = plan(), realBus = false } = {}) {
+function fixture(t, { project = draft(), currentPlan = plan(), realBus = false, checkFetch } = {}) {
   const sideEffects = [], downloads = [], timers = [], urls = new Map(), confirmations = [];
   let nextUrl = 0, optionalConfirm;
   const forbidden = (what) => () => {
@@ -177,6 +177,10 @@ function fixture(t, { project = draft(), currentPlan = plan(), realBus = false }
     },
     setTimeout(callback) { timers.push(callback); return timers.length; },
   });
+  if (checkFetch) {
+    browser.fetch = checkFetch;
+    browser.AbortSignal = { timeout: (ms) => ({ ms }) };
+  }
   if (!realBus) browser.SentinelBusPanel = fakeBus;
   const documentEvents = new EventTarget();
   document.defaultView = browser;
@@ -416,7 +420,7 @@ test("Runner-Modell: der strenge JSON-Leser meldet maskierte Duplikate, Überma�
 test("Browser: echter V2-Busentwurf sperrt die Lernzuordnung, offene Busdatei ist noch kein bestätigter Festplan", async (t) => {
   const f = fixture(t, { realBus: true });
   assert.match(normalized(f.panel.textContent), /ET 200L · Kanalzuordnung/);
-  assert.match(normalized(f.panel.textContent), /Nur lokaler Entwurf – keine ST-Prüfung, Übertragung oder Freigabe\./);
+  assert.match(normalized(f.panel.textContent), /Lokaler Entwurf – keine automatische Prüfung, Übertragung an den Prüfstand oder Freigabe\./);
   assert.match(f.panel.textContent, /ungespeichert/i);
   assert.match(f.rm("new").textContent, /Neu verbinden/i);
   assert.match(f.rm("recheck").textContent, /Erneut prüfen/i);
@@ -774,4 +778,176 @@ test("Gesamtliste enthält alle 256 Bindungen unabhängig von der ausgewählten 
     assert.match(list.textContent, /\b107\b/);
   }
   assert.deepEqual(f.downloaded(0), mapping(links, project, largePlan));
+});
+
+function checkFixture(t, project = draft()) {
+  const calls = [];
+  const f = fixture(t, { project, checkFetch(path, options) {
+    return new Promise((resolve, reject) => calls.push({ path, options, resolve, reject }));
+  } });
+  f.press("new");
+  f.choose("station", "2");
+  f.select("I3", "Start");
+  f.press("assign");
+  f.select("Q5", "Lampe");
+  f.press("assign");
+  const check = (answer = true, during) => {
+    f.confirm(/Busplan.*ST-Quelltext.*Simulatorserver/, answer, during);
+    f.press("check");
+  };
+  const reply = (data, status = 200) => ({ status, json: async () => data });
+  const report = {
+    target: { version: 1, addresses: [5, 9], program: "S9.Q5 := S9.I3;\n" },
+    channels: examplePairs.map(([target, symbol, source]) => ({ symbol, source, target })),
+    multi_station: true, starts_on: [],
+  };
+  return { ...f, calls, check, report, reply };
+}
+
+test("Runner-Prüfung: nur nach Bestätigung, exakt der lokale Stand, bei Änderung keine alte Vorschau", async (t) => {
+  const f = checkFixture(t);
+  f.check(false);
+  assert.equal(f.calls.length, 0);
+  f.check();
+  f.force("check");
+  assert.equal(f.calls.length, 1);
+  const [{ path, options, resolve }] = f.calls;
+  assert.equal(path, "/api/runner-preview");
+  assert.deepEqual(JSON.parse(options.body), mapping());
+  assert.deepEqual([options.method, options.mode, options.credentials, options.redirect, options.cache,
+    options.headers["Content-Type"], options.signal.ms], ["POST", "same-origin", "omit", "error", "no-store", "application/json", 5000]);
+  assert.equal(f.enabled("check"), false);
+  f.source(draft());
+  resolve(f.reply(f.report));
+  await flush();
+  assert.equal(f.rm("program").textContent, f.report.target.program);
+  assert.equal(f.rm("result").hidden, false);
+  assert.match(f.rm("zero").textContent, /AUS/);
+  assert.match(f.rm("stations").textContent, /5, 9.*gesperrt/);
+  assert.equal(f.warns(), true);
+  f.press("remove");
+  assert.equal(f.rm("program").textContent, "");
+  assert.equal(f.rm("result").hidden, true);
+  assert.equal(f.calls.length, 1);
+});
+
+test("Runner-Prüfung: Fokus bei Erfolg und Ablehnung; während der Prüfung gewechselter Fokus bleibt erhalten", async (t) => {
+  const f = checkFixture(t);
+  for (const status of [200, 400, 200]) {
+    f.rm("check").focus();
+    f.check();
+    assert.equal(f.document.activeElement.id, "rm-check-status");
+    assert.equal(f.rm("check-status").getAttribute("tabindex"), "-1");
+    const changed = f.calls.length === 3;
+    if (changed) f.rm("station").focus();
+    f.calls.at(-1).resolve(f.reply(status === 200 ? f.report : { error: "Zuordnung fehlt" }, status));
+    await flush();
+    assert.equal(f.document.activeElement.id, changed ? "rm-station" : "rm-check-status");
+  }
+});
+
+test("Runner-Prüfung: auch nach Rückkehr und neuer Prüfung bleibt die alte Antwort wirkungslos", async (t) => {
+  const project = { ...draft(), program: "Lampe := NOT Start;" };
+  const f = checkFixture(t, project);
+  f.check(true, () => f.source(draft(), false));
+  assert.equal(f.calls.length, 0);
+  locked(f);
+  f.source(project);
+  f.recheck();
+  f.check();
+  let finish;
+  f.calls[0].resolve({ status: 200, json: () => new Promise((resolve) => { finish = resolve; }) });
+  await flush();
+  f.bus(null);
+  f.bus(plan());
+  locked(f);
+  f.recheck();
+  f.check();
+  f.report.target.program = "S9.Q5 := NOT S9.I3;\n";
+  f.calls[1].resolve(f.reply({ ...f.report, starts_on: ["S9.Q5"] }));
+  await flush();
+  finish(f.report);
+  await flush();
+  assert.match(f.rm("zero").textContent, /WARNUNG.*S9\.Q5/);
+  assert.equal(f.rm("zero").dataset.error, "true");
+  f.check();
+  await f.pick(file(mapping(exampleLinks(), project)));
+  f.calls[2].resolve(f.reply(f.report));
+  await flush();
+  assert.equal(f.rm("program").textContent, "");
+  assert.equal(f.enabled("check"), false);
+  f.press("cancel");
+  assert.equal(f.enabled("check"), true);
+  assert.equal(f.calls.length, 3);
+});
+
+test("Runner-Prüfung: abgelehnte übergroße Datei entwertet den laufenden Abruf und erlaubt erneutes Prüfen", async (t) => {
+  const f = checkFixture(t);
+  f.check();
+  const oversized = file(mapping(), { size: MAX_BYTES + 1 });
+  await f.pick(oversized);
+  assert.equal(oversized.reads, 0);
+  assert.match(f.rm("file-status").textContent, /2 MiB/);
+  f.calls[0].resolve(f.reply(f.report));
+  await flush();
+  assert.equal(f.rm("result").hidden, true);
+  assert.equal(f.enabled("check"), true);
+  f.check();
+  f.calls[1].resolve(f.reply(f.report));
+  await flush();
+  assert.equal(f.rm("result").hidden, false);
+});
+
+test("Runner-Prüfung: Nullbild mit AND vor XOR vor OR, Klammern, NOT und Wiederholungen", async (t) => {
+  for (const [expression, high] of [
+    ["TRUE OR FALSE XOR TRUE AND S9.I3", true],
+    ["NOT (S9.I3 OR TRUE) XOR TRUE AND NOT S9.I3", true],
+    ["NOT NOT S9.I3 OR FALSE AND TRUE", false],
+    ["NOT ".repeat(32) + "S9.I3", false],
+    ["NOT " + Array(128).fill("S9.I3").join(" XOR "), true],
+  ]) {
+    const project = { ...draft(), program: `Lampe := ${expression.replaceAll("S9.I3", "Start")};\n` };
+    const f = checkFixture(t, project);
+    f.report.target.program = `S9.Q5 := ${expression};\n`;
+    f.report.starts_on = high ? ["S9.Q5"] : [];
+    f.check();
+    f.calls[0].resolve(f.reply(f.report));
+    await flush();
+    assert.equal(f.rm("program").textContent, f.report.target.program);
+    assert.equal(f.rm("zero").dataset.error, String(high));
+  }
+});
+
+test("Runner-Prüfung: widersprüchliche Antworten, Abbruch und Syntaxfehler ohne Teilziel oder automatische Wiederholung", async (t) => {
+  const f = checkFixture(t);
+  const badPrograms = ["TRUE", "NOT S9.I3", "S9.I4", "S9.I3 OR TRUE", "S9.I3 OR", "S9.I3; S9.Q5 := FALSE"];
+  for (const expression of badPrograms) {
+    f.check();
+    f.calls.at(-1).resolve(f.reply({ ...f.report, target: { ...f.report.target, program: `S9.Q5 := ${expression};\n` } }));
+    await flush();
+    assert.equal(f.rm("program").textContent, "", expression);
+    assert.equal(f.rm("zero").textContent, "");
+    assert.equal(f.rm("check-status").dataset.error, "true");
+  }
+  for (const patch of [{ target: { ...f.report.target, addresses: [9, 5] } }, { channels: [] },
+    { channels: [f.report.channels[1], f.report.channels[1]] }, { starts_on: ["S9.I3"] },
+    { multi_station: false }, { starts_on: ["S9.Q5", "S9.Q5"] }]) {
+    f.check();
+    f.calls.at(-1).resolve(f.reply({ ...f.report, ...patch }));
+    await flush();
+    assert.equal(f.rm("program").textContent, "");
+    assert.equal(f.rm("check-status").dataset.error, "true");
+    assert.equal(f.enabled("check"), true);
+  }
+  f.check();
+  f.calls.at(-1).reject(new Error("Timeout"));
+  await flush();
+  assert.match(f.rm("check-status").textContent, /nicht bestätigt/);
+  f.check();
+  f.calls.at(-1).resolve(f.reply({ error: "Zeile 1, Spalte 10: Ausdruck erwartet" }, 400));
+  await flush();
+  assert.match(f.rm("check-status").textContent, /Zeile 1, Spalte 10/);
+  assert.equal(f.rm("result").hidden, true);
+  assert.equal(f.calls.length, 8 + badPrograms.length);
+  assert.deepEqual(f.downloaded(0), mapping());
 });

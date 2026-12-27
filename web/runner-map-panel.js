@@ -20,6 +20,78 @@
     return Boolean(doc && same(doc.plan, plan) && same(doc.project, project));
   }
 
+  // Nur die kanonische BOOL-Ausgabe des Servers gegen das Nullbild prüfen.
+  // Keine Auswertung des freien ST-Entwurfs oder von Live-Eingängen.
+  function zeroReportMatches(data, inputs, outputs) {
+    const lines = data.target.program.split("\n");
+    if (!outputs.size || lines.pop() !== "" || lines.length !== outputs.size) return false;
+    const used = new Set(), high = [];
+    for (const line of lines) {
+      const assignment = /^(S\d+\.Q\d+) := (.+);$/.exec(line);
+      if (!assignment || !outputs.delete(assignment[1])) return false;
+      const text = assignment[2];
+      let pos = 0, steps = 0;
+      function take(token) {
+        if (!text.startsWith(token, pos)) return false;
+        pos += token.length;
+        return true;
+      }
+      function expression(depth, minimum = 1) {
+        if (depth > 32) throw new Error("Verschachtelung zu tief");
+        let value;
+        if (take("(")) {
+          value = expression(depth + 1);
+          if (!take(")")) throw new Error("Offene Klammer");
+        } else {
+          if (++steps > 256) throw new Error("Zu viele Schritte");
+          if (take("NOT ")) value = !expression(depth + 1, 4);
+          else if (take("TRUE")) value = true;
+          else if (take("FALSE")) value = false;
+          else {
+            const name = /^S\d+\.I\d+/.exec(text.slice(pos))?.[0];
+            if (!inputs.has(name)) throw new Error("Fremder Eingang");
+            used.add(name);
+            pos += name.length;
+            value = false;
+          }
+        }
+        while (true) {
+          const rank = minimum <= 3 && take(" AND ") ? 3 : minimum <= 2 && take(" XOR ") ? 2
+            : minimum <= 1 && take(" OR ") ? 1 : 0;
+          if (!rank) return value;
+          if (++steps > 256) throw new Error("Zu viele Schritte");
+          const right = expression(depth, rank + 1);
+          value = rank === 3 ? value && right : rank === 2 ? value !== right : value || right;
+        }
+      }
+      if (expression(0)) high.push(assignment[1]);
+      if (pos !== text.length) return false;
+    }
+    return used.size === inputs.size && same(high, data.starts_on);
+  }
+
+  function matchingReport(data, doc) {
+    const addresses = doc.plan.stations.map(({ address }) => address);
+    if (data?.target?.version !== 1 || !same(data.target.addresses, addresses)
+        || data.multi_station !== (addresses.length > 1)
+        || typeof data.target.program !== "string" || !data.target.program.trim()
+        || data.target.program.length > 65536
+        || !Array.isArray(data.channels) || data.channels.length !== doc.links.length
+        || !Array.isArray(data.starts_on) || data.starts_on.length > doc.links.length) return false;
+    const stations = new Map(doc.plan.stations.map(({ id, address }) => [id, address]));
+    const symbols = new Map(doc.project.symbols.map((item) => [item.name, operand(item)]));
+    const outputs = new Set(), inputs = new Set(), expected = new Map();
+    for (const { stationId, port, bit, symbol } of doc.links) {
+      const target = operand({ address: stations.get(stationId), port, bit });
+      (port === "Q" ? outputs : inputs).add(target);
+      expected.set(symbol, { symbol, source: symbols.get(symbol), target });
+    }
+    if (!data.channels.every((row) => expected.has(row?.symbol)
+      && same(expected.get(row.symbol), row) && expected.delete(row.symbol))) return false;
+    try { return zeroReportMatches(data, inputs, outputs); }
+    catch { return false; }
+  }
+
   function mount(root, model, bus, source, browser = root.ownerDocument.defaultView) {
     const document = root.ownerDocument;
     const $ = (key) => root.querySelector(`#rm-${key}`);
@@ -27,6 +99,7 @@
     const assign = $("assign"), remove = $("remove"), file = $("file"), choose = $("choose");
     const apply = $("apply"), cancel = $("cancel"), fresh = $("new"), recheck = $("recheck");
     const save = $("download"), rescue = $("rescue"), work = $("work"), locked = $("locked");
+    const check = $("check"), checkStatus = $("check-status");
 
     function setText(node, text) {
       if (node.textContent !== text) node.textContent = text;
@@ -63,6 +136,7 @@
     let active = false;
     let confirming = false;
     let pending = null; // Identität dieses Tickets bindet Lesen und Vorschau an genau einen Vorgang.
+    let checking = null;
     let baseline = new Map();
     let dirty = false;
     let selected = null;
@@ -88,13 +162,22 @@
       remove.disabled = !editing || !current;
       for (const { control } of tiles) control.disabled = !editing;
       save.disabled = choose.disabled = file.disabled = !editing;
+      check.disabled = !editing || checking !== null;
       $("file-actions").hidden = !pending;
       $("preview").hidden = !reviewing;
       apply.disabled = !active || !reviewing;
       cancel.disabled = !active || !pending;
     }
 
+    function clearCheck() {
+      checking = null;
+      $("result").hidden = true;
+      for (const field of ["program", "zero", "stations"]) setText($(field), "");
+      report(checkStatus, "");
+    }
+
     function clearImport() {
+      clearCheck();
       pending = null;
       file.value = "";
       $("preview-links").replaceChildren();
@@ -122,7 +205,7 @@
       else {
         try {
           context = model.create(plan, project);
-          message = "Bus- und ST-Entwurf für die lokale Kanalzuordnung verfügbar. ST-Syntax ungeprüft.";
+          message = "Bus- und ST-Entwurf verfügbar. Die Kanalzuordnung allein prüft keine ST-Syntax.";
         } catch (error) { message = error.message; }
       }
       setText($("source"), message);
@@ -229,6 +312,7 @@
     }
 
     function refreshMap() {
+      clearCheck();
       byChannel = new Map(map.links.map((link) => [channelKey(link), link]));
       bySymbol = new Map(map.links.map((link) => [link.symbol, link]));
       const count = map.links.length;
@@ -322,6 +406,53 @@
     assign.addEventListener("click", () => changeLink(false));
     remove.addEventListener("click", () => changeLink(true));
 
+    check.addEventListener("click", async () => {
+      if (confirming) return;
+      sync();
+      if (!editable() || checking) return;
+      if (!confirmCurrent("Vollständigen Busplan, ST-Quelltext, Symbole und Bindungen jetzt an den Simulatorserver zur Prüfung senden? Kein Speichern, kein Busstart.")) return;
+      clearCheck();
+      const ticket = { doc: map };
+      checking = ticket;
+      report(checkStatus, "Prüfung läuft …");
+      // Vor dem Deaktivieren wechseln; die Antwort holt den Fokus nicht zurück.
+      checkStatus.focus();
+      updateControls();
+      try {
+        const response = await browser.fetch("/api/runner-preview", {
+          method: "POST", mode: "same-origin", credentials: "omit", redirect: "error", cache: "no-store",
+          headers: { "Content-Type": "application/json" }, body: model.encode(ticket.doc),
+          signal: browser.AbortSignal.timeout(5000),
+        });
+        if (checking !== ticket) return;
+        const data = await response.json();
+        sync();
+        if (checking !== ticket) return;
+        if (response.status !== 200 || !matchingReport(data, ticket.doc)) {
+          const reason = response.status === 400 && typeof data?.error === "string" && data.error.trim()
+            ? data.error : "Keine passende Antwort vom Simulatorserver.";
+          report(checkStatus, "Prüfung fehlgeschlagen: " + reason, true);
+          return;
+        }
+        setText($("stations"), "DP-Stationen: " + data.target.addresses.join(", ")
+          + (data.multi_station ? " · Reale Nichtnull-Ausgaben für mehrere Stationen gesperrt." : ""));
+        report($("zero"), data.starts_on.length
+          ? "WARNUNG – bei Eingangswörtern 0 bereits EIN: " + data.starts_on.join(", ")
+          : "Bei Eingangswörtern 0 sind alle Sollausgänge AUS.", data.starts_on.length > 0);
+        setText($("program"), data.target.program);
+        $("result").hidden = false;
+        report(checkStatus, "Zieltext V1 vom Simulatorserver geprüft. Keine Gerätefreigabe.");
+      } catch {
+        sync();
+        if (checking === ticket) report(checkStatus, "Prüfung nicht bestätigt. Simulatorserver oder Antwort nicht verfügbar.", true);
+      } finally {
+        if (checking === ticket) {
+          checking = null;
+          updateControls();
+        }
+      }
+    });
+
     choose.addEventListener("click", () => {
       if (confirming) return;
       sync();
@@ -344,6 +475,7 @@
       const sizeError = "Die Zuordnungsdatei überschreitet die Grenze von 2 MiB.";
       if (selectedFile.size > model.MAX_BYTES) {
         report(fileStatus, sizeError, true);
+        updateControls();
         return;
       }
       const ticket = { plan: map.plan, project: map.project, preview: null };

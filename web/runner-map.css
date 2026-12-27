@@ -3,7 +3,16 @@
   overflow-wrap: anywhere;
 }
 .simulator #runner-map [hidden] { display: none; }
-.simulator :is(#rm-status, #rm-file-status):empty { margin: 0; }
+.simulator :is(#rm-status, #rm-file-status, #rm-check-status):empty { margin: 0; }
+.simulator #rm-program {
+  max-height: 22rem;
+  white-space: pre-wrap;
+  overflow: auto;
+  background: #fff;
+  padding: .5rem;
+  border: 1px solid var(--edge);
+  font-family: var(--mono);
+}
 .simulator :is(#rm-work, #rm-editor, #rm-channels) {
   display: grid;
   gap: .45rem;
@@ -55,7 +64,7 @@
 .simulator .rm-links:empty { display: none; }
 .simulator .rm-links li + li { margin-block-start: .2rem; }
 .simulator #rm-preview { padding-block-start: .4rem; border-block-start: 1px solid var(--edge); }
-.simulator :is(#rm-status, #rm-file-status)[data-error="true"] {
+.simulator :is(#rm-status, #rm-file-status, #rm-check-status, #rm-zero)[data-error="true"] {
   padding: .35rem .55rem;
   border: 1px solid #b37785;
   border-radius: .25rem;

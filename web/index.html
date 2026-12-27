@@ -587,7 +587,7 @@ S5.Q0 := M.Aktiv;</code></pre>
             <h2 id="rm-title">ET 200L · Kanalzuordnung</h2>
           </div>
         </header>
-        <p><strong>Nur lokaler Entwurf – keine ST-Prüfung, Übertragung oder Freigabe.</strong></p>
+        <p><strong>Lokaler Entwurf – keine automatische Prüfung, Übertragung an den Prüfstand oder Freigabe.</strong></p>
         <p class="hint">Verbinden Sie den übernommenen <a href="#bus-plan">Busentwurf</a> des Festprofils mit
           dem aktuellen <a href="#programm">ST-Entwurf</a> und seinen <a href="#symbols">Symbolen</a>.
           Auch ungespeicherte Eingaben sind lokale Entwürfe. Die Zuordnung ist rein manuell:
@@ -642,6 +642,19 @@ S5.Q0 := M.Aktiv;</code></pre>
             <ul id="rm-links" class="rm-links"></ul>
             <h4 id="rm-free-title">Noch nicht zugeordnete ST-Symbole</h4>
             <ul id="rm-free" class="rm-links" aria-labelledby="rm-free-title"></ul>
+          </section>
+          <section class="rm-card" aria-labelledby="rm-check-title">
+            <h3 id="rm-check-title">Zieltext für den DP-Runner prüfen</h3>
+            <p class="hint" id="rm-check-info">Nur nach Bestätigung erhält der Simulatorserver den vollständigen
+              Busplan, ST-Quelltext, die Symbole und alle Bindungen, auch ungespeicherte Eingaben.
+              Die Vorschau speichert nichts und startet keinen Bus. Kein Vergleich mit einem installierten Projekt.</p>
+            <button type="button" id="rm-check" aria-describedby="rm-check-info" disabled>Am Simulatorserver prüfen</button>
+            <p id="rm-check-status" role="status" aria-atomic="true" tabindex="-1"></p>
+            <div id="rm-result" hidden>
+              <p id="rm-stations"></p>
+              <p id="rm-zero"></p>
+              <pre id="rm-program" tabindex="0" aria-label="Geprüfter Zieltext V1"></pre>
+            </div>
           </section>
         </div>
         <noscript>Für die lokale Kanalzuordnung muss JavaScript aktiviert sein.</noscript>

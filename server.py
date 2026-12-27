@@ -24,6 +24,7 @@ from opcua_read import OpcUaReader
 from project_store import (build_runtime, load_project, parse_project_json, project_of,
                            save_project, validate_project)
 from retain_store import RetainError, restore_checkpoint, save_checkpoint
+from runner_preview import preview as preview_runner
 from runtime import ValidationError
 from st_library import preview_library
 from trace_store import TraceStore
@@ -605,20 +606,42 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(503, {"error": "Simulator wird beendet."})
         return self.send(status, body)
 
-    def _read_recipe(self):
+    def _read_utf8_json_body(self, label, *, allow_padding=False):
         content_type = self._single_header("Content-Type")
         length = self._single_header("Content-Length")
+        if length is not None and allow_padding:
+            length = length.strip(" \t")
+            if re.fullmatch(r"[0-9]+", length):
+                length = length.lstrip("0") or "0"
         if (content_type is None or _UTF8_JSON.fullmatch(content_type) is None
                 or self.headers.get("Transfer-Encoding") is not None
                 or self.headers.get("Content-Encoding") is not None
                 or length is None or re.fullmatch(r"[0-9]{1,7}", length.strip(" \t")) is None
                 or not 1 <= (size := int(length)) <= _MAX_JSON_BYTES):
-            raise ValueError("Rezeptanfrage benötigt UTF-8-JSON mit höchstens 1 MiB.")
+            raise ValueError(f"{label} benötigt UTF-8-JSON mit höchstens 1 MiB.")
         self.connection.settimeout(3)
         body = self.rfile.read(size)
         if len(body) != size:
-            raise ValueError("Unvollständige Rezeptanfrage.")
-        return _recipe_request(body)
+            raise ValueError(f"Unvollständige {label}.")
+        return body
+
+    def _read_recipe(self):
+        return _recipe_request(self._read_utf8_json_body("Rezeptanfrage"))
+
+    def _runner_preview(self):
+        # Auch vor der Normalisierung führender Schrägstriche nur genau diese Route.
+        if self.requestline.split()[1] != "/api/runner-preview":
+            return self.send(400, {"error": "Die Runner-Vorschau erwartet keine Pfadvarianten oder Parameter."})
+        try:
+            result = preview_runner(self._read_utf8_json_body("Runner-Prüfanfrage", allow_padding=True))
+        except TimeoutError:
+            self.close_connection = True
+            return self.send(400, {"error": "Zeitüberschreitung beim Lesen der Prüfanfrage."})
+        except ValidationError as exc:
+            return self.send(400, {"error": str(exc), "diagnostic": exc.diagnostic})
+        except (ValueError, RecursionError) as exc:
+            return self.send(400, {"error": str(exc)})
+        return self.send(200, result)
 
     def _recipe_token_locked(self, epoch):
         server = self.server
@@ -889,6 +912,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._ack_alarm()
         if path == _RECIPE_PATH:
             return self._post_recipe()
+        if path == "/api/runner-preview":
+            return self._runner_preview()
         routes = {"/api/mode": ("set_mode", ("mode",)),
                   "/api/project": ("set_project", ("addresses", "program", "expected")),
                   "/api/program": ("set_program", ("program", "expected")),

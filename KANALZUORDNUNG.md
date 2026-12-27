@@ -2,8 +2,9 @@
 
 Dieses Werkzeug verbindet **im lokalen Entwurf** die BOOL-Symbole eines
 ST-Projekts mit den Prozessbits des [DP-Runner-Festplans](BUSPLAN.md).
-Der Simulator führt weiterhin die ursprünglichen Adressen aus. Hier werden
-weder Signale angezeigt noch ST übersetzt, geprüft, gestartet oder übertragen.
+Der Simulator führt weiterhin die ursprünglichen Adressen aus. Die Zuordnung
+allein zeigt keine Signalwerte an und übersetzt oder startet kein ST.
+Eine getrennte Prüfanfrage kann den Entwurf auf dem Simulatorserver übersetzen.
 Ein Bit ist keine Klemmenbezeichnung. Eine Zuordnung belegt weder eine passende
 Siemens-Baugruppe noch deren tatsächliche Verdrahtung.
 
@@ -61,6 +62,44 @@ Siemens-Baugruppe noch deren tatsächliche Verdrahtung.
   lässt den Dateiimport scheitern. Ein Quellenwechsel verwirft offene Vorschauen
   und verspätete Dateiergebnisse. Die Datei ist kein Weg zum Laden eines anderen
   Busplans oder Programms.
+
+## Aktuellen Entwurf am Simulatorserver prüfen
+
+1. Nach den beiden manuellen Bindungen oder der Dateiübernahme unten auf
+   **Am Simulatorserver prüfen** klicken. Abbrechen sendet nichts.
+   Erst die Bestätigung sendet **den vollständigen lokalen Stand** einschließlich
+   ST-Quelltext, ungespeicherter Änderungen, Symbolen, Busplan und Bindungen an
+   den Simulatorserver dieser Seite. Im LAN ist das **kein lokaler Dateivorgang**
+   und keine verschlüsselte Übertragung. Nur an einem dafür autorisierten
+   Simulator verwenden. Für eine rein lokale Prüfung siehe unten.
+2. Der Bericht muss die Teilnehmer 5 und 9, die Mehrstationssperre, das
+   Null-Eingangsabbild mit allen Sollausgängen AUS und den V1-Zieltext
+   `S9.Q5 := S9.I3;` zeigen. Der Server prüft nur den eingesendeten Entwurf.
+   Er liest oder ersetzt kein laufendes Projekt und öffnet keinen Bus.
+   Ein erfolgreicher Bericht ist **kein Abgleich mit einem installierten
+   Projekt, keine Bedienberechtigung und keine Hardwarefreigabe**.
+3. Die Bindung für Start lösen: Das Ergebnis verschwindet. Erneut prüfen
+   muss die fehlende Zuordnung melden, ohne einen Teil des Zielprogramms
+   anzuzeigen. Bei `Lampe := NOT Start;` die geänderten Entwürfe neu
+   verbinden und beide Links erneut anlegen. Jetzt muss die Warnung
+   **bereits EIN: S9.Q5** erscheinen.
+
+Änderungen an den Quellen, eine neue Zuordnungsdatei und Änderungen der Links
+verwerfen die Anzeige und entwerten ausstehende Antworten. Bei Abbruch,
+Zeitüberschreitung oder inkonsistentem Ergebnis gibt es keine automatische
+Wiederholung. Nach einem Fehler ist eine neue ausdrückliche Prüfung nötig.
+Die Anzeige vergleicht Stationsfolge und Kanalpaare und rechnet das Nullbild
+des erzeugten BOOL-Zieltexts nach. Sie ist kein zweiter Quellprogramm-Compiler.
+
+**API:** Nur am Simulator, `POST /api/runner-preview`, exakt das unten
+beschriebene JSON-Dokument als UTF-8 ohne zusätzliche Verpackung,
+`Content-Type: application/json`, höchstens **1 MiB pro Anfrage**.
+Das Panel versendet das kompakte Modell, keine rohen Datei-Bytes. Der
+2-MiB-Grenzwert gilt nur für den Dateiweg. Erfolg: HTTP 200 mit `target`
+(V1), `channels` (Symbol, Quell- und Zieloperand), `starts_on` (bei Null
+aktive Sollausgänge) und `multi_station`. Bei ungültigem Entwurf: 400 mit
+`error`, bei ST-Prüffehlern ggf. zusätzlich `diagnostic`. Kein Änderungs-,
+Start- oder Upload-Endpunkt zum Prüfstand.
 
 ## Zieltext offline prüfen
 
@@ -123,4 +162,5 @@ gestartet werden. Es gibt keine automatische Verbindung zum Prüfstand mit
 Master 0 und keine Aussage über zulässige reale Ausgänge.
 
 Offline-Tests: `node --test runner-map.test.cjs runner-map-panel.test.cjs`
-und `python3 -B -m unittest test_engineering` (Asset-Auslieferung im Speicher).
+und `python3 -B -m unittest test_engineering test_runner_preview test_runner_preview_service`
+(Asset-Auslieferung und Prüfanfragen im Speicher ohne Listener).
