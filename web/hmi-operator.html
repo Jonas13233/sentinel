@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SENTINEL · HMI-Simulator</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="hmi.css">
+  <link rel="stylesheet" href="hmi-operator.css">
+  <script src="bus-plan.js" defer></script>
+  <script src="hmi-model.js" defer></script>
+  <script src="hmi-operator.js" defer></script>
+  <script src="hmi-panel.js" defer></script>
+</head>
+<body class="simulator operator">
+  <header class="masthead">
+    <h1>SENTINEL · HMI-Simulator</h1>
+    <div class="actions">
+      <strong id="op-mode">Unbekannt</strong>
+      <button id="op-stop" type="button" disabled>STOP</button>
+    </div>
+  </header>
+  <main>
+    <section class="panel" aria-labelledby="op-title">
+      <h2 id="op-title">Bedienung · Nur Simulation</h2>
+      <p id="op-user">Noch kein bestätigter Benutzer.</p>
+      <p id="op-status" role="status">Zustand wird abgefragt …</p>
+      <p id="op-result" role="status"></p>
+      <details>
+        <summary>Geladenes ST-Programm und Eingangsvorgaben</summary>
+        <pre id="op-program"></pre>
+        <pre id="op-inputs"></pre>
+      </details>
+      <p>RUN startet das geladene Programm, unabhängig vom lokalen HMI-Bild. STOP setzt die Sollausgänge auf null, nicht die Eingänge.</p>
+      <div class="actions">
+        <label><input id="op-confirm" type="checkbox" disabled> Programm und Eingänge für RUN geprüft</label>
+        <button id="op-run" type="button" disabled>RUN starten</button>
+      </div>
+    </section>
+    <section id="hmi-panel" class="panel" aria-labelledby="hmi-title">
+      <h2 id="hmi-title">HMI-Bild</h2>
+      <div id="hmi-root">Bildeditor wird geladen …</div>
+    </section>
+  </main>
+</body>
+</html>

@@ -41,7 +41,53 @@ werden nicht automatisch übernommen. Bei SIGINT oder SIGTERM beendet der
 Dienst die Schleife, sperrt weitere Bedienvorgänge und setzt die flüchtige
 Runtime beim Schließen in STOP.
 
-## Rechte und Bedienablauf
+## Bedienseite im Browser
+
+Nach dem gesonderten Start die Startseite unter `https://127.0.0.1:8444/`
+aufrufen. Eine gültige lokale HTTPS-Verbindung und für die Anzeige ein
+zugeordnetes Clientzertifikat sind erforderlich. Einen aktuellen Browser
+mit JavaScript und `AbortSignal.timeout` verwenden. Die Seite selbst und
+ihre festen Styles und Skripte enthalten keine Projekt- oder Rollenwerte.
+Die Kopfleiste zeigt die letzte bestätigte Betriebsart oder **Unbekannt**.
+
+1. Name, Rolle und Freigaben prüfen. Zum obigen Beispiel
+   [symbolik.bedienung.hmi.json](examples/symbolik.bedienung.hmi.json)
+   auswählen, die Vorschau prüfen und **Bild übernehmen**. Die Datei
+   bleibt lokal; ihre Übernahme lädt kein Programm in den Dienst.
+2. Mit **Bedienung** oder **Leitung** bei **Startsignal** auf **EIN**
+   drücken. Einen neuen Zustand abwarten: `Start` ist TRUE, **Betrieb**
+   bleibt in STOP AUS. **EIN** und **AUS** setzen bleibende Vorgaben,
+   keine Impulse. Zurücksetzen erfordert einen eigenen Klick auf **AUS**.
+3. Als **Leitung** unter **Geladenes ST-Programm und Eingangsvorgaben**
+   das Programm und alle Eingangswörter prüfen. Nur wenn beides stimmt,
+   Häkchen setzen und separat **RUN starten**. Das Häkchen allein sendet
+   nichts; Abwählen verwirft die Prüfung lokal. Die Prüfung bleibt über
+   frische Abrufe desselben Stands erhalten, nicht bei Wechsel von
+   Benutzer, Projekt, Laufkennung, Eingängen, Startrecht oder Fehlerstatus.
+   Nach dem Scan und einem neuen GET zeigt **Betrieb** EIN.
+4. **STOP** oben setzt das Soll-QW auf null, auch wenn noch eine andere
+   Antwort aussteht. Ein bereits ausgelöster Auftrag kann vorher wirken.
+   Im Beispiel bleiben `Start` TRUE und IW 1. Bei Bedarf **AUS** drücken.
+   Die Auftragsmeldung ist kein Zustandsnachweis. Ein anderer berechtigter
+   Client kann anschließend einen neuen Auftrag auslösen.
+
+RUN bezieht sich immer auf das angezeigte Dienstprogramm, nicht auf die
+Bilddatei. RUN und STOP sind unabhängig vom Bild verfügbar. Eingangstaster
+dagegen benötigen die **Bedienansicht**, eine exakte Projektbindung und
+eine Freigabe für genau dieses I-Symbol. Sie sind während einer offenen
+Importvorschau gesperrt. Es gibt keinen Rückgriff auf Engineering-Routen.
+Auf schmalen Bildschirmen zeigt die Bedienseite die Kacheln untereinander;
+die Rasterpositionen der Datei bleiben erhalten.
+
+Die Seite fragt im sichtbaren Tab alle 750 ms ab, höchstens eine laufende
+Abfrage im normalen Betrieb. Während eines Folgeabrufs sind Eingangstaster
+und RUN gesperrt, weil der GET das alte Angebot ersetzt. Werte gelten nur
+unter 1.500 ms ab Abrufbeginn. Bei Fehler, Offline-Meldung oder Ausblenden
+verfallen Anzeige und Freigabe. Der Browser kann Timer verzögern. Nach
+einem POST zeigt erst der nächste gültige GET die Werte. Keine automatische
+Wiederholung von Bedienaufträgen, auch nicht nach dem 3-s-Abruflimit.
+
+## Rechte und API
 
 Nur `https://127.0.0.1:8444` bzw. `https://localhost:8444` über IPv4.
 TLS ab 1.2. Schreibanfragen benötigen den zum Host passenden HTTPS-Origin,
@@ -89,6 +135,7 @@ Eingangsvorgabe und Sollausgang sind kein gemeinsamer Scanbeleg.
 
 ```sh
 python3 -B -m unittest test_hmi_service test_live_access test_engineering test_retain_service
+node --test hmi-model.test.cjs hmi-panel.test.cjs hmi-operator.test.cjs
 ```
 
 Die Tests verwenden Speicheranfragen, künstliche TLS-Identitäten und

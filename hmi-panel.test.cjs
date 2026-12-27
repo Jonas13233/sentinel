@@ -146,12 +146,13 @@ function browserDOM(forbid, follow, simulator) {
   return { root, document };
 }
 
-function fixture(t, { project = example().project, simulator = true, realAdapter = false } = {}) {
+function fixture(t, { project = example().project, simulator = true, realAdapter = false, setInput } = {}) {
   const effects = [], downloads = [], confirmations = [], listeners = new Set(), urls = new Map();
   let nextUrl = 0;
   let snapshot = freezeTree({ project, error: null, ...unavailable });
   let reads = 0;
   const source = Object.freeze({
+    ...(setInput ? { setInput } : {}),
     get() { reads++; return snapshot; },
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
   });
@@ -516,6 +517,73 @@ test("Projektabweichung sperrt Livewerte, nicht den Entwurf oder dessen exakte E
   const saved = await f.download();
   assert.deepEqual(saved.project, p);
   assert.equal(saved.items[1].label, "Dateibindung bleibt");
+});
+
+test("Eingangskachel bearbeiten, V2 exportieren und im normalen Simulator nur ablesen", async t => {
+  const f = fixture(t);
+  f.start();
+  f.press("new");
+  f.press("cell-0-0");
+  f.field("type", "input");
+  f.field("label", "Startsignal");
+  f.field("point", "Lampe");
+  f.press("apply");
+  assert.match(f.H("form-status").textContent, /I-Symbol/);
+  f.field("point", "Start");
+  f.press("apply");
+  const picture = await f.download();
+  assert.equal(picture.version, 2);
+  assert.deepEqual(picture.items, [{ id: 1, type: "input", label: "Startsignal", x: 0, y: 0, point: "Start" }]);
+  f.press("mode-view");
+  f.obs(1, { inputs: ["Start"] });
+  assert.equal(f.value(1), "TRUE");
+  for (const key of ["on-1", "off-1"]) assert.equal(f.H(key).disabled, true);
+  assert.match(f.H("input-note-1").textContent, /Nur im HMI-Dienst/);
+});
+
+test("Eingangstaster prüfen Bild, Freigabe und neueste GET-Kennung auch im Klickhandler", async t => {
+  const commands = [];
+  const f = fixture(t, { setInput: (...args) => commands.push(args) });
+  f.start();
+  const picture = model.decode(enc.encode(read("examples/symbolik.bedienung.hmi.json")));
+  await f.importPicture(picture);
+  const off = f.H("off-1"), on = f.H("on-1");
+  const force = node => node.dispatchEvent(new Event("click"));
+  f.obs(1, { inputs: [] });
+  force(off);
+  f.obs(2, { inputs: ["Start"] });
+  assert.equal(on.disabled, true);
+  assert.equal(off.disabled, false);
+  f.publish({ refreshing: true });
+  assert.equal(off.disabled, true);
+  assert.match(f.H("input-note-1").textContent, /Abruf läuft/);
+  force(off);
+  f.publish({ refreshing: false });
+  assert.equal(off.disabled, false);
+  force(on);
+  off.dispatchEvent(new Event("pointerdown"));
+  f.obs(3);
+  force(off);
+  assert.deepEqual(commands, []);
+  f.press("off-1");
+  assert.deepEqual(commands, [["Start", false, 3]]);
+  f.obs(4, { stations: [{ address: 5, inputs: 0, outputs: 1 }] });
+  f.press("on-1");
+  assert.deepEqual(commands[1], ["Start", true, 4]);
+  f.obs(5, { project: { ...picture.project, program: "Lampe := FALSE;" } });
+  force(off);
+  f.obs(6, { project: picture.project });
+  await f.pick(localFile(picture));
+  assert.equal(off.disabled, true);
+  force(off);
+  f.press("import-accept");
+  force(off); // entferntes Element nach Übernahme desselben Bildes
+  f.press("mode-edit");
+  force(f.H("off-1"));
+  f.press("mode-view");
+  f.publish(unavailable);
+  force(f.H("off-1"));
+  assert.equal(commands.length, 2);
 });
 
 test("Echte Bildwerte aus vollständigen UInt16-Abbildern; Legacy, Fehler und veraltete IDs sind unbekannt", async (t) => {

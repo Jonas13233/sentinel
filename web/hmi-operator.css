@@ -1,0 +1,37 @@
+.operator main {
+  width: min(100%, 70rem);
+  margin: 0 auto;
+  padding: .8rem;
+  overflow-wrap: anywhere;
+}
+.operator .masthead {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  gap: .5rem;
+  padding: .65rem 1rem;
+}
+.operator h1 { font-size: 1.12rem; }
+.operator .actions { gap: .5rem; }
+.operator #op-mode { padding: .2rem .55rem; border-radius: .35rem; }
+.operator .actions :is(button, label), .operator summary {
+  display: flex;
+  align-items: center;
+  min-height: 2.75rem;
+  gap: .45rem;
+  cursor: pointer;
+}
+.operator #op-stop { background: #972533; border-color: #711c29; color: white; font-weight: 750; }
+.operator #op-run { background: #16543e; border-color: #154e3a; color: white; }
+.operator #op-result:empty { display: none; }
+.operator #op-result { font-weight: 650; }
+.operator #op-result:not(:empty)::before { content: "Letzter Auftrag: "; }
+.operator #hmi-panel[hidden] { display: none; }
+.operator pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.operator summary { color: #174e7a; text-decoration: underline; }
+.operator #op-confirm { width: 1.3rem; height: 1.3rem; flex-shrink: 0; }
+.operator :focus-visible { outline: 3px solid #1469aa; outline-offset: 2px; }
+@media (max-width: 40rem) {
+  .operator #hmi-panel .hmi-picture-grid { min-width: 0; grid-template-columns: minmax(0, 1fr); }
+  .operator #hmi-panel .hmi-tile { grid-column: auto !important; grid-row: auto !important; }
+}

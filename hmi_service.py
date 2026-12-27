@@ -10,12 +10,17 @@ import time
 from live_access import Principal, configure_access
 from project_store import MAX_FILE_BYTES, decode_project, parse_project_json, project_of
 from project_versions import read_regular_file
-from server import Handler, Simulator, _hex_id
+from server import ASSETS, ROOT, Handler, Simulator, _hex_id
 
 
 _PORT = 8444
 _LIFETIME_NS = 1_500_000_000
 _ROUTES = {"/api/hmi/input", "/api/hmi/run", "/api/hmi/stop"}
+_PAGES = {path: ASSETS[path] for path in
+          ("/style.css", "/hmi.css", "/bus-plan.js", "/hmi-model.js", "/hmi-panel.js")}
+_PAGES.update({"/": ("hmi-operator.html", "text/html"),
+               "/hmi-operator.js": ("hmi-operator.js", "text/javascript"),
+               "/hmi-operator.css": ("hmi-operator.css", "text/css")})
 _DENIED = (403, {"error": "Keine Berechtigung für diese HMI-Aktion."})
 _CONFLICT = (409, {"error": "Bestätigung fehlt, ist abgelaufen oder der Simulatorstand hat sich geändert."})
 _STOPPING = (503, {"error": "HMI-Simulator wird beendet."})
@@ -77,6 +82,9 @@ class HMIHandler(Handler):
     def do_GET(self):
         if not self._local():
             return self.send(*_DENIED)
+        if self.path in _PAGES:
+            name, mime = _PAGES[self.path]
+            return self.send(200, (ROOT / name).read_bytes(), mime)
         if self.path != "/api/hmi/state":
             return self.send(404, {"error": "Unbekannter HMI-Pfad."})
         principal = self._principal()

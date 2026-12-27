@@ -4,7 +4,10 @@ Hier ist die lokale Bildbearbeitung im Engineering-Simulator beschrieben.
 Die getrennte [HMI-Bedienschnittstelle](HMI-DIENST.md) hat ein eigenes
 Projekt im RAM und eine eigene Rollenprüfung.
 
-Das HMI-Bild ist eine lokale Seite für BOOL-Signale eines symbolischen ST-Projekts. Es zeigt simulierte Werte, keine physische Rückmeldung. In der **Bedienansicht** lässt sich das Layout nicht ändern. Der einzige Tastertyp führt **Verläufe leeren** aus – nur im aktuellen Browserbild, ohne Simulatorbefehl und ohne Einfluss auf die serverseitige **Signalaufzeichnung**. Auch bei einer eigenen Tasterbeschriftung steht die lokale Funktion am Taster. Das HMI sendet keine POSTs, startet keinen eigenen Abruf und bietet weder Anlagenbedienung noch Rollen oder Steuerfreigaben. Es gehört nicht zum Live-/Hardwarepfad.
+Das HMI-Bild zeigt simulierte BOOL-Signale eines symbolischen ST-Projekts, keine physische Rückmeldung. In der **Bedienansicht** lässt sich das Layout nicht ändern. Im Engineering-Simulator sendet das Bild keine POSTs und startet keinen eigenen Abruf. Es gehört nicht zum Live-/Hardwarepfad.
+
+- **Taster** führt **Verläufe leeren** aus – nur im aktuellen Browserbild, ohne Einfluss auf die serverseitige **Signalaufzeichnung**.
+- **Eingangstaster** zeigt einen simulierten Eingang. In der Engineering-Ansicht bleiben **EIN** und **AUS** gesperrt. Nur auf der [getrennten Bedienseite](HMI-DIENST.md#bedienseite-im-browser) können berechtigte Nutzer die Vorgabe ändern.
 
 Die optionale [Simulator-Alarmanzeige](ALARME.md) ist eine eigene Seite, kein HMI-Bildelement. Ihre Quittierung markiert ausschließlich die Bearbeitung eines Scanfehler-Vorkommnisses und ändert weder HMI-Verläufe noch Signalwerte.
 
@@ -30,7 +33,8 @@ Nach erfolgreichem Start im lokalen Browser `http://127.0.0.1:8080` öffnen (sie
 ## Bild bauen, ändern oder mitnehmen
 
 - **Neues Bild** bindet ein leeres Raster ausdrücklich an den aktuellen symbolischen ST-Entwurf (1–256 Symbole). In der **Entwurfsansicht** ein freies Feld antippen/anklicken oder **Element hinzufügen** für das erste freie Feld wählen. Mit der Tastatur per Tab ins Raster, per Pfeiltasten zum Feld und per Eingabe oder Leertaste auswählen.
-- Im Formular **Typ**, **Beschriftung**, **BOOL-Signal** sowie **Spalte** und **Zeile** wählen, dann mit **Element hinzufügen** bestätigen. Ein Taster hat statt Signal nur die lokale Funktion. Für den Nachbau in Zeile 1: Spalte 1 **Lampe** „Betrieb“ → `Lampe`, Spalte 2 **Textanzeige** „Startsignal“ → `Start`, Spalte 3 **Diagramm** „Lampenverlauf“ → `Lampe`, Spalte 4 **Taster** „Verläufe leeren“.
+- Im Formular **Typ**, **Beschriftung**, **BOOL-Signal** sowie **Spalte** und **Zeile** wählen, dann mit **Element hinzufügen** bestätigen. Für den Nachbau in Zeile 1: Spalte 1 **Lampe** „Betrieb“ → `Lampe`, Spalte 2 **Textanzeige** „Startsignal“ → `Start`, Spalte 3 **Diagramm** „Lampenverlauf“ → `Lampe`, Spalte 4 **Taster** „Verläufe leeren“ ohne Signal.
+- Für eine Bedienkachel **Eingangstaster** statt **Textanzeige** wählen und `Start` zuordnen. Ein Sollausgang wie `Lampe` wird abgewiesen. Siehe auch [Beispiel mit Eingangstaster](examples/symbolik.bedienung.hmi.json).
 - Ein belegtes Feld öffnet sein Formular. Zum Verschieben eine freie Spalte/Zeile einstellen und **Änderungen übernehmen**; zum Entfernen **Element löschen** und bestätigen. **Bearbeiten** und **Bedienen** wechseln die Ansichten. Offene Formularänderungen zuerst übernehmen oder das Verwerfen bestätigen.
 - **Bilddatei herunterladen** bietet `bild.hmi.json` an. Ein Download bestätigt nicht, dass die Datei gespeichert wurde, und hebt den Schutz vor Verlust beim Ersetzen oder Verlassen nicht auf. Das HMI lädt oder speichert nichts automatisch; nach Neuladen die Datei bewusst wieder auswählen und übernehmen.
 
@@ -48,7 +52,7 @@ Das Diagramm sammelt pro BOOL-Signal höchstens 64 frische erfolgreiche Beobacht
 
 ## Bilddatei und lokale Tests
 
-Eine UTF-8-JSON-Datei enthält genau ein Bild (`format: "sentinel-hmi"`, `version: 1`), den gebundenen Projektinhalt (`addresses`, `program`, `symbols`) und `items`. Die Datei enthält weder Verlauf noch Live-Werte oder Rechte. Es gelten zwei unabhängige Größenlimits:
+Eine UTF-8-JSON-Datei enthält genau ein Bild (`format: "sentinel-hmi"`, `version: 1` oder `2`), den gebundenen Projektinhalt (`addresses`, `program`, `symbols`) und `items`. Der erste Eingangstaster (`type: "input"`, `point` exakt ein I-Symbol) hebt die Bildversion beim Übernehmen auf 2. Sie bleibt auch nach dem Löschen erhalten. V1-Bilder ohne solche Änderungen bleiben V1; `button` behält in beiden Versionen `point: null`. Die Datei enthält weder Verlauf noch Live-Werte oder Rechte. Es gelten zwei unabhängige Größenlimits:
 
 - Die HMI-Rohdatei darf höchstens 1.048.576 Bytes (1 MiB) umfassen, einschließlich ihres JSON-Layouts.
 - Das eingebettete Projekt darf in der tatsächlichen V2-Speicherform des Servers höchstens 65.536 Bytes (64 KiB) umfassen. Gemessen wird das Projekt-JSON mit `version: 2`, zwei Leerzeichen Einrückung, regulärer UTF-8-Kodierung (`ensure_ascii=False`) und genau einem abschließenden LF. Nur für diese Messung werden CRLF und einzelne CR im ST-Text zu LF normalisiert. Das Originalprojekt bleibt für die Bindung unverändert. Die Größenprüfung kompiliert oder startet kein ST. Maßgeblich sind [Projektfelder](project_store.py#L142-L148), [Normalisierung](project_store.py#L174-L179) und [V2-Kodierung](project_store.py#L208-L222).

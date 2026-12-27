@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const types = { lamp: "Lampe", display: "Textanzeige", chart: "Diagramm", button: "Taster" };
+  const types = { lamp: "Lampe", display: "Textanzeige", chart: "Diagramm", button: "Taster", input: "Eingangstaster" };
   const mounted = new WeakMap();
   const limit = 64;
   const focusOutset = 5; // Outline und Abstand aus :focus-visible.
@@ -226,8 +226,11 @@
       return cell;
     });
 
+    const operator = typeof source.setInput === "function";
     root.replaceChildren(
-      element("p", "Lokales Bild für den Simulator. Es zeigt bestätigte BOOL-Werte; der einzige Taster leert lokale HMI-Verläufe. Keine Anlagen- oder Simulatorsteuerung.", "", "hmi-note"),
+      element("p", operator
+        ? "Eingangstaster setzen simulierte Vorgaben dauerhaft auf EIN oder AUS. Keine Anlagenbedienung."
+        : "Lokales Bild für den Simulator. Eingangstaster sind hier gesperrt. Verläufe leeren wirkt nur im Browser.", "", "hmi-note"),
       toolbar, dirtyText, fileBox, feedback, binding, operation, editor,
     );
 
@@ -310,6 +313,7 @@
       fileActions.hidden = true;
       take.hidden = true;
       setText(fileStatus, message);
+      if (operator) sync();
     }
 
     function cancelPending() {
@@ -330,7 +334,7 @@
           : !matches ? "Das Bild gehört zu einem anderen ST-Projekt. Bearbeitung möglich, keine Livewerte."
             : image ? "ST-Projekt stimmt inhaltlich überein. Frisches, bestätigtes Simulatorabbild."
               : "ST-Projekt stimmt inhaltlich überein. Kein frisches, gültiges Simulatorabbild; keine Livewerte.");
-      setText(runtime, `Simulator-Betriebsart: ${image ? image.mode : "unbekannt"}. Lokale Tasterfunktion unabhängig davon.`);
+      setText(runtime, `Simulator-Betriebsart: ${image ? image.mode : "unbekannt"}. Lokale Tasterfunktion „Verläufe leeren“ unabhängig davon.`);
       if (pending?.picture) setText(previewBinding, bindingMatches(pending.picture)
         ? "Der aktuelle ST-Entwurf stimmt mit der Projektbindung überein."
         : "Keine Übereinstimmung mit einem gültigen aktuellen ST-Entwurf. Das Bild kann ohne Livewerte übernommen werden.");
@@ -547,6 +551,14 @@
         if (card.node.dataset.state !== state) card.node.dataset.state = state;
         const text = card.type === "lamp" && value !== undefined ? (value ? "EIN" : "AUS") : bool(value);
         setText(card.value, text);
+        if (card.controls) {
+          const enabled = operator && !pending && image && !latest.refreshing && latest.inputs?.includes(card.symbol.name);
+          for (const [button, target] of card.controls) button.disabled = !enabled || value === target;
+          setText(card.note, !operator ? "Nur im HMI-Dienst bedienbar."
+            : pending ? "Import offen." : !image ? "Keine aktuellen Werte."
+            : latest.refreshing ? "Abruf läuft."
+            : !enabled ? "Keine Eingabefreigabe." : "Bleibt bis zur Änderung gesetzt.");
+        }
         if (card.track) paintChart(card, image);
       }
     }
@@ -560,6 +572,39 @@
       }
       paintValues(image);
       setText(feedback, "Lokale HMI-Verläufe geleert. Der Simulator wurde nicht verändert.");
+    }
+
+    function inputControls(card, id) {
+      const box = element("div", "", "", "hmi-toolbar");
+      card.note = element("p", "", `hmi-input-note-${id}`, "hmi-note");
+      card.controls = new Map();
+      for (const target of [true, false]) {
+        const key = target ? "on" : "off";
+        const trigger = button(target ? "EIN" : "AUS", `hmi-${key}-${id}`);
+        trigger.disabled = true;
+        trigger.setAttribute("aria-describedby", `hmi-signal-${id} ${card.note.id}`);
+        let held;
+        const remember = () => { held = trigger.disabled ? null : latestImage?.readId; };
+        trigger.addEventListener("pointerdown", remember);
+        trigger.addEventListener("pointercancel", () => { held = null; });
+        trigger.addEventListener("keydown", event => {
+          if (event.key === " " || event.key === "Enter") remember();
+        });
+        trigger.addEventListener("click", () => {
+          const selectedRead = held === undefined ? latestImage?.readId : held;
+          held = undefined;
+          if (!operator || destroyed || pending || view !== "view" || !cards.includes(card)) return;
+          sync();
+          if (trigger.disabled || !latestImage || selectedRead !== latestImage.readId) {
+            setText(feedback, "Eingabe nicht gesendet. Aktuellen Stand prüfen.");
+            return;
+          }
+          source.setInput(card.symbol.name, target, selectedRead);
+        });
+        card.controls.set(trigger, target);
+        box.append(trigger);
+      }
+      card.node.append(box, card.note);
     }
 
     function tile(item, isPreview, forSymbols) {
@@ -587,7 +632,9 @@
           const value = element("p", "", `hmi-value-${item.id}`, "hmi-value");
           node.append(value);
           const chart = item.type === "chart" ? { ...createChart(node, item), track: tracks.get(item.point) } : {};
-          cards.push({ node, type: item.type, symbol, value, ...chart });
+          const card = { node, type: item.type, symbol, value, ...chart };
+          if (item.type === "input") inputControls(card, item.id);
+          cards.push(card);
         }
       }
       return node;
@@ -671,7 +718,8 @@
     }
 
     function changeItems(items) {
-      const next = model.validate({ ...picture, items });
+      const version = items.some(item => item.type === "input") ? 2 : picture.version;
+      const next = model.validate({ ...picture, items, version });
       const dirty = importedBaseline === null || model.encode(next) !== importedBaseline;
       picture = next;
       pictureDirty = dirty;
@@ -811,6 +859,7 @@
       }
       const request = {};
       pending = request;
+      if (operator) sync();
       fileActions.hidden = false;
       setText(fileStatus, "HMI-Bilddatei wird lokal gelesen …");
       let buffer;

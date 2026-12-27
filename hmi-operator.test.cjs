@@ -1,0 +1,280 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const { test } = require("node:test");
+const { readFileSync } = require("node:fs");
+const { join } = require("node:path");
+const { htmlDocument } = require("./test-support/offline-dom.cjs");
+const model = require("./web/hmi-model.js");
+const operator = require("./web/hmi-operator.js");
+
+const html = readFileSync(join(__dirname, "web/hmi-operator.html"), "utf8");
+const { project } = JSON.parse(readFileSync(join(__dirname, "examples/symbolik.bedienung.hmi.json")));
+const flush = () => new Promise(resolve => setImmediate(resolve));
+const state = (changes = {}) => ({
+  project, stations: [{ address: 5, inputs: 0, outputs: 0 }], mode: "STOP", scan_error: false,
+  run_epoch: "a".repeat(32), ticket: "b".repeat(32),
+  access: { name: "Test", role: "Leitung", can_run: true, inputs: ["Start"] }, ...changes,
+});
+function fixture() {
+  let now = 0, wall = 1000, interval, next = 0;
+  const timers = new Map(), calls = [];
+  const { document } = htmlDocument(html);
+  const events = new EventTarget();
+  document.addEventListener = events.addEventListener.bind(events);
+  const browser = Object.assign(new EventTarget(), {
+    document, performance: { now: () => now }, Date: { now: () => wall },
+    AbortSignal: { timeout(ms) { assert.equal(ms, 3000); return {}; } },
+    setInterval(fn, ms) { interval = fn; assert.equal(ms, 750); },
+    setTimeout(fn, ms) { timers.set(++next, { fn, at: now + ms }); return next; },
+    clearTimeout(id) { timers.delete(id); },
+    fetch(path, options) {
+      assert.equal(options.cache, "no-store");
+      assert.equal(options.redirect, "error");
+      assert.equal(options.mode, "same-origin");
+      return new Promise((resolve, reject) => {
+        calls.push({ path, data: options.method === "POST" ? JSON.parse(options.body) : null,
+          async answer(data, status = 200) { resolve({ ok: status === 200, status, json: async () => data }); await flush(); },
+          async fail() { reject(new Error("Fixture")); await flush(); } });
+      });
+    },
+  });
+  const source = operator.mount(browser, model);
+  const get = id => document.getElementById("op-" + id);
+  return { calls, source, get, browser, poll: interval,
+    advance(delta, fire = true) {
+      now += delta;
+      wall += delta;
+      if (fire) for (const [id, timer] of timers) if (timer.at <= now) { timers.delete(id); timer.fn(); }
+    },
+    jump(ms) { wall += ms; },
+    review() { get("confirm").checked = true; get("confirm").dispatchEvent(new Event("change")); },
+    hide(value) { document.hidden = value; events.dispatchEvent(new Event("visibilitychange")); },
+  };
+}
+
+test("Operator: Anzeige und RUN sind an Rolle, Benutzer, aktuelles IW und bestätigten Stand gebunden", async () => {
+  for (const patch of [
+    { access: { ...state().access, name: "Andere" } },
+    { run_epoch: "d".repeat(32) },
+    { project: { ...project, program: "Lampe := FALSE;" } },
+    { stations: [{ address: 5, inputs: 1, outputs: 0 }] },
+    { scan_error: true },
+    { access: { ...state().access, role: "Bedienung", can_run: false } },
+  ]) {
+    const f = fixture();
+    await f.calls[0].answer(state());
+    assert.equal(f.get("run").disabled, true);
+    assert.equal(f.get("program").textContent, project.program);
+    f.review();
+    assert.equal(f.get("run").disabled, false);
+    const p = f.poll();
+    await f.calls[1].answer(state(patch));
+    await p;
+    assert.equal(f.get("confirm").checked, false);
+    f.get("run").dispatchEvent(new Event("click"));
+    assert.deepEqual(f.calls.filter(c => c.data), []);
+  }
+});
+
+test("Operator: gleiche Bestätigung verwendet das jüngste Angebot, nie einen automatischen Start", async () => {
+  const f = fixture();
+  await f.calls[0].answer(state());
+  f.review();
+  const ticket = "c".repeat(32);
+  f.poll();
+  await f.calls[1].answer(state({ ticket }));
+  assert.equal(f.get("run").disabled, false);
+  f.get("run").click();
+  assert.equal(f.calls[2].path, "/api/hmi/run");
+  assert.deepEqual(f.calls[2].data, { ticket, confirmed: true });
+  assert.equal(f.source.get(), null);
+  assert.equal(f.get("confirm").checked, false);
+  await f.calls[2].answer({ accepted: true });
+  assert.equal(f.calls[3].path, "/api/hmi/state");
+  assert.equal(f.source.get(), null);
+  await f.calls[3].answer(state({ mode: "RUN", access: { ...state().access, can_run: false } }));
+  assert.equal(f.source.get().mode, "RUN");
+  assert.equal(f.get("confirm").disabled, true);
+  assert.equal(f.calls.filter(c => c.data).length, 1);
+});
+
+test("Operator: kein Ticket im Bild, keine Freigabe für unbelegte Datenpunkte oder alte Abrufe", async () => {
+  const f = fixture();
+  const send = (...args) => f.source.setInput(...args);
+  await f.calls[0].answer(state());
+  const snap = f.source.get();
+  assert.equal("ticket" in snap, false);
+  for (const args of [["Lampe", true, 1], ["Start", 1, 1], ["Start", true, 0]]) send(...args);
+  f.poll();
+  send("Start", true, snap.readId);
+  assert.equal(f.calls.length, 2);
+  await f.calls[1].answer(state());
+  send("Start", true, snap.readId);
+  assert.equal(f.calls.length, 2);
+  send("Start", true, f.source.get().readId);
+  assert.deepEqual(f.calls[2].data, { ticket: state().ticket, symbol: "Start", value: true });
+  assert.equal(f.calls[2].path, "/api/hmi/input");
+  await f.calls[2].answer({}, 409);
+  assert.match(f.get("result").textContent, /abgelehnt/);
+  await f.calls[3].answer(state({ ticket: null, access: { name: "A", role: "Beobachtung", can_run: false, inputs: [] } }));
+  send("Start", true, f.source.get().readId);
+  assert.equal(f.calls.length, 4);
+});
+
+test("Operator: STOP hat Vorrang vor offenen Schreib- und Leseantworten, auch ohne Zuordnung", async () => {
+  for (const previous of ["input", "get", "denied", "run"]) {
+    const f = fixture();
+    if (previous !== "get") await f.calls[0].answer(state(), previous === "denied" ? 403 : 200);
+    if (previous === "input") f.source.setInput("Start", true, 1);
+    if (previous === "run") { f.review(); f.get("run").click(); }
+    const late = f.calls.at(-1);
+    assert.equal(f.get("stop").disabled, false);
+    f.get("stop").click();
+    const stop = f.calls.at(-1);
+    assert.equal(stop.path, "/api/hmi/stop");
+    assert.deepEqual(stop.data, {});
+    await stop.answer({ mode: "STOP" });
+    await f.calls.at(-1).answer(state({ run_epoch: "c".repeat(32) }));
+    if (previous !== "denied") await late.answer(previous === "get" ? state() : { accepted: true });
+    assert.equal(f.source.get().runEpoch, "c".repeat(32));
+    assert.equal(f.get("result").textContent, "STOP bestätigt.");
+    assert.equal(f.get("run").disabled, true);
+  }
+});
+
+test("Operator: kein automatisches Wiederholen nach unbestätigter Eingabe oder STOP", async () => {
+  for (const stop of [false, true]) {
+    const f = fixture();
+    await f.calls[0].answer(state());
+    if (stop) f.get("stop").click(); else f.source.setInput("Start", true, 1);
+    await f.calls[1].fail();
+    assert.match(f.get("result").textContent, /nicht bestätigt/);
+    await f.calls[2].answer(state());
+    f.poll();
+    assert.equal(f.calls.filter(c => c.data).length, 1);
+    assert.equal(f.get("stop").disabled, false);
+  }
+});
+
+test("Operator: 1500 ms inklusive GET, verzögerter Timer, Uhrwechsel, verdeckte Seite und Offline", async () => {
+  for (const expire of [f => f.advance(1), f => f.advance(1, false), f => f.jump(1), f => f.jump(-1500),
+    f => f.hide(true), f => f.browser.dispatchEvent(new Event("offline"))]) {
+    const f = fixture();
+    f.advance(1499);
+    await f.calls[0].answer(state());
+    assert.equal(f.source.get().readId, 1);
+    f.review();
+    expire(f);
+    f.get("run").dispatchEvent(new Event("click"));
+    assert.equal(f.source.get(), null);
+    f.source.setInput("Start", true, 1);
+    assert.equal(f.calls.length, 1);
+    assert.equal(f.get("stop").disabled, false);
+  }
+  const f = fixture();
+  f.hide(true);
+  f.hide(false);
+  await f.calls[0].answer(state());
+  assert.equal(f.source.get(), null);
+  f.poll();
+  f.advance(1500);
+  await f.calls[1].answer(state());
+  assert.equal(f.source.get(), null);
+});
+
+test("Operator: widersprüchliche oder unvollständige Rechte, E/A und Projekte werden nicht angezeigt", async () => {
+  const f = fixture();
+  for (const patch of [
+    { ticket: null }, { run_epoch: "bad" }, { access: null }, { mode: "RUN" }, { project: {} },
+    { access: { ...state().access, inputs: ["Lampe"] } },
+    { access: { ...state().access, role: "Beobachtung" } },
+    { stations: [] }, { stations: [{ address: 5, inputs: 0, outputs: 1 }] },
+  ]) {
+    await f.calls.at(-1).answer(state(patch));
+    assert.equal(f.source.get(), null);
+    assert.equal(f.get("run").disabled, true);
+    await flush();
+    f.poll();
+  }
+});
+
+test("Operator: während des Folgeabrufs keine scheinbar verfügbaren Befehle, STOP bleibt aktiv", async () => {
+  const f = fixture();
+  await f.calls[0].answer(state());
+  f.review();
+  const updates = [];
+  f.source.subscribe(() => updates.push(f.source.get()?.refreshing));
+  const pending = f.poll();
+  assert.equal(f.get("run").disabled, true);
+  assert.equal(f.get("stop").disabled, false);
+  assert.equal(f.source.get().stations[0].inputs, 0);
+  assert.deepEqual(updates, [true]);
+  await f.calls[1].answer(state({ ticket: "c".repeat(32) }));
+  await pending;
+  assert.equal(f.get("run").disabled, false);
+  assert.deepEqual(updates, [true, false]);
+});
+
+test("Operator: nach fremdem Neustart steht keine alte STOP-Bestätigung neben RUN", async () => {
+  const f = fixture();
+  await f.calls[0].answer(state());
+  f.get("stop").click();
+  await f.calls[1].answer({ mode: "STOP" });
+  await f.calls[2].answer(state({ run_epoch: "d".repeat(32) }));
+  assert.equal(f.get("result").textContent, "STOP bestätigt.");
+  f.poll();
+  await f.calls[3].answer(state({ mode: "RUN", run_epoch: "d".repeat(32),
+    access: { ...state().access, can_run: false } }));
+  assert.equal(f.get("mode").textContent, "RUN");
+  assert.doesNotMatch(f.get("result").textContent, /STOP bestätigt/);
+});
+
+test("Operator: ein defektes Bild verhindert keinen STOP", async () => {
+  const f = fixture();
+  await f.calls[0].answer(state());
+  f.source.subscribe(() => { throw new Error("Bild"); });
+  f.get("stop").click();
+  assert.equal(f.calls[1]?.path, "/api/hmi/stop");
+  await f.calls[1].answer({ mode: "STOP" });
+  assert.equal(f.get("stop").disabled, false);
+  assert.equal(f.get("run").disabled, true);
+});
+
+test("Operator: geändertes IW während des Prüf-Häkchens und Ablauf während des Sendens", async () => {
+  const f = fixture();
+  await f.calls[0].answer(state());
+  f.get("confirm").parentNode.dispatchEvent(new Event("pointerdown"));
+  f.poll();
+  await f.calls[1].answer(state({ stations: [{ address: 5, inputs: 1, outputs: 0 }] }));
+  f.review();
+  assert.equal(f.get("confirm").checked, false);
+  assert.equal(f.get("run").disabled, true);
+  f.review();
+  f.source.subscribe(() => f.advance(1500, false));
+  f.get("run").click();
+  assert.match(f.get("result").textContent, /abgelaufen/);
+  assert.equal(f.calls.filter(c => c.data).length, 0);
+});
+
+test("Operator: Abwahl bleibt lokal; Rollenwechsel und Lesefehler löschen die Freigabe", async () => {
+  const f = fixture();
+  await f.calls[0].answer(state());
+  f.review();
+  f.get("confirm").checked = false;
+  f.get("confirm").dispatchEvent(new Event("change"));
+  assert.equal(f.get("run").disabled, true);
+  assert.equal(f.calls.length, 1);
+  f.review();
+  f.poll();
+  await f.calls[1].answer({}, 403);
+  assert.equal(f.get("confirm").checked, false);
+  assert.equal(f.source.get(), null);
+  assert.equal(f.get("stop").disabled, false);
+  f.poll();
+  await f.calls[2].answer(state({ ticket: null,
+    access: { name: "Test", role: "Instandhaltung", can_run: false, inputs: [] } }));
+  assert.equal(f.get("confirm").disabled, true);
+  assert.deepEqual(f.source.get().inputs, []);
+  assert.equal(f.calls.filter(c => c.data).length, 0);
+});

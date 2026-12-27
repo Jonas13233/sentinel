@@ -6,6 +6,7 @@ from http.server import ThreadingHTTPServer
 import io
 import json
 from pathlib import Path
+import re
 import signal
 import ssl
 import threading
@@ -57,7 +58,7 @@ def request(server, path="state", data=None, *, who="Anna", raw=None, headers=No
         if value is not None:
             handler.headers[name] = value
     response = []
-    handler.send = lambda code, body: response.append((code, body))
+    handler.send = lambda code, body, *mime: response.append((code, body))
     if post:
         handler.do_POST()
     else:
@@ -84,8 +85,23 @@ class Operations(unittest.TestCase):
 
     def call(self, *args, code=200, **kwargs):
         status, data = request(self.server, *args, **kwargs)
-        self.assertEqual(status, code, data.get("error"))
+        self.assertEqual(status, code, data.get("error") if isinstance(data, dict) else args[0])
         return data
+
+    def test_operator_page_all_assets_without_project_or_engineering_api(self):
+        page = self.call("/", who="Unbekannt").decode()
+        self.assertIn('id="op-stop"', page)
+        self.assertNotIn("Lampe := Start", page)
+        scripts = re.findall(r'<script src="([^"]+)" defer>', page)
+        self.assertEqual(scripts, ["bus-plan.js", "hmi-model.js", "hmi-operator.js", "hmi-panel.js"])
+        files = re.findall(r'(?:src|href)="([^"]+)"', page)
+        self.assertEqual({"/" + name for name in files}, hmi._PAGES.keys() - {"/"})
+        for name in files:
+            self.assertTrue(self.call("/" + name, who="Unbekannt"))
+        for path in ("/app.js", "/live.js", "/recipes.js", "/index.html", "/hmi-operator.js?alt"):
+            self.call(path, code=404)
+        self.call(who="Unbekannt", code=403)
+        self.assertFalse(self.server.offers)
 
     def test_role_matrix_and_no_unconditional_routes(self):
         for name, role in ROLES.items():

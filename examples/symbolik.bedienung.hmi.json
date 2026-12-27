@@ -1,0 +1,18 @@
+{
+  "format": "sentinel-hmi",
+  "version": 2,
+  "project": {
+    "addresses": [5],
+    "program": "Lampe := Start;\n",
+    "symbols": [
+      {"name": "Start", "address": 5, "port": "I", "bit": 0},
+      {"name": "Lampe", "address": 5, "port": "Q", "bit": 0}
+    ]
+  },
+  "items": [
+    {"id": 1, "type": "input", "label": "Startsignal", "x": 0, "y": 0, "point": "Start"},
+    {"id": 2, "type": "lamp", "label": "Betrieb", "x": 1, "y": 0, "point": "Lampe"},
+    {"id": 3, "type": "chart", "label": "Lampenverlauf", "x": 2, "y": 0, "point": "Lampe"},
+    {"id": 4, "type": "button", "label": "Verläufe leeren", "x": 3, "y": 0, "point": null}
+  ]
+}

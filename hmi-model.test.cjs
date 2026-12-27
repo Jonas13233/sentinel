@@ -111,7 +111,7 @@ test('Rastergröße, Eckkoordinaten, Elementzahl, IDs und Unicode-Beschriftung',
     ['id', [0, 65_536, 1.5, '1'], /ID muss eine Ganzzahl/],
     ['x', [-1, 4, '0', 0.1], /Spalte muss eine Ganzzahl/],
     ['y', [-1, 8, '0', 0.1], /Zeile muss eine Ganzzahl/],
-    ['type', ['Lamp', 'input', null], /Erlaubt sind Lampe, Textanzeige, Diagramm und Taster\./],
+    ['type', ['Lamp', 'output', null], /Erlaubt sind Lampe, Textanzeige, Diagramm und Taster\./],
     ['label', ['', ' A', 'A ', '\u00a0A', 'a'.repeat(49), '🌱'.repeat(49), 'a\nb', 'a\x7fb', 'a\x85b', '\ud800', '\udc00', 42], /Beschriftung/],
   ]) {
     for (const value of values) {
@@ -120,6 +120,21 @@ test('Rastergröße, Eckkoordinaten, Elementzahl, IDs und Unicode-Beschriftung',
     }
   }
   assert.equal(hmi.validate(doc(project(), [{ ...grid[0], label: 'Verlauf 👩‍🔬' }])).items[0].label, 'Verlauf 👩‍🔬');
+});
+
+test('Eingangstaster nur ab HMI-Version 2 an exakt gebundenem I-Symbol', () => {
+  const picture = hmi.decode(example('symbolik.bedienung.hmi.json'));
+  assert.equal(picture.version, 2);
+  assert.equal(picture.items[0].type, 'input');
+  assert.equal(picture.items[0].point, 'Start');
+  assert.deepEqual(picture.project, project());
+  assert.deepEqual(hmi.decode(bytes(hmi.encode(picture))), picture);
+  invalid({ ...picture, version: 1 }, /Eingangstaster benötigen HMI-Version 2/);
+  invalid({ ...picture, version: 3 }, /Version/);
+  for (const point of ['Lampe', 'START', 'S5.I0', null]) {
+    invalid({ ...picture, items: [{ ...picture.items[0], point }] }, /I-Symbol|Symbolnamen/);
+  }
+  invalid({ ...picture, items: [{ ...picture.items[0], role: 'Leitung' }] }, /nicht erlaubte Felder/);
 });
 
 test('Signalbindung ist exakt; Mehrfachverwendung erlaubt; Taster hat nur null', () => {

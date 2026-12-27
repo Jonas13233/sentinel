@@ -361,7 +361,10 @@ prüfen und **Bild übernehmen** wählen. Nach **RUN (Start)** im **E/A-Monitor*
 Abruf, der Lampenverlauf sammelt die letzten bis zu 64 GET-Beobachtungen.
 **Verläufe leeren** leert nur den lokalen HMI-Verlauf, nicht die Signalaufzeichnung.
 
-Das Bild ist eine getrennte lokale Datei, keine Simulator- oder Anlagensteuerung.
+Im Engineering-Simulator bleiben **Eingangstaster** gesperrt. Für **EIN/AUS**
+mit eigenen Rollen gibt es die [separate HMI-Bedienseite](HMI-DIENST.md#bedienseite-im-browser)
+und [ein zweites Beispielbild](examples/symbolik.bedienung.hmi.json).
+Auch dort wird nur simuliert. Das Bild ist eine getrennte lokale Datei.
 **Neues Bild** bindet ein leeres Raster an den aktuellen symbolischen ST-Entwurf;
 bei abweichendem oder nicht bestätigtem Projekt gibt es keine Livewerte. Siehe
 [HMI-Bild: Nachbau, Prüfschritte, Grenzen und Tests](HMI.md).

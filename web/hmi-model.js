@@ -8,7 +8,7 @@
   const MAX_BYTES_MESSAGE = "Die HMI-Bilddatei überschreitet die Grenze von 1 MiB (1.048.576 UTF-8-Bytes).";
   const MAX_PROJECT_BYTES = 65536;
   const MAX_PROJECT_BYTES_MESSAGE = "Der eingebettete ST-Entwurf überschreitet als V2-Projektdatei die Grenze von 64 KiB (65.536 UTF-8-Bytes).";
-  const types = new Set(["lamp", "display", "chart", "button"]);
+  const types = new Set(["lamp", "display", "chart", "button", "input"]);
   const identifier = /^[A-Za-z_][A-Za-z0-9_]*$/;
   const objectSource = Function.prototype.toString.call(Object);
   const diagnostics = new WeakSet();
@@ -133,7 +133,7 @@
   function snapshotDocument(value) {
     const source = record(value, ["format", "version", "project", "items"], "HMI-Bild");
     if (source.format !== FORMAT) fail("Die Datei hat nicht das erwartete Format sentinel-hmi.");
-    if (source.version !== VERSION) fail("Die HMI-Bildversion wird nicht unterstützt; erwartet wird Version 1.");
+    if (source.version !== VERSION && source.version !== 2) fail("Erwartet wird HMI-Version 1 oder 2.");
     const project = snapshotProject(source.project);
     // Untergrenze der Dateigröße: mehrfache lange Symbolreferenzen vor dem Serialisieren begrenzen.
     let symbolBytes = project.symbols.reduce((sum, { name }) => sum + name.length, 0);
@@ -148,6 +148,7 @@
       ids.add(id);
       const { type, label, point } = input;
       if (!types.has(type)) fail(`${title}: Erlaubt sind Lampe, Textanzeige, Diagramm und Taster.`);
+      if (type === "input" && source.version !== 2) fail(`${title}: Eingangstaster benötigen HMI-Version 2.`);
       if (typeof label !== "string" || label.length === 0 || label.length > 96 || label !== label.trim()
           || /[\p{Cc}\uD800-\uDFFF]/u.test(label) || Array.from(label).length > 48) {
         fail(`${title}: Die Beschriftung muss aus 1 bis 48 Unicode-Zeichen ohne Rand-Leerraum oder Steuerzeichen bestehen.`);
@@ -161,12 +162,15 @@
         if (point !== null) fail(`${title}: Ein Taster für „Verläufe leeren“ darf kein Signal haben.`);
       } else {
         if (!names.has(point)) fail(`${title}: Das Signal muss exakt einem Symbolnamen des gespeicherten ST-Entwurfs entsprechen.`);
+        if (type === "input" && !project.symbols.some(s => s.name === point && s.port === "I")) {
+          fail(`${title}: Ein Eingangstaster benötigt ein I-Symbol, keinen Sollausgang.`);
+        }
         symbolBytes += point.length;
         if (symbolBytes > MAX_BYTES) fail(MAX_BYTES_MESSAGE);
       }
       return { id, type, label, x, y, point };
     });
-    return { format: FORMAT, version: VERSION, project, items };
+    return { format: FORMAT, version: source.version, project, items };
   }
 
   function boundedJson(snapshot) {
