@@ -18,6 +18,8 @@ def _utc(stamp):
 
 
 def reason(error):
+    if isinstance(error, SystemExit):
+        return "Vorzeitiges Programmende"
     if isinstance(error, (_Stop, KeyboardInterrupt)):
         return "Abbruch angefordert"
     if isinstance(error, (WireError, ScanError)):

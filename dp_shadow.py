@@ -41,7 +41,7 @@ class _ShadowLink(_DiagnosticLink):
     def __exit__(self, *args):
         try:
             return super().__exit__(*args)
-        except Exception as exc:
+        except (Exception, KeyboardInterrupt, SystemExit) as exc:
             self._mark("Schließen des Adapters fehlgeschlagen", error=exc)
             raise
 
@@ -143,7 +143,7 @@ class _ShadowLink(_DiagnosticLink):
                 if self._verified:
                     try:
                         self._finish(uncertain)
-                    except Exception as exc:
+                    except (Exception, KeyboardInterrupt, SystemExit) as exc:
                         raise WireError(f"Abschluss-Nulltransfer nicht bestätigt: {reason(exc)}") from exc
 
     def run(self, rounds, cancel):
@@ -218,7 +218,7 @@ class _ShadowLink(_DiagnosticLink):
                         self._progress.scan(trace.count, stamp, trace.intervals())
                         self._guard()
                 complete = True
-            except Exception as exc:
+            except (Exception, KeyboardInterrupt, SystemExit) as exc:
                 if configuring is not None:
                     failure = WireError("Parametrierung begonnen, Bereitschaft und Nulltransfer nicht bestätigt: "
                                         f"{reason(exc)}")
@@ -229,7 +229,7 @@ class _ShadowLink(_DiagnosticLink):
             finally:
                 try:
                     self._shutdown(not complete)
-                except Exception as exc:
+                except (Exception, KeyboardInterrupt, SystemExit) as exc:
                     self._mark("Abschlussfehler", error=exc)
                     raise
                 else:
@@ -349,7 +349,7 @@ def main(argv=None):
             trace = _run(port, scan, rounds, events=events, service=args.service)
             if trace.count != rounds:
                 raise WireError("Anzahl der bestätigten Rechenrunden stimmt nicht.")
-        except (Exception, KeyboardInterrupt) as exc:
+        except (Exception, KeyboardInterrupt, SystemExit) as exc:
             events.failed(exc)
             print(events.report(), file=sys.stderr)
             return 1

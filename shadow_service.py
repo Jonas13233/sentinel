@@ -4,7 +4,7 @@ import os
 import select
 import sys
 import termios
-from threading import Thread
+from threading import Event, Thread
 from time import monotonic_ns
 
 from live_wire import WireError, _Stop
@@ -87,6 +87,7 @@ class Terminal:
 def supervise(exchange, cancelled, terminal, identity, rounds):
     """Der Arbeiter besitzt den Adapter bis nach Abschluss und Schließen."""
     progress = Progress()
+    release = Event()
     stopping = False
     result = failure = control_error = None
 
@@ -96,15 +97,25 @@ def supervise(exchange, cancelled, terminal, identity, rounds):
     def worker():
         nonlocal result, failure
         try:
+            release.wait()
+            if stop_requested():
+                raise _Stop()
             result = exchange(stop_requested, progress)
         except BaseException as exc:
             failure = exc
 
-    if cancelled() or terminal.read(0) is not None:
-        raise WireError("Abbruch oder ausstehende Terminaleingabe vor dem Start.")
+    def check_start():
+        if cancelled() or terminal.read(0) is not None:
+            raise WireError("Abbruch oder ausstehende Terminaleingabe vor dem Start.")
+
+    check_start()
     thread = Thread(target=worker, name="sentinel-dp-shadow", daemon=False)
-    thread.start()
     try:
+        # Erst nach erfolgreichem Threadstart und erneuter Terminalprüfung
+        # darf der Arbeiter den Adapterpfad auflösen.
+        thread.start()
+        check_start()
+        release.set()
         while thread.is_alive() and not cancelled():
             command = terminal.read(50)
             if command is None:
@@ -127,19 +138,29 @@ def supervise(exchange, cancelled, terminal, identity, rounds):
                     if expired or progress.current is not snapshot:
                         message = "Momentaufnahme überholt · stand erneut anfordern."
                     terminal.show(message)
-    except Exception as exc:
+    except (Exception, KeyboardInterrupt, SystemExit) as exc:
         stopping = True
         control_error = exc
     finally:
-        if thread.is_alive():
+        if not release.is_set() or thread.is_alive():
             stopping = True
-        thread.join()
+        release.set()
+        if thread.ident is not None:
+            thread.join()
     if control_error is not None:
         if failure is not None and not isinstance(failure, _Stop):
             raise WireError(f"Bedienung: {reason(control_error)} · Busarbeiter: {reason(failure)}") from failure
+        if isinstance(control_error, SystemExit):
+            raise WireError("Bedienung vorzeitig beendet.") from control_error
         raise control_error
     if failure is not None:
+        if isinstance(failure, SystemExit):
+            raise WireError("Busarbeiter vorzeitig beendet.") from failure
         raise failure
     if stopping or cancelled():
         raise _Stop()
+    # Der Arbeiter kann während eines stand-Befehls fertig werden.
+    # Bei ungelesener Eingabe den Lauf nicht als Erfolg bescheinigen.
+    if terminal.read(0) is not None:
+        raise WireError("Ausstehende Terminaleingabe beim Abschluss. Versuch abgebrochen.")
     return result

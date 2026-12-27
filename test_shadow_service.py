@@ -366,6 +366,92 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual((code, asks, opens), (1, 1, 0))
         self.assertIn("ausstehende Terminaleingabe", err)
 
+    def test_terminal_failure_or_input_during_thread_start_prevents_open(self):
+        for pending in (b"stop\n", b"stand\n", b"", BrokenPipeError(), SystemExit(0)):
+            with self.subTest(pending=pending):
+                self.path.write_bytes(encode())
+                self.terminal.read.side_effect = [None, pending]
+                code, _, err, asks, opens = self.invoke()
+                self.assertEqual((code, asks, opens, self.bus.dx), (1, 1, 0, 0), err)
+                self.assertIn("Versuch fehlgeschlagen", err)
+                self.terminal.show.assert_not_called()
+
+    def test_failed_thread_start_does_not_release_adapter_or_leave_worker(self):
+        for started in (False, True):
+            with self.subTest(started=started):
+                workers = []
+
+                class Worker(threading.Thread):
+                    def start(self):
+                        workers.append(self)
+                        if started:
+                            super().start()
+                        raise RuntimeError("Startfehler")
+
+                exchange, terminal = Mock(), Mock()
+                terminal.read.return_value = None
+                with (patch.object(service, "Thread", Worker), self.assertRaisesRegex(RuntimeError, "Startfehler")):
+                    service.supervise(exchange, lambda: False, terminal, "Test", 2)
+                exchange.assert_not_called()
+                self.assertFalse(workers[0].is_alive())
+
+    def test_stop_behind_stand_at_close_suppresses_success(self):
+        closed = threading.Event()
+
+        def finish():
+            self.bus.closed = True
+            closed.set()
+
+        def read(timeout):
+            if not timeout:
+                return b"stop\n" if closed.is_set() else None
+            self.release.set()
+            self.assertTrue(closed.wait(3))
+            worker, = self.owner
+            worker.join(3)
+            self.assertFalse(worker.is_alive())
+            return b"stand\n"
+
+        self.bus.close = finish
+        self.terminal.read.side_effect = read
+        code, _, err, _, opens = self.invoke()
+        self.assertEqual((code, opens, self.bus.dx), (1, 1, 18), err)
+        self.assertIn("Terminaleingabe beim Abschluss", err)
+        self.assertIn("Beide Abschlussrunden beantwortet", err)
+        self.terminal.show.assert_not_called()
+
+    def test_terminal_exit_zero_still_stops_and_reports_failure(self):
+        self.terminal.show.side_effect = SystemExit(0)
+        code, _, err, _, _ = self.invoke()
+        self.assertEqual((code, self.bus.dx), (1, 15), err)
+        self.assertIn("Bedienung vorzeitig beendet", err)
+        self.assertIn("Rechenrunde 2 · Abbruch angefordert", err)
+        self.assertIn("Beide Abschlussrunden beantwortet", err)
+
+    def test_worker_exit_zero_on_close_never_returns_success(self):
+        def fail():
+            self.bus.closed = True
+            raise SystemExit(0)
+
+        self.bus.close = fail
+        code, _, err, _, _ = self.invoke()
+        self.assertEqual((code, self.bus.dx), (1, 18), err)
+        self.assertIn("Schließen des Adapters fehlgeschlagen · Vorzeitiges Programmende", err)
+        self.assertIn("Busarbeiter vorzeitig beendet", err)
+
+    def test_worker_exit_and_shutdown_failure_are_reported_separately(self):
+        def fail(progress, *args):
+            self.bus.lost = True
+            raise SystemExit("intern")
+
+        self.marker = 6
+        with patch.object(service.Progress, "scan", fail):
+            code, _, err, _, _ = self.invoke()
+        self.assertEqual((code, self.bus.dx), (1, 10), err)
+        self.assertIn("Rechenrunde 1 · Vorzeitiges Programmende", err)
+        self.assertIn("Abschlussfehler · Abschluss-Nulltransfer nicht bestätigt", err)
+        self.assertNotIn("intern", err)
+
     def test_plain_cli_confirmation_does_not_authorize_service(self):
         old = f"NULLRUN M0 S1 S2 S3 2 {sha256(encode()).hexdigest()[:12]} {STAND} {NONCE}"
         code, _, err, asks, opens = self.invoke(answer=old)

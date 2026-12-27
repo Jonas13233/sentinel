@@ -454,8 +454,12 @@ Umleitung, keinen zweiten Leser, keine gemeinsam genutzte Sitzung.
    rekonstruiert der Dienst aus dem vorbereiteten Scan den Master, die
    geordneten Stationsadressen mit Identnummern und den ST-Quelltext.
    Weicht das Ergebnis vom übernommenen RAM-Ziel ab, gibt es keinen
-   Startdialog und keine Adapteröffnung. Bei schon anstehender
-   Terminaleingabe bricht der Dienst vor der Adapteröffnung ab. Der
+   Startdialog und keine Adapteröffnung. Vor und unmittelbar nach dem
+   Start des Busarbeiters prüft die Bedienung das Terminal. Erst nach
+   der zweiten Prüfung darf der Arbeiter den Adapterpfad auflösen.
+   Bereits lesbare Eingabe, EOF oder ein Lesefehler verhindern die
+   Freigabe. Erst danach eintreffende Befehle können sich mit dem
+   Öffnen überschneiden. Der
    Arbeiter führt Prüfung, Nullrunden, Berechnung und Abschluss unabhängig
    von Browser und weiteren Befehlen aus. Die Grenzen **1–256 Runden,
    höchstens drei Stationen und 10 s für Vor- und Rechenrunden** bleiben.
@@ -478,11 +482,21 @@ Umleitung, keinen zweiten Leser, keine gemeinsam genutzte Sitzung.
    Die Zeile altert nach der Ausgabe; sie ist weder eine laufende Anzeige
    noch eine elektrische Rückmeldung oder die abschließende Vergleichszeile.
 4. `stop` und Enter, `ende`, Ctrl+C, SIGTERM oder SIGHUP fordern den
-   Abbruch an. Jede andere oder unvollständige Eingabe, EOF oder ein
+   Abbruch an. Jede andere oder unvollständig gelesene Eingabe, EOF oder ein
    Ausgabefehler beim Status bricht ebenfalls ab. Kein Nachladen, kein
    zweiter Start. Ein Abbruch ergibt Exitcode 1, keine Messreihe und
    keine Vergleichszeile. Das Ende der Abschlussversuche und das
    Schließen des Adapters abwarten. Bei Unklarheit unabhängig abschalten.
+
+Der Zeilenmodus liefert getippte Zeichen normalerweise **erst mit Enter**.
+Nach Ende des Arbeiters prüft die Bedienung das Terminal ein letztes Mal.
+Noch lesbare Eingabe (auch ein unbearbeitetes `stand` oder ein `stop`
+hinter der letzten Statusabfrage) verhindert den Erfolgsbeleg. Spätere
+Zeilen gehören nicht mehr zum Versuch, auch wenn die Ausgabe noch läuft.
+Ein vorzeitiger Python-Ausstieg (`SystemExit`, auch mit Code 0) in der
+Bedienung oder im Busarbeiter während des bestätigten Versuchs zählt
+als Fehler. Das gilt auch beim Schließen des Adapters. Ein hängender
+Treiberaufruf kann weiterhin den Abschluss und die Ausgabe verhindern.
 
 Die Bedienung prüft die Eingabe mit maximal 50 ms Wartezeit je
 `poll`-Aufruf. Für die kurzen Bedienzugriffe wird der jeweilige
