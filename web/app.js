@@ -9,7 +9,13 @@ const symbolRows = byId("symbol-rows");
 const addSymbol = byId("add-symbol");
 const validateButton = byId("validate");
 const diagnostics = byId("diagnostics");
+const kopNew = byId("kop-new");
+const kopToST = byId("kop-st");
+const kopPanel = byId("kop-panel");
+const kopRoot = byId("kop-editor");
+const kopAPI = window.SentinelKOP;
 const bits = 16;
+const maxProjectBytes = 65536;
 // Keep the offline symbol checks in sync with runtime.py's _ST_KEYWORDS.
 const stKeywords = new Set(`
   ABSTRACT ACTION AND ANY ANY_BIT ANY_DATE ANY_DERIVED ANY_ELEMENTARY ANY_INT
@@ -29,7 +35,7 @@ const stKeywords = new Set(`
   WSTRING XOR
 `.trim().split(/\s+/));
 const symbolControls = { name: "Name", address: "Station", port: "Port", bit: "Bit", remove: "Entfernen" };
-const diagnosticFields = { program: "Programm", symbols: "Symbole", addresses: "Stationsadressen", project: "Projekt" };
+const diagnosticFields = { program: "Programm", graph: "Kontaktplan", symbols: "Symbole", addresses: "Stationsadressen", project: "Projekt" };
 const stationViews = new Map();
 const symbolViews = [];
 const localViews = new Map();
@@ -38,9 +44,14 @@ let baseline = null;
 let online = false;
 let reading = null;
 let writing = null;
+let stopQueued = false;
 let importing = false;
+let operandDirty = false;
 let hardwareReading = false;
 let validationDraft = null;
+let draftGraph;
+let draftReplacement = 0;
+const hiddenST = new Map();
 const simulatorFreshnessMs = 1500;
 const simulatorListeners = new Set();
 let simulatorDeadline = null;
@@ -55,12 +66,22 @@ const sameAddresses = (a, b) => a === b || (a !== null && b !== null
   && a.length === b.length && a.every((value, i) => value === b[i]));
 const sameSymbol = (a, b) => a.name === b.name && a.address === b.address && a.port === b.port && a.bit === b.bit;
 const sameSymbols = (a, b) => a.length === b.length && a.every((symbol, i) => sameSymbol(symbol, b[i]));
-const sameProject = (a, b) => a.program === b.program && sameAddresses(a.addresses, b.addresses)
-  && sameSymbols(a.symbols, b.symbols);
+// Array order is part of the project; JSON object member order isn't.
+function sameGraph(a, b) {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object" || Array.isArray(a) !== Array.isArray(b)) return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every((key) => Object.hasOwn(b, key) && sameGraph(a[key], b[key]));
+}
+
+const isKOP = (project) => !!project && Object.hasOwn(project, "graph");
+const sameProject = (a, b) => a === b || (!!a && !!b && a.program === b.program && sameAddresses(a.addresses, b.addresses)
+  && sameSymbols(a.symbols, b.symbols) && sameGraph(a.graph, b.graph));
 const projectOf = (snapshot) => ({
   addresses: snapshot.stations.map((station) => station.address),
   program: snapshot.program,
   symbols: (snapshot.symbols ?? []).map(({ name, address, port, bit }) => ({ name, address, port, bit })),
+  ...(isKOP(snapshot) ? { graph: snapshot.graph } : {}),
 });
 const addressMessage = "Ungültige Adressliste: nur eindeutige ganze Zahlen von 0 bis 125, außer 2.";
 
@@ -123,10 +144,17 @@ function readSymbols() {
 }
 
 function readDraft() {
-  return { addresses: readAddresses(), program: normalizeProgram(editor.value), symbols: readSymbols() };
+  const project = { addresses: readAddresses(), program: draftGraph === undefined ? normalizeProgram(editor.value) : "", symbols: readSymbols() };
+  if (draftGraph !== undefined) project.graph = draftGraph;
+  return project;
 }
 
+const stToolsAvailable = () => draftGraph === undefined && !isKOP(state);
+
 function getSimulatorSnapshot() {
+  if (!stToolsAvailable()) return {
+    project: null, error: "Kontaktpläne sind nicht für die ST-E/A-Zuordnung verfügbar.", stations: null, mode: null,
+  };
   if (importing) return {
     project: null, error: "ST-Projektdatei wird importiert. Warten Sie, bis der Import abgeschlossen ist.",
     stations: null, mode: null,
@@ -185,7 +213,7 @@ function simulatorPageVisible() {
 function confirmSimulatorRead({ started, epoch }) {
   clearSimulatorConfirmation();
   const deadline = started + simulatorFreshnessMs;
-  if (!simulatorPageVisible() || importing || epoch !== simulatorEpoch || performance.now() >= deadline) return;
+  if (!simulatorPageVisible() || !stToolsAvailable() || importing || epoch !== simulatorEpoch || performance.now() >= deadline) return;
   simulatorDeadline = deadline;
   function expire() {
     const remaining = deadline - performance.now();
@@ -210,9 +238,7 @@ function invalidateSimulatorPage() {
 }
 
 function dirty(draft = readDraft()) {
-  return baseline !== null && (draft.program !== normalizeProgram(baseline.program)
-    || draft.addresses === null || !sameAddresses(draft.addresses, baseline.addresses)
-    || !sameSymbols(draft.symbols, baseline.symbols));
+  return baseline !== null && !sameProject(draft, { ...baseline, program: normalizeProgram(baseline.program) });
 }
 
 function warnBeforeUnload(event) {
@@ -231,9 +257,45 @@ function element(tag, label, className) {
   return node;
 }
 
-function updateControls() {
+function showProjectKind(kop) {
+  // Preserve the elements' previous visibility when returning to ST.
+  if (kop) {
+    for (const node of stOnly) {
+      if (!hiddenST.has(node)) {
+        const display = legacySTHooks && node.style ? node.style.display ?? "" : undefined;
+        hiddenST.set(node, { hidden: node.hidden, display });
+        // Older style sheets may override the browser's default [hidden] rule.
+        if (legacySTHooks && node.style) node.style.display = "none";
+      }
+      if (!node.hidden) node.hidden = true;
+    }
+  } else {
+    for (const [node, { hidden, display }] of hiddenST) {
+      node.hidden = hidden;
+      if (display !== undefined) node.style.display = display;
+    }
+    hiddenST.clear();
+  }
+  if (kopPanel) kopPanel.hidden = !kop;
+  if (kopNew) kopNew.hidden = kop;
+  if (kopToST) kopToST.hidden = !kop;
+  setText(validateButton, kop ? "KOP prüfen" : "ST prüfen");
+}
+
+const kopLocked = () => !online || state?.mode !== "STOP" || writing === "RUN";
+const usesKOP = () => draftGraph !== undefined || isKOP(state);
+const canSwitchDraft = () => !kopLocked() && !writing && !importing;
+const canEditKOP = () => !!kopView && draftGraph !== undefined && !kopLocked() && !importing;
+const kopRunBlocked = () => isKOP(state) && state.run_epoch === undefined;
+// In STOP, a new STOP can still invalidate a pending RUN from another client.
+const canStop = () => !!state && !stopQueued && writing !== "STOP"
+  && (!online || state.mode === "RUN" || writing === "RUN" || state.run_epoch !== undefined || isKOP(state));
+
+function updateControls({ syncKOP = true } = {}) {
   const enabled = online && !writing;
   const draft = readDraft();
+  const kop = isKOP(draft);
+  const readOnlyKOP = kop && !kopView;
   // Reverting an edit must not revive values from a GET started before the revert.
   if (simulatorDraft && !sameProject(simulatorDraft, draft)) invalidateSimulatorConfirmation();
   simulatorDraft = draft;
@@ -242,32 +304,41 @@ function updateControls() {
   const invalid = (addresses === null ? addressMessage : problem?.message) ?? "";
   const changed = dirty(draft);
   const conflict = state && !sameProject(baseline, projectOf(state));
-  editor.disabled = state === null;
-  addressesField.disabled = state?.mode !== "STOP";
+  editor.disabled = state === null || kop;
+  showProjectKind(kop);
+  if (kopNew) kopNew.disabled = kop || !canSwitchDraft() || !kopView || typeof kopAPI.create !== "function" || !addresses;
+  if (kopToST) kopToST.disabled = !kop || !canSwitchDraft();
+  const symbolsLocked = readOnlyKOP || (usesKOP() && (kopLocked() || importing || operandDirty));
+  addressesField.disabled = state?.mode !== "STOP" || symbolsLocked;
   addressesField.setAttribute("aria-invalid", String(addresses === null));
-  byId("run").disabled = !enabled || importing || state.mode === "RUN" || changed || conflict;
-  byId("stop").disabled = !enabled || state.mode === "STOP";
-  byId("save").disabled = !enabled || importing || state.mode !== "STOP" || !changed || conflict || !!invalid;
-  byId("discard").disabled = !enabled || importing || (!changed && !conflict);
-  byId("export").disabled = !state || !!invalid;
-  byId("import").disabled = !state || importing;
-  validateButton.disabled = !online || importing;
-  addSymbol.disabled = !state;
-  setText(byId("draft"), !state ? "" : conflict
+  byId("run").disabled = !enabled || importing || operandDirty || state.mode === "RUN" || changed || conflict || kopRunBlocked();
+  byId("stop").disabled = !canStop();
+  byId("save").disabled = !enabled || importing || operandDirty || state.mode !== "STOP" || !changed || conflict || !!invalid || readOnlyKOP;
+  byId("discard").disabled = !enabled || importing || (!operandDirty && !changed && !conflict);
+  byId("export").disabled = !state || operandDirty || !!invalid;
+  byId("import").disabled = !state || importing || (usesKOP() && kopLocked());
+  validateButton.disabled = !online || importing || operandDirty;
+  addSymbol.disabled = !state || symbolsLocked;
+  const draftStatus = !state ? "" : conflict
     ? "Serverprojekt geändert. Der Entwurf bleibt erhalten. Sichern Sie ihn vor dem Laden des Serverstands."
+      + (isKOP(state) !== kop ? ` Serverprojekt: ${kop ? "ST" : "KOP"}, Entwurf: ${kop ? "KOP" : "ST"}.` : "")
       + (invalid ? ` Für den JSON-Export korrigieren: ${invalid}` : "")
-    : invalid || (changed ? "Ungespeicherte Änderungen" : "Entspricht dem zuletzt gelesenen Simulatorprojekt"));
-  if (changed) window.addEventListener("beforeunload", warnBeforeUnload);
+    : invalid || (changed ? "Ungespeicherte Änderungen" : "Entspricht dem zuletzt gelesenen Simulatorprojekt");
+  const operandStatus = operandDirty ? " Operand noch nicht übernommen. Eingabe übernehmen oder verwerfen." : "";
+  const runStatus = online && kopRunBlocked() ? " RUN nicht verfügbar: Der Simulator meldet keine Startfreigabe für KOP." : "";
+  setText(byId("draft"), draftStatus + operandStatus + runStatus + (readOnlyKOP ? " Kontaktplan-Editor nicht verfügbar (nur lesbar)." : ""));
+  if (changed || operandDirty) window.addEventListener("beforeunload", warnBeforeUnload);
   else window.removeEventListener("beforeunload", warnBeforeUnload);
   for (const view of stationViews.values()) {
     for (const button of view.inputs) button.disabled = !enabled;
     setText(view.status, online ? "Im Simulator vorhanden" : "E/A-Werte nicht verfügbar");
   }
-  updateSymbolRows(draft, problem);
+  updateSymbolRows(draft, problem, symbolsLocked);
   if (validationDraft && (!online || !validationIsCurrent(validationDraft, draft))) clearValidation();
+  if (syncKOP) kopView?.sync({ graph: draft.graph ?? null, addresses, symbols: draft.symbols, editable: canEditKOP() });
   bench?.sync(draft);
   library?.sync(draft);
-  notifySimulatorSnapshot();
+  if (syncKOP) notifySimulatorSnapshot();
 }
 
 function setInputValue(field, value) {
@@ -329,6 +400,7 @@ function createSymbolRow() {
     select.addEventListener("change", updateControls);
   }
   remove.addEventListener("click", () => {
+    if (remove.disabled) return;
     const index = symbolViews.indexOf(view);
     symbolViews.splice(index, 1);
     row.remove();
@@ -340,7 +412,7 @@ function createSymbolRow() {
   return view;
 }
 
-function updateSymbolRows(draft, problem) {
+function updateSymbolRows(draft, problem, readOnly) {
   if (!symbolViews.length) return;
   const saved = new Map((state?.symbols ?? []).map((symbol) => [symbol.name, symbol]));
   const stations = new Map((state?.stations ?? []).map((station) => [station.address, station]));
@@ -355,6 +427,7 @@ function updateSymbolRows(draft, problem) {
     setStationOptions(view, draft.addresses);
     for (const [key, label] of Object.entries(symbolControls)) {
       const control = view[key];
+      control.disabled = readOnly;
       const ariaLabel = `Symbol ${index + 1}: ${label}`;
       if (control.getAttribute("aria-label") !== ariaLabel) control.setAttribute("aria-label", ariaLabel);
       if (key !== "remove") {
@@ -472,7 +545,7 @@ function renderStations(stations) {
 }
 
 function renderLocals() {
-  const values = online ? state?.locals : null;
+  const values = online && !isKOP(state) ? state?.locals : null;
   const entries = values && typeof values === "object" && !Array.isArray(values)
     ? Object.entries(values).filter(([, value]) => typeof value === "boolean" || Number.isSafeInteger(value))
     : [];
@@ -505,10 +578,17 @@ function setProgram(program) {
   }
 }
 
-function showDraft(project) {
+function setDraftLogic(project) {
+  draftReplacement++;
   bench?.invalidateDraft();
   library?.invalidateDraft();
+  if (validationDraft) clearValidation();
+  draftGraph = project.graph;
   setProgram(project.program);
+}
+
+function showDraft(project) {
+  setDraftLogic(project);
   setInputValue(addressesField, project.addresses.join(", "));
   setDraftSymbols(project.symbols, project.addresses);
 }
@@ -516,12 +596,16 @@ function showDraft(project) {
 function applyState(next, { discard = false, savedDraft = null, simulatorRead = null } = {}) {
   const project = projectOf(next);
   if (savedDraft) {
-    // Nach dem Absenden bearbeitete Felder nicht durch die Antwort ersetzen.
-    if (editor.value === savedDraft.program) setProgram(project.program);
-    if (addressesField.value === savedDraft.addressText) setInputValue(addressesField, project.addresses.join(", "));
-    if (sameSymbols(readSymbols(), savedDraft.symbols)) setDraftSymbols(project.symbols, readAddresses());
+    // Bewahre nach dem Absenden ersetzte Entwürfe und einzeln geänderte Felder.
+    if (!operandDirty && draftReplacement === savedDraft.replacement) {
+      if (draftGraph === undefined && editor.value === savedDraft.program) setProgram(project.program);
+      if (sameGraph(draftGraph, savedDraft.graph)) draftGraph = project.graph;
+      if (addressesField.value === savedDraft.addressText) setInputValue(addressesField, project.addresses.join(", "));
+      if (sameSymbols(readSymbols(), savedDraft.symbols)) setDraftSymbols(project.symbols, readAddresses());
+    }
     baseline = project;
-  } else if (discard || (writing !== "project" && (!baseline || (!sameProject(baseline, project) && !dirty())))) {
+  } else if (discard || (!operandDirty && writing !== "project" && (!baseline
+      || (isKOP(baseline) === isKOP(project) && !sameProject(baseline, project) && !dirty())))) {
     baseline = project;
     showDraft(project);
     // Adopting this GET's own project is not a local draft change.
@@ -579,11 +663,22 @@ async function requestState(path, payload) {
   if (!data || !["RUN", "STOP"].includes(data.mode) || !Number.isFinite(data.cycle_ms)
       || typeof data.program !== "string" || !Array.isArray(data.stations)
       || (Object.hasOwn(data, "scan_error") && typeof data.scan_error !== "string")
+      || (Object.hasOwn(data, "run_epoch") && (typeof data.run_epoch !== "string"
+        || data.run_epoch.length !== 32 || /[^0-9a-f]/.test(data.run_epoch)))
       || !data.stations.every((station) => station
         && Number.isInteger(station.inputs) && Number.isInteger(station.outputs))
       || !validAddresses(data.stations.map((station) => station.address))
       || (Object.hasOwn(data, "symbols") && symbolProblem(data.symbols, data.stations.map((station) => station.address)))) {
     throw new Error("Ungültige Zustandsantwort");
+  }
+  if (isKOP(data)) {
+    if (data.program !== "" || !Object.hasOwn(data, "symbols") || !data.graph
+        || data.graph.language !== "KOP" || !Array.isArray(data.graph.rungs)) {
+      throw new Error("Ungültige KOP-Zustandsantwort");
+    }
+    // Validate without replacing the graph used to compare against the submitted project.
+    // Without the optional editor, retain it as read-only KOP, not ST.
+    if (typeof kopAPI?.normalize === "function") kopAPI.normalize(data.graph);
   }
   return data;
 }
@@ -611,49 +706,87 @@ function poll() {
     .finally(() => { reading = null; });
 }
 
-async function write(path, payload, savedDraft = null) {
-  if (writing || !online) return;
-  writing = path;
+async function write(path, payload, savedDraft = null, runNotice = "") {
+  const operation = path === "mode" ? payload.mode : path;
+  const starting = operation === "RUN";
+  const stopping = operation === "STOP";
+  const report = (message) => setText(byId("feedback"), runNotice ? `${runNotice} ${message}` : message);
+  if (stopping ? !state : !online) return;
+  if (writing) {
+    if (stopping && writing !== "STOP" && !stopQueued) {
+      stopQueued = true;
+      updateControls();
+      report("STOP vorgemerkt …");
+    }
+    return;
+  }
+  writing = operation;
   updateControls();
-  setText(byId("feedback"), "Übertrage Änderung …");
+  report(stopping ? "Übertrage STOP …" : "Übertrage Änderung …");
+  let runFailure = "";
   try {
     // Ein älterer GET darf eine bestätigte Änderung nicht überschreiben.
     await reading;
-    if (path === "mode" && payload.mode === "RUN"
-        && (!online || dirty() || importing || !sameProject(payload.expected, projectOf(state)))) {
-      setText(byId("feedback"), "Start abgebrochen: Prüfen Sie den aktuellen Projektstand.");
-      return;
+    if (starting) {
+      if (stopQueued) {
+        runFailure = "Start abgebrochen: STOP wurde vorgemerkt.";
+      } else if (!online || operandDirty || dirty() || importing || !sameProject(payload.expected, projectOf(state))) {
+        runFailure = "Start abgebrochen: Prüfen Sie den aktuellen Projektstand.";
+      } else if (payload.run_epoch !== state.run_epoch) {
+        // Never replace the epoch captured at the click with one seen by this GET.
+        runFailure = "Start abgebrochen: Startfreigabe hat sich geändert. Für einen neuen Start erneut RUN wählen.";
+      }
+      if (runFailure) {
+        report(runFailure);
+        return;
+      }
     }
-    if (path === "project" && (!online || state.mode !== "STOP" || !sameProject(payload.expected, projectOf(state)))) {
+    if (operation === "project" && (!online || operandDirty || state.mode !== "STOP" || !sameProject(payload.expected, projectOf(state)))) {
       setText(byId("feedback"), "Speichern abgebrochen: Prüfen Sie den aktuellen Projektstand und Modus.");
       return;
     }
-    // Ein noch online angefordertes STOP benötigt nach dem GET keinen aktuellen Zustand.
-    if (!online && !(path === "mode" && payload.mode === "STOP")) {
+    // STOP ist auch bei einem unbestätigten Zustand zulässig.
+    if (!online && !stopping) {
       setText(byId("feedback"), "Änderung abgebrochen: Aktueller Zustand nicht verfügbar.");
       return;
     }
     // A write may change the observed values. Only the next fresh GET confirms them again.
     clearSimulatorConfirmation();
     const next = await requestState(path, payload);
+    const failedStart = starting && next.mode === "STOP" && next.scan_error;
+    const kopInvolved = isKOP(next) || isKOP(payload) || isKOP(payload.expected);
+    if (operation === "project" && kopInvolved && (next.mode !== "STOP" || !sameProject(payload, projectOf(next)))) {
+      throw new Error("Speicherantwort stimmt nicht mit dem gesendeten Projekt in STOP überein.");
+    }
+    if (starting && kopInvolved && ((!failedStart && next.mode !== "RUN") || !sameProject(payload.expected, projectOf(next)))) {
+      throw new Error("RUN-Antwort stimmt nicht mit dem erwarteten Projekt und Modus überein.");
+    }
+    if (stopping && next.mode !== "STOP") throw new Error("STOP wurde nicht bestätigt.");
     applyState(next, { savedDraft });
-    const failedStart = path === "mode" && payload.mode === "RUN" && next.mode === "STOP" && next.scan_error;
-    setText(byId("feedback"), savedDraft
-      ? (dirty() ? "Projekt gespeichert. Neuere Änderungen bleiben im Entwurf." : "Projekt gespeichert.")
-      : failedStart ? "RUN fehlgeschlagen: Simulator bleibt in STOP." : "Änderung übernommen.");
+    if (failedStart) runFailure = "RUN fehlgeschlagen: Simulator bleibt in STOP.";
+    report(savedDraft
+      ? ((operandDirty || dirty()) ? "Projekt gespeichert. Neuere Änderungen bleiben im Entwurf." : "Projekt gespeichert.")
+      : runFailure || (stopping ? "STOP bestätigt." : "Änderung übernommen."));
   } catch (error) {
     markOffline("Zustand unbestätigt – erneute Abfrage");
-    setText(byId("feedback"), "Änderung nicht bestätigt: " + errorText(error));
+    const reason = errorText(error);
+    if (starting) runFailure = `RUN nicht bestätigt: ${reason}.`;
+    report(`${stopping ? "STOP" : "Änderung"} nicht bestätigt: ${reason}`);
   } finally {
     writing = null;
-    updateControls();
-    if (!online) poll();
+    if (stopQueued) {
+      // Wait for the earlier write's browser-side outcome, even on timeout.
+      stopQueued = false;
+      void write("mode", { mode: "STOP" }, null, runFailure);
+    } else {
+      updateControls();
+      if (!online) poll();
+    }
   }
 }
 
 function validationIsCurrent(snapshot, draft = readDraft()) {
-  return validationDraft === snapshot && snapshot.addressText === addressesField.value
-    && snapshot.program === draft.program && sameSymbols(snapshot.symbols, draft.symbols);
+  return !operandDirty && validationDraft === snapshot && snapshot.addressText === addressesField.value && sameProject(snapshot, draft);
 }
 
 function clearValidation() {
@@ -698,7 +831,7 @@ function validDiagnostic(entry) {
 }
 
 async function validateDraft() {
-  if (!online || importing) return;
+  if (!online || importing || operandDirty) return;
   const draft = readDraft();
   const snapshot = { ...draft, addressText: addressesField.value };
   validationDraft = snapshot;
@@ -750,8 +883,7 @@ function mountBenchTransfer() {
   let preview = null;
 
   function projectMatches(draft = readDraft()) {
-    return snapshot && snapshot.addressText === addressesField.value && snapshot.project.program === draft.program
-      && sameSymbols(snapshot.project.symbols, draft.symbols);
+    return stToolsAvailable() && snapshot && snapshot.addressText === addressesField.value && sameProject(snapshot.project, draft);
   }
 
   function currentMapping() {
@@ -795,7 +927,7 @@ function mountBenchTransfer() {
 
   function sync(draft = readDraft()) {
     if (snapshot && !projectMatches(draft)) invalidateDraft();
-    const disabled = !state || importing;
+    const disabled = !state || importing || !stToolsAvailable();
     inspectButton.disabled = disabled || pending !== null;
     previewButton.disabled = disabled || pending !== null || !currentMapping();
     confirmation.disabled = disabled || !preview;
@@ -920,6 +1052,7 @@ function mountBenchTransfer() {
 
 function mountLibrary() {
   const fileInput = byId("library-file");
+  const chooseButton = byId("library-choose");
   const filename = byId("library-filename");
   const checkButton = byId("library-check");
   const insertButton = byId("library-insert");
@@ -935,13 +1068,12 @@ function mountLibrary() {
   let attempt = null;
 
   function canCheck() {
-    return online && !writing && !importing && state?.mode === "STOP" && sameProject(baseline, projectOf(state));
+    return stToolsAvailable() && online && !writing && !importing && state?.mode === "STOP" && sameProject(baseline, projectOf(state));
   }
 
   function isCurrent(record, draft = readDraft(), available = canCheck()) {
     return attempt === record && selected === record.file && available && sameProject(baseline, record.server)
-      && record.addressText === addressesField.value && record.project.program === draft.program
-      && sameSymbols(record.project.symbols, draft.symbols);
+      && record.addressText === addressesField.value && sameProject(record.project, draft);
   }
 
   function clearAttempt() {
@@ -964,6 +1096,13 @@ function mountLibrary() {
   function sync(draft = readDraft()) {
     const available = canCheck();
     if (attempt && !isCurrent(attempt, draft, available)) invalidateDraft();
+    chooseButton.disabled = !stToolsAvailable();
+    if (chooseButton.disabled && selected) {
+      selected = null;
+      status.removeAttribute("aria-busy");
+      setText(filename, "Keine Datei ausgewählt.");
+      setText(status, "");
+    }
     checkButton.disabled = !available || selected?.source === undefined || !!attempt?.busy;
     insertButton.disabled = !attempt?.program || !!attempt.busy;
   }
@@ -1012,11 +1151,13 @@ function mountLibrary() {
     setText(status, "Vorschau bereit: Bibliothek und Gesamtentwurf sind gültig.");
   }
 
-  byId("library-choose").addEventListener("click", () => fileInput.click());
+  chooseButton.addEventListener("click", () => {
+    if (stToolsAvailable()) fileInput.click();
+  });
   fileInput.addEventListener("change", async () => {
     const file = fileInput.files[0];
     fileInput.value = "";
-    if (!file) return;
+    if (!file || !stToolsAvailable()) return;
     clearAttempt();
     const selection = {};
     selected = selection;
@@ -1122,11 +1263,52 @@ function mountLibrary() {
   return { sync, invalidateDraft };
 }
 
+function switchPrompt(draft, toKOP) {
+  if (isKOP(draft) === toKOP) return null;
+  return isKOP(draft) ? "Kontaktplan verwerfen und zu ST wechseln?"
+    : draft.program ? "ST-Quelltext verwerfen und zu KOP wechseln?" : null;
+}
+
+function confirmDraftReplacement(prompt) {
+  if (!operandDirty) return !prompt || window.confirm(prompt);
+  const warning = "Nicht übernommenen Operandentext verwerfen?";
+  if (!window.confirm(prompt ? `${prompt}\n${warning}` : warning)) return false;
+  kopView?.discardOperand?.();
+  // The editor reports the new dirty state synchronously. Do not lose the text
+  // if an incomplete host implementation did not actually discard it.
+  return !operandDirty;
+}
+
 editor.addEventListener("input", updateControls);
 addressesField.addEventListener("input", updateControls);
 validateButton.addEventListener("click", () => void validateDraft());
+kopNew?.addEventListener("click", () => {
+  if (kopNew.disabled || !canSwitchDraft() || !kopView) return;
+  const draft = readDraft();
+  if (isKOP(draft) || !draft.addresses) return;
+  const prompt = switchPrompt(draft, true);
+  if (prompt && !window.confirm(prompt)) return;
+  let graph;
+  try {
+    graph = kopAPI.normalize(kopAPI.create(draft.addresses));
+  } catch (error) {
+    setText(byId("feedback"), "Kontaktplan konnte nicht angelegt werden: " + errorText(error));
+    return;
+  }
+  setDraftLogic({ program: "", graph });
+  setText(byId("feedback"), "Kontaktplan als Entwurf angelegt. Zum Übernehmen in STOP speichern.");
+  updateControls();
+});
+kopToST?.addEventListener("click", () => {
+  if (kopToST.disabled || !canSwitchDraft()) return;
+  const prompt = switchPrompt(readDraft(), false);
+  if (!prompt || !confirmDraftReplacement(prompt)) return;
+  setDraftLogic({ program: "" });
+  setText(byId("feedback"), "Zu einem leeren ST-Entwurf gewechselt. Zum Übernehmen in STOP speichern.");
+  updateControls();
+});
 addSymbol.addEventListener("click", () => {
-  if (!state) return;
+  if (!state || addSymbol.disabled) return;
   const view = createSymbolRow();
   const addresses = readAddresses();
   setStationOptions(view, addresses, addresses ? String(addresses[0]) : "");
@@ -1137,22 +1319,37 @@ byId("save").addEventListener("click", () => {
   if (byId("save").disabled) return;
   const draft = readDraft();
   if (!draft.addresses || symbolProblem(draft.symbols, draft.addresses)) return;
-  void write("project", { ...draft, expected: baseline }, { ...draft, addressText: addressesField.value });
+  void write("project", { ...draft, expected: baseline }, {
+    ...draft, addressText: addressesField.value, replacement: draftReplacement,
+  });
 });
 byId("discard").addEventListener("click", () => {
-  if (byId("discard").disabled || !state || (dirty() && !window.confirm("Entwurf verwerfen und Serverstand laden?"))) return;
+  if (byId("discard").disabled || !state) return;
+  const draft = readDraft();
+  const prompt = switchPrompt(draft, isKOP(state)) ?? ((operandDirty || dirty(draft)) ? "Entwurf verwerfen und Serverstand laden?" : null);
+  if (!confirmDraftReplacement(prompt)) return;
   applyState(state, { discard: true });
   setText(byId("feedback"), "Serverstand geladen.");
 });
 byId("run").addEventListener("click", () => {
-  if (!byId("run").disabled) void write("mode", { mode: "RUN", expected: baseline });
+  if (byId("run").disabled) return;
+  const runEpoch = state.run_epoch;
+  void write("mode", { mode: "RUN", expected: baseline, ...(runEpoch === undefined ? {} : { run_epoch: runEpoch }) });
 });
-byId("stop").addEventListener("click", () => void write("mode", { mode: "STOP" }));
+byId("stop").addEventListener("click", () => {
+  if (canStop()) void write("mode", { mode: "STOP" });
+});
 
 function downloadJSON(project, filename) {
-  const url = URL.createObjectURL(new Blob([JSON.stringify(project, null, 2) + "\n"], {
-    type: "application/json",
-  }));
+  const kop = project.version === 3;
+  // Match the server's compact V3 encoding; nesting must not inflate valid graphs past 64 KiB.
+  const text = kop ? JSON.stringify(project) : JSON.stringify(project, null, 2) + "\n";
+  const file = new Blob([text], { type: "application/json" });
+  if (kop && file.size > maxProjectBytes) {
+    setText(byId("feedback"), "Export nicht möglich: Projektdatei überschreitet 64 KiB.");
+    return;
+  }
+  const url = URL.createObjectURL(file);
   const link = element("a");
   link.href = url;
   link.download = filename;
@@ -1161,38 +1358,130 @@ function downloadJSON(project, filename) {
 }
 
 byId("export").addEventListener("click", () => {
-  const { addresses, program, symbols } = readDraft();
+  if (operandDirty) return;
+  const draft = readDraft();
+  const { addresses, program, symbols, graph } = draft;
   if (!addresses || symbolProblem(symbols, addresses)) return;
-  const project = symbols.length ? { version: 2, addresses, program, symbols } : { version: 1, addresses, program };
+  const project = isKOP(draft) ? { version: 3, addresses, symbols, program, graph }
+    : symbols.length ? { version: 2, addresses, program, symbols } : { version: 1, addresses, program };
   downloadJSON(project, "sentinel-projekt.json");
 });
 
-byId("import").addEventListener("click", () => projectFile.click());
+// JSON.parse validates syntax first, but loses duplicate keys and number spelling.
+// A colon must immediately follow a member name; strings mask punctuation in values.
+function checkProjectJSON(text, strictIntegers) {
+  const objects = [];
+  const tokens = /"(?:\\[\s\S]|[^"\\])*"|[{}:]|-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?/g;
+  let previous;
+  for (const [token, fraction, exponent] of text.matchAll(tokens)) {
+    if (token === "{") objects.push(new Set());
+    else if (token === "}") objects.pop();
+    else if (token === ":") {
+      const key = JSON.parse(previous);
+      const keys = objects.at(-1);
+      if (keys.has(key)) throw new Error("Doppelter JSON-Schlüssel in der Projektdatei.");
+      keys.add(key);
+    } else if (strictIntegers && (fraction || exponent)) {
+      throw new Error("Version 3 benötigt JSON-Ganzzahlen ohne Nachkomma oder Exponent.");
+    }
+    previous = token;
+  }
+}
+
+function checkKOPReferences({ graph, addresses, symbols }) {
+  const stations = new Set(addresses);
+  const aliases = new Map(symbols.map((symbol) => [symbol.name.toUpperCase(), symbol]));
+  const coils = new Set();
+  function resolve(operand, port, where) {
+    const name = operand.toUpperCase();
+    const direct = /^S([0-9]+)\.([IQ])([0-9]+)$/.exec(name); // Syntax was checked by normalize.
+    const signal = direct ? { address: Number(direct[1]), port: direct[2], bit: Number(direct[3]) } : aliases.get(name);
+    if (!signal) throw new Error(`${where}: Unbekannter Alias in der Symboltabelle.`);
+    if (!stations.has(signal.address)) throw new Error(`${where}: Station S${signal.address} ist nicht konfiguriert.`);
+    if (signal.port !== port) throw new Error(`${where}: Operand muss ${port === "I" ? "einen Eingang (I)" : "einen Ausgang (Q)"} bezeichnen.`);
+    return `S${signal.address}.${port}${signal.bit}`;
+  }
+  graph.rungs.forEach(({ coil, sections }, r) => {
+    const where = `Netzwerk ${r + 1}`;
+    const target = resolve(coil, "Q", `${where}, Endspule`);
+    if (coils.has(target)) throw new Error(`${where}, Endspule: Ausgang ${target} ist bereits als Spule belegt.`);
+    coils.add(target);
+    sections.forEach(({ branches }, s) => branches.forEach((branch, b) => branch.forEach(({ operand }, c) => {
+      resolve(operand, "I", `${where}, Abschnitt ${s + 1}, Zweig ${b + 1}, Kontakt ${c + 1}`);
+    })));
+  });
+}
+
+function parseProjectFile(text) {
+  // The legacy browser import ignored a UTF-8 BOM; the V3 server format does not.
+  const bom = text.startsWith("\ufeff");
+  const json = bom ? text.slice(1) : text;
+  const project = JSON.parse(json);
+  checkProjectJSON(json, project?.version === 3);
+  if (bom && project?.version === 3) throw new Error("Version 3 erwartet UTF-8-JSON ohne BOM.");
+  if (![1, 2, 3].includes(project?.version) || !validAddresses(project.addresses) || typeof project.program !== "string") {
+    throw new Error("Erwartet: Projektversion 1 oder 2 (ST) oder Version 3 (KOP) und gültige Stationsadressen.");
+  }
+  const { version, addresses, program } = project;
+  const fields = ["version", "addresses", "program"];
+  if (version >= 2) fields.push("symbols");
+  if (version === 3) fields.push("graph");
+  if (Object.keys(project).some((key) => !fields.includes(key))) {
+    throw new Error("Unbekannte Felder in der Projektdatei.");
+  }
+  if (version === 2 && (!Array.isArray(project.symbols) || !project.symbols.length)) {
+    throw new Error("Version 2 benötigt eine nicht leere Symbolliste.");
+  }
+  if (version === 3 && (program !== "" || !Array.isArray(project.symbols) || !Object.hasOwn(project, "graph"))) {
+    throw new Error("Version 3 benötigt einen Kontaktplan, eine Symbolliste und einen leeren Programmtext.");
+  }
+  const symbols = project.symbols ?? [];
+  const problem = symbolProblem(symbols, addresses);
+  if (problem) throw new Error(problem.message);
+  const draft = { addresses, program, symbols };
+  if (version === 3) {
+    if (!kopView) throw new Error("Kontaktplan-Editor für den Import nicht verfügbar.");
+    draft.graph = kopAPI.normalize(project.graph);
+    checkKOPReferences(draft);
+  }
+  return draft;
+}
+
+async function readProjectFile(file) {
+  const tooLarge = "Projektdatei überschreitet 64 KiB.";
+  if (file.size > maxProjectBytes) throw new Error(tooLarge);
+  if (typeof file.arrayBuffer === "function" && typeof TextDecoder === "function") {
+    const bytes = await file.arrayBuffer();
+    if (bytes.byteLength > maxProjectBytes) throw new Error(tooLarge);
+    try {
+      return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+    } catch {
+      throw new Error("Projektdatei enthält kein gültiges UTF-8.");
+    }
+  }
+  const text = await file.text(); // Legacy local file mocks expose only text().
+  if (new Blob([text]).size > maxProjectBytes) throw new Error(tooLarge);
+  return text;
+}
+
+byId("import").addEventListener("click", () => {
+  if (!byId("import").disabled) projectFile.click();
+});
 projectFile.addEventListener("change", async () => {
   const file = projectFile.files[0];
   projectFile.value = "";
-  if (!file || importing) return;
+  if (!file || importing || !state) return;
   importing = true;
   invalidateSimulatorConfirmation();
   bench?.invalidateDraft();
   updateControls();
   try {
-    const project = JSON.parse(await file.text());
-    if (![1, 2].includes(project?.version) || !validAddresses(project.addresses) || typeof project.program !== "string") {
-      throw new Error("Erwartet: Version 1 (ohne Symbole) oder Version 2, gültige Stationsadressen und Programmtext.");
-    }
-    const fields = project.version === 1 ? ["version", "addresses", "program"] : ["version", "addresses", "program", "symbols"];
-    if (Object.keys(project).some((key) => !fields.includes(key))) {
-      throw new Error("Unbekannte Felder in der Projektdatei.");
-    }
-    if (project.version === 2 && (!Array.isArray(project.symbols) || !project.symbols.length)) {
-      throw new Error("Version 2 benötigt eine nicht leere Symbolliste.");
-    }
-    const symbols = project.symbols ?? [];
-    const problem = symbolProblem(symbols, project.addresses);
-    if (problem) throw new Error(problem.message);
-    if (dirty() && !window.confirm("Ungespeicherten Entwurf durch die importierte Datei ersetzen?")) return;
-    showDraft({ ...project, symbols });
+    const project = parseProjectFile(await readProjectFile(file));
+    if ((usesKOP() || isKOP(project)) && kopLocked()) throw new Error("KOP-Projekte können nur in STOP importiert oder ersetzt werden.");
+    const draft = readDraft();
+    const prompt = switchPrompt(draft, isKOP(project)) ?? (dirty(draft) ? "Ungespeicherten Entwurf durch die importierte Datei ersetzen?" : null);
+    if (!confirmDraftReplacement(prompt)) return;
+    showDraft(project);
     setText(byId("feedback"), "Nur als Entwurf importiert. Zum Übernehmen in STOP speichern.");
   } catch (error) {
     setText(byId("feedback"), "Import fehlgeschlagen: " + errorText(error));
@@ -1230,6 +1519,31 @@ async function pollHardware() {
 
 const bench = byId("bench-transfer") ? mountBenchTransfer() : null;
 const library = byId("library") ? mountLibrary() : null;
+const stOnly = new Set(document.querySelectorAll?.(".st-only") ?? []);
+const legacySTHooks = stOnly.size === 0;
+// An older host may lack the class hooks. Keep the shared diagnosis visible.
+if (legacySTHooks) {
+  for (const node of [document.querySelector?.(".sheet-title"), editor.closest?.(".st-editor") ?? editor,
+    document.querySelector?.(".st-help"), byId("library"), byId("bench-transfer"), byId("logic-builder"), byId("io-map")]) {
+    if (node) stOnly.add(node);
+  }
+}
+const kopView = kopPanel && kopRoot && typeof kopAPI?.mount === "function" && typeof kopAPI.normalize === "function"
+  ? kopAPI.mount(kopRoot, (nextGraph) => {
+    if (!canEditKOP()) return;
+    try {
+      draftGraph = kopAPI.normalize(nextGraph);
+    } catch (error) {
+      setText(byId("feedback"), "Kontaktplanänderung nicht übernommen: " + errorText(error));
+      return;
+    }
+    updateControls();
+  }, (unconfirmed) => {
+    if (operandDirty === unconfirmed) return;
+    operandDirty = unconfirmed;
+    // sync() may be accepting an applied operand right now. Only update host controls.
+    updateControls({ syncKOP: false });
+  }) : null;
 window.addEventListener("pagehide", () => {
   simulatorPageActive = false;
   invalidateSimulatorPage();

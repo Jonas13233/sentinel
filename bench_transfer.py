@@ -9,6 +9,8 @@ _OUTPUT_TARGET = "S2.Q0"
 
 
 def _profile(project):
+    if isinstance(project, dict) and "graph" in project:
+        raise ValueError("KOP-Projekte sind nur im Simulator erlaubt, nicht am Prüfstand.")
     validate_project(project)
     source = project["program"].replace("\r\n", "\n").replace("\r", "\n")
     symbols = project.get("symbols", [])

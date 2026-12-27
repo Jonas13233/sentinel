@@ -22,6 +22,17 @@ class Element extends EventTarget {
     this.document = document;
   }
 
+  get ownerDocument() { return this.document; }
+  classList = {
+    add: (name) => { if (!this.classList.contains(name)) this.className = `${this.className ?? ""} ${name}`.trim(); },
+    remove: (name) => { this.className = (this.className ?? "").split(/\s+/).filter((part) => part !== name).join(" "); },
+    contains: (name) => (this.className ?? "").split(/\s+/).includes(name),
+  };
+  closest(selector) {
+    if (selector === this.tag || (selector.startsWith(".") && this.classList.contains(selector.slice(1)))) return this;
+    return this.parent?.closest(selector) ?? null;
+  }
+  contains(node) { return node === this || this.children.some((child) => child.contains(node)); }
   get children() { return this.#nodes.filter((node) => typeof node !== "string"); }
   get textContent() {
     return this.#nodes.map((node) => typeof node === "string" ? node : node.textContent).join("");
@@ -73,6 +84,14 @@ class Element extends EventTarget {
   click() { if (!this.disabled) this.dispatchEvent(new Event("click")); }
 }
 
+const RUN_EPOCH = "0123456789ab4def8123456789abcdef";
+const NEXT_RUN_EPOCH = "fedcba98765443218876543210fedcba";
+const THIRD_RUN_EPOCH = "0123456789ab4def8123456789abcdee";
+const runPost = (expected, runEpoch) => ({
+  path: "/api/mode",
+  payload: { mode: "RUN", expected, ...(runEpoch === undefined ? {} : { run_epoch: runEpoch }) },
+});
+const stopPost = { path: "/api/mode", payload: { mode: "STOP" } };
 const START = { name: "Start", address: 5, port: "I", bit: 0 };
 const LAMP = { name: "Lamp", address: 6, port: "Q", bit: 15 };
 const BASE = { addresses: [5, 6], program: "S5.Q0 := Start;", symbols: [START] };
@@ -87,8 +106,9 @@ T1(IN := M, PT := T#100ms);
 C1(CU := M, R := FALSE, PV := 3);
 DB1.Lampe := T1.Q;
 S5.Q0 := DB1.Lampe;` };
-const stateOf = (project = BASE, { mode = "STOP", io = {}, scanError, locals } = {}) => ({
+const stateOf = (project = BASE, { mode = "STOP", io = {}, scanError, locals, runEpoch } = {}) => ({
   mode, cycle_ms: 0.125, program: project.program,
+  ...(runEpoch === undefined ? {} : { run_epoch: runEpoch }),
   ...(scanError === undefined ? {} : { scan_error: scanError }),
   ...(locals === undefined ? {} : { locals }),
   ...(project.symbols === undefined ? {} : { symbols: project.symbols }),
@@ -101,7 +121,7 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-async function fixture(state = stateOf()) {
+async function fixture(state = stateOf(), { kop = false } = {}) {
   const nodes = new Map();
   const downloads = [];
   const document = Object.assign(new EventTarget(), {
@@ -112,16 +132,18 @@ async function fixture(state = stateOf()) {
       if (tag === "a") node.addEventListener("click", () => downloads.push({ href: node.href, filename: node.download }));
       return node;
     },
+    createElementNS(_namespace, tag) { return this.createElement(tag); },
   });
   for (const [tag, ids] of Object.entries({
     a: "open-live", textarea: "editor", input: "addresses project-file bench-confirm library-file",
-    tbody: "symbol-rows local-rows bench-truth", section: "local-observation bench-result library library-result",
+    tbody: "symbol-rows local-rows bench-truth", section: "local-observation bench-result library library-result kop-panel io-map",
     details: "bench-transfer", ul: "bench-channels library-exports library-diagnostics", pre: "bench-program library-source",
     p: "bench-status bench-warning library-filename library-status library-identity",
     button: "add-symbol validate run stop save discard export import bench-inspect bench-preview bench-download " +
-      "library-choose library-check library-insert",
+      "library-choose library-check library-insert kop-new kop-st",
     div: "diagnostics draft mode cycle connection feedback scan-error station-cards station-links station-summary " +
-      "hardware-status hardware-message hardware-timestamp hardware-summary hardware-stations hardware-details bench-mapping",
+      "hardware-status hardware-message hardware-timestamp hardware-summary hardware-stations hardware-details bench-mapping " +
+      "kop-editor logic-builder",
   })) {
     for (const id of ids.split(" ")) nodes.set(id, document.createElement(tag));
   }
@@ -148,7 +170,7 @@ async function fixture(state = stateOf()) {
     confirm: () => true,
     STEditor: { refresh() {}, locate: (...position) => locations.push(position) },
   });
-  runInNewContext(source, {
+  const context = {
     document, window, location: { hostname: "sentinel.invalid" },
     performance: { now: () => now },
     setInterval: (callback) => intervals.push(callback),
@@ -172,7 +194,9 @@ async function fixture(state = stateOf()) {
       const { data, status = 200 } = await reply(payload);
       return { ok: status >= 200 && status < 300, status, json: async () => data };
     },
-  }, { filename: "web/app.js" });
+  };
+  if (kop) runInNewContext(readFileSync(join(__dirname, "web", "kop.js"), "utf8"), context, { filename: "web/kop.js" });
+  runInNewContext(source, context, { filename: "web/app.js" });
   await flush();
   assert.equal($("connection").textContent, "Simulator verbunden");
   return {
@@ -205,7 +229,7 @@ async function fixture(state = stateOf()) {
     setState(next) { state = next; },
     async importProject(project) {
       const field = $("project-file");
-      field.files = [{ text: async () => JSON.stringify(project) }];
+      field.files = [project instanceof Blob ? project : { text: async () => JSON.stringify(project) }];
       field.dispatchEvent(new Event("change"));
       await flush();
     },
@@ -577,21 +601,22 @@ test("STOP speichert den Entwurf mit expected und behält Änderungen während d
   assert.equal($("run").disabled, false);
 });
 
-test("RUN sendet auch ohne Symbole das vollständige Projekt; STOP sendet keine Erwartung", async () => {
+test("ST: RUN sendet mit und ohne Epoche das vollständige Projekt; STOP bleibt bedingungslos", async () => {
   const legacy = { addresses: [5], program: "S5.Q0 := S5.I0;" };
   for (const project of [BASE, legacy]) {
-    const f = await fixture(stateOf(project));
-    f.reply("mode", ({ mode }) => stateOf(project, { mode }));
-    f.$("run").click();
-    await flush();
-    assert.equal(f.$("mode").dataset.mode, "RUN");
-    f.$("stop").click();
-    await flush();
-    assert.equal(f.$("mode").dataset.mode, "STOP");
-    assert.deepEqual(f.posts(), [
-      { path: "/api/mode", payload: { mode: "RUN", expected: { ...project, symbols: project.symbols ?? [] } } },
-      { path: "/api/mode", payload: { mode: "STOP" } },
-    ]);
+    for (const runEpoch of [undefined, RUN_EPOCH]) {
+      const f = await fixture(stateOf(project, { runEpoch }));
+      f.reply("mode", ({ mode }) => stateOf(project, {
+        mode, runEpoch: runEpoch && mode === "STOP" ? NEXT_RUN_EPOCH : runEpoch,
+      }));
+      f.$("run").click();
+      await flush();
+      assert.equal(f.$("mode").dataset.mode, "RUN");
+      f.$("stop").click();
+      await flush();
+      assert.equal(f.$("mode").dataset.mode, "STOP");
+      assert.deepEqual(f.posts(), [runPost({ ...project, symbols: project.symbols ?? [] }, runEpoch), stopPost]);
+    }
   }
 });
 
@@ -1483,3 +1508,945 @@ test("ST-Bibliothek: verlinkter Simulatorbereich mit Dateifilter, Fokus und getr
   assert.match(html, /<button\b[^>]*id="library-check"[^>]*disabled[^>]*>[^<]*STOP/);
   assert.match(html, /<button\b[^>]*id="library-insert"[^>]*disabled[^>]*>[^<]*bestätigen/);
 });
+
+const KOP = {
+  addresses: [5], symbols: [], program: "",
+  graph: { language: "KOP", rungs: [{ coil: "S5.Q0", sections: [
+    { branches: [[{ operand: "S5.I0", negated: false }]] },
+    { branches: [[{ operand: "S5.I1", negated: false }], [{ operand: "S5.I2", negated: false }]] },
+    { branches: [[{ operand: "S5.I3", negated: true }]] },
+  ] }] },
+};
+const kopRunPost = (expected = KOP, runEpoch = RUN_EPOCH) => runPost(expected, runEpoch);
+const v3 = (project) => ({ version: 3, ...project });
+const kopState = (project = KOP, options) => ({
+  ...stateOf(project, { runEpoch: RUN_EPOCH, ...options }), graph: project.graph,
+});
+const kopFixture = (state = kopState()) => fixture(state, { kop: true });
+
+function flipContact(project = KOP, section = 0) {
+  const changed = structuredClone(project);
+  const contact = changed.graph.rungs[0].sections[section].branches[0][0];
+  contact.negated = !contact.negated;
+  return changed;
+}
+
+function findDescendant(root, matches) {
+  if (matches(root)) return root;
+  for (const child of root.children) {
+    const found = findDescendant(child, matches);
+    if (found) return found;
+  }
+  return null;
+}
+
+function kopControl(f, key, root = f.$("kop-editor")) {
+  return findDescendant(root, (node) => node.dataset.kopFocus === key);
+}
+
+function submitOperand(input) {
+  input.parent.dispatchEvent(new Event("submit", { cancelable: true }));
+}
+
+async function assertKopLocked(f) {
+  const { $ } = f;
+  for (const id of ["addresses", "add-symbol", "run", "save"]) assert.equal($(id).disabled, true, id);
+  for (const key of ["operand", "type", "palette-0"]) assert.equal(kopControl(f, key), null, key);
+  assert.match($("kop-editor").textContent, /Nur Anzeige:.*nicht bearbeitet/);
+  assert.match(kopControl(f, "part-0.0.0.0").getAttribute("aria-label"), /Schließer: S5\.I0/);
+  assert.deepEqual(await exportedProject(f), v3(KOP));
+}
+
+function warnOnUnload(f) {
+  const event = new Event("beforeunload", { cancelable: true });
+  Object.defineProperty(event, "returnValue", { value: true, writable: true });
+  f.window.dispatchEvent(event);
+  return event.defaultPrevented;
+}
+
+function dragKop(f, source, target) {
+  const tile = kopControl(f, source);
+  const site = kopControl(f, target);
+  assert.ok(tile && site);
+  if (!tile.draggable) return;
+  const dataTransfer = { setData() {} };
+  function dispatch(node, type, target = node) {
+    const event = new Event(type, { cancelable: true });
+    Object.defineProperties(event, { dataTransfer: { value: dataTransfer }, target: { value: target } });
+    return node.dispatchEvent(event);
+  }
+  if (!dispatch(tile, "dragstart")) return;
+  const root = f.$("kop-editor");
+  if (!dispatch(root, "dragover", site)) dispatch(root, "drop", site);
+  dispatch(root, "dragend", site);
+}
+
+function clickKop(f, key) {
+  const control = kopControl(f, key);
+  assert.ok(control, `KOP-Bedienelement ${key} fehlt`);
+  assert.equal(control.disabled, false);
+  control.click();
+}
+
+async function exportedProject(f) {
+  const count = f.exports.length;
+  assert.equal(f.$("export").disabled, false);
+  f.$("export").click();
+  assert.equal(f.exports.length, count + 1);
+  assert.equal(f.exports.at(-1).type, "application/json");
+  assert.equal(f.downloads.at(-1).filename, "sentinel-projekt.json");
+  return JSON.parse(await f.exports.at(-1).text());
+}
+
+function recordConfirm(f, accepted) {
+  const questions = [];
+  f.window.confirm = (question) => { questions.push(question); return accepted; };
+  return questions;
+}
+
+function assertKopDraft(f) {
+  const { $ } = f;
+  assert.equal($("kop-panel").hidden, false);
+  assert.equal($("kop-new").hidden, true);
+  assert.equal($("kop-st").hidden, false);
+  assert.equal($("validate").textContent, "KOP prüfen");
+  assert.equal($("editor").value, "");
+  assert.equal($("editor").disabled, true);
+  for (const id of ["editor", "bench-transfer", "library", "logic-builder", "io-map"]) {
+    assert.equal($(id).hidden, true, `${id} soll im Kontaktplan verborgen sein`);
+  }
+  for (const id of ["bench-inspect", "bench-preview", "bench-download", "library-choose", "library-check", "library-insert"]) {
+    assert.equal($(id).disabled, true, `${id} soll im Kontaktplan gesperrt sein`);
+  }
+  const { project, error, stations, mode } = f.snapshot.get();
+  assert.deepEqual({ project, stations, mode }, { project: null, stations: null, mode: null });
+  assert.match(error, /nicht für die ST-E\/A-Zuordnung/);
+}
+
+test("KOP: echte Beispieldatei aus ST importieren, zeichnen, prüfen, speichern, starten und exportieren", async () => {
+  const f = await kopFixture(stateOf());
+  const { $ } = f;
+  const text = readFileSync(join(__dirname, "examples", "kontaktplan.json"), "utf8");
+  const { version, ...project } = JSON.parse(text);
+  assert.equal(version, 3);
+  const aliases = ["Start", "Freigabe", "Hand", "Sperre", "Lampe"];
+  const expected = structuredClone(KOP);
+  expected.symbols = aliases.map((name, index) => ({
+    name, address: 5, port: name === "Lampe" ? "Q" : "I", bit: name === "Lampe" ? 0 : index,
+  }));
+  const rung = expected.graph.rungs[0];
+  rung.coil = "Lampe";
+  rung.sections.flatMap(({ branches }) => branches.flat()).forEach((contact, i) => { contact.operand = aliases[i]; });
+  assert.deepEqual(project, expected);
+
+  const declined = recordConfirm(f, false);
+  await f.importProject(new Blob([text]));
+  assert.equal(declined.length, 1);
+  assert.match(declined[0], /ST-Quelltext verwerfen.*KOP/);
+  assert.equal($("editor").value, BASE.program);
+  assert.deepEqual(f.posts(), []);
+
+  const accepted = recordConfirm(f, true);
+  await f.importProject(new Blob([text]));
+  assert.deepEqual(accepted, declined);
+  assertKopDraft(f);
+  assert.equal($("addresses").value, "5");
+  assert.equal($("symbol-rows").children.length, 5);
+  assert.match(kopControl(f, "part-0.1.1.0").getAttribute("aria-label"), /Abschnitt 2, Zweig 2, Kontakt 1, Schließer: Hand/);
+  assert.match(kopControl(f, "part-0.2.0.0").getAttribute("aria-label"), /Öffner: Sperre/);
+  assert.match(kopControl(f, "part-0").getAttribute("aria-label"), /Endspule: Lampe/);
+  assert.equal($("run").disabled, true);
+  assert.equal($("save").disabled, false);
+  assert.deepEqual(await exportedProject(f), v3(project));
+  assert.deepEqual(f.posts(), []);
+
+  f.reply("validate", () => ({ valid: true, diagnostics: [] }));
+  $("validate").click();
+  await flush();
+  assert.match($("diagnostics").textContent, /Entwurf ist gültig/);
+  f.reply("project", () => kopState(project, { runEpoch: NEXT_RUN_EPOCH }));
+  $("save").click();
+  await flush();
+  assert.match($("feedback").textContent, /Projekt gespeichert/);
+  assert.equal($("save").disabled, true);
+  const pending = deferred();
+  f.startStatePoll(pending.promise);
+  f.reply("mode", ({ mode }) => kopState(project, {
+    mode, runEpoch: mode === "RUN" ? NEXT_RUN_EPOCH : THIRD_RUN_EPOCH,
+  }));
+  $("run").click();
+  await flush();
+  assert.equal(f.posts().length, 2);
+  pending.resolve(kopState(project, { runEpoch: NEXT_RUN_EPOCH }));
+  await flush();
+  assert.equal($("mode").dataset.mode, "RUN");
+  $("stop").click();
+  await flush();
+  assert.equal($("mode").dataset.mode, "STOP");
+  await f.poll(kopState(project, { runEpoch: THIRD_RUN_EPOCH, io: { 5: { inputs: 3, outputs: 0 } } }));
+  assertKopDraft(f);
+  assert.deepEqual(await exportedProject(f), v3(project));
+  assert.deepEqual(f.posts(), [
+    { path: "/api/validate", payload: project },
+    { path: "/api/project", payload: { ...project, expected: BASE } },
+    kopRunPost(project, NEXT_RUN_EPOCH),
+    stopPost,
+  ]);
+});
+
+test("KOP: leerer Symboltisch bleibt V3; verschachtelte Importfehler lassen den Entwurf vollständig erhalten", async () => {
+  const f = await kopFixture();
+  clickKop(f, "type");
+  const draft = flipContact();
+  const bogusContact = structuredClone(KOP.graph);
+  bogusContact.rungs[0].sections[1].branches[1][0].negated = 1;
+  const bogusOperand = structuredClone(KOP.graph);
+  bogusOperand.rungs[0].sections[2].branches[0][0].operand = "NOT S5.I3";
+  const bogusSection = structuredClone(KOP.graph);
+  bogusSection.rungs[0].sections[0].extra = "ST";
+  const missingSymbols = { version: 3, addresses: [5], program: "", graph: KOP.graph };
+  const confirm = recordConfirm(f, true);
+  for (const [file, problem] of [
+    [{ ...v3(KOP), program: " " }, /leeren Programmtext/],
+    [missingSymbols, /Symbolliste/],
+    [{ ...v3(KOP), extra: true }, /Unbekannte Felder/],
+    [{ ...v3(KOP), run_epoch: RUN_EPOCH }, /Unbekannte Felder/],
+    [v3({ ...KOP, graph: bogusContact }), /Netzwerk 1, Abschnitt 2, Zweig 2, Kontakt 1.*true oder false/],
+    [v3({ ...KOP, graph: bogusOperand }), /Netzwerk 1, Abschnitt 3, Zweig 1, Kontakt 1/],
+    [v3({ ...KOP, graph: bogusSection }), /Netzwerk 1, Abschnitt 1.*Felder/],
+  ]) {
+    await f.importProject(file);
+    assert.match(f.$("feedback").textContent, /Import fehlgeschlagen/);
+    assert.match(f.$("feedback").textContent, problem);
+    assert.deepEqual(await exportedProject(f), v3(draft));
+  }
+  assert.deepEqual(confirm, []);
+  assert.deepEqual(f.posts(), []);
+});
+
+test("KOP: Projektdatei hat dieselbe Grenze von 64 KiB, ein Byte darüber ersetzt nichts", async () => {
+  const f = await kopFixture();
+  const changed = flipContact();
+  const text = JSON.stringify(v3(changed));
+  const max = 64 * 1024;
+  assert.ok(text.length < max);
+  const boundary = text.padEnd(max, " ");
+  await f.importProject(new Blob([boundary, "\n"]));
+  assert.match(f.$("feedback").textContent, /Import fehlgeschlagen.*64 KiB/);
+  assert.deepEqual(await exportedProject(f), v3(KOP));
+  await f.importProject(new Blob([boundary]));
+  assert.match(f.$("feedback").textContent, /als Entwurf importiert/);
+  assert.deepEqual(await exportedProject(f), v3(changed));
+  assert.deepEqual(f.posts(), []);
+});
+
+test("KOP: V3 weist doppelte Schlüssel auch bei escaped Schreibweise vor dem Ersetzen zurück", async () => {
+  const f = await kopFixture();
+  clickKop(f, "type");
+  const confirm = recordConfirm(f, true);
+  const text = JSON.stringify(v3(KOP)).replace('"negated":false', String.raw`"negated":true,"n\u0065gated":false`);
+  assert.deepEqual(JSON.parse(text), v3(KOP)); // Natives JSON.parse würde den ersten Wert still verlieren.
+  await f.importProject(new Blob([text]));
+  assert.match(f.$("feedback").textContent, /Import fehlgeschlagen/);
+  assert.match(f.$("feedback").textContent, /doppelt|mehrfach|duplikat/i);
+  assert.deepEqual(confirm, []);
+  assert.deepEqual(await exportedProject(f), v3(flipContact()));
+  assert.deepEqual(f.posts(), []);
+});
+
+test("KOP: 65536 kompakte V3-Bytes bleiben ohne LF importierbar; 65537 Bytes sperren Export und Import", async () => {
+  const short = "A".repeat(60);
+  const long = "B".repeat(61);
+  const contacts = [];
+  const project = {
+    addresses: [5], symbols: [short, long].map((name, bit) => ({ name, address: 5, port: "I", bit })), program: "",
+    graph: { language: "KOP", rungs: Array.from({ length: 11 }, (_, r) => ({
+      coil: `S5.Q${r}`, sections: [{ branches: Array.from({ length: 8 }, () => Array.from({ length: 8 }, () => {
+        const contact = { operand: short, negated: false };
+        contacts.push(contact);
+        return contact;
+      })) }],
+    })) },
+  };
+  const extra = 65536 - Buffer.byteLength(JSON.stringify(v3(project)));
+  assert.ok(extra > 0 && extra < contacts.length);
+  for (const contact of contacts.slice(-extra)) contact.operand = long;
+  const compact = JSON.stringify(v3(project));
+  assert.equal(Buffer.byteLength(compact), 65536);
+  const f = await kopFixture(kopState(project));
+  assert.deepEqual(await exportedProject(f), v3(project));
+  const [file] = f.exports;
+  assert.equal(file.size, 65536);
+  assert.equal(await file.text(), compact);
+
+  const target = await kopFixture();
+  await target.importProject(file);
+  assert.match(target.$("feedback").textContent, /als Entwurf importiert/);
+  assert.deepEqual(await exportedProject(target), v3(project));
+
+  const operand = kopControl(f, "operand");
+  edit(operand, long);
+  submitOperand(operand);
+  const oversized = structuredClone(project);
+  oversized.graph.rungs[0].sections[0].branches[0][0].operand = long;
+  const tooLarge = new Blob([JSON.stringify(v3(oversized))]);
+  assert.equal(tooLarge.size, 65537);
+  assert.match(kopControl(f, "part-0.0.0.0").getAttribute("aria-label"), new RegExp(long));
+  f.$("export").click();
+  assert.equal(f.exports.length, 1);
+  assert.equal(f.downloads.length, 1);
+  await target.importProject(tooLarge);
+  assert.match(target.$("feedback").textContent, /Import fehlgeschlagen.*64 KiB/);
+  assert.deepEqual(await exportedProject(target), v3(project));
+  assert.deepEqual(f.posts(), []);
+  assert.deepEqual(target.posts(), []);
+});
+
+test("KOP: mount meldet Dirty-Wechsel synchron und verträgt sync aus beiden Callbacks", async () => {
+  const f = await kopFixture();
+  const root = f.document.createElement("div");
+  const input = () => kopControl(f, "operand", root);
+  const { mount } = f.window.SentinelKOP;
+  const changes = [];
+  const dirtyStates = [];
+  let view = { ...KOP, editable: true };
+  const mounted = mount(root, (graph) => {
+    changes.push(structuredClone(graph));
+    view = { ...view, graph };
+    mounted.sync(view);
+  }, (dirty) => {
+    dirtyStates.push(dirty);
+    mounted.sync(view);
+  });
+  mounted.sync(view);
+  assert.deepEqual(dirtyStates, []);
+  edit(input(), "S5.I0");
+  assert.deepEqual(dirtyStates, []);
+  edit(input(), "ungültig!");
+  assert.deepEqual(dirtyStates, [true]);
+  submitOperand(input());
+  assert.equal(input().value, "ungültig!");
+  assert.deepEqual(changes, []);
+  edit(input(), "S5.I7");
+  mounted.sync(view = { ...view, editable: false });
+  mounted.sync(view = { ...view, editable: true });
+  assert.equal(input().value, "S5.I7");
+  assert.deepEqual(dirtyStates, [true]);
+  edit(input(), "S5.I0");
+  assert.deepEqual(dirtyStates, [true, false]);
+  edit(input(), "S5.I7");
+  submitOperand(input());
+  const accepted = structuredClone(KOP.graph);
+  accepted.rungs[0].sections[0].branches[0][0].operand = "S5.I7";
+  assert.deepEqual(changes, [accepted]);
+  assert.deepEqual(dirtyStates, [true, false, true, false]);
+  edit(input(), "S5.I6");
+  mounted.discardOperand();
+  mounted.discardOperand();
+  assert.equal(input().value, "S5.I7");
+  assert.deepEqual(dirtyStates, [true, false, true, false, true, false]);
+  assert.deepEqual(changes, [accepted]);
+});
+
+test("KOP: offene Operanden blockieren RUN und Editoraktionen; Poll und STOP erhalten den Rohtext", async () => {
+  const project = structuredClone(KOP);
+  project.graph.rungs.push({ coil: "S5.Q1", sections: [{ branches: [[{ operand: "S5.I9", negated: false }]] }] });
+  const f = await kopFixture(kopState(project));
+  const { $ } = f;
+  assert.equal($("run").disabled, false);
+  assert.equal(warnOnUnload(f), false);
+  recordConfirm(f, false);
+  const raw = " S5.I7 ";
+  edit(kopControl(f, "operand"), raw);
+  assert.equal(warnOnUnload(f), true);
+  for (const id of ["run", "save", "validate", "export"]) {
+    assert.equal($(id).disabled, true, id);
+    $(id).click();
+  }
+  await flush();
+  assert.deepEqual(f.posts(), []);
+  assert.deepEqual(f.downloads, []);
+
+  for (const key of ["part-0.1.0.0", "type", "add-section", "del-section", "add-network", "insert-0.0.0.1"]) {
+    const control = kopControl(f, key);
+    assert.ok(control, key);
+    control.click();
+    assert.equal(kopControl(f, "operand").value, raw, key);
+    assert.equal(kopControl(f, "part-0.0.0.0").getAttribute("aria-pressed"), "true", key);
+  }
+  edit(kopControl(f, "network"), "1");
+  assert.equal(kopControl(f, "network").value, "0");
+  dragKop(f, "palette-1", "insert-0.0.0.1");
+  assert.equal(kopControl(f, "operand").value, raw);
+
+  const remote = flipContact(project, 2);
+  await f.poll(kopState(remote, { mode: "RUN", runEpoch: NEXT_RUN_EPOCH }));
+  assert.equal(kopControl(f, "operand").value, raw);
+  assert.equal(kopControl(f, "operand").readOnly, true);
+  assert.match(kopControl(f, "part-0.2.0.0").getAttribute("aria-label"), /Öffner: S5.I3/);
+  assert.equal($("stop").disabled, false);
+  f.reply("mode", () => kopState(remote, { runEpoch: THIRD_RUN_EPOCH }));
+  $("stop").click();
+  await flush();
+  assert.equal($("mode").dataset.mode, "STOP");
+  assert.equal(kopControl(f, "operand").value, raw);
+  await f.poll(kopState(project));
+  assert.equal(kopControl(f, "operand").value, raw);
+  assert.notEqual(kopControl(f, "operand").readOnly, true);
+  assert.equal($("run").disabled, true);
+  recordConfirm(f, true);
+  const discard = findDescendant($("kop-editor"), (node) => node.tag === "button" && /Eingabe verwerfen/.test(node.textContent));
+  assert.ok(discard);
+  assert.equal(discard.disabled, false);
+  discard.click();
+  assert.equal(kopControl(f, "operand").value, "S5.I0");
+  assert.equal(warnOnUnload(f), false);
+  assert.deepEqual(await exportedProject(f), v3(project));
+  assert.deepEqual(f.posts(), [{ path: "/api/mode", payload: { mode: "STOP" } }]);
+
+  // Positivkontrolle: Derselbe Drag/Drop ändert ohne offene Eingabe den Graphen.
+  dragKop(f, "palette-1", "insert-0.0.0.1");
+  const inserted = structuredClone(project);
+  inserted.graph.rungs[0].sections[0].branches[0].push({ operand: "S5.I0", negated: true });
+  assert.deepEqual(await exportedProject(f), v3(inserted));
+});
+
+test("KOP: SAVE bricht nach laufendem GET auch ohne zusätzliche Graphänderung bei offener Eingabe ab", async () => {
+  const f = await kopFixture();
+  clickKop(f, "type");
+  const pending = deferred();
+  f.startStatePoll(pending.promise);
+  assert.equal(f.$("save").disabled, false);
+  f.$("save").click();
+  edit(kopControl(f, "operand"), "S5.I7");
+  pending.resolve(kopState());
+  await flush();
+  assert.deepEqual(f.posts(), []);
+  assert.equal(f.$("mode").dataset.mode, "STOP");
+  assert.equal(f.$("save").disabled, true);
+  assert.equal(kopControl(f, "operand").value, "S5.I7");
+});
+
+test("KOP: RUN sperrt den Editor schon während des GET; vorgemerktes STOP verhindert den RUN-POST", async () => {
+  const f = await kopFixture();
+  const { $ } = f;
+  const pending = deferred();
+  f.reply("mode", () => kopState(KOP, { runEpoch: NEXT_RUN_EPOCH }));
+  f.startStatePoll(pending.promise);
+  assert.equal($("run").disabled, false);
+  $("run").click();
+  await assertKopLocked(f);
+  assert.equal($("stop").disabled, false);
+  $("stop").click();
+  assert.match($("feedback").textContent, /STOP vorgemerkt/);
+  assert.deepEqual(f.posts(), []);
+
+  pending.resolve(kopState());
+  await flush();
+  assert.deepEqual(f.posts(), [stopPost]);
+  assert.equal($("mode").dataset.mode, "STOP");
+  clickKop(f, "type");
+  assert.deepEqual(await exportedProject(f), v3(flipContact()));
+});
+
+test("KOP: misslungener oder abgebrochener Import verliert weder Graphentwurf noch offenen Operand", async () => {
+  const f = await kopFixture();
+  clickKop(f, "type");
+  assert.equal(f.$("save").disabled, false);
+  edit(kopControl(f, "operand"), "S5.I7");
+  assert.equal(f.$("save").disabled, true);
+  const pending = deferred();
+  const file = f.$("project-file");
+  file.files = [{ text: () => pending.promise }];
+  file.dispatchEvent(new Event("change"));
+  assert.equal(f.$("import").disabled, true);
+  assert.equal(warnOnUnload(f), true);
+  const declined = recordConfirm(f, false);
+  pending.resolve('{"version":3');
+  await flush();
+  assert.match(f.$("feedback").textContent, /Import fehlgeschlagen/);
+  assert.deepEqual(declined, []);
+  assert.equal(kopControl(f, "operand").value, "S5.I7");
+
+  file.files = [];
+  file.dispatchEvent(new Event("change"));
+  await f.importProject(v3(flipContact(KOP, 2)));
+  assert.equal(declined.length, 1);
+  assert.equal(kopControl(f, "operand").value, "S5.I7");
+  assert.equal(warnOnUnload(f), true);
+  for (const id of ["run", "save", "validate", "export"]) assert.equal(f.$(id).disabled, true, id);
+  assert.deepEqual(f.posts(), []);
+  submitOperand(kopControl(f, "operand"));
+  const expected = flipContact();
+  expected.graph.rungs[0].sections[0].branches[0][0].operand = "S5.I7";
+  assert.equal(f.$("save").disabled, false);
+  assert.deepEqual(await exportedProject(f), v3(expected));
+});
+
+for (const [action, expected, replace] of [
+  ["Serverstand laden", v3(KOP), (f) => f.$("discard").click()],
+  ["V3 importieren", v3(flipContact(KOP, 2)), (f) => f.importProject(v3(flipContact(KOP, 2)))],
+  ["zu ST wechseln", { version: 1, addresses: KOP.addresses, program: "" }, (f) => f.$("kop-st").click()],
+]) {
+  test(`KOP: ${action} verwirft auch einen allein offenen Operand erst nach Bestätigung`, async () => {
+    const f = await kopFixture();
+    edit(kopControl(f, "operand"), "S5.I7");
+    const declined = recordConfirm(f, false);
+    await replace(f);
+    assert.equal(declined.length, 1);
+    assert.equal(kopControl(f, "operand").value, "S5.I7");
+    assert.equal(warnOnUnload(f), true);
+    assert.equal(f.$("run").disabled, true);
+    const accepted = recordConfirm(f, true);
+    await replace(f);
+    assert.deepEqual(accepted, declined);
+    assert.equal(f.$("validate").disabled, false);
+    assert.equal(warnOnUnload(f), action !== "Serverstand laden");
+    assert.deepEqual(await exportedProject(f), expected);
+    assert.deepEqual(f.posts(), []);
+  });
+}
+
+test("KOP: echte Bearbeitung entwertet verspätete Prüfungen, aktuelle Graphdiagnose bleibt präzise", async () => {
+  const f = await kopFixture();
+  const { $ } = f;
+  const pending = deferred();
+  f.reply("validate", () => pending.promise);
+  $("validate").click();
+  assert.equal($("diagnostics").getAttribute("aria-busy"), "true");
+  // Syntaktisch gültiges, aber nicht konfiguriertes Eingangssignal: Serverdiagnose testen.
+  const operand = kopControl(f, "operand");
+  edit(operand, "S6.I0");
+  operand.parent.dispatchEvent(new Event("submit", { cancelable: true }));
+  const draft = structuredClone(KOP);
+  draft.graph.rungs[0].sections[0].branches[0][0].operand = "S6.I0";
+  assert.equal($("diagnostics").textContent, "");
+  assert.equal($("diagnostics").getAttribute("aria-busy"), null);
+  pending.resolve({ valid: true, diagnostics: [] });
+  await flush();
+  assert.equal($("diagnostics").textContent, "");
+
+  const message = "Netzwerk 1, Abschnitt 1, Zweig 1, Kontakt 1: Station 6 ist nicht konfiguriert.";
+  f.reply("validate", () => ({ valid: false, diagnostics: [{ field: "graph", message }] }));
+  $("validate").click();
+  await flush();
+  assert.match($("diagnostics").textContent, /ungültig/);
+  assert.ok($("diagnostics").textContent.includes(`Kontaktplan: ${message}`));
+  assert.equal($("diagnostics").querySelector("button"), null);
+  assert.deepEqual(f.locations, []);
+
+  f.reply("project", () => ({ error: message }), 400);
+  $("save").click();
+  await flush();
+  assert.ok($("feedback").textContent.includes(message));
+  assert.equal($("run").disabled, true);
+  assert.deepEqual(await exportedProject(f), v3(draft));
+  assert.deepEqual(f.posts(), [
+    { path: "/api/validate", payload: KOP },
+    { path: "/api/validate", payload: draft },
+    { path: "/api/project", payload: { ...draft, expected: KOP } },
+  ]);
+});
+
+test("KOP: fehlende oder fehlerhafte Validierungsantwort ändert weder Zustand noch Projektart", async () => {
+  const f = await kopFixture();
+  const { $ } = f;
+  for (const [status, response, error] of [
+    [404, null, /HTTP 404/],
+    [200, null, /Ungültige Prüfantwort/],
+    [200, { valid: false, diagnostics: [{ field: "kop", message: "Unbekanntes Feld" }] }, /Ungültige Prüfantwort/],
+  ]) {
+    f.reply("validate", () => response, status);
+    $("validate").click();
+    await flush();
+    assert.match($("diagnostics").textContent, /Prüfung nicht möglich/);
+    assert.match($("diagnostics").textContent, error);
+    assert.equal($("diagnostics").getAttribute("aria-busy"), null);
+    assert.equal($("mode").dataset.mode, "STOP");
+    assertKopDraft(f);
+  }
+  assert.deepEqual(await exportedProject(f), v3(KOP));
+  assert.deepEqual(f.posts(), Array.from({ length: 3 }, () => ({ path: "/api/validate", payload: KOP })));
+});
+
+test("KOP: beide expliziten Sprachwechsel bestätigen; Rückwechsel speichert vollständiges expected und V1", async () => {
+  const f = await kopFixture(stateOf());
+  const { $ } = f;
+  const declined = recordConfirm(f, false);
+  $("kop-new").click();
+  assert.equal(declined.length, 1);
+  assert.match(declined[0], /ST-Quelltext verwerfen.*KOP/);
+  assert.equal($("editor").value, BASE.program);
+  assert.equal($("kop-panel").hidden, true);
+  assert.deepEqual(f.posts(), []);
+
+  const accepted = recordConfirm(f, true);
+  $("kop-new").click();
+  assert.deepEqual(accepted, declined);
+  assertKopDraft(f);
+  const created = structuredClone({ ...KOP, addresses: BASE.addresses, symbols: BASE.symbols });
+  created.graph.rungs[0].sections.length = 1;
+  assert.deepEqual(await exportedProject(f), v3(created));
+  f.reply("project", () => kopState(created, { runEpoch: NEXT_RUN_EPOCH }));
+  $("save").click();
+  await flush();
+
+  const keepGraph = recordConfirm(f, false);
+  $("kop-st").click();
+  assert.equal(keepGraph.length, 1);
+  assert.match(keepGraph[0], /Kontaktplan verwerfen.*ST/);
+  assert.deepEqual(await exportedProject(f), v3(created));
+  const leaveGraph = recordConfirm(f, true);
+  $("kop-st").click();
+  assert.deepEqual(leaveGraph, keepGraph);
+  assert.equal($("kop-panel").hidden, true);
+  assert.equal($("editor").disabled, false);
+  assert.equal($("editor").value, "");
+  assert.equal($("run").disabled, true);
+  assert.equal($("bench-inspect").disabled, true); // Serverprojekt bis zum Speichern noch KOP.
+  f.row(0).remove.click();
+  const st = { addresses: BASE.addresses, symbols: [], program: "S5.Q0 := S5.I0;" };
+  edit($("editor"), st.program);
+  f.reply("project", () => stateOf(st, { runEpoch: THIRD_RUN_EPOCH }));
+  $("save").click();
+  await flush();
+  assert.equal($("run").disabled, false);
+  assert.equal($("bench-inspect").disabled, false);
+  assert.equal($("library-choose").disabled, false);
+  assert.deepEqual(await exportedProject(f), { version: 1, addresses: st.addresses, program: st.program });
+  assert.deepEqual(f.posts(), [
+    { path: "/api/project", payload: { ...created, expected: BASE } },
+    { path: "/api/project", payload: { ...st, expected: created } },
+  ]);
+});
+
+test("KOP: ohne Editor keine Neuanlage, kein V3-Import, kein editierter KOP-Speicherpfad und kein ST-Fallback", async () => {
+  const st = await fixture();
+  assert.equal(st.$("kop-new").disabled, true);
+  await st.importProject(v3(KOP));
+  assert.match(st.$("feedback").textContent, /Import fehlgeschlagen: Kontaktplan-Editor.*nicht verfügbar/);
+  assert.equal(st.$("editor").value, BASE.program);
+  assert.deepEqual(st.posts(), []);
+
+  const f = await fixture(kopState());
+  const { $ } = f;
+  assertKopDraft(f);
+  assert.match($("draft").textContent, /Kontaktplan-Editor nicht verfügbar.*nur lesbar/);
+  for (const id of ["addresses", "add-symbol", "save"]) assert.equal($(id).disabled, true, id);
+  assert.equal($("kop-editor").children.length, 0);
+  await f.importProject(v3(flipContact()));
+  assert.match($("feedback").textContent, /Kontaktplan-Editor.*nicht verfügbar/);
+  assert.deepEqual(await exportedProject(f), v3(KOP));
+  assert.deepEqual(f.posts(), []);
+});
+
+test("KOP: in RUN bleibt der Kontaktplan unverändert und ist erst nach STOP wieder bearbeitbar", async () => {
+  const f = await kopFixture(kopState(KOP, { mode: "RUN" }));
+  const { $ } = f;
+  await assertKopLocked(f);
+  $("save").click();
+  assert.deepEqual(f.posts(), []);
+  await f.poll(kopState(KOP, { mode: "RUN", io: { 5: { inputs: 3, outputs: 1 } } }));
+  await assertKopLocked(f);
+  f.reply("mode", () => kopState(KOP, { runEpoch: NEXT_RUN_EPOCH }));
+  assert.equal($("stop").disabled, false);
+  $("stop").click();
+  await flush();
+  assert.equal($("mode").dataset.mode, "STOP");
+  assert.equal($("run").disabled, false);
+  assert.equal($("save").disabled, true);
+  clickKop(f, "type");
+  assert.equal($("save").disabled, false);
+  assert.equal($("run").disabled, true);
+  assert.deepEqual(await exportedProject(f), v3(flipContact()));
+  assert.deepEqual(f.posts(), [stopPost]);
+});
+
+for (const timedOut of [false, true]) {
+  test(`KOP: STOP nach gesendetem RUN bleibt bis ${timedOut ? "zum RUN-Timeout" : "zur RUN-Antwort"} vorgemerkt`, async () => {
+    const f = await kopFixture();
+    const { $ } = f;
+    const run = deferred();
+    const stop = deferred();
+    f.reply("mode", ({ mode }) => mode === "RUN" ? run.promise : stop.promise);
+    $("run").click();
+    await flush();
+    const start = kopRunPost();
+    assert.deepEqual(f.posts(), [start]);
+    await assertKopLocked(f);
+    assert.equal($("stop").disabled, false);
+    $("stop").click();
+    assert.match($("feedback").textContent, /STOP vorgemerkt/);
+    assert.equal($("stop").disabled, true);
+    await flush();
+    assert.deepEqual(f.posts(), [start]);
+
+    if (timedOut) run.reject(Object.assign(new Error(), { name: "TimeoutError" }));
+    else run.resolve(kopState(KOP, { mode: "RUN" }));
+    await flush();
+    assert.deepEqual(f.posts(), [start, stopPost]);
+    const stopped = kopState(KOP, { runEpoch: NEXT_RUN_EPOCH });
+    stop.resolve(stopped);
+    await flush();
+    await f.poll(stopped);
+    assert.equal($("mode").dataset.mode, "STOP");
+    assert.equal($("run").disabled, false);
+    assert.deepEqual(f.posts(), [start, stopPost]);
+    f.reply("mode", () => kopState(KOP, { mode: "RUN", runEpoch: NEXT_RUN_EPOCH }));
+    $("run").click();
+    await flush();
+    assert.deepEqual(f.posts(), [start, stopPost, kopRunPost(KOP, NEXT_RUN_EPOCH)]);
+    assert.equal($("mode").dataset.mode, "RUN");
+  });
+}
+
+test("KOP: STOP ist auch nach einem RUN-Timeout und einer STOP-Zwischenabfrage noch möglich", async () => {
+  const f = await kopFixture();
+  const { $ } = f;
+  const run = deferred();
+  const recovery = deferred();
+  f.setState(recovery.promise);
+  f.reply("mode", ({ mode }) => mode === "RUN" ? run.promise : kopState(KOP, { runEpoch: NEXT_RUN_EPOCH }));
+  $("run").click();
+  await flush();
+  assert.deepEqual(f.posts(), [kopRunPost()]);
+  run.reject(Object.assign(new Error(), { name: "TimeoutError" }));
+  await flush();
+  assert.equal($("stop").disabled, false);
+
+  // Der GET kann STOP sehen, bevor der Server den bereits abgeschickten RUN verarbeitet hat.
+  recovery.resolve(kopState());
+  await flush();
+  assert.equal($("mode").dataset.mode, "STOP");
+  assert.equal($("stop").disabled, false);
+  $("stop").click();
+  await flush();
+  await f.poll(kopState(KOP, { runEpoch: NEXT_RUN_EPOCH }));
+  assert.deepEqual(f.posts(), [kopRunPost(), stopPost]);
+  assert.equal($("mode").dataset.mode, "STOP");
+});
+
+test("KOP: ein nach dem RUN-Klick eintreffender GET bindet den Start nicht an eine neue Epoche", async () => {
+  const f = await kopFixture();
+  const { $ } = f;
+  const pending = deferred();
+  const stopped = kopState(KOP, { runEpoch: NEXT_RUN_EPOCH });
+  f.startStatePoll(pending.promise);
+  f.reply("mode", () => ({ error: "RUN-Epoche veraltet." }), 409);
+  assert.equal($("run").disabled, false);
+  $("run").click();
+  await flush();
+  assert.deepEqual(f.posts(), []);
+
+  pending.resolve(stopped);
+  await flush();
+  await f.poll(stopped);
+  assert.deepEqual(f.posts(), []);
+  assert.match($("feedback").textContent, /Start abgebrochen/);
+  assert.equal($("mode").dataset.mode, "STOP");
+  assert.equal($("run").disabled, false);
+
+  f.reply("mode", () => kopState(KOP, { mode: "RUN", runEpoch: NEXT_RUN_EPOCH }));
+  $("run").click();
+  await flush();
+  assert.deepEqual(f.posts(), [kopRunPost(KOP, NEXT_RUN_EPOCH)]);
+  assert.equal($("mode").dataset.mode, "RUN");
+});
+
+test("KOP: fehlende RUN-Epoche sperrt nur den Start, auch wenn vorher eine Epoche bekannt war", async () => {
+  const legacyState = kopState(KOP, { runEpoch: undefined });
+  const f = await kopFixture(legacyState);
+  const { $ } = f;
+  assert.equal($("run").disabled, true);
+  $("run").click();
+  await f.poll(kopState());
+  assert.equal($("run").disabled, false);
+  await f.poll(legacyState);
+  assert.equal($("connection").textContent, "Simulator verbunden");
+  assert.equal($("run").disabled, true);
+  $("run").click();
+  assert.deepEqual(await exportedProject(f), v3(KOP));
+  assert.deepEqual(f.posts(), []);
+
+  await f.poll(kopState(KOP, { mode: "RUN", runEpoch: undefined }));
+  assert.equal($("stop").disabled, false);
+  f.reply("mode", () => kopState(KOP, { runEpoch: NEXT_RUN_EPOCH }));
+  $("stop").click();
+  await flush();
+  assert.deepEqual(f.posts(), [stopPost]);
+  assert.equal($("mode").dataset.mode, "STOP");
+  assert.equal($("run").disabled, false);
+});
+
+test("KOP: GET ohne Graph wechselt nicht still zu ST; Laden des Serverstands verlangt Zustimmung", async () => {
+  const f = await kopFixture();
+  const { $ } = f;
+  const st = { addresses: [5], program: "", symbols: [] };
+  await f.poll(stateOf(st));
+  assertKopDraft(f);
+  assert.match($("draft").textContent, /Serverprojekt geändert.*Serverprojekt: ST, Entwurf: KOP/);
+  assert.equal($("run").disabled, true);
+  assert.equal($("save").disabled, true);
+  assert.deepEqual(await exportedProject(f), v3(KOP));
+  const declined = recordConfirm(f, false);
+  $("discard").click();
+  assert.equal(declined.length, 1);
+  assert.match(declined[0], /Kontaktplan verwerfen.*ST/);
+  assertKopDraft(f);
+  const accepted = recordConfirm(f, true);
+  $("discard").click();
+  assert.deepEqual(accepted, declined);
+  assert.equal($("editor").disabled, false);
+  assert.equal($("kop-panel").hidden, true);
+  assert.equal($("run").disabled, false);
+  assert.deepEqual(await exportedProject(f), { version: 1, addresses: [5], program: "" });
+  assert.deepEqual(f.posts(), []);
+});
+
+test("KOP: unvollständige und inkonsistente Zustände sperren Betrieb, bis wieder ein gültiges V3 vorliegt", async () => {
+  const f = await kopFixture();
+  const { $ } = f;
+  const withoutSymbols = kopState();
+  delete withoutSymbols.symbols;
+  const malformed = structuredClone(KOP.graph);
+  malformed.rungs[0].sections[1].branches[1] = [];
+  for (const [label, response] of [
+    ["keine Antwort", null],
+    ["fehlende Symbole", withoutSymbols],
+    ["ST-Parallelquelle", { ...kopState(), program: BASE.program }],
+    ["Graph null", { ...kopState(), graph: null }],
+    ["falsche Sprache", { ...kopState(), graph: { ...KOP.graph, language: "ST" } }],
+    ["leerer Zweig", { ...kopState(), graph: malformed }],
+  ]) {
+    await f.poll(response);
+    assert.match($("connection").textContent, /Zustand nicht aktuell/, label);
+    for (const id of ["run", "save", "validate"]) assert.equal($(id).disabled, true, `${label}: ${id}`);
+    assertKopDraft(f);
+    assert.deepEqual(await exportedProject(f), v3(KOP));
+  }
+  await f.poll(kopState());
+  assert.equal($("connection").textContent, "Simulator verbunden");
+  assert.equal($("run").disabled, false);
+  assert.deepEqual(f.posts(), []);
+});
+
+for (const action of ["run", "save"]) {
+  test(`KOP: ${action} wartet auf einen laufenden GET und bricht bei reiner Graphänderung ab`, async () => {
+    const f = await kopFixture();
+    const { $ } = f;
+    if (action === "save") clickKop(f, "type");
+    assert.equal($(action).disabled, false);
+    const pending = deferred();
+    f.startStatePoll(pending.promise);
+    $(action).click();
+    await flush();
+    assert.deepEqual(f.posts(), []);
+
+    const latest = flipContact(KOP, 2);
+    pending.resolve(kopState(latest, { runEpoch: NEXT_RUN_EPOCH }));
+    await flush();
+    assert.deepEqual(f.posts(), []);
+    assert.match($("feedback").textContent, action === "run" ? /Start abgebrochen/ : /Speichern abgebrochen/);
+    if (action === "save") assert.match($("draft").textContent, /Serverprojekt geändert/);
+    assert.deepEqual(await exportedProject(f), v3(action === "run" ? latest : flipContact()));
+  });
+}
+
+test("KOP: verspätetes Speichern lässt neuere Strukturänderungen stehen und GET wartet auf POST", async () => {
+  const f = await kopFixture();
+  const { $ } = f;
+  const pending = deferred();
+  clickKop(f, "type");
+  const submitted = flipContact();
+  f.reply("project", () => pending.promise);
+  $("save").click();
+  await flush();
+  assert.deepEqual(f.posts(), [{ path: "/api/project", payload: { ...submitted, expected: KOP } }]);
+
+  clickKop(f, "part-0.2.0.0");
+  clickKop(f, "type");
+  const latest = flipContact(submitted, 2);
+  const stateGets = () => f.calls.filter(({ method, path }) => method === "GET" && path === "/api/state").length;
+  const before = stateGets();
+  f.startStatePoll(kopState());
+  assert.equal(stateGets(), before);
+  pending.resolve(kopState(submitted, { runEpoch: NEXT_RUN_EPOCH }));
+  await flush();
+  assert.match($("feedback").textContent, /Neuere Änderungen bleiben/);
+  assert.equal($("save").disabled, false);
+  assert.equal($("run").disabled, true);
+  assert.deepEqual(await exportedProject(f), v3(latest));
+
+  await f.poll(kopState(submitted, { runEpoch: NEXT_RUN_EPOCH }));
+  assert.equal(stateGets(), before + 1);
+  assert.deepEqual(await exportedProject(f), v3(latest));
+  f.reply("project", () => kopState(latest, { runEpoch: THIRD_RUN_EPOCH }));
+  $("save").click();
+  await flush();
+  assert.deepEqual(f.posts().at(-1), { path: "/api/project", payload: { ...latest, expected: submitted } });
+  assert.equal($("run").disabled, false);
+});
+
+test("KOP: verspätetes Speichern darf bestätigten Import eines ST-Entwurfs nicht überschreiben", async () => {
+  const f = await kopFixture();
+  const { $ } = f;
+  const pending = deferred();
+  const submitted = flipContact();
+  clickKop(f, "type");
+  f.reply("project", () => pending.promise);
+  $("save").click();
+  await flush();
+  const confirm = recordConfirm(f, true);
+  const st = { addresses: BASE.addresses, symbols: [], program: BASE.program.replace("Start", "S5.I0") };
+  const file = { version: 1, addresses: st.addresses, program: st.program };
+  await f.importProject(file);
+  assert.equal(confirm.length, 1);
+  assert.match(confirm[0], /Kontaktplan verwerfen.*ST/);
+  assert.equal($("save").disabled, true);
+  pending.resolve(kopState(submitted, { runEpoch: NEXT_RUN_EPOCH }));
+  await flush();
+  assert.match($("feedback").textContent, /Neuere Änderungen bleiben/);
+  assert.deepEqual(await exportedProject(f), file);
+  assert.equal($("run").disabled, true);
+  f.reply("project", () => stateOf(st, { runEpoch: THIRD_RUN_EPOCH }));
+  $("save").click();
+  await flush();
+  assert.deepEqual(f.posts(), [
+    { path: "/api/project", payload: { ...submitted, expected: KOP } },
+    { path: "/api/project", payload: { ...st, expected: submitted } },
+  ]);
+  assert.equal($("run").disabled, false);
+});
+
+for (const [action, api, mode] of [["save", "project", "STOP"], ["run", "mode", "RUN"]]) {
+  test(`KOP: ${action} bestätigt keine fehlende oder vom Auftrag abweichende Projektantwort`, async (t) => {
+    for (const [label, response] of [
+      ["HTTP 404", undefined],
+      ["leere Antwort", null],
+      ["nur ST-Hülle", stateOf(KOP, { mode })],
+      ["anderer Kontaktplan", kopState(flipContact(KOP, 2), { mode })],
+    ]) {
+      await t.test(label, async () => {
+        const f = await kopFixture();
+        const { $ } = f;
+        if (action === "save") clickKop(f, "type");
+        const draft = action === "save" ? flipContact() : KOP;
+        const recovery = deferred();
+        f.setState(recovery.promise);
+        f.reply(api, () => response, response === undefined ? 404 : 200);
+        $(action).click();
+        await flush();
+        assert.deepEqual(f.posts(), [action === "save"
+          ? { path: `/api/${api}`, payload: { ...draft, expected: KOP } } : kopRunPost()]);
+        const feedback = $("feedback").textContent;
+        const exported = await exportedProject(f);
+        recovery.resolve(kopState());
+        await flush();
+        assert.match(feedback, /Änderung nicht bestätigt/);
+        assert.deepEqual(exported, v3(draft));
+        assert.equal($("mode").dataset.mode, "STOP");
+        assertKopDraft(f);
+      });
+    }
+  });
+}

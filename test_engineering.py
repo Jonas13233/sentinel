@@ -19,6 +19,7 @@ START = {"name": "Start", "address": 5, "port": "I", "bit": 0}
 LAMP = {"name": "Lamp", "address": 6, "port": "Q", "bit": 15}
 SYMBOLIC = {"addresses": [5, 6], "program": "Lamp := Start;", "symbols": [START, LAMP]}
 CONFLICT = {"error": "Serverprojekt wurde inzwischen geändert."}
+EPOCH_CONFLICT = {"error": "RUN-Epoche fehlt oder ist nicht mehr aktuell."}
 
 
 class EngineeringRuntimeTest(unittest.TestCase):
@@ -137,10 +138,25 @@ class MemoryHandler(Handler):
 
 
 class EngineeringHTTPTest(unittest.TestCase):
+    @staticmethod
+    def make_server(runtime):
+        return SimpleNamespace(server_address=("192.0.2.1", 8080), server_port=8080,
+                               runtime=runtime, lock=threading.Lock(), project=None)
+
     def setUp(self):
-        self.server = SimpleNamespace(server_address=("192.0.2.1", 8080), server_port=8080,
-                                      runtime=Runtime(), lock=threading.Lock(), project=None)
+        self.server = self.make_server(Runtime())
         self.original = project_of(self.server.runtime)
+
+    def assert_state_response(self, response, runtime_state):
+        status, state = response
+        self.assertEqual(status, 200)
+        state = state.copy()
+        self.assertIn("run_epoch", state)
+        epoch = state.pop("run_epoch")
+        self.assertIsInstance(epoch, str)
+        self.assertRegex(epoch, r"\A[0-9a-f]{32}\Z")
+        self.assertEqual(state, runtime_state)
+        return epoch
 
     def request(self, path, data=None, *, raw=None, headers=None):
         status, _, response = self.request_bytes(path, data, raw=raw, headers=headers)
@@ -200,6 +216,7 @@ class EngineeringHTTPTest(unittest.TestCase):
         runtime.set_input(5, 0, True)
         self.server.project = object()
         bad = {**SYMBOLIC, "program": "(* vorher *)\r\n(* zweite Zeile *)\r(*🚦*) Lamp := ;"}
+        epoch = self.assert_state_response(self.request("/api/state"), runtime.state())
         with patch("server.save_project") as save:
             for mode in ("STOP", "RUN"):
                 with self.subTest(mode=mode):
@@ -215,7 +232,7 @@ class EngineeringHTTPTest(unittest.TestCase):
                                      {"field": "program", "line": 3, "column": 15})
                     self.assertIn("Boolescher Ausdruck erwartet", diagnostic["message"])
                     self.assertIs(self.server.runtime, runtime)
-                    self.assertEqual(self.request("/api/state"), (200, before))
+                    self.assertEqual(self.assert_state_response(self.request("/api/state"), before), epoch)
             save.assert_not_called()
 
     def test_validate_reports_non_positional_fields(self):
@@ -309,7 +326,10 @@ class EngineeringHTTPTest(unittest.TestCase):
         self.assertEqual(self.request("/api/mode", {"mode": "RUN", "expected": SYMBOLIC})[0], 200)
         self.assertEqual(self.request("/api/program", replacement),
                          (400, {"error": "Projektänderungen sind nur in STOP erlaubt."}))
-        self.assertEqual(self.request("/api/mode", {"mode": "STOP"}), (200, symbolic))
+        symbolic_state = symbolic.copy()
+        original_epoch = symbolic_state.pop("run_epoch")
+        stopped = self.request("/api/mode", {"mode": "STOP"})
+        self.assertNotEqual(self.assert_state_response(stopped, symbolic_state), original_epoch)
         self.assertEqual(self.request("/api/program", {**replacement, "expected": SYMBOLIC["program"]}),
                          (409, CONFLICT))
         status, after = self.request("/api/program", replacement)
@@ -338,6 +358,7 @@ class EngineeringHTTPTest(unittest.TestCase):
         runtime = self.server.runtime = build_runtime(SYMBOLIC)
         runtime.set_input(5, 0, True)
         before = runtime.state()
+        epoch = self.assert_state_response(self.request("/api/state"), before)
         for payload in (
             {},
             {"expected": None},
@@ -346,10 +367,11 @@ class EngineeringHTTPTest(unittest.TestCase):
             {"expected": {**SYMBOLIC, "addresses": [5, 6, 7]}},
             {"expected": {**SYMBOLIC, "program": ""}},
             {"expected": {**SYMBOLIC, "symbols": [START, {**LAMP, "bit": 14}]}},
+            {"expected": {**SYMBOLIC, "run_epoch": epoch}, "run_epoch": epoch},
         ):
             with self.subTest(payload=payload):
                 self.assertEqual(self.request("/api/mode", {"mode": "RUN", **payload}), (409, CONFLICT))
-                self.assertEqual(self.request("/api/state"), (200, before))
+                self.assertEqual(self.assert_state_response(self.request("/api/state"), before), epoch)
 
         set_mode = runtime.set_mode
 
@@ -363,8 +385,9 @@ class EngineeringHTTPTest(unittest.TestCase):
 
         with patch("server.project_of", side_effect=locked_project) as snapshot, \
              patch.object(runtime, "set_mode", side_effect=locked_mode) as set_locked_mode:
-            status, state = self.request("/api/mode", {"mode": "RUN", "expected": SYMBOLIC})
+            status, state = self.request("/api/mode", {"mode": "RUN", "expected": SYMBOLIC, "run_epoch": epoch})
             self.assertEqual((status, state["mode"]), (200, "RUN"))
+            self.assertEqual(self.assert_state_response((status, state), runtime.state()), epoch)
             snapshot.assert_called_once_with(runtime)
             set_locked_mode.assert_called_once_with("RUN")
 
@@ -372,9 +395,46 @@ class EngineeringHTTPTest(unittest.TestCase):
         running = runtime.state()
         self.assertEqual(running["stations"][1]["outputs"], 32768)
         self.assertEqual(self.request("/api/mode", {"mode": "RUN"}), (409, CONFLICT))
-        self.assertEqual(self.request("/api/state"), (200, running))
-        self.assertEqual(self.request("/api/mode", {"mode": "STOP"}),
-                         (200, {**before, "cycle_ms": running["cycle_ms"]}))
+        self.assertEqual(self.assert_state_response(self.request("/api/state"), running), epoch)
+        stopped = self.request("/api/mode", {"mode": "STOP"})
+        stop_epoch = self.assert_state_response(stopped, {**before, "cycle_ms": running["cycle_ms"]})
+        self.assertNotEqual(stop_epoch, epoch)
+
+    def test_stop_and_identical_project_replacements_invalidate_pending_run(self):
+        self.server.runtime = build_runtime(SYMBOLIC)
+        epoch = self.assert_state_response(self.request("/api/state"), self.server.runtime.state())
+        inputs = self.request("/api/input", {"address": 5, "bit": 0, "value": True})
+        before = self.server.runtime.state()
+        self.assertEqual(self.assert_state_response(inputs, before), epoch)
+        self.assertEqual(before["mode"], "STOP")
+
+        for path, data in (
+            ("/api/project", {**SYMBOLIC, "expected": SYMBOLIC}),
+            ("/api/program", {"program": SYMBOLIC["program"], "expected": SYMBOLIC}),
+            ("/api/mode", {"mode": "STOP", "run_epoch": epoch}),
+        ):
+            with self.subTest(path=path):
+                pending_run = {"mode": "RUN", "expected": SYMBOLIC, "run_epoch": epoch}
+                new_epoch = self.assert_state_response(self.request(path, data), before)
+                self.assertNotEqual(new_epoch, epoch)
+                self.assertEqual(self.request("/api/mode", pending_run), (409, EPOCH_CONFLICT))
+                self.assertEqual(self.assert_state_response(self.request("/api/state"), before), new_epoch)
+                epoch = new_epoch
+
+        ran = self.request("/api/mode", {"mode": "RUN", "expected": SYMBOLIC, "run_epoch": epoch})
+        self.assertEqual(self.assert_state_response(ran, {**before, "mode": "RUN"}), epoch)
+
+    def test_run_epoch_is_independent_for_each_server_instance(self):
+        self.server.runtime = build_runtime(SYMBOLIC)
+        before = self.server.runtime.state()
+        first_epoch = self.assert_state_response(self.request("/api/state"), before)
+        with patch.object(self, "server", self.make_server(build_runtime(SYMBOLIC))):
+            second_epoch = self.assert_state_response(self.request("/api/state"), before)
+            self.assertNotEqual(second_epoch, first_epoch)
+            foreign_run = {"mode": "RUN", "expected": SYMBOLIC, "run_epoch": first_epoch}
+            self.assertEqual(self.request("/api/mode", foreign_run), (409, EPOCH_CONFLICT))
+            self.assertEqual(self.assert_state_response(self.request("/api/state"), before), second_epoch)
+        self.assertEqual(self.assert_state_response(self.request("/api/state"), before), first_epoch)
 
     def test_v1_mode_and_program_expectations_remain_compatible(self):
         self.assertEqual(self.request("/api/mode", {"mode": "RUN", "expected": None}), (409, CONFLICT))

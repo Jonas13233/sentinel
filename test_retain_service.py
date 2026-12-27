@@ -290,10 +290,19 @@ class RetainServiceTest(unittest.TestCase):
         with self.deny_lock_creation(ENOSPC):
             with self.assertRaisesRegex(RetainError, "Projektsperre konnte nicht geöffnet"):
                 self.start(self.path)
+        project_path = self.path.absolute()
+        open_path = Path.open
+
+        def deny_project_read(path, mode="r", *args, **kwargs):
+            if path == project_path and mode == "rb":
+                raise PermissionError(EACCES, "Lesen")
+            return open_path(path, mode, *args, **kwargs)
+
         with (self.deny_lock_creation(),
-              patch.object(Path, "read_text", side_effect=PermissionError(EACCES, "Lesen"))):
+              patch.object(Path, "open", autospec=True, side_effect=deny_project_read) as open_mock):
             with self.assertRaisesRegex(RetainError, "Projektprüfung fehlgeschlagen"):
                 self.start(self.path)
+            open_mock.assert_called_once_with(project_path, "rb")
         self.path.unlink()
         with self.deny_lock_creation():
             with self.assertRaisesRegex(RetainError, "Projektprüfung fehlgeschlagen"):

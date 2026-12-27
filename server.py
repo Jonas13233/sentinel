@@ -11,9 +11,11 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from uuid import uuid4
 
 from bench_transfer import inspect_project, prepare_transfer
-from project_store import build_runtime, load_project, project_of, save_project, validate_project
+from project_store import (build_runtime, load_project, parse_project_json, project_of,
+                           save_project, validate_project)
 from retain_store import RetainError, restore_checkpoint, save_checkpoint
 from runtime import ValidationError
 from st_library import preview_library
@@ -27,6 +29,7 @@ ASSETS = {
     "/app.js": ("app.js", "text/javascript"),
     "/st-editor.js": ("st-editor.js", "text/javascript"),
     "/logic-builder.js": ("logic-builder.js", "text/javascript"),
+    "/kop.js": ("kop.js", "text/javascript"),
     "/gsd.js": ("gsd.js", "text/javascript"),
     "/gsd-panel.js": ("gsd-panel.js", "text/javascript"),
     "/bus-plan.js": ("bus-plan.js", "text/javascript"),
@@ -72,6 +75,8 @@ def _library_preview_request(body):
             or not isinstance(data["source"], str) or not isinstance(data["project"], dict)):
         raise ValueError("Bibliotheksvorschau benötigt genau source (Text) und project (Objekt).")
     project = data["project"]
+    if "graph" in project:
+        raise ValueError("Die ST-Bibliotheksvorschau unterstützt keine KOP-Projekte.")
     if set(project) not in ({"addresses", "program"}, {"addresses", "program", "symbols"}):
         raise ValueError("project benötigt genau addresses und program, optional symbols.")
     # Entwurfswerte liefert die Vorschau als feldbezogene Diagnosen zurück.
@@ -85,11 +90,17 @@ def _normalize_line_endings(program):
 def _matches_project(expected, current):
     if not isinstance(expected, dict):
         return False
-    # Omitted symbols mean an empty list. Compare JSON types strictly (True != 1).
-    expected = {"symbols": [], **expected}
-    if isinstance(expected.get("program"), str):
-        expected["program"] = _normalize_line_endings(expected["program"])
-    current = {"symbols": [], **current}
+    if "graph" in current:
+        # For KOP every field, including an empty symbols list, is required.
+        if expected.keys() != current.keys():
+            return False
+    else:
+        # Keep the optional symbol list and line-ending tolerance for ST.
+        expected = {"symbols": [], **expected}
+        if isinstance(expected.get("program"), str):
+            expected["program"] = _normalize_line_endings(expected["program"])
+        current = {"symbols": [], **current}
+    # Compare JSON types strictly (True != 1), with list order preserved.
     return json.dumps(expected, sort_keys=True) == json.dumps(current, sort_keys=True)
 
 
@@ -260,12 +271,22 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return True
 
+    def _run_epoch_locked(self):
+        # Keep the epoch on the server, including in-memory handler fixtures.
+        epoch = getattr(self.server, "run_epoch", None)
+        if epoch is None:
+            self.server.run_epoch = epoch = uuid4().hex
+        return epoch
+
+    def _state_locked(self):
+        return {**self.server.runtime.state(), "run_epoch": self._run_epoch_locked()}
+
     def do_GET(self):
         if not self.local():
             return
         if self.path == "/api/state":
             with self.server.lock:
-                state = self.server.runtime.state()
+                state = self._state_locked()
             return self.send(200, state)
         if self.path == "/api/hardware":
             empty = {"active": False, "stations": [], "timestamp": None}
@@ -319,9 +340,9 @@ class Handler(BaseHTTPRequestHandler):
             except TimeoutError:
                 self.close_connection = True
                 return self.send(400, {"error": "Zeitüberschreitung beim Lesen der Anfrage."})
+            if len(body) != length:
+                raise ValueError("Unvollständige JSON-Anfrage.")
             if preview:
-                if len(body) != length:
-                    raise ValueError("Unvollständige JSON-Anfrage.")
                 if library_preview:
                     return self.send(200, _library_preview_request(body))
                 data = json.loads(body, object_pairs_hook=_unique_json_object)
@@ -330,15 +351,16 @@ class Handler(BaseHTTPRequestHandler):
                 if "mapping" in data:
                     return self.send(200, prepare_transfer(data["project"], data["mapping"]))
                 return self.send(200, {"channels": inspect_project(data["project"])})
-            data = json.loads(body)
             if self.path == "/api/validate":
                 try:
-                    validate_project(data)
+                    validate_project(parse_project_json(body, graph_diagnostics=True))
                 except ValidationError as exc:
                     return self.send(200, {"valid": False, "diagnostics": [exc.diagnostic]})
                 return self.send(200, {"valid": True, "diagnostics": []})
+            data = parse_project_json(body)
             method, keys = routes[self.path]
-            optional = {"set_project": {"symbols"}, "set_mode": {"expected"}}.get(method, set())
+            optional = {"set_project": {"symbols", "graph"},
+                        "set_mode": {"expected", "run_epoch"}}.get(method, set())
             if not isinstance(data, dict) or set(data) - optional != set(keys):
                 raise ValueError("Unerwartete Felder.")
             status = 200
@@ -348,34 +370,45 @@ class Handler(BaseHTTPRequestHandler):
                     raise _SimulatorStopping
                 runtime = self.server.runtime
                 if method == "set_mode":
-                    if data["mode"] == "RUN":
+                    mode = data["mode"]
+                    if mode == "RUN":
                         current = project_of(runtime)
                         matches = (_matches_project(data["expected"], current) if "expected" in data
-                                   else "symbols" not in current)
+                                   else not ({"symbols", "graph"} & current.keys()))
                         if not matches:
-                            return self.send(409, {"error": "Serverprojekt wurde inzwischen geändert."})
-                    runtime.set_mode(data["mode"])
+                            status, state = 409, {"error": "Serverprojekt wurde inzwischen geändert."}
+                        elif (("graph" in current or "run_epoch" in data)
+                              and data.get("run_epoch") != self._run_epoch_locked()):
+                            status, state = 409, {"error": "RUN-Epoche fehlt oder ist nicht mehr aktuell."}
+                    if status == 200:
+                        runtime.set_mode(mode)
+                        if mode == "STOP":
+                            self.server.run_epoch = uuid4().hex
                 elif method in ("set_program", "set_project"):
                     if getattr(self.server, "project_read_only", False):
                         return self.send(503, {"error": "Projekt ist schreibgeschützt; Speichern ist deaktiviert."})
                     current = project_of(runtime)
+                    kop = "graph" in current
                     if method == "set_project":
                         matches = _matches_project(data["expected"], current)
-                        # Clearing a symbolic project requires an explicit empty list.
-                        matches = matches and ("symbols" in data or "symbols" not in current)
-                        symbols = data.get("symbols", [])
+                        # Replacing a symbolic ST or KOP project with ST requires
+                        # an explicit symbol list (possibly empty).
+                        matches = matches and ("graph" in data or "symbols" in data or "symbols" not in current)
+                        draft = {key: value for key, value in data.items() if key != "expected"}
                     else:
                         symbols = current.get("symbols", [])
                         expected = data["expected"]
                         matches = (_matches_project(expected, current) if isinstance(expected, dict)
-                                   else (not symbols and isinstance(expected, str)
+                                   else (not kop and not symbols and isinstance(expected, str)
                                          and _normalize_line_endings(expected) == current["program"]))
+                        draft = {"addresses": current["addresses"], "program": data["program"], "symbols": symbols}
                     if not matches:
                         return self.send(409, {"error": "Serverprojekt wurde inzwischen geändert."})
+                    if method == "set_program" and kop:
+                        raise ValueError("KOP-Projekte können nur über /api/project bearbeitet werden.")
                     if runtime.state()["mode"] != "STOP":
                         raise ValueError("Projektänderungen sind nur in STOP erlaubt.")
-                    replacement = build_runtime({"addresses": data.get("addresses", current["addresses"]),
-                                                 "program": data["program"], "symbols": symbols})
+                    replacement = build_runtime(draft)
                     candidate = project_of(replacement)
                     if candidate == current:
                         replacement.restore_retained(runtime.retained_values())
@@ -391,11 +424,12 @@ class Handler(BaseHTTPRequestHandler):
                     except OSError:
                         status, state = 503, {"error": "Projekt konnte nicht gespeichert werden."}
                     else:
-                        self.server.runtime = runtime = replacement
+                        self.server.runtime = replacement
+                        self.server.run_epoch = uuid4().hex
                 else:
                     getattr(runtime, method)(*(data[k] for k in keys))
                 if status == 200:
-                    state = runtime.state()
+                    state = self._state_locked()
         except _SimulatorStopping:
             return self.send(503, {"error": "Simulator wird beendet."})
         except (ValueError, TypeError, RecursionError) as exc:

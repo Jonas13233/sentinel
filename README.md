@@ -4,7 +4,7 @@ SENTINEL soll einen Raspberry Pi 4 zur programmierbaren Steuerung für dezentral
 
 ## Geplanter Aufbau
 
-- **Browser:** Projektbaum, ST-Arbeitsblatt, Symboltabelle, ST-Diagnose und Stationsstatus für den Simulator.
+- **Browser:** Projektbaum, ST-Arbeitsblatt oder grafischer Kontaktplan, Symboltabelle, Entwurfsdiagnose und Stationsstatus für den Simulator.
 - **Laufzeit auf dem Pi:** Eingänge einlesen, Steuerprogramm ausführen, Ausgänge übertragen. Der Zyklus soll unabhängig vom Browser laufen.
 - **Mehrere Stationen:** Jede Station erhält eine eindeutige Busadresse. Im Simulator benennen BOOL-Symbole ein Ein- oder Ausgangsbit einer Station.
 - **Diagnose:** RUN/STOP, Zykluszeit und Busstatus je Station anzeigen. Ein befohlener Ausgangswert ist keine physische Rückmeldung eines Aktors.
@@ -27,9 +27,10 @@ stattdessen `python3 server.py --bind <IPv4-Adresse-des-Pi>` starten und
 keine Benutzeranmeldung: Erreichbare Clients können den Simulationszustand ändern.
 Keine Portweiterleitung am Router einrichten.
 
-## Ein Programm ausprobieren
+## Ein ST-Programm ausprobieren
 
-In STOP dieses Programm in den Editor übernehmen und speichern:
+In STOP dieses Programm in das ST-Arbeitsblatt übernehmen und speichern. Ist ein
+Kontaktplan geöffnet, zuerst bewusst **Zu ST wechseln** wählen:
 
     S5.Q0 := S5.I0;
     S6.Q1 := NOT S5.I0;
@@ -48,6 +49,21 @@ Der grafische Logik-Assistent verknüpft zwei Eingänge mit einem Gatter,
 zeigt die Vorschau und fügt die daraus erzeugte Anweisung ausschließlich
 dem Entwurf hinzu. Er startet keine Steuerung.
 
+## Kontaktplan (KOP) ausprobieren
+
+In **STOP** [`examples/kontaktplan.json`](examples/kontaktplan.json) über
+**JSON als Entwurf importieren** öffnen. **KOP prüfen**, **Projekt speichern**
+und **RUN (Start)** wählen. Im **E/A-Monitor** an **Station 5** schaltet `Start`
+mit `Freigabe` oder `Hand` die `Lampe` ein, solange `Sperre` aus ist. **STOP**
+setzt alle simulierten Sollausgänge auf 0.
+
+V3 ist das erste ausführbare KOP-Profil: Kontakte und Endspulen werden direkt
+aus dem strukturierten Graphen ausgewertet, ohne ST-Parallelquelle. Für den
+Nachbau **Neuer Kontaktplan** wählen und Kontakte aus der **Kontaktpalette** auf
+**+** ziehen oder Kontaktart und **+** nacheinander anklicken. V1 und V2 bleiben
+ST-Projekte; KOP läuft nur im Simulator, nicht auf dem Prüfstand oder in der
+DP-CLI. Siehe [KOP: Nachbau, Signalfolge, Austauschformat und Fehlergrenzen](KOP.md).
+
 ## Scan-Kern offline ausprobieren
 
 `Runtime` synchronisiert Zugriffe nicht intern. Der Aufrufer muss
@@ -61,7 +77,7 @@ Typ `int` sein, nicht `bool`; Wörter liegen zwischen 0 und 65535. Bit 0 ist
 I0 bzw. Q0.
 Der Scan kopiert das Eingangsabbild und berechnet in RUN die Sollausgänge
 neu aus diesem Abbild; nicht zugewiesene Bits bleiben null. In STOP wird
-kein ST ausgeführt, gültige Eingänge werden trotzdem übernommen und alle
+keine Programmlogik (weder ST noch KOP) ausgeführt, gültige Eingänge werden trotzdem übernommen und alle
 Sollausgänge bleiben null. Erst bei Erfolg werden die neuen Abbilder
 übernommen; der Rückgabewert ist eine separate Kopie des Ausgangsabbilds.
 
@@ -246,7 +262,8 @@ Doppelte oder leere Abschnitte (auch mit nur Leerraum oder Kommentaren) sind
 ST-Fehler. `VAR RETAIN` erlaubt nur `BOOL` und flache BOOL-Strukturen, die
 jeweils als Ganze markiert sind, keine Timer, Zähler oder anderen FBs.
 Ohne `VAR` und ohne eigene Definitionen gilt die bisherige Sprache. Das
-JSON-Projektformat bleibt V1 ohne bzw. V2 mit E/A-Symbolen.
+ST-Projektformat bleibt V1 ohne bzw. V2 mit E/A-Symbolen; V3 ist dem
+[Kontaktplan](KOP.md) vorbehalten.
 
 ```st
 VAR
@@ -513,8 +530,9 @@ Bibliotheksquelltext samt Kopfkommentar vor dem bisherigen ST. In beiden
 Textteilen werden Zeilenenden auf LF normalisiert; nichts wird abgeschnitten.
 Endet die Bibliothek nicht mit LF, wird genau ein LF ergänzt.
 
-Das Projektformat bleibt unverändert: V1 ohne und V2 mit Symbolen speichern
-den eigenständigen ST-Text in `program`. Dieser Snapshot enthält keine
+Das ST-Projektformat bleibt unverändert: V1 ohne und V2 mit Symbolen speichern
+den eigenständigen ST-Text in `program`. V3-Kontaktpläne nutzen keine
+ST-Bibliotheken. Der ST-Snapshot enthält keine
 externe Referenz und lädt nichts nach. Die Bindung an eine Version erfolgt
 über den ausdrücklich verwendeten ST-Namen, nicht über eine automatische
 Versionsauflösung oder Herkunftsprüfung. Für ein Update zuerst den bisherigen
@@ -621,16 +639,24 @@ Keine echten Geräte und keine externen Dienste verwenden.
 ## Projektverwaltung und Neustart
 
 Stationen haben eindeutige Adressen von 0 bis 125; die 2 ist für den Master
-reserviert. Stationsadressen, Programm und Symbole werden gemeinsam in STOP gespeichert.
+reserviert. Stationsadressen, Programmlogik (ST-Quelltext oder KOP-Graph) und
+Symbole werden gemeinsam in STOP gespeichert.
 Eine erfolgreiche Speicherung ersetzt atomar `data/project.json` (alternativ:
 `--project PFAD`). Export und Import verwenden dasselbe JSON-Format. Nach einem
 Serverneustart bleibt das Projekt erhalten; der Simulator startet immer in STOP
 mit leeren E/A-Abbildern. Ein Browser-Reload stoppt den Zyklus nicht.
 
-JSON-Projekte ohne Symbole bleiben unverändert in Version 1 (`version`,
-`addresses`, `program`). Projekte mit Symbolen verwenden `version: 2` und
+ST-Projekte ohne Symbole bleiben unverändert in Version 1 (`version`,
+`addresses`, `program`). ST-Projekte mit Symbolen verwenden `version: 2` und
 zusätzlich `symbols`, z. B. `[{"name":"Start","address":5,"port":"I","bit":0}]`.
-`port` ist `I` oder `Q`, `bit` liegt zwischen 0 und 15.
+`port` ist `I` oder `Q`, `bit` liegt zwischen 0 und 15. KOP-Projekte verwenden
+`version: 3` mit `graph`, obligatorischer Symbolliste (auch leer) und leerem
+`program`. Die Projektdateigrenze bleibt 64 KiB. V3 wird beim Speichern und
+Export kompakt ohne Schluss-LF geschrieben; doppelte JSON-Schlüssel sind
+unzulässig. **Entwurf als JSON exportieren** exportiert den Browserentwurf;
+**JSON als Entwurf importieren** ersetzt nur den Entwurf. Ein Profilwechsel
+ändert den Serverstand erst durch Speichern des vollständigen Projekts in STOP
+und wandelt ST und KOP nicht ineinander um. [V3 im Detail](KOP.md).
 
 ### Lokaler Retain-Checkpoint (Linux-Simulator)
 
@@ -693,33 +719,69 @@ zusätzlich `symbols`, z. B. `[{"name":"Start","address":5,"port":"I","bit":0}]`
 
 ### Simulator-API
 
-- `GET /api/state` und POST-Antworten, die den Zustand liefern, enthalten bei
-  vorhandenen Symbolen `symbols`; sonst darf das Feld leer sein oder fehlen.
+Die folgenden ST-Projektformen gelten unverändert für V1/V2. Für V3 ist das
+API-Projekt genau `addresses`, `symbols`, `program` (leerer String) und
+`graph`, ohne `version`. `POST /api/validate` prüft diesen Entwurf;
+`POST /api/project` speichert ihn in STOP mit zusätzlichem `expected` für den
+bisherigen Serverstand. Beim Wechsel von V3 zurück zu ST muss der neue Stand
+vollständig sein (`addresses`, `program`, `symbols`, ohne `graph`) und
+`expected` den vollständigen V3-Stand enthalten. Bei RUN für V3 muss
+`expected` dem vollständigen gespeicherten V3-Stand entsprechen. Die
+Legacy-Route `/api/program` ist für V3 gesperrt.
+
+- `GET /api/state`, `Runtime.state()` und POST-Antworten, die den Zustand
+  liefern, enthalten bei V3 `program` als leeren String und zusätzlich `graph`
+  und `symbols` (auch `[]`). Bei ST ist `symbols` wie bisher bei vorhandenen
+  Symbolen enthalten, sonst darf das Feld leer sein oder fehlen.
   Nach einem fehlgeschlagenen Simulator-Scan enthält der Zustand zusätzlich
   `scan_error` (Text). Ein gültiger STOP-Scan löscht die Meldung nicht; ein
   explizites RUN oder erfolgreiches Speichern eines Projekts/Programms in
   STOP entfernt sie. Eine Entwurfsprüfung ändert sie nicht.
-- `POST /api/project` speichert in STOP mit
-  `{addresses, program, symbols, expected: {addresses, program, symbols}}`.
-  `expected` ist der erwartete bisherige Projektstand für die Konfliktprüfung.
-  Fehlendes `symbols` in alten Anfragen zählt als leere Liste.
-- `POST /api/mode` mit `{mode: "RUN", expected: {addresses, program, symbols}}`
-  vergleicht den erwarteten mit dem gespeicherten Projektstand unter derselben
-  Sperre (`lock`), die auch den Moduswechsel schützt. Bei Abweichung antwortet der Server mit HTTP 409,
-  ohne den Modus zu ändern. Ältere RUN-Anfragen ohne `expected` funktionieren
-  weiterhin nur bei Projekten ohne Symbole. `{mode: "STOP"}` bleibt jederzeit
-  ohne `expected` möglich.
+- `POST /api/project` speichert ST in STOP mit
+  `{addresses, program, symbols, expected: {addresses, program, symbols}}`
+  bei bisherigem ST-Stand. `expected` ist der erwartete bisherige Projektstand
+  für die Konfliktprüfung. Fehlendes `symbols` in alten ST-Anfragen zählt
+  wie bisher als leere Liste.
+- Erfolgreiche Antworten von `GET /api/state` und erfolgreiche Zustandsantworten
+  auf Projekt-, Eingabe- und Modusänderungen enthalten auf oberster Ebene
+  `run_epoch`: einen pro Simulator-Prozess mit `uuid4().hex` erzeugten Wert aus
+  32 kleingeschriebenen Hexzeichen (`0–9`, `a–f`). Unter `server.lock` erhält er
+  bei jedem bestätigten STOP (auch in STOP) und bei jedem erfolgreichen
+  Projektersatz einen neuen Wert. Das Feld gehört weder zum Projektobjekt oder
+  zur V3-Datei noch zu `Runtime.state()`, `expected` oder zur Persistenz. Es ist
+  kein Geheimnis und dient nicht der Authentifizierung.
+- `POST /api/mode` mit `mode: "RUN"` vergleicht vor dem Moduswechsel unter
+  `server.lock` wie bisher `expected` mit dem gespeicherten Projektstand und
+  zusätzlich ein mitgesendetes `run_epoch` mit dem aktuellen Wert. `run_epoch`
+  steht neben `mode` und `expected`, nicht in `expected`. Ein veralteter Wert
+  führt zu HTTP 409, ohne den Modus zu ändern. V3 benötigt neben dem vollständigen
+  `expected` zwingend `run_epoch`; fehlt es, folgt ebenfalls HTTP 409. Für alte
+  ST-Clients (V1/V2) bleiben RUN-Anfragen ohne `run_epoch` nach den bisherigen
+  Regeln zulässig; ohne `expected` weiterhin nur bei symbolfreien ST-Projekten.
+  STOP braucht weder `expected` noch `run_epoch` und wird durch eine veraltete
+  Epoch nicht blockiert.
+- Der Browser bindet RUN an den vor dem Klick sichtbaren `run_epoch`-Wert. Ein
+  nachgeholtes GET ersetzt ihn für diesen Klick nicht. Nach STOP wiederholt der
+  Browser kein RUN automatisch. Fehlt `run_epoch` in einer Alt- oder Mock-Antwort,
+  bleibt das Browser-Verhalten für V1/V2 unverändert; für V3 bietet der Browser
+  dann kein RUN an. STOP bleibt auch bei blockiertem RUN und nach einem Timeout
+  möglich. Die Regel verhindert, dass ein an die alte Epoch gebundenes RUN nach
+  bestätigtem STOP oder Projektersatz ausgeführt wird. Sie verhindert kein RUN,
+  das der Server bereits vor STOP ausgeführt hat, und schützt keine alten
+  ST-Anfragen ohne Epoch.
 - `POST /api/program` akzeptiert in `expected` den vollständigen bisherigen
   Projektstand `{addresses, program, symbols}`. Nur bei symbolfreien V1-Projekten
   ist wie bisher auch der bisherige ST-Text als `expected` zulässig. Bei Projekten
   mit Symbolen antwortet der Server auf eine reine ST-Erwartung mit HTTP 409.
-- `POST /api/validate` prüft `{addresses, program, symbols}` schreibgeschützt
-  in STOP und RUN. Das Prüfergebnis kommt als HTTP 200 mit `valid` (Boolean)
+- `POST /api/validate` prüft den vollständigen Entwurf schreibgeschützt in
+  STOP und RUN. Das Prüfergebnis kommt als HTTP 200 mit `valid` (Boolean)
   und `diagnostics` (Liste). Jeder Eintrag enthält `message` (Text) und
-  `field` (`program`, `symbols`, `addresses` oder `project`), bei verfügbarer
-  Position auch `line` und `column`. Positionen sind 1-basiert und zählen
-  Unicode-Codepoints im LF-normalisierten Editortext. Die Prüfung kann beim
-  ersten Fehler enden.
+  `field` (`program`, `symbols`, `addresses`, `project` oder `graph`).
+  ST-Positionen stehen bei Verfügbarkeit in `line` und `column` (1-basiert,
+  Unicode-Codepoints im LF-normalisierten Editortext). Graphfehler nennen in
+  der deutschen Meldung Netzwerk, Abschnitt, Zweig und Kontakt 1-basiert,
+  soweit der Fehler einem Element zugeordnet werden kann. Die Prüfung kann
+  beim ersten Fehler enden; fehlerhaftes Speichern übernimmt nichts.
 - `POST /api/library-preview` (`application/json`, UTF-8) erwartet genau
   `{source: string, project: {addresses, program, symbols?}}`, ohne `version`
   oder weitere Schlüssel. `st_library.preview_library(source, project)`
@@ -770,7 +832,10 @@ RUN im Projekteditor startet **nur die Simulation**. Entwurf, Vorschau,
 Bestätigung des Offline-Downloads und Import in den separaten Live-Editor
 schalten nichts. Es gibt keine automatische Zuordnung oder Umadressierung von
 Projektkanälen für den Bus. Die Masteradresse S2 bleibt als Stationsadresse
-im Simulator und in der DP-CLI gesperrt.
+im Simulator und in der DP-CLI gesperrt. V3-Kontaktpläne bleiben im Simulator:
+Weder DP-CLI noch Live-Prüfstand, Prüfstandsvorschau, ST-Bibliothek, grafischer
+ST-Logik-Assistent oder virtuelle E/A-Zuordnung für ST führen sie aus oder
+übernehmen sie.
 
 Der getrennte HTTPS-Dienst auf Port 8443 verarbeitet nur das feste
 Prüfstandsprofil: eine boolesche Zuweisung an `S2.Q0`, als Eingänge nur `S3.I0`
@@ -813,8 +878,12 @@ nicht öffnen. Einzelheiten und Grenzen: [LIVE.md](LIVE.md).
   rein emulierten seriellen Leitung (keine echten Geräte).
 - Gezielt `python3 -m unittest -v test_engineering`: Symbolik,
   Projektformate und Validierungs-API.
+- `python3 -B -m unittest -v test_kop`: V3-Auswertung, Projektdatei, Grenzen,
+  Konfliktprüfung und Profilwechsel (temporäre Dateien und HTTP-Handler ohne
+  Listener oder Geräte). Manuelle Bedienprobe: [KOP-Signalfolge](KOP.md#referenzsignalfolge).
 - `node --test logic-builder.test.cjs`: grafischer Assistent.
-- `node --test engineering-ui.test.cjs`: Projektverwaltung und Bedienabläufe im Simulator.
+- `node --test kop.test.cjs engineering-ui.test.cjs`: KOP-Editor, Projektverwaltung
+  und Bedienabläufe mit simulierter Browser-API, ohne Server oder Geräte.
 - `node --test gsd.test.cjs gsd-panel.test.cjs`: lokaler GSD-Parser und
   Sitzungskatalog (Node.js, ohne Server oder Geräte).
 - `node --test bus-plan.test.cjs`: Modell und Dateiformat des Offline-Busentwurfs

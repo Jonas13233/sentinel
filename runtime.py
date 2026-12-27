@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from time import monotonic_ns, perf_counter
 from types import MappingProxyType
 
+from kop import GraphError, compile_graph, graph_state
 from st_blocks import PINS, BlockState, advance
 from st_pou import (MAX_DEFINITIONS, MAX_FRAME_SLOTS, Budget, Definition, FrameRef,
                     FunctionCall)
@@ -80,18 +81,25 @@ def _validate_addresses(addresses):
     return tuple(seen)
 
 
-def _validate_symbols(symbols, addresses):
-    if not isinstance(symbols, list):
+def _validate_symbols(symbols, addresses, *, kop=False):
+    if not isinstance(symbols, list) or (kop and type(symbols) is not list):
         raise ValidationError("Symbole müssen als Liste angegeben werden.", "symbols")
     entries, names, signals = [], set(), set()
+    fields = {"name", "address", "port", "bit"}
     for index, symbol in enumerate(symbols, 1):
         def invalid(message):
             return ValidationError(f"Symbol {index}: {message}", "symbols")
 
-        if not isinstance(symbol, dict) or set(symbol) != {"name", "address", "port", "bit"}:
+        if kop:
+            valid_fields = (type(symbol) is dict and len(symbol) == len(fields)
+                            and all(type(key) is str for key in symbol) and symbol.keys() == fields)
+        else:
+            valid_fields = isinstance(symbol, dict) and set(symbol) == fields
+        if not valid_fields:
             raise invalid("name, address, port und bit erforderlich.")
         name, address, port, bit = (symbol[k] for k in ("name", "address", "port", "bit"))
-        if not isinstance(name, str) or not _IDENTIFIER.fullmatch(name):
+        if (not isinstance(name, str) or (kop and type(name) is not str)
+                or not _IDENTIFIER.fullmatch(name)):
             raise invalid("Name muss dem Muster [A-Za-z_][A-Za-z0-9_]* entsprechen.")
         key = name.upper()
         if key in _ST_KEYWORDS or _STATION_NAME.fullmatch(key):
@@ -100,7 +108,7 @@ def _validate_symbols(symbols, addresses):
             raise invalid("Name ist doppelt (Groß-/Kleinschreibung wird ignoriert).")
         if type(address) is not int or address not in addresses:
             raise invalid("Stationsadresse muss eine konfigurierte Adresse sein (int).")
-        if port not in ("I", "Q"):
+        if (kop and type(port) is not str) or port not in ("I", "Q"):
             raise invalid("Port muss I oder Q sein.")
         if type(bit) is not int or not 0 <= bit < _BITS:
             raise invalid("Bit muss zwischen 0 und 15 liegen (int).")
@@ -862,6 +870,7 @@ class Runtime:
         self._outputs = dict.fromkeys(self._addresses, 0)
         self._symbols = ()
         self._program = None
+        self._graph = None
         self._instructions = ()
         self._local_initial = self._locals = None
         self._definitions = _NO_POUS
@@ -948,9 +957,11 @@ class Runtime:
                 for address in self._addresses
             ],
         }
-        if self._symbols:
+        if self._symbols or self._graph is not None:
             state["symbols"] = [dict(name=name, address=address, port=port, bit=bit)
                                 for name, address, port, bit in self._symbols]
+        if self._graph is not None:
+            state["graph"] = graph_state(self._graph)
         if self._locals is not None:
             visible = {}
             for name, value in self._locals.items():
@@ -1003,8 +1014,8 @@ class Runtime:
 
     @property
     def uses_locals(self) -> bool:
-        """Kennzeichnet das erweiterte Simulatorprofil (VAR oder eigene Definitionen)."""
-        return self._local_initial is not None
+        """Kennzeichnet Simulatorlogik, die nicht im DP-Profil ausgeführt werden darf."""
+        return self._local_initial is not None or self._graph is not None
 
     @property
     def mode(self) -> str:
@@ -1045,6 +1056,8 @@ class Runtime:
     def set_program(self, text, *, symbols=_KEEP_SYMBOLS):
         if self._mode != "STOP":
             raise ValueError("Programmänderungen sind nur in STOP erlaubt")
+        if self._graph is not None:
+            raise ValidationError("KOP kann nur durch ein vollständiges ST-Projekt ersetzt werden.", "program")
         if not isinstance(text, str):
             raise ValidationError("Programm muss Text sein (str)", "program")
         if len(text) > _MAX_PROGRAM_LENGTH:
@@ -1075,6 +1088,25 @@ class Runtime:
         self._definitions = definitions
         self._block_types = block_types
         self._retained_names = retained_names
+        self._scan_error = None
+
+    def set_graph(self, graph, *, symbols):
+        """Übernimmt ein vollständig geprüftes KOP-Simulatorprogramm; nur in STOP."""
+        if self._mode != "STOP":
+            raise ValidationError("Programmänderungen sind nur in STOP erlaubt.", "graph")
+        mapping = _validate_symbols(symbols, self._addresses, kop=True)
+        try:
+            snapshot, instructions = compile_graph(graph, self._addresses, mapping)
+        except GraphError as exc:
+            raise ValidationError(str(exc), "graph") from exc
+        self._program = ""
+        self._graph = snapshot
+        self._symbols = mapping
+        self._instructions = instructions
+        self._local_initial = self._locals = None
+        self._definitions = _NO_POUS
+        self._block_types = {}
+        self._retained_names = ()
         self._scan_error = None
 
 

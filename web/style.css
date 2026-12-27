@@ -514,6 +514,163 @@ button:disabled { opacity: .6; }
 .simulator #logic-builder label { display: inline-flex; gap: .3rem; align-items: center; flex-wrap: wrap; }
 .simulator #logic-builder select { max-width: 100%; }
 
+/* Kontaktplan: statische Verdrahtung aus dem Graph, ein Netzwerk pro Ansicht. */
+.simulator .st-only[hidden], .simulator #kop-st[hidden], .simulator #kop-panel[hidden] { display: none; }
+.simulator #kop-panel, .simulator #kop-editor {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .5rem;
+  min-inline-size: 0;
+}
+.simulator .kop-toolbar label, .simulator .kop-operand-form label { font-weight: 650; }
+.simulator .kop-toolbar select, .simulator .kop-operand-form input {
+  inline-size: min(100%, 19rem);
+  min-inline-size: 0;
+  min-block-size: 2rem;
+  padding: .3rem .44rem;
+  border: 1px solid #acbfd1;
+  border-radius: .25rem;
+  color: inherit;
+  background: #fff;
+  font: .9rem/1.35 var(--mono);
+}
+.simulator .kop-operand-form [aria-invalid="true"] { border-color: #a63e30; }
+.simulator .kop-toolbar button[aria-pressed="true"] { background: var(--active-bg); border-color: #34775e; }
+.simulator .kop-scroll {
+  --kop-wire: #36556f;
+  --kop-paper: #fff;
+  --kop-row: 4.5rem;
+  min-inline-size: 0;
+  overflow: auto;
+  overscroll-behavior-inline: contain;
+  border: 1px solid var(--edge);
+  border-radius: .3rem;
+  background: var(--kop-paper);
+  padding: .55rem;
+}
+.simulator .kop-circuit {
+  display: flex;
+  align-items: flex-start;
+  min-inline-size: 100%;
+  inline-size: max-content;
+}
+.simulator .kop-rail { align-self: stretch; border-inline-start: .2rem solid var(--kop-wire); }
+.simulator .kop-section { position: relative; padding-inline: .55rem; }
+.simulator .kop-section::before, .simulator .kop-section::after, .simulator .kop-branch::before {
+  content: "";
+  position: absolute;
+  border-block-start: 2px solid var(--kop-wire);
+  transform: translateY(-1px);
+  pointer-events: none;
+}
+.simulator .kop-section::before, .simulator .kop-section::after {
+  inset-block-start: calc(var(--kop-row) / 2);
+  inline-size: .55rem;
+}
+.simulator .kop-section::before { inset-inline-start: 0; }
+.simulator .kop-section::after { inset-inline-end: 0; }
+.simulator .kop-branch {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: .15rem;
+  block-size: var(--kop-row);
+  padding-inline: .5rem;
+}
+.simulator .kop-branch::before { inset-block-start: 50%; inset-inline: 0; }
+.simulator .kop-branch:not(.kop-terminal, :only-child)::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  inset: 0;
+  border-inline: 2px solid var(--kop-wire);
+}
+.simulator .kop-branch:not(.kop-terminal, :only-child):first-child::after { inset-block-start: 50%; }
+.simulator .kop-branch:not(.kop-terminal, :only-child):last-child::after { inset-block-end: 50%; }
+.simulator .kop-terminal { flex: 1 0 7rem; }
+.simulator button.kop-part {
+  position: relative;
+  flex: none;
+  inline-size: 5.65rem;
+  block-size: calc(var(--kop-row) - .55rem);
+  padding: 0;
+  border-color: transparent;
+  color: var(--kop-wire);
+  background: transparent;
+}
+.simulator button.kop-part:not(:disabled):hover { background: transparent; border-color: #6b8eb0; }
+.simulator button.kop-part[aria-pressed="true"] { border-color: var(--ink-blue); border-style: dashed; }
+.simulator .kop-part svg {
+  position: absolute;
+  inset-block-start: 50%;
+  inset-inline-start: 50%;
+  transform: translate(-50%, -50%);
+  inline-size: 3rem;
+  block-size: 1.5rem;
+  background: var(--kop-paper);
+}
+.simulator .kop-operand, .simulator .kop-problem-mark {
+  position: absolute;
+  inset-inline: .15rem;
+  inset-block-start: .18rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 680 .8rem/1.3 var(--mono);
+}
+.simulator .kop-problem-mark { inset-block: auto .04rem; color: #861b2a; }
+.simulator .kop-part[data-invalid="true"] { color: #861b2a; }
+.simulator button.kop-add-contact,
+.simulator button.kop-add-contact:not(:disabled):hover {
+  position: relative;
+  flex: none;
+  min-inline-size: 1.85rem;
+  min-block-size: 2.75rem;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+/* The hit area straddles the wire; the visible insertion marker sits above it. */
+.simulator .kop-add-mark {
+  position: absolute;
+  inset-inline: 0;
+  inset-block-end: calc(50% + .2rem);
+  margin-inline: auto;
+  display: grid;
+  place-items: center;
+  inline-size: 1.4rem;
+  block-size: 1.15rem;
+  border: 1px dashed #7b96af;
+  border-radius: .2rem;
+  background: var(--kop-paper);
+  line-height: 1;
+}
+.simulator .kop-add-contact:hover .kop-add-mark { border-color: #44739a; background: #e6f0fa; }
+.simulator .kop-add-contact[aria-disabled="true"] .kop-add-mark { color: #536a7d; border-color: #b6c4cf; }
+.simulator .kop-add-contact.kop-drop-ready .kop-add-mark { background: var(--active-bg); border: 2px solid #34775e; color: var(--active); }
+.simulator .kop-inspector {
+  display: grid;
+  gap: .38rem;
+  min-inline-size: 0;
+  padding: .5rem .65rem;
+  border: 1px solid var(--edge);
+  border-radius: .3rem;
+  background: var(--wash);
+  overflow-wrap: anywhere;
+}
+.simulator .kop-operand-form { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; }
+.simulator .kop-status:empty { margin: 0; }
+.simulator .kop-error, .simulator .kop-status[data-error="true"] { color: #861b2a; font-weight: 650; overflow-wrap: anywhere; }
+@media (pointer: coarse) {
+  .simulator button.kop-add-contact { min-inline-size: 2.75rem; min-block-size: 2.75rem; }
+  .simulator .kop-operand-form input, .simulator .kop-toolbar select { min-block-size: 2.75rem; }
+}
+@media (forced-colors: active) {
+  .simulator .kop-scroll { --kop-wire: CanvasText; --kop-paper: Canvas; }
+  .simulator button.kop-part[aria-pressed="true"], .simulator .kop-add-contact.kop-drop-ready .kop-add-mark { border: 2px dashed Highlight; }
+}
+
 .simulator #library { min-inline-size: 0; overflow-wrap: anywhere; }
 .simulator #library > * + *, .simulator #library-result > * + * { margin-block-start: .4rem; }
 .simulator #library-status { font-size: .84rem; }

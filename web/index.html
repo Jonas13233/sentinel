@@ -6,6 +6,7 @@
   <title>SENTINEL · ET 200L Simulator</title>
   <link rel="stylesheet" href="style.css">
   <script src="st-editor.js" defer></script>
+  <script src="kop.js" defer></script>
   <script src="app.js" defer></script>
   <script src="logic-builder.js" defer></script>
   <script src="gsd.js" defer></script>
@@ -54,13 +55,13 @@
           <summary>SENTINEL</summary>
           <ul>
             <li><a href="#programm">Projekteditor</a></li>
-            <li><a href="#st-workspace">ST-Arbeitsblatt</a></li>
-            <li><a href="#library">ST-Bibliothek</a></li>
+            <li class="st-only"><a href="#st-workspace">ST-Arbeitsblatt</a></li>
+            <li class="st-only"><a href="#library">ST-Bibliothek</a></li>
             <li><a href="#symbols">Symboltabelle</a></li>
             <li><a href="#gsd-catalog">GSD-Gerätekatalog</a></li>
             <li><a href="#bus-plan">PROFIBUS-Busentwurf</a></li>
             <li><a href="#dp-diagnosis">Diagnoseaufzeichnung</a></li>
-            <li><a href="#io-map">Virtuelle E/A-Zuordnung</a></li>
+            <li class="st-only"><a href="#io-map">Virtuelle E/A-Zuordnung</a></li>
             <li><details open>
               <summary>ET 200L-Stationen</summary>
               <ul id="station-links"><li>Warte auf Zustand …</li></ul>
@@ -96,24 +97,32 @@
           <label for="addresses">Simulierte Stationsadressen</label>
           <input id="addresses" type="text" spellcheck="false" autocomplete="off" placeholder="z. B. 5, 6" aria-describedby="addresses-help" disabled>
           <p id="addresses-help" class="hint">Ganze Zahlen von 0 bis 125, außer 2; durch Komma oder Leerzeichen trennen.
-            Mindestens eine Station ist erforderlich. Passen Sie die ST-Referenzen beim Entfernen von Stationen mit an.</p>
+            Mindestens eine Station ist erforderlich. Passen Sie die Operanden beim Entfernen von Stationen mit an.</p>
         </div>
+        <div class="actions" role="group" aria-label="Programmiersprache des Entwurfs">
+          <button id="kop-new" type="button" disabled>Neuer Kontaktplan</button>
+          <button id="kop-st" type="button" hidden disabled>Zu ST wechseln</button>
+        </div>
+        <section id="kop-panel" aria-labelledby="kop-title" hidden>
+          <h3 id="kop-title">Kontaktplan (KOP) · Nur Simulator</h3>
+          <div id="kop-editor"><p class="hint">Der grafische Kontaktplan-Editor ist nicht verfügbar.</p></div>
+        </section>
         <div id="st-workspace" class="worksheet" tabindex="-1">
-          <div class="sheet-title">
+          <div class="sheet-title st-only">
             <label for="editor">Strukturierter Text (ST)</label>
             <span id="cursor">Zeile — · Spalte —</span>
           </div>
-          <div class="st-editor">
+          <div class="st-editor st-only">
             <pre id="line-numbers" aria-hidden="true"></pre>
             <pre id="highlight" aria-hidden="true"></pre>
             <textarea id="editor" rows="12" wrap="off" spellcheck="false" autocomplete="off" autocapitalize="off" aria-describedby="example" disabled></textarea>
           </div>
           <div class="editor-diagnosis">
-            <span class="editor-diagnosis-label">ST-Diagnose</span>
+            <span class="editor-diagnosis-label"><span class="st-only">ST-</span>Diagnose</span>
             <div id="diagnostics" role="status"></div>
           </div>
         </div>
-        <details class="st-help">
+        <details class="st-help st-only">
           <summary>ST-Kurzreferenz</summary>
           <p id="example" class="hint"><code>:=</code> weist einen Wert zu; <code>TRUE</code> und <code>FALSE</code>
             stehen für 1 und 0. <code>NOT</code> kehrt den Wert um, z. B. <code>S5.Q0 := NOT S5.I0;</code>.
@@ -204,13 +213,13 @@ S5.Q0 := M.Aktiv;</code></pre>
             <button id="discard" type="button" disabled>Serverstand laden</button>
           </div>
         </div>
-        <details class="builder-panel"><summary>Grafischer Logik-Assistent</summary><div id="logic-builder"></div></details>
+        <details class="builder-panel st-only"><summary>Grafischer Logik-Assistent</summary><div id="logic-builder"></div></details>
         <div class="actions project-transfer">
           <button id="export" type="button" disabled>Entwurf als JSON exportieren</button>
           <button id="import" type="button" disabled>JSON als Entwurf importieren</button>
           <input id="project-file" type="file" accept=".json,application/json" hidden>
         </div>
-        <section id="library" aria-labelledby="library-title" tabindex="-1">
+        <section id="library" class="st-only" aria-labelledby="library-title" tabindex="-1">
           <h3 id="library-title">ST-Bibliothek · Nur Simulator</h3>
           <p class="hint" id="library-help">Wählen Sie eine lokale UTF-8-Datei mit der Endung <code>.st</code> (max. 65&nbsp;536 Bytes).
             Prüfung und Einfügen sind nur bei verbundenem Simulator in STOP und ohne Projektkonflikt möglich.</p>
@@ -235,7 +244,7 @@ S5.Q0 := M.Aktiv;</code></pre>
             <p class="hint">Einfügen speichert und startet nichts und löst keine Übertragung aus.</p>
           </section>
         </section>
-        <details id="bench-transfer">
+        <details id="bench-transfer" class="st-only">
           <summary>Prüfstandsentwurf</summary>
           <div class="bench-body">
             <p class="hint">Ordnen Sie die verwendeten E/A aus dem aktuellen Simulatorentwurf von Hand zu.
@@ -457,7 +466,7 @@ S5.Q0 := M.Aktiv;</code></pre>
         </div>
         <noscript>Für die passive Dateiauswertung muss JavaScript aktiviert sein.</noscript>
       </section>
-      <section id="io-map" class="panel" aria-labelledby="iomap-title" tabindex="-1">
+      <section id="io-map" class="panel st-only" aria-labelledby="iomap-title" tabindex="-1">
         <header class="module-head">
           <div>
             <p class="eyebrow">Offline-Engineering / Lernstation</p>

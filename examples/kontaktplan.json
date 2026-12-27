@@ -1,0 +1,25 @@
+{
+  "version": 3,
+  "addresses": [5],
+  "symbols": [
+    {"name": "Start", "address": 5, "port": "I", "bit": 0},
+    {"name": "Freigabe", "address": 5, "port": "I", "bit": 1},
+    {"name": "Hand", "address": 5, "port": "I", "bit": 2},
+    {"name": "Sperre", "address": 5, "port": "I", "bit": 3},
+    {"name": "Lampe", "address": 5, "port": "Q", "bit": 0}
+  ],
+  "program": "",
+  "graph": {
+    "language": "KOP",
+    "rungs": [
+      {
+        "coil": "Lampe",
+        "sections": [
+          {"branches": [[{"operand": "Start", "negated": false}]]},
+          {"branches": [[{"operand": "Freigabe", "negated": false}], [{"operand": "Hand", "negated": false}]]},
+          {"branches": [[{"operand": "Sperre", "negated": true}]]}
+        ]
+      }
+    ]
+  }
+}

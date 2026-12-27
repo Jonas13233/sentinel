@@ -42,6 +42,8 @@ def _invalid(scope, error):
 
 def preview_library(source, project):
     """Prüft Bibliothek und Gesamtentwurf, ohne Dateien oder das aktive Projekt anzufassen."""
+    if isinstance(project, dict) and "graph" in project:
+        return _invalid("project", ValidationError("ST-Bibliotheken unterstützen keine KOP-Projekte.", "graph"))
     try:
         text, name, version, exports = _read_library(source)
     except ValidationError as exc:
