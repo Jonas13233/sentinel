@@ -38,12 +38,10 @@ class _Deadline(Exception):
     pass
 
 
-class Wire:
-    """Exklusiver serieller Zugang. cancel() meldet STOP per True.
+class _DiagnosticLink:
+    """Gemeinsamer serieller Transport für Diagnose, ohne Parametrierung oder E/A."""
 
-    cancel muss schnell und nicht blockierend sein. notify erhält Statusmeldungen
-    außerhalb der EIN-Phase. Alle Zeiten sind Softwarefristen, keine Echtzeitgarantie.
-    """
+    _master = _MASTER
 
     def __init__(self, port):
         self.port = port
@@ -91,20 +89,6 @@ class Wire:
         if self._serial is None:
             raise WireError("Wire muss im with-Block geöffnet sein.")
 
-    def confirm_isolated_bench(self):
-        """Einmalfreigabe durch den Bediener im offenen Kontext.
-
-        Bestätigt vor Ort: physisch isolierter Bus ohne weitere Master,
-        S2.Q0 über den Prüfling auf S3.I1 (offen bei AUS), keine anderen
-        Lasten/Aktoren, unabhängige physische Abschaltung griffbereit.
-        Nicht automatisch aus einem Scan ableiten.
-        """
-        with self._exclusive():
-            self._open()
-            if self._faulted or self._contended:
-                raise WireError("Nach Bus-/Testfehler gesperrt; Prüfstand vor Ort prüfen.")
-            self._confirmed = True
-
     def _activity(self, detail):
         self._contended = True
         self._confirmed = False
@@ -145,7 +129,7 @@ class Wire:
                 raise WireError(f"S{address}: Ungültiger FDL-Rahmen.") from exc
             if frame.sd == fdl.SD4 or (frame.fc is not None and
                     (frame.fc & (fdl.FC_REQ | fdl.FC_STYPE_MASK)
-                     or (frame.da, frame.sa) != (_MASTER, address))):
+                     or (frame.da, frame.sa) != (self._master, address))):
                 self._activity(f"S{address}: Token, Master-Frame oder fremde Adressen.")
             frames.append(frame)
         if len(frames) != 1:
@@ -193,7 +177,7 @@ class Wire:
 
     def _diag(self, address):
         dp = self._dp
-        q = dp.DpTelegram_SlaveDiag_Req(address, _MASTER)
+        q = dp.DpTelegram_SlaveDiag_Req(address, self._master)
         f = self._exchange(q, diagnostic=True)
         if f is None:
             return None
@@ -202,10 +186,32 @@ class Wire:
                 or not f.du[1] & dp.DpTelegram_SlaveDiag_Con.B1_ONE):
             raise WireError(f"S{address}: keine eindeutige Diagnoseantwort.")
         d = dp.DpTelegram_SlaveDiag_Con.fromFdlTelegram(f)
-        if d.masterAddr not in (_MASTER, 255) or d.masterLock():
+        if d.masterAddr not in (self._master, 255) or d.masterLock():
             self._activity(f"S{address}: Fremde Masterbindung (Master {d.masterAddr}).")
         self._accepted(q)
         return d
+
+
+class Wire(_DiagnosticLink):
+    """Exklusiver serieller Zugang. cancel() meldet STOP per True.
+
+    cancel muss schnell und nicht blockierend sein. notify erhält Statusmeldungen
+    außerhalb der EIN-Phase. Alle Zeiten sind Softwarefristen, keine Echtzeitgarantie.
+    """
+
+    def confirm_isolated_bench(self):
+        """Einmalfreigabe durch den Bediener im offenen Kontext.
+
+        Bestätigt vor Ort: physisch isolierter Bus ohne weitere Master,
+        S2.Q0 über den Prüfling auf S3.I1 (offen bei AUS), keine anderen
+        Lasten/Aktoren, unabhängige physische Abschaltung griffbereit.
+        Nicht automatisch aus einem Scan ableiten.
+        """
+        with self._exclusive():
+            self._open()
+            if self._faulted or self._contended:
+                raise WireError("Nach Bus-/Testfehler gesperrt; Prüfstand vor Ort prüfen.")
+            self._confirmed = True
 
     def discover(self, cancel:callable) -> dict[int, int]:
         """Nur Slave_Diag. Bei STOP bereits bestätigte IDs zurückgeben."""

@@ -1,0 +1,240 @@
+"""Nur Speichertransport, künstliche Codec-API und temporäre Pläne."""
+
+from contextlib import redirect_stdout, redirect_stderr
+import io
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import dp_identify as cli
+import live_wire as wire
+from dp_profile import ProfileScan
+from test_dp_profile import encode
+
+
+class Medium:
+    def __init__(self):
+        self.now = 0.
+        self.rx = b""
+        self.sent = []
+        self.cancel = False
+        self.stop_after_serialization = False
+        self.dest = None
+        self.ident = {1: 23, 2: 23, 3: 21}
+        self.bound = 255
+        self.locked = False
+        self.duplicate = False
+
+    def request(self, address, master):
+        def raw():
+            if self.stop_after_serialization:
+                self.cancel = True
+            return bytes((address, master))
+        return SimpleNamespace(da=address, toFdlTelegram=lambda: SimpleNamespace(getRawData=raw))
+
+    def write(self, raw):
+        a, master = raw
+        self.sent.append((a, master))
+        number = self.ident[a]
+        if isinstance(number, list):
+            number = number.pop(0)
+        if number is not None:
+            dest = master if self.dest is None else self.dest
+            self.rx = bytes([dest, a, 0, 4, 0, self.bound, number >> 8, number & 255])
+            if self.duplicate:
+                self.rx *= 2
+        return len(raw)
+
+    @property
+    def in_waiting(self):
+        return len(self.rx)
+
+    def read(self, n):
+        self.now += .005
+        assert self.now < 5
+        result, self.rx = self.rx[:n], self.rx[n:]
+        return result
+
+    def close(self):
+        pass
+
+    @staticmethod
+    def frame(raw):
+        return SimpleNamespace(sd=1, fc=8, da=raw[0], sa=raw[1], dae=[62], sae=[60], du=raw[2:])
+
+    def diag(self, frame):
+        du = frame.du
+        return SimpleNamespace(identNumber=int.from_bytes(du[4:], "big"), masterAddr=du[3],
+                               masterLock=lambda: self.locked, b0=du[0], b1=du[1], b2=du[2])
+
+    def bind(self, link):
+        link._serial = self
+        link._fdl = SimpleNamespace(FdlTelegram=SimpleNamespace(
+            getSizeFromRaw=lambda data: 8, fromRawData=self.frame, SD4=220, SD2=104,
+            FC_REQ=64, FC_STYPE_MASK=48))
+        # Das Double bietet weder Set_Prm noch Chk_Cfg oder Data_Exchange an.
+        link._dp = SimpleNamespace(DpTelegram_SlaveDiag_Req=self.request,
+                                   DpTelegram_SlaveDiag_Con=SimpleNamespace(B1_ONE=4, fromFdlTelegram=self.diag))
+        return link
+
+
+class IdentifyTests(unittest.TestCase):
+    def setUp(self):
+        self.medium = Medium()
+        clock = patch.object(wire, "monotonic", lambda: self.medium.now)
+        clock.start()
+        self.addCleanup(clock.stop)
+        self.plan = ProfileScan(encode()).plan
+
+    def probe(self, plan=None):
+        link = self.medium.bind(cli._ProfileLink("fake", plan or self.plan))
+        with link._exclusive():
+            with self.assertRaises(wire.WireError):
+                link.identify(lambda: False)
+        result = link.identify(lambda: self.medium.cancel)
+        with self.assertRaises(wire.WireError):
+            link.identify(lambda: False)
+        self.assertIsNone(link._cycle_write_cancel)
+        return result
+
+    def test_only_selected_addresses_two_passes_no_live_capabilities(self):
+        self.assertFalse(hasattr(cli._ProfileLink, "run_program"))
+        self.assertFalse(hasattr(cli._ProfileLink, "_configure"))
+        self.assertFalse(hasattr(cli._ProfileLink, "_io"))
+        self.assertTrue(all(row.matches() for row in self.probe()))
+        self.assertEqual(self.medium.sent, [(1, 0), (2, 0), (3, 0)] * 2)
+
+    def test_independent_master_does_not_change_live_wire(self):
+        self.medium.bound = 9
+        self.assertTrue(all(row.matches() for row in self.probe(ProfileScan(encode(master=9)).plan)))
+        self.assertEqual(self.medium.sent, [(1, 9), (2, 9), (3, 9)] * 2)
+        self.medium.bound = 0
+        live = self.medium.bind(wire.Wire("fake"))
+        self.assertEqual(live._diag(2).identNumber, 23)
+        self.assertEqual(self.medium.sent[-1], (2, 0))
+
+    def test_unstable_missing_and_wrong_identity(self):
+        self.medium.ident = {1: [23, None], 2: [23, 21], 3: 23}
+        rows = self.probe()
+        self.assertFalse(any(row.matches() for row in rows))
+        self.assertEqual([row.result() for row in rows],
+                         ["Nur eine passende Beobachtung", "Wechselnde Identnummer", "Abweichende Identnummer"])
+        self.medium.ident = {1: None, 2: 23, 3: 21}
+        self.assertEqual(self.probe()[0].result(), "Keine Antwort")
+
+    def test_foreign_master_ambiguity_and_bad_id_abort_immediately(self):
+        for field, value in (("bound", 5), ("locked", True), ("dest", 4), ("duplicate", True),
+                             ("ident", {1: 65535}), ("ident", {1: 0})):
+            with self.subTest(field=field):
+                self.medium = Medium()
+                setattr(self.medium, field, value)
+                with self.assertRaises(wire.WireError):
+                    self.probe()
+                self.assertEqual(self.medium.sent, [(1, 0)])
+
+    def test_foreign_data_and_stop_before_first_write(self):
+        self.medium.rx = b"x"
+        with self.assertRaises(wire.WireError):
+            self.probe()
+        self.assertEqual(self.medium.sent, [])
+        self.medium = Medium()
+        self.medium.stop_after_serialization = True
+        with self.assertRaises(wire._Stop):
+            self.probe()
+        self.assertEqual(self.medium.sent, [])
+
+    def test_fragmented_reply_including_master_zero_and_first_byte_sd2(self):
+        # Künstlicher 8-Byte-Testframe mit SD2-Marker; kein echter FDL-Codec.
+        original_read = self.medium.read
+
+        def fragment(size):
+            return original_read(min(size, 1))
+
+        self.medium.read = fragment
+        original_write = self.medium.write
+
+        def with_header(raw):
+            written = original_write(raw)
+            self.medium.rx = b"\x68" + self.medium.rx
+            return written
+
+        self.medium.write = with_header
+        link = self.medium.bind(cli._ProfileLink("fake", self.plan))
+        link._fdl.FdlTelegram.SD2 = 0x68
+        link._fdl.FdlTelegram.getSizeFromRaw = lambda raw: 9
+        link._fdl.FdlTelegram.fromRawData = lambda raw: self.medium.frame(raw[1:])
+        rows = link.identify(lambda: False)
+        self.assertTrue(all(row.matches() for row in rows))
+
+    def test_stop_after_first_send_discards_partial_observation_and_no_retry(self):
+        link = self.medium.bind(cli._ProfileLink("fake", self.plan))
+        with self.assertRaises(wire._Stop):
+            link.identify(lambda: bool(self.medium.sent))
+        self.assertEqual(self.medium.sent, [(1, 0)])
+        self.assertIsNone(link._cycle_write_cancel)
+        with self.assertRaises(wire.WireError):
+            link.identify(lambda: False)
+
+    def invoke(self, args, *, tty=False, answer="", raw=None):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        stdout.isatty = lambda: tty
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        plan = Path(temp.name) / "probe.json"
+        plan.write_bytes(raw if raw is not None else encode())
+        with (redirect_stdout(stdout), redirect_stderr(stderr),
+              patch.object(cli.sys, "stdin", SimpleNamespace(isatty=lambda: tty)),
+              patch("builtins.input", return_value=answer),
+              patch.object(cli.secrets, "token_hex", return_value="11223344"),
+              patch.object(Path, "is_char_device", return_value=True) as device,
+              patch.object(cli._ProfileLink, "__enter__", lambda link: self.medium.bind(link)),
+              patch.object(cli.signal, "signal") as signal):
+            try:
+                status = cli.main([str(plan), *args])
+            except SystemExit as exc:
+                status = exc.code
+        return status, stdout.getvalue(), stderr.getvalue(), device.call_count, signal.call_count
+
+    def test_no_serial_access_on_default_invalid_plan_missing_or_stale_confirmation(self):
+        for args, options in (([], {}), (["--port", "/fake"], {}),
+                              (["--port", "/fake"], dict(tty=True, answer="DIAGNOSE M9 S1 S2 S3")),
+                              (["--port", "/fake"], dict(tty=True, answer="DIAGNOSE M0 S1 S2 S3",
+                                                        raw=encode(master=2))),
+                              (["--port", "fake"], dict(tty=True)),
+                              (["--port", "/fake", "--port", "/second"], dict(tty=True))):
+            status, text, _, checks, handlers = self.invoke(args, **options)
+            self.assertEqual(status == 0, not args)
+            self.assertNotIn("beiden Antwortfenstern", text)
+            self.assertEqual((checks, handlers), (0, 0))
+            self.assertEqual(self.medium.sent, [])
+
+    def test_explicit_mock_cli_complete_and_timeout(self):
+        for ok in (True, False):
+            self.medium = Medium()
+            if not ok:
+                self.medium.ident[3] = None
+            code, out, err, checks, handlers = self.invoke(["--port", "/fake"], tty=True,
+                                                          answer="DIAGNOSE M0 S1 S2 S3 11223344")
+            self.assertEqual(code, 0 if ok else 1, err)
+            self.assertEqual((checks, handlers), (1, 4))
+            self.assertIn("beiden Antwortfenstern passend" if ok else "Keine Antwort", out)
+            self.assertIn("Status=00 04 00", out)
+            self.assertIn("Kein Nachweis", out)
+            self.assertEqual(len(self.medium.sent), 6)
+
+    def test_old_confirmation_line_cannot_authorize_another_probe(self):
+        for answer in ("DIAGNOSE M0 S1 S2 S3", "DIAGNOSE M0 S1 S2 S3 55667788"):
+            status, _, _, checks, handlers = self.invoke(["--port", "/another"], tty=True, answer=answer)
+            self.assertEqual((status, checks, handlers), (1, 0, 0))
+            self.assertEqual(self.medium.sent, [])
+
+    def test_ambiguous_second_round_produces_no_partial_result(self):
+        self.medium.ident[3] = [21, 65535]
+        status, out, err, checks, handlers = self.invoke(["--port", "/fake"], tty=True,
+                                                        answer="DIAGNOSE M0 S1 S2 S3 11223344")
+        self.assertEqual((status, checks, handlers), (1, 1, 4))
+        self.assertEqual(len(self.medium.sent), 6)
+        self.assertNotIn("Status=", out)
+        self.assertIn("ungültige Identnummer", err)

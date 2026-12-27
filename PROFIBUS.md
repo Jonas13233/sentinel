@@ -104,6 +104,52 @@ Das Programm läuft auf einem getrennten Kern für die Beispielrunde und
 endet in STOP. Fehler liefern Exitcode 1 ohne Teilbericht. Keine Übernahme
 in Simulator, Live-Dienst, Projektkonsole oder die V1-DP-CLI.
 
+## Stationstypen mit dem Mischprofil vergleichen
+
+Die **Plananzeige** ist offline. Sie prüft das Mischprofil einschließlich
+ST und zeigt die erwarteten Typen, ohne den Adapter zu öffnen:
+
+```sh
+python3 -B dp_identify.py examples/mischprofil.shadow.json
+```
+
+**Davon getrennt: aktive Diagnose.** Die Zusatzoption `--port` mit einem
+absoluten, vor Ort geprüften Adapterpfad ist nur nach gesonderter Freigabe
+für diesen Adapter und die konkret aufgeführten Stationen zulässig.
+Das Programm sendet auf dem Bus, auch wenn es keinen Ausgang anfordert.
+Keinen Beispielplan ungeprüft verwenden. Exklusiver, sicherer Prüfaufbau
+wie oben, jedoch mit der **im Mischprofil angegebenen freien Masteradresse**;
+keinen parallelen Live-Dienst, DP-Runner oder anderen Master betreiben.
+
+1. Eigenen Plan zuerst ohne Port prüfen. Adapter, Verdrahtung, eindeutige
+   Busadressen, Trennung der Lasten und unabhängige Abschaltung vor Ort
+   prüfen. Der Pfad muss während des Versuchs stabil bleiben.
+2. Erst nach Freigabe im lokalen Terminal die Portoption ergänzen.
+   Die Anzeige von Adapter, Master, Adressen und Soll-Identnummern abgleichen.
+   Die angezeigte Bestätigungszeile gilt nur für diesen Aufruf; eine
+   abweichende Eingabe bricht vor dem Öffnen ab. Kein automatischer Versuch
+   per Pipe. Diese Bedienbestätigung ist keine Benutzeranmeldung.
+3. Der Versuch sendet ausschließlich `Slave_Diag` an die im Plan genannten
+   Adressen in zwei Runden. Keine Suche außerhalb des Plans, keine
+   Adressvergabe, Parametrierung, Konfiguration oder Prozessdaten.
+   Bei Abbruch, unerwartetem Verkehr oder uneindeutigen Rahmen gibt es
+   keinen Teilbefund. Ein bereits begonnener Schreibvorgang ist nicht
+   rückrufbar. Ctrl+C fordert Abbruch an, keinen STOP eines anderen Dienstes.
+4. Pro Antwortfenster stehen Identnummer, Masterbindung und drei rohe
+   Statusbytes (hexadezimal, `FF` als Master bedeutet nicht zugeordnet)
+   oder Timeout im Bericht. Die [Bedeutung der Statusbytes](DIAGNOSE.md#standardbytes)
+   ist **getrennt** zu bewerten. Eine passende ID ist keine Betriebsfreigabe.
+   Der aktive Versuch liefert Exitcode 0 nur bei passender ID in beiden
+   Antwortfenstern aller Planadressen. Fehlende, einmalige, wechselnde oder
+   abweichende Antworten sind kein positiver Typabgleich. Stiller Empfang
+   beweist keine Busisolation. Verspätete Duplikate oder doppelte Adressen
+   lassen sich nicht sicher ausschließen.
+
+Der Typabgleich startet kein Folgeprogramm und legt keine Zuordnung an.
+Die separaten Werkzeuge für [aufgezeichnete Diagnosen](DIAGNOSE.md)
+bleiben rein offline. Der neue Transportpfad ist bislang nur mit
+synthetischen Codec- und seriellen Testdoubles geprüft.
+
 ## Ablauf
 
 1. Stationsliste und Programm zunächst in der Web-IDE simulieren. STOP, speichern,
