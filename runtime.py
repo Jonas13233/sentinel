@@ -1075,7 +1075,10 @@ class Runtime:
                     instructions, initial, evaluate = native
                     if instructions is not self._instructions or initial is not self._local_initial:
                         raise invalid("MODE", "Scankern passt nicht zum Programm.")
-                    if initial is None:
+                    if self._graph is not None:
+                        outputs, sample = evaluate(inputs)
+                        observation = self._graph[0], sample
+                    elif initial is None:
                         outputs = evaluate(inputs)
                     else:
                         outputs, pending = evaluate(inputs, pending)
@@ -1176,7 +1179,7 @@ class Runtime:
         if language == "FUP":
             observation["nodes"] = fup_observation(self._graph[1], data)
         else:
-            observation["rungs"] = kop_observation(data)
+            observation["rungs"] = kop_observation(data, self._instructions)
         return observation
 
     def state(self):
@@ -1268,14 +1271,16 @@ class Runtime:
         return self._local_initial is not None or self._graph is not None
 
     def enable_rust_scan(self, backend):
-        """Nur reine BOOL-Anweisungen mit optionalen BOOL-Merkern in STOP beschleunigen."""
+        """Geprüfte BOOL-Anweisungen oder Stromflusspläne in STOP beschleunigen."""
         if self._mode != "STOP":
             raise ValueError("Scankern nur in STOP auswählen.")
-        if self._graph is not None or self._block_types or self._definitions:
+        if self._block_types or self._definitions or self._sfc_cursor is not None:
             return False
         generation = self._stop_generation
         instructions, initial = self._instructions, self._local_initial
-        if initial is None:
+        if self._graph is not None:
+            evaluate = backend.compile_graph(self._graph[0], instructions, self.addresses)
+        elif initial is None:
             evaluate = backend.compile(instructions, self.addresses)
         elif initial and all(type(value) is bool for value in initial.values()):
             evaluate = backend.compile(instructions, self.addresses, tuple(initial))

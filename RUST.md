@@ -1,7 +1,8 @@
 # Rust-Scankern für den Simulator
 
 Der Simulator kann größere BOOL-Programme in Rust auswerten, auch mit
-Merkern, flachen STRUCTs und VAR RETAIN.
+Merkern, flachen STRUCTs und VAR RETAIN. Für größere Kontakt- und
+Funktionspläne berechnet derselbe Kern die Ausgänge und den Stromfluss.
 Der Parser bleibt derselbe: Er übersetzt das Programm beim Laden in begrenzte
 BOOL-Anweisungen. Der Simulator wählt im STOP für jedes neue Projekt genau
 eine Auswertung. Pro RUN-Scan gibt es höchstens einen Aufruf der Bibliothek,
@@ -15,11 +16,12 @@ Quellverzeichnis bauen. Die Bibliothek führt nativen Code im Simulatorprozess
 aus. Weder aus Projektdateien übernehmen noch eine fremde Binärdatei einsetzen.
 Für das Zielsystem selbst bauen; die x86-64-Bibliothek läuft nicht auf ARM.
 Bei geändertem Quellstand neu bauen, **nicht im laufenden Betrieb ersetzen**.
-Die Bibliothek muss jetzt beide Einstiegspunkte (ABI v1 und v2) enthalten.
+Benötigt werden `sentinel_bool_scan_v1`, `sentinel_bool_scan_v2` und
+`sentinel_flow_scan_v1`.
 Linux, Rust mit Edition 2021 und ein lokaler Linker genügen; kein Cargo-Download.
 
     rustc --edition=2021 -D warnings -O --crate-type cdylib scan_kernel.rs -o libsentinel_scan.so
-    python3 -B -m unittest -v test_rust_scan
+    python3 -B -m unittest -v test_rust_scan test_rust_flow
     python3 -B bench_rust_scan.py
 
 Die Tests verwenden simulierte HTTP-Handler ohne Listener. Ohne Bibliothek
@@ -28,7 +30,7 @@ Die Tests verwenden simulierte HTTP-Handler ohne Listener. Ohne Bibliothek
     (d=$(mktemp -d) || exit 1; trap 'rm -rf -- "$d"' EXIT
      rustc --edition=2021 -D warnings --test scan_kernel.rs -o "$d/test" && "$d/test")
 
-Der **Simulatorstart** (anders als die Tests mit HTTP-Listener):
+Der **Simulatorstart** öffnet im Gegensatz zu den Tests einen HTTP-Listener:
 
     python3 server.py --rust-scan
 
@@ -50,7 +52,13 @@ den passenden Projektstand und die aktuelle RUN-Epoche. STOP bleibt unabhängig.
   Runtime Merker und Ausgangsbild zusammen. STOP setzt flüchtige Werte auf
   den Initialwert und erhält nur die bereits übernommenen RETAIN-Werte.
   Checkpoint und Wiederherstellung bleiben in Python, unverändertes Dateiformat.
-- Kleinere Programme, Bausteine und grafische Programme laufen in Python.
+- KOP erfasst pro Kontakt den Eingang und den Stromfluss, auch nach einer
+  Unterbrechung, sowie pro Abschnitt die Verknüpfung aller Zweigenden.
+  Ab `112 + 2 × Stationszahl` solchen Werten (maximal 2304) läuft der Plan
+  in Rust. FUP nutzt Rust ab `52 + 2 × Stationszahl` Blöcken (maximal 64).
+  Die Berechnung folgt den Leitungen, die Anzeige der gespeicherten
+  Blockreihenfolge. Die Anzeige liest keine neuen Eingänge.
+- Kleinere Programme, Funktionsbausteine und SFC laufen in Python.
   Ein Projektwechsel verwirft den bisherigen Code. Direkte Runtime-Nutzer
   müssen Änderungen und Scans wie bisher extern synchronisieren.
 - Python prüft Eingänge und Zeit. Rust rechnet mit separaten Puffern, höchstens
@@ -88,5 +96,19 @@ das Skript auch alle RETAIN-Werte. Bei einem und acht Merkern blieb Python
 aktiv. 16 Merker benötigten 13,58 µs in Python und 3,77 µs in Rust, 256 Merker
 192,42 bzw. 13,84 µs. Die Messung enthält keine Checkpoint-Dateizugriffe.
 
+Für die Grafik vergleicht das Skript zusätzlich alle Stromflusswerte und
+misst getrennt den Scan allein und den Scan mit sofortigem Abruf des gesamten
+Zustands über `state()` (ohne JSON-Kodierung, keine Browserzeit). Eine Station,
+feste Beobachtungsuhr, acht Kontakte pro KOP-Zweig bzw. FUP als NOT-Kette:
+
+| Plan | Scan Python → Rust (µs) | Scan + state() Python → Rust (µs) |
+|---|---:|---:|
+| 64 KOP-Kontakte | 6,31 → 3,97 | 15,98 → 14,90 |
+| 256 KOP-Kontakte | 19,99 → 6,79 | 57,31 → 48,68 |
+| 1024 KOP-Kontakte | 74,75 → 18,14 | 298,84 → 253,78 |
+| 64 FUP-Blöcke | 4,17 → 3,35 | 18,97 → 17,95 |
+
+Die Zustandsabfrage baut nach wie vor das vollständige Projekt und die
+Anzeigeobjekte in Python auf. Ihr Aufwand begrenzt den Gesamtgewinn.
 Das ist keine garantierte Beschleunigung, keine Messung auf dem Pi und kein
 Nachweis einer kürzeren PROFIBUS-Zykluszeit.

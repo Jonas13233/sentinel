@@ -1136,7 +1136,7 @@ def main(argv=None):
     parser.add_argument("--project", type=Path, default=ROOT.parent / "data/project.json")
     parser.add_argument("--hardware-status", type=Path, default=ROOT.parent / "data/hardware.json")
     parser.add_argument("--rust-scan", action="store_true",
-                        help="Lokal gebauten Rust-Kern für größere BOOL-Programme mit oder ohne Merker nutzen")
+                        help="Lokal gebauten Rust-Kern für größere BOOL-, KOP- und FUP-Programme nutzen")
     parser.add_argument("--local-alarms", action="store_true", help="Alarmanzeige nur auf 127.0.0.1 freischalten")
     parser.add_argument("--local-recipes", action="store_true", help="Rezeptübernahme nur auf 127.0.0.1 freischalten")
     parser.add_argument("--local-modbus-port", type=int, metavar="PORT",
@@ -1230,7 +1230,7 @@ def main(argv=None):
                        rust_backend=rust_backend) as server:
             print(f"SENTINEL Simulator: http://{server.server_address[0]}:{server.server_port}", flush=True)
             if rust_backend is not None:
-                print("Rust-Kern geladen · automatische Auswahl für reine BOOL-Programme.", flush=True)
+                print("Rust-Kern geladen · automatische Auswahl für BOOL, KOP und FUP.", flush=True)
             if server.project_read_only:
                 print("Projekt schreibgeschützt: Projektspeicherung und RETAIN sind deaktiviert.", flush=True)
             server.timeout = 0.25

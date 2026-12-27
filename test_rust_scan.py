@@ -177,7 +177,7 @@ class NativeScanTests(unittest.TestCase):
         core.set_program(SOURCE)
         self.assertTrue(core.enable_rust_scan(self.auto))
         core.set_graph(graph["graph"], symbols=graph["symbols"])
-        self.assertFalse(core.enable_rust_scan(self.native))
+        self.assertFalse(core.enable_rust_scan(self.auto))
         self.assertIsNone(core._native_scan)
 
     def test_struct_source_order_and_retain_restart(self):
@@ -265,9 +265,8 @@ class NativeScanTests(unittest.TestCase):
             self.assertEqual(a.scan(image), b.scan(image))
             self.assertEqual(a.retained_values(), b.retained_values())
 
-    def test_blocks_and_graphics_are_never_encoded_as_memory(self):
-        for name in ("zeitzaehler", "bausteine", "analogwert", "regler", "kontaktplan",
-                     "funktionsplan", "schrittkette"):
+    def test_blocks_and_sfc_are_never_encoded_as_memory(self):
+        for name in ("zeitzaehler", "bausteine", "analogwert", "regler", "schrittkette"):
             path = Path(__file__).parent / "examples" / (name + ".json")
             core = decode_project(path.read_bytes())
             self.assertFalse(core.enable_rust_scan(self.native))

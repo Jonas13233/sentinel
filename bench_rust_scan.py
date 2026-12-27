@@ -29,11 +29,31 @@ def memory_scenario(slots, backend):
     compare([5], program, slots + 1, backend)
 
 
-def compare(addresses, program, count, backend):
-    reference = Runtime(addresses)
-    accelerated = Runtime(addresses)
+def flow_scenario(language, size, backend, *, display):
+    if language == "FUP":
+        nodes = [{"id": i + 1, "type": "NOT", "x": i % 16, "y": i // 16} for i in range(size)]
+        nodes[0].update(type="IN", operand="S5.I0")
+        nodes[-1].update(type="OUT", operand="S5.Q0")
+        graph = {"language": language, "nodes": nodes,
+                 "wires": [{"from": i, "to": i + 1, "pin": 0} for i in range(1, size)]}
+    else:
+        branch = [{"operand": f"S5.I{i}", "negated": False} for i in range(8)]
+        sections = [{"branches": [branch]} for _ in range(min(8, size // 8))]
+        graph = {"language": language, "rungs": [
+            {"coil": f"S5.Q{i}", "sections": sections} for i in range(max(1, size // 64))]}
+    compare([5], graph, size, backend, display=display)
+
+
+def compare(addresses, program, count, backend, *, display=False):
+    graph = isinstance(program, dict)
+    options = {"clock_ns": lambda: 5} if graph else {}
+    reference = Runtime(addresses, **options)
+    accelerated = Runtime(addresses, **options)
     for core in (reference, accelerated):
-        core.set_program(program)
+        if graph:
+            core.set_graph(program, symbols=[])
+        else:
+            core.set_program(program)
     native = accelerated.enable_rust_scan(backend)
     images = [{a: (i * (331 + a * 113) + 77 * a) & 65535 for a in addresses} for i in range(256)]
     for core in (reference, accelerated):
@@ -43,12 +63,16 @@ def compare(addresses, program, count, backend):
             raise ValueError("Abweichende Ausgangsabbilder")
         if reference.retained_values() != accelerated.retained_values():
             raise ValueError("Abweichende Merkerabbilder")
+        if graph and reference.state()["observation"] != accelerated.state()["observation"]:
+            raise ValueError("Abweichender Stromfluss")
     rounds = max(512, 32768 // count)
 
     def measure(core):
         start = perf_counter_ns()
         for i in range(rounds):
             core.scan(images[i & 255])
+            if display:
+                core.state()
         return (perf_counter_ns() - start) / rounds / 1000
 
     left, right = [], []
@@ -59,7 +83,8 @@ def compare(addresses, program, count, backend):
     for core in (reference, accelerated):
         core.set_mode("STOP")
     a, b = median(left), median(right)
-    print(f"{len(addresses):3} Stationen | {count:4} Zuweisungen | Python {a:8.2f} µs | "
+    label = program["language"] if graph else "Zuweisungen"
+    print(f"{len(addresses):3} Stationen | {count:4} {label} | Python {a:8.2f} µs | "
           f"{'Rust' if native else 'Python':6} {b:8.2f} µs | {a/b:5.2f}×")
 
 
@@ -77,3 +102,8 @@ if __name__ == "__main__":
     print("BOOL-Merkerkette mit RETAIN und einer Ausgabe · automatische Auswahl")
     for slots in (1, 8, 16, 32, 128, 256):
         memory_scenario(slots, backend)
+    for display in (False, True):
+        print("KOP-Kontakte / FUP-Blöcke · automatische Auswahl ·", "Scan + state()" if display else "Scan")
+        for language, sizes in (("KOP", (8, 32, 64, 256, 1024)), ("FUP", (8, 32, 56, 64))):
+            for size in sizes:
+                flow_scenario(language, size, backend, display=display)

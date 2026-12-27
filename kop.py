@@ -144,8 +144,21 @@ def scan_plan(plan, inputs, outputs):
     return tuple(rungs)
 
 
-def observation_state(rungs):
+def observation_state(rungs, plan=None):
     """Kopiert die unveränderliche Scanprobe in JSON-fähige Listen und Objekte."""
+    if rungs and type(rungs[0]) is bool:
+        # Flache Rust-Probe: nur die Form aus dem Plan ergänzen.
+        # Keine Eingänge lesen und nichts ein zweites Mal auswerten.
+        values = iter(rungs)
+        result = []
+        for _, _, sections in plan:
+            rows = []
+            for branches in sections:
+                paths = [[{"value": next(values), "flow": next(values)} for _ in branch]
+                         for branch in branches]
+                rows.append({"flow": next(values), "branches": paths})
+            result.append({"coil": rows[-1]["flow"], "sections": rows})
+        return result
     return [
         {"coil": coil, "sections": [
             {"flow": section_flow, "branches": [

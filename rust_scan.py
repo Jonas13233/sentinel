@@ -36,6 +36,56 @@ def _encode(instructions, addresses, names):
     return code
 
 
+def _flow_code(language, plan, addresses):
+    """Topologisch ausführen, Stromfluss in ursprünglicher Graphreihenfolge ablegen."""
+    stations = {a: i for i, a in enumerate(addresses)}
+    code = []
+
+    def signal(op, address, mask):
+        return (op << 16) | (stations[address] << 8) | (mask.bit_length() - 1)
+
+    read, write = 8 << 16, 9 << 16
+    if language == "FUP":
+        for slot, kind, args in plan:
+            if kind == "IN":
+                code.append(signal(2, *args))
+            elif kind == "OUT":
+                address, mask, source = args
+                code.extend((read | source, signal(7, address, mask), read | source))
+            else:
+                code.extend(read | arg for arg in args)
+                code.append(_OPS[kind] << 16)
+            code.append(write | slot)
+        return code, len(plan)
+    if language != "KOP":
+        raise ValueError("Kein KOP- oder FUP-Plan.")
+
+    # Pro Kontakt zwei Slots (Rohwert und Stromfluss), danach je Abschnitt
+    # ein Slot für die Vereinigung aller Zweigenden. Letzter Abschnitt = Spule.
+    slot = 0
+    for target, mask, sections in plan:
+        supply = 1 << 16  # TRUE
+        for branches in sections:
+            ends = []
+            for contacts in branches:
+                flow = supply
+                for address, bit, negated in contacts:
+                    code.extend((signal(2, address, bit), write | slot, flow, read | slot))
+                    if negated:
+                        code.append(_OPS["NOT"] << 16)
+                    code.extend((_OPS["AND"] << 16, write | (slot + 1)))
+                    flow = read | (slot + 1)
+                    slot += 2
+                ends.append(flow)
+            code.extend(ends)
+            code.extend([_OPS["OR"] << 16] * (len(ends) - 1))
+            code.append(write | slot)
+            supply = read | slot
+            slot += 1
+        code.extend((supply, signal(7, target, mask)))
+    return code, slot
+
+
 class RustScan:
     """Einmal beim ausdrücklich gewählten Start aus dem geschützten Codeverzeichnis laden."""
 
@@ -45,12 +95,24 @@ class RustScan:
             self._lib = ctypes.CDLL(str(LIBRARY))
             self._execute = self._lib.sentinel_bool_scan_v1
             self._execute_memory = self._lib.sentinel_bool_scan_v2
+            self._execute_flow = self._lib.sentinel_flow_scan_v1
         except (OSError, AttributeError) as exc:
-            raise ValueError("Rust-Scankern nicht verfügbar. libsentinel_scan.so mit ABI v1/v2 neu bauen.") from exc
+            raise ValueError("Rust-Scankern nicht verfügbar. libsentinel_scan.so neu bauen.") from exc
         self._execute.argtypes = [_BUFFER, ctypes.c_size_t, _BUFFER, _BUFFER, ctypes.c_size_t]
         self._execute.restype = ctypes.c_int
         self._execute_memory.argtypes = [*self._execute.argtypes, ctypes.POINTER(ctypes.c_ubyte), ctypes.c_size_t]
         self._execute_memory.restype = ctypes.c_int
+        self._execute_flow.argtypes = self._execute_memory.argtypes
+        self._execute_flow.restype = ctypes.c_int
+
+    def compile_graph(self, language, plan, addresses):
+        if language not in ("KOP", "FUP"):
+            return None
+        code, slots = _flow_code(language, plan, addresses)
+        threshold = (52 if language == "FUP" else 112) + 2 * len(addresses)
+        if not self._force and slots < threshold:
+            return None
+        return self._bind(code, addresses, flow_slots=slots)
 
     def compile(self, instructions, addresses, names=()):
         count = len(addresses)
@@ -62,6 +124,11 @@ class RustScan:
         if not self._force and sum(1 + len(steps) for _, _, steps in instructions) < threshold:
             return None
         code = _encode(instructions, addresses, names)
+        return self._bind(code, addresses, names=names)
+
+    def _bind(self, code, addresses, *, names=(), flow_slots=0):
+        count = len(addresses)
+        slots = len(names)
         size = len(code)
         # Alle Puffer sind typisiert; keine Zeiger auf Python-Objekte oder globale Scanpuffer.
         program = (_WORD * size)(*code)
@@ -70,6 +137,28 @@ class RustScan:
         words = itemgetter(*addresses)
         execute = self._execute
 
+        if count == 1:
+            def input_image(inputs):
+                return image(words(inputs))
+        else:
+            def input_image(inputs):
+                return image.from_buffer_copy(layout.pack(*words(inputs)))
+
+        if flow_slots:
+            sample = ctypes.c_ubyte * flow_slots
+            unpack = Struct(f"={flow_slots}?").unpack
+            execute_flow = self._execute_flow
+
+            def evaluate_flow(inputs):
+                before = input_image(inputs)
+                after = image()
+                flow = sample()
+                if execute_flow(program, size, before, after, count, flow, flow_slots) != 0:
+                    raise ValueError("Rust-Scankern hat den Stromflussplan abgewiesen.")
+                return dict(zip(addresses, layout.unpack(after))), unpack(flow)
+
+            return evaluate_flow
+
         if slots:
             memory = ctypes.c_ubyte * slots
             values = Struct(f"={slots}?")
@@ -77,8 +166,7 @@ class RustScan:
             execute_memory = self._execute_memory
 
             def evaluate_memory(inputs, current):
-                before = (image.from_buffer_copy(layout.pack(*words(inputs))) if count > 1
-                          else image(words(inputs)))
+                before = input_image(inputs)
                 after = image()
                 pending = (memory.from_buffer_copy(values.pack(*get(current))) if slots > 1
                            else memory(get(current)))
@@ -89,8 +177,7 @@ class RustScan:
             return evaluate_memory
 
         def evaluate(inputs):
-            before = (image.from_buffer_copy(layout.pack(*words(inputs))) if count > 1
-                      else image(words(inputs)))
+            before = input_image(inputs)
             after = image()
             if execute(program, size, before, after, count) != 0:
                 raise ValueError("Rust-Scankern hat das Programm oder Abbild abgewiesen.")

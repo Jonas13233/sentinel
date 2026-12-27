@@ -5,10 +5,12 @@ const MAX_STATIONS: usize = 125;
 const MAX_PROGRAM: usize = 65_536;
 const MAX_EXPRESSION: usize = 256;
 const MAX_LOCALS: usize = 256;
+// 16 KOP-Netzwerke mit je 64 Rohwerten, 64 Kontaktflüssen und 16 Abschnitten.
+const MAX_FLOW: usize = 16 * (64 * 2 + 16);
 
 // Bits 31..16: Operation, 15..8: Stationsindex, 7..0: Bitnummer.
 // 0/1 FALSE/TRUE, 2 Eingang, 3 NOT, 4 AND, 5 XOR, 6 OR, 7 Zuweisung.
-// 8/9 Merker lesen/schreiben: Bits 7..0 sind der Index im Arbeitsabbild.
+// 8/9 Merker oder Stromfluss lesen/schreiben: Bits 15..0 sind der Index.
 fn evaluate(
     code: &[u32],
     inputs: &[u32],
@@ -28,7 +30,8 @@ fn evaluate(
                 return Err(());
             }
         }
-        if op != 2 && op != 7 && (station != 0 || (op != 8 && op != 9 && bit != 0)) {
+        let slot = (instruction & 65535) as usize;
+        if !matches!(op, 2 | 7..=9) && slot != 0 {
             return Err(());
         }
         match op {
@@ -63,11 +66,11 @@ fn evaluate(
                 steps = 0;
             }
             8 => {
-                stack[depth] = *locals.get(bit as usize).ok_or(())? != 0;
+                stack[depth] = *locals.get(slot).ok_or(())? != 0;
                 depth += 1;
             }
             9 if depth == 1 => {
-                *locals.get_mut(bit as usize).ok_or(())? = u8::from(stack[0]);
+                *locals.get_mut(slot).ok_or(())? = u8::from(stack[0]);
                 depth = 0;
                 steps = 0;
             }
@@ -115,19 +118,50 @@ pub unsafe extern "C" fn sentinel_bool_scan_v2(
     memory: *mut u8,
     slots: usize,
 ) -> i32 {
+    // SAFETY: identischer Puffervertrag, höchstens MAX_LOCALS Merker.
+    unsafe { scan::<MAX_LOCALS, true>(code, len, inputs, outputs, count, memory, slots) }
+}
+
+/// KOP/FUP: eigene Nullprobe; keine Eingangsmerker, nur Stromfluss.
+///
+/// # Safety
+/// Puffer wie bei sentinel_bool_scan_v2, flow muss nur schreibbar sein.
+#[no_mangle]
+pub unsafe extern "C" fn sentinel_flow_scan_v1(
+    code: *const u32,
+    len: usize,
+    inputs: *const u32,
+    outputs: *mut u32,
+    count: usize,
+    flow: *mut u8,
+    slots: usize,
+) -> i32 {
+    // SAFETY: READ_MEMORY=false wählt das reine Ausgabeabbild.
+    unsafe { scan::<MAX_FLOW, false>(code, len, inputs, outputs, count, flow, slots) }
+}
+
+unsafe fn scan<const LIMIT: usize, const READ_MEMORY: bool>(
+    code: *const u32,
+    len: usize,
+    inputs: *const u32,
+    outputs: *mut u32,
+    count: usize,
+    memory: *mut u8,
+    slots: usize,
+) -> i32 {
     if code.is_null()
         || inputs.is_null()
         || outputs.is_null()
         || len > MAX_PROGRAM
-        || slots > MAX_LOCALS
+        || slots > LIMIT
         || (slots != 0 && memory.is_null())
         || !(1..=MAX_STATIONS).contains(&count)
     {
         return 1;
     }
     let mut next = [0; MAX_STATIONS];
-    let mut pending = [0; MAX_LOCALS];
-    if slots != 0 {
+    let mut pending = [0; LIMIT];
+    if READ_MEMORY && slots != 0 {
         // SAFETY: exklusiver Puffer laut Vertrag; slots ist begrenzt.
         let current = unsafe { std::slice::from_raw_parts(memory, slots) };
         if current.iter().any(|&value| value > 1) {
@@ -160,6 +194,54 @@ mod tests {
         let rc =
             unsafe { sentinel_bool_scan_v1(code.as_ptr(), code.len(), &input, &mut output, 1) };
         (rc, output)
+    }
+
+    #[test]
+    fn fresh_flow_is_not_initial_memory() {
+        let code = [0x80000, 0x908ff, 0x808ff, 0x70000];
+        let mut flow = [99; MAX_FLOW + 1];
+        let mut output = 99;
+        // SAFETY: alle Puffer sind disjunkt und ausreichend groß.
+        for (size, expected) in [(MAX_FLOW + 1, 1), (MAX_FLOW - 1, 2), (MAX_FLOW, 0)] {
+            let rc = unsafe {
+                sentinel_flow_scan_v1(
+                    code.as_ptr(),
+                    code.len(),
+                    &0,
+                    &mut output,
+                    1,
+                    flow.as_mut_ptr(),
+                    size,
+                )
+            };
+            assert_eq!(rc, expected);
+            assert_eq!(output, if rc == 0 { 0 } else { 99 });
+            assert_eq!(flow[MAX_FLOW - 1], if rc == 0 { 0 } else { 99 });
+            assert_eq!(flow[MAX_FLOW], 99);
+        }
+    }
+
+    #[test]
+    fn late_flow_error_leaves_both_buffers_untouched() {
+        // Erst Slot 0 und Q0 berechnen, dann unzulässigen Slot 2 lesen.
+        let code = [0x10000, 0x90000, 0x80000, 0x70000, 0x80002, 0x90001];
+        let mut flow = [55, 66];
+        let mut output = 99;
+        // SAFETY: disjunkte lokale Puffer der angegebenen Länge.
+        let rc = unsafe {
+            sentinel_flow_scan_v1(
+                code.as_ptr(),
+                code.len(),
+                &0,
+                &mut output,
+                1,
+                flow.as_mut_ptr(),
+                flow.len(),
+            )
+        };
+        assert_eq!(rc, 2);
+        assert_eq!(output, 99);
+        assert_eq!(flow, [55, 66]);
     }
 
     #[test]
