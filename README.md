@@ -431,6 +431,8 @@ Mit `python3 -B dp_shadow.py --console` lässt sich ein
 [Mischprofil im RAM](PROFIBUS.md#mischprofil-in-den-ram-übernehmen)
 prüfen, ausdrücklich übernehmen, vergleichen und mit manuellen Eingängen
 testen. Der Stand gilt nur für die Sitzung und startet keinen Buszugriff.
+Die Zeile `SENTINEL-MISCHSTAND` aus `stand` lässt sich im Editor
+[vor dem Start mit dem Entwurf vergleichen](PROFIBUS.md#entwurf-vor-dem-start-mit-dem-ram-stand-vergleichen).
 Der getrennte [Mischprofil-Prüflauf](PROFIBUS.md#begrenzter-mischprofil-prüflauf)
 ist mit Port- und Rundenoption **aktiver Busbetrieb**: Parametrierung,
 Watchdog und Nullanforderungen, kein Schalten nach Rechenergebnis.

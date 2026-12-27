@@ -13,7 +13,7 @@ from unittest.mock import Mock, patch
 
 import dp_shadow
 import live_wire
-from profile_console import ProfileStation, select_profile
+from profile_console import ProfileStation, _command, select_profile
 from rust_scan import LIBRARY, RustScan
 from test_dp_profile import encode
 from test_dp_shadow import Bus
@@ -97,6 +97,26 @@ class ProfileConsoleTests(unittest.TestCase):
               patch.object(dp_shadow, "_run", side_effect=AssertionError)):
             self.assertIsNone(select_profile(script, output, rust_backend=backend))
         return output.getvalue()
+
+    def test_stop_copy_requires_installed_ram_and_explicit_stand(self):
+        prefix = "SENTINEL-MISCHSTAND"
+        self.assertNotIn(prefix, _command(self.station, "stand"))
+        self.assertNotIn(prefix, self.offline("stop\nende\n"))
+        old = self.install()
+        source = sha256(self.raw).hexdigest()
+        target = sha256(old.target).hexdigest()
+        code = self.station.prepare(self.path)["confirmation"]
+        self.path.write_bytes(encode(master=9))
+        line = _command(self.station, "stand").splitlines()[-1]
+        self.assertEqual(line, f"{prefix} 1 {old.installation} {source} {target}")
+        with self.assertRaises(ValueError):
+            self.station.install(code)
+        self.path.write_bytes(self.raw)
+        new = self.install()
+        self.path.unlink()
+        self.assertNotEqual(old.installation, new.installation)
+        self.assertEqual(_command(self.station, "stand").splitlines()[-1],
+                         f"{prefix} 1 {new.installation} {source} {target}")
 
     def test_offline_probe_status_no_start_and_control_characters(self):
         self.path.write_bytes(encode(program="S2.Q0 := NOT S3.I0; (* \x1b[2J \u202e *)"))

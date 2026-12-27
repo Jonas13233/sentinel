@@ -66,8 +66,22 @@
     if (typeof text !== "string" || text.length > 220) invalid();
     const match = /^SENTINEL-MISCHLAUF 1 ([0-9a-f]{16}) (-|[0-9a-f]{32}) ([1-9]\d{0,2}) ([0-9a-f]{64}) ([0-9a-f]{64})(?:\r?\n)?$/.exec(text);
     if (!match || Number(match[3]) > 256) invalid();
-    if (!subtle?.digest) throw Error("Kein lokales SHA-256 verfügbar. Vergleich benötigt einen sicheren Browserkontext.");
     const [, run, installation, rounds, source, target] = match;
+    const result = await compareHashes(doc, source, target, subtle);
+    if (result.samePlan && doc.stations.length > 3) invalid();
+    return { run, installation, rounds: Number(rounds), ...result };
+  }
+
+  async function compareStand(text, doc, subtle) {
+    const match = typeof text === "string" && text.length <= 190 &&
+      /^SENTINEL-MISCHSTAND 1 ([0-9a-f]{32}) ([0-9a-f]{64}) ([0-9a-f]{64})(?:\r?\n)?$/.exec(text);
+    if (!match) throw Error("Vollständige Vergleichszeile der STOP-Konsole erforderlich.");
+    const [, installation, source, target] = match;
+    return { installation, ...await compareHashes(doc, source, target, subtle) };
+  }
+
+  async function compareHashes(doc, source, target, subtle) {
+    if (!subtle?.digest) throw Error("Kein lokales SHA-256 verfügbar. Vergleich benötigt einen sicheren Browserkontext.");
     const profile = encode(doc);
     // Feldreihenfolge wie canonical_json in runner_service.py (sortierte Schlüssel).
     const canonical = JSON.stringify({ format: doc.format, master: doc.master, program: doc.program,
@@ -79,8 +93,7 @@
     };
     const [download, plan] = await Promise.all([hash(profile), hash(canonical)]);
     if (download === source && plan !== target) throw Error("Widersprüchliche Vergleichszeile.");
-    if (plan === target && doc.stations.length > 3) invalid();
-    return { run, installation, rounds: Number(rounds), sameBytes: download === source, samePlan: plan === target };
+    return { sameBytes: download === source, samePlan: plan === target };
   }
 
   function directLink(doc, from, input, to, output) {
@@ -158,7 +171,7 @@
     function clearComparison() {
       comparisonId++;
       comparison.dataset.error = "false";
-      comparison.textContent = "Kein Lauf verglichen.";
+      comparison.textContent = "Kein Vergleich durchgeführt.";
       compare.disabled = !rows.length || !receipt.value;
     }
 
@@ -487,15 +500,20 @@
       compare.disabled = true;
       try {
         const {doc, profile} = snapshot();
-        const result = await compareReceipt(text, doc, browser.crypto?.subtle);
+        const stopped = text.startsWith("SENTINEL-MISCHSTAND");
+        const compareLine = stopped ? compareStand : compareReceipt;
+        const result = await compareLine(text, doc, browser.crypto?.subtle);
         if (id !== comparisonId) return;
         if (text !== receipt.value || profile !== snapshot().profile) return clearComparison();
         const stand = result.installation === "-" ? "Dateiaufruf" : "RAM-Stand " + result.installation;
         comparison.dataset.error = String(!result.samePlan);
-        comparison.textContent = "Historischer Vergleich · kein Online-Status\nLauf " + result.run +
-          " · " + stand + " · Rechenrunden: " + result.rounds +
+        const title = stopped ? "Kopie aus der STOP-Konsole · kein Online-Status\n" + stand
+          : "Historischer Vergleich · kein Online-Status\nLauf " + result.run +
+            " · " + stand + " · Rechenrunden: " + result.rounds;
+        comparison.textContent = title +
           "\nPlan und ST: " + (result.samePlan ? "gleich" : "abweichend") +
-          "\nAktueller Download gegenüber Laufdatei: " + (result.sameBytes ? "bytegleich" : "abweichend");
+          "\nAktueller Download gegenüber " + (stopped ? "übernommener Datei" : "Laufdatei") +
+          ": " + (result.sameBytes ? "bytegleich" : "abweichend");
       } catch (error) {
         if (id !== comparisonId) return;
         comparison.dataset.error = "true";
@@ -594,7 +612,7 @@
     say("Leerer Entwurf. Beispiel laden oder Master und Stationen eintragen.");
   }
 
-  const api = Object.freeze({ encode, decode, results, compareReceipt, directLink, mount });
+  const api = Object.freeze({ encode, decode, results, compareReceipt, compareStand, directLink, mount });
   if (typeof module === "object" && module.exports) module.exports = api;
   else {
     const root = document.getElementById("dp-profile");

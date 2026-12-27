@@ -36,12 +36,16 @@ def _comparison(source, target):
             "\nPlan und ST: " + ("gleich" if target else "abweichend"))
 
 
-def _status(job):
+def _status(job, *, details=False):
     if not job:
         return "STOP · Kein Mischprofil im RAM."
-    return (f"STOP · RAM-Stand {job.installation}\n"
-            f"Datei SHA-256: {sha256(job.source).hexdigest()}\n"
-            f"Plan und ST SHA-256: {sha256(job.target).hexdigest()}")
+    source, target = sha256(job.source).hexdigest(), sha256(job.target).hexdigest()
+    text = (f"STOP · RAM-Stand {job.installation}\n"
+            f"Datei SHA-256: {source}\nPlan und ST SHA-256: {target}")
+    if details:
+        text += "\n" + _describe({"target": json.loads(job.target), "preview": check(job.source, [])})
+        text += f"\nSENTINEL-MISCHSTAND 1 {job.installation} {source} {target}"
+    return text
 
 
 def _describe(report):
@@ -74,11 +78,7 @@ def _command(station, line, rust_backend=None):
             raise ValueError("Probe benötigt für jede Station explizite Eingangsbytes.")
         return _status(job) + "\n" + check(job.source, inputs, rust_backend=rust_backend)
     if line in ("stand", "stop"):
-        job = station.installed
-        text = _status(job)
-        if line == "stand" and job:
-            text += "\n" + _describe({"target": json.loads(job.target), "preview": check(job.source, [])})
-        return text
+        return _status(station.installed, details=line == "stand")
     raise ValueError("Unbekannter Befehl oder fehlendes Argument.")
 
 

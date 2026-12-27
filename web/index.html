@@ -713,15 +713,16 @@ S5.Q0 := M.Aktiv;</code></pre>
         <div class="actions"><button type="button" id="mp-check" disabled>Beispielrunde am Simulatorserver prüfen</button></div>
         <p id="mp-status" role="status" aria-atomic="true" tabindex="-1">Mischprofil-Editor nicht verfügbar.</p>
         <div id="mp-result" hidden></div>
-        <h3>Mit abgeschlossenem Prüflauf vergleichen</h3>
-        <p class="hint" id="mp-history-hint">Nur lokal: letzte Zeile ab SENTINEL-MISCHLAUF einfügen.
-          Keine Verbindung zum Gerät. Die Zeile kann veraltet oder verändert sein und belegt weder
-          den aktuellen Zustand noch die Echtheit des Laufs.</p>
+        <h3>Mit RAM-Stand oder abgeschlossenem Prüflauf vergleichen</h3>
+        <p class="hint" id="mp-history-hint">Nur lokal: Aus der STOP-Konsole nach „stand“ die Zeile
+          ab SENTINEL-MISCHSTAND einfügen oder nach erfolgreichem Prüflauf die Zeile ab
+          SENTINEL-MISCHLAUF. Keine Verbindung zum Gerät. Die Kopie kann veraltet oder verändert
+          sein und belegt weder den aktuellen Zustand noch die Echtheit der Angaben.</p>
         <label for="mp-receipt">Vergleichszeile aus dem Terminal</label>
         <textarea id="mp-receipt" rows="3" spellcheck="false" autocomplete="off"
           aria-describedby="mp-history-hint" disabled></textarea>
         <div class="actions"><button type="button" id="mp-compare" disabled>Entwurf lokal vergleichen</button></div>
-        <p id="mp-comparison" role="status" aria-atomic="true" tabindex="-1">Kein Lauf verglichen.</p>
+        <p id="mp-comparison" role="status" aria-atomic="true" tabindex="-1">Kein Vergleich durchgeführt.</p>
         <h3>Signalverlauf eines abgeschlossenen Prüflaufs</h3>
         <p id="mp-past-hint">Nur lokal: alle Zeilen ab #1 bis einschließlich SENTINEL-MISCHLAUF
           einfügen. Benötigt den passenden Entwurf. Die Werte sind nicht authentifiziert.

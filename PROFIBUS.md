@@ -293,6 +293,34 @@ Berechtigungsnachweis. Nur ein vertrauenswürdiger lokaler Bediener;
 kein Netzwerkzugang. `test_profile_console.py` prüft Dateitausch,
 veraltete IDs, Dialogabbruch und Nullanforderungen am Speichertransport.
 
+### Entwurf vor dem Start mit dem RAM-Stand vergleichen
+
+Nach der bestätigten Übernahme in der STOP-Konsole `stand` eingeben.
+Nur bei vorhandenem RAM-Stand erscheint am Ende der Vorschau:
+
+```text
+SENTINEL-MISCHSTAND 1 STAND DATEIHASH PLANHASH
+```
+
+Diese **eine** Zeile im Mischprofil-Editor unter **Mit RAM-Stand oder
+abgeschlossenem Prüflauf vergleichen** einfügen und **Entwurf lokal
+vergleichen** wählen. Wie beim [Laufvergleich](#entwurf-mit-abgeschlossenem-lauf-vergleichen)
+werden die beiden Hashes im Browser berechnet, ohne die Kopie oder den
+Entwurf zu senden. Erforderlich ist ein sicherer Browserkontext mit WebCrypto.
+
+Mit der Beispieldatei aus Schritt 1 und **Beispiel laden** im Editor
+stimmen Plan und ST überein. Der kompakte Download unterscheidet sich
+aber in den Dateibytes von der eingerückten Beispieldatei. Nach einer
+ST-Änderung erneut vergleichen: Nun weicht auch der Plan mit ST ab.
+Ein STOP-Stand kann bis zu 32 Stationen enthalten; die Grenze für den
+aktiven Versuch bleibt bei drei.
+
+Die Kopie belegt weder einen Lauf noch den aktuellen Betriebszustand.
+Sie ist nicht authentifiziert. Die angezeigte Stand-ID mit der Konsole
+abgleichen: Auch eine bytegleiche Neuübernahme ersetzt sie. Keine
+Startfreigabe, keine Änderung des Projekts. Für das Zeitdiagramm und
+die Nachrechnung ist weiterhin ein abgeschlossener Lauf erforderlich.
+
 ## Begrenzter Mischprofil-Prüflauf
 
 **Offline starten** – ohne Port und ohne Rundenangabe wird kein Adapter geöffnet:
@@ -451,7 +479,7 @@ SENTINEL-MISCHLAUF 1 LAUF STAND RUNDEN DATEIHASH PLANHASH
 
 1. Im Simulator unter **ET 200L · Mischprofil** den gewünschten Entwurf
    laden oder bearbeiten. Die gesamte Zeile aus dem Terminal unter
-   **Mit abgeschlossenem Prüflauf vergleichen** einfügen. Nicht die
+   **Mit RAM-Stand oder abgeschlossenem Prüflauf vergleichen** einfügen. Nicht die
    Bestätigungszeile für den Start verwenden.
 2. **Entwurf lokal vergleichen** wählen. Der Browser verwendet WebCrypto
    (sicherer Browserkontext erforderlich). Weder die Zeile noch der

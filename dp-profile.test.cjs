@@ -476,6 +476,65 @@ test("Laufvergleich: falsche Version, Form, Rundenzahl, widersprüchliche Hashes
   await assert.rejects(profile.compareReceipt(line, doc, { digest: async () => new Uint8Array(0) }), /fehlgeschlagen/);
 });
 
+const stopLine = "SENTINEL-MISCHSTAND 1 " + stand + " " + original + " " + plan;
+
+test("STOP-Stand: Stand-ID und beide Hashes, kein Ersatz für abgeschlossene Läufe", async () => {
+  const check = (text, draft = doc) => profile.compareStand(text, draft, webcrypto.subtle);
+  const expected = {installation: stand, sameBytes: false, samePlan: true};
+  assert.deepEqual(await check(stopLine + "\r\n"), expected);
+  const compact = stopLine.replace(original, exported);
+  assert.deepEqual(await check(compact), {...expected, sameBytes: true});
+  assert.deepEqual(await check(stopLine, {...doc, program: doc.program + " "}), {...expected, samePlan: false});
+  for (const invalid of ["", line, stopLine + " ", stopLine + "\n\n", stopLine.replace(stand, "-"),
+    stopLine.replace(stand, stand.toUpperCase()), stopLine.replace(" 1 ", " 2 "), stopLine.slice(0, -1)]) {
+    await assert.rejects(check(invalid), /Vergleichszeile/);
+  }
+  await assert.rejects(check(compact.replace(plan, original)), /Widersprüchlich/);
+  await assert.rejects(profile.compareStand(stopLine, doc, null), /Browserkontext/);
+  await assert.rejects(profile.compareReceipt(stopLine, doc, webcrypto.subtle), /Vergleichszeile/);
+  const rowsWithStand = past.slice(0, past.indexOf("SENTINEL-MISCHLAUF")) + stopLine;
+  await assert.rejects(decodePast(rowsWithStand), /Vergleichszeile/);
+});
+
+test("STOP-Stand: 32 Stationen im RAM, kein passender Prüflauf oberhalb von drei Stationen", async () => {
+  const large = { ...doc, stations: Array.from({length: 32}, (_, i) => ({address: i + 1, ident: 23})),
+    program: "S1.Q0 := S32.I15;" };
+  const canonical = JSON.stringify(large, ["format", "master", "program", "stations", "address", "ident", "version"]);
+  const source = sha(profile.encode(large)), target = sha(canonical);
+  const change = s => s.replace(original, source).replace(plan, target);
+  assert.deepEqual(await profile.compareStand(change(stopLine), large, webcrypto.subtle),
+    { installation: stand, sameBytes: true, samePlan: true });
+  await assert.rejects(profile.compareReceipt(change(line), large, webcrypto.subtle), /Vergleichszeile/);
+});
+
+test("STOP-Stand: lokale Anzeige ohne Laufbehauptung, alte Antwort überschreibt keinen Laufvergleich", async () => {
+  const f = fixture();
+  f.sample();
+  const result = f.get("comparison"), receipt = f.get("receipt"), pending = [];
+  f.win.crypto = { subtle: { digest: async (_, data) => Buffer.from(sha(data), "hex") } };
+  f.edit(receipt, stopLine);
+  f.click("compare");
+  await flush();
+  assert.equal(f.document.activeElement, result);
+  assert.match(result.textContent, /Kopie aus der STOP-Konsole · kein Online-Status/);
+  assert.ok(result.textContent.includes("RAM-Stand " + stand));
+  assert.match(result.textContent, /Plan und ST: gleich/);
+  assert.match(result.textContent, /übernommener Datei: abweichend/);
+  assert.doesNotMatch(result.textContent, /Lauf|Rechenrunden/);
+  f.win.crypto = { subtle: { digest: () => new Promise(ok => pending.push(ok)) } };
+  f.click("compare");
+  f.edit(receipt, line);
+  f.click("compare");
+  for (const i of [2, 0]) {
+    pending[i](Buffer.from(exported, "hex"));
+    pending[i+1](Buffer.from(plan, "hex"));
+    await flush();
+    assert.match(result.textContent, /Historischer Vergleich/);
+    assert.doesNotMatch(result.textContent, /STOP-Konsole/);
+  }
+  assert.equal(f.calls.length, 0);
+});
+
 test("Laufvergleich: lokaler Klick, Ergebnis und Fokus, Eingabe- und Entwurfsänderungen", async () => {
   const f = fixture();
   f.win.crypto = { subtle: { digest: async (_, data) => Buffer.from(sha(data), "hex") } };
@@ -490,12 +549,12 @@ test("Laufvergleich: lokaler Klick, Ergebnis und Fokus, Eingabe- und Entwurfsän
   assert.match(result.textContent, /Plan und ST: gleich/);
   assert.match(result.textContent, /bytegleich/);
   f.edit(f.get("master"), "1");
-  assert.equal(result.textContent, "Kein Lauf verglichen.");
+  assert.equal(result.textContent, "Kein Vergleich durchgeführt.");
   f.click("compare");
   await flush();
   assert.match(result.textContent, /Plan und ST: abweichend/);
   f.edit(receipt, "");
-  assert.equal(result.textContent, "Kein Lauf verglichen.");
+  assert.equal(result.textContent, "Kein Vergleich durchgeführt.");
   assert.ok(f.get("compare").disabled);
   assert.equal(f.calls.length, 0);
   assert.equal(f.dialogs.length, 1);
@@ -511,7 +570,7 @@ test("Laufvergleich: verzögerte Hashes und Fehler dürfen neueren Stand nicht �
   pending[0].ok(Buffer.from(exported, "hex"));
   pending[1].ok(Buffer.from(plan, "hex"));
   await flush();
-  assert.equal(result.textContent, "Kein Lauf verglichen.");
+  assert.equal(result.textContent, "Kein Vergleich durchgeführt.");
   f.click("compare");
   f.edit(f.get("receipt"), "falsch");
   f.click("compare");
