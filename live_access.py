@@ -29,6 +29,14 @@ class AccessConfigError(ValueError):
 class Principal(NamedTuple):
     name: str
     role: str
+    not_before: Optional[int] = None
+    not_after: Optional[int] = None
+
+    def valid_at(self, now: float) -> bool:
+        # Nur interne Zuordnungen/Test-Doubles haben kein Zertifikatsfenster.
+        if self.not_before is None or self.not_after is None:
+            return self.not_before is None and self.not_after is None
+        return self.not_before <= now <= self.not_after
 
     @property
     def can_program(self) -> bool:
@@ -114,7 +122,10 @@ class AccessPolicy:
             not_after = ssl.cert_time_to_seconds(cert["notAfter"])
             if not not_before <= time.time() <= not_after:
                 return None
-            return self._principals.get(hashlib.sha256(der).digest())
+            principal = self._principals.get(hashlib.sha256(der).digest())
+            if principal is None:
+                return None
+            return Principal(principal.name, principal.role, not_before, not_after)
         except Exception:
             # Fehlende/fehlerhafte TLS-Daten ergeben keine Identität.
             return None

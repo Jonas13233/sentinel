@@ -9,6 +9,10 @@ const source = readFileSync(join(__dirname, "web", "live.js"), "utf8");
 const flush = () => new Promise(setImmediate);
 const EPOCH = 1733150000;
 const LEAD = Object.freeze({ name: "TestLeitung", role: "Leitung", can_program: true, can_reset: true });
+const DEFAULT_ST = "S2.Q0 := S3.I0;";
+const INSTALLED_ID = "c".repeat(32);
+const NEXT_INSTALLED_ID = "d".repeat(32);
+const installedIdentity = (lfSource = DEFAULT_ST, id = INSTALLED_ID) => programIdentity(lfSource, id);
 const accepted = () => ({ ok: true, status: 202, json: async () => ({ accepted: true }) });
 
 class Element extends EventTarget {
@@ -19,7 +23,9 @@ class Element extends EventTarget {
     this.children = [];
     this.attributes = {};
     this.ownText = this.value = "";
-    this.disabled = false;
+    this.disabled = this.checked = this.hidden = false;
+    this.style = {};
+    this.dataset = {};
   }
   append(...children) { this.children.push(...children); }
   replaceChildren(...children) { this.ownText = ""; this.children = children; }
@@ -31,7 +37,7 @@ class Element extends EventTarget {
   get text() { return [this.ownText, ...this.children.map((node) => node.text)].join("\n"); }
 }
 
-function fixture({ mounted = true, ready = true, jsonGets = false, beforeMount = () => {} } = {}) {
+function fixture({ mounted = true, ready = true, jsonGets = false, modelAbort = false, beforeMount = () => {} } = {}) {
   const htmlWrites = [];
   const root = new Element("section", htmlWrites);
   const document = Object.assign(new EventTarget(), {
@@ -48,7 +54,9 @@ function fixture({ mounted = true, ready = true, jsonGets = false, beforeMount =
     approve: () => false,
     state: {
       access: LEAD,
-      stations: [{ address: 2, ident: 0x0017 }, { address: 3, ident: 0xabcd }],
+      // Prüfstandsprofil aus live_wire.py (_MASTER = 0, _IDS); nur synthetischer Status.
+      stations: [{ address: 2, ident: 0x0017 }, { address: 3, ident: 0x0015 }],
+      installed: installedIdentity(),
       scanned_at: EPOCH,
       ticket: "status-version",
       busy: "idle",
@@ -84,7 +92,7 @@ function fixture({ mounted = true, ready = true, jsonGets = false, beforeMount =
     shiftWallClock: (ms) => { now += ms; },
   };
   const digests = [];
-  f.finishDigests = async () => { await Promise.allSettled(digests); await flush(); };
+  f.finishDigests = async () => { await flush(); await Promise.allSettled(digests); await flush(); };
   const window = f.window = Object.assign(new EventTarget(), {
     confirm: (message) => { f.confirmations.push(message); return f.approve(); },
     crypto: { subtle: { digest(algorithm, bytes) {
@@ -93,22 +101,40 @@ function fixture({ mounted = true, ready = true, jsonGets = false, beforeMount =
       return promise;
     } } },
   });
+  function setModelTimeout(callback, ms) {
+    const id = ++timeoutId;
+    f.timeoutDelays.push(ms);
+    timeouts.set(id, { at: monotonic + ms, callback });
+    return id;
+  }
+  const clockSignal = { timeout(ms) {
+    const controller = new AbortController();
+    setModelTimeout(() => controller.abort(new DOMException("Modellfrist abgelaufen", "TimeoutError")), ms);
+    return controller.signal;
+  } };
   beforeMount(f);
   runInNewContext(source, {
-    document, window, AbortSignal, TextEncoder,
+    document, window, AbortController, AbortSignal: modelAbort ? clockSignal : AbortSignal, DOMException, TextEncoder,
     Date: class extends Date { static now() { return now; } },
     performance: { now: () => monotonic },
     setInterval(callback, ms) { assert.ok(ms > 0); f.timers.push(callback); },
-    setTimeout(callback, ms) {
-      const id = ++timeoutId;
-      f.timeoutDelays.push(ms);
-      timeouts.set(id, { at: monotonic + ms, callback });
-      return id;
-    },
+    setTimeout: setModelTimeout,
     clearTimeout(id) { timeouts.delete(id); },
     async fetch(path, options) {
       f.calls.push({ path, ...options });
-      return options.method === "GET" ? f.get(path) : f.post(path);
+      const reply = options.method === "GET" ? f.get(path) : f.post(path, options);
+      const signal = options.signal;
+      if (!modelAbort || !signal) return reply;
+      if (signal.aborted) throw signal.reason;
+      let abort;
+      try {
+        return await Promise.race([reply, new Promise((_, reject) => {
+          abort = () => reject(signal.reason);
+          signal.addEventListener("abort", abort, { once: true });
+        })]);
+      } finally {
+        signal.removeEventListener("abort", abort);
+      }
     },
   });
   if (!ready) {
@@ -127,17 +153,23 @@ test("optional; beim Laden nur GET, mit Datum, Scan-Alter und Ident/Typ", async 
   const f = fixture({ ready: false });
   assert.equal(f.start.disabled, true);
   await flush();
+  assert.equal(f.start.disabled, true); // Ein bestätigter GET ersetzt keine Prüfstandbestätigung.
+  confirmBench(f);
   assert.equal(f.start.disabled, false);
   assert.deepEqual(f.calls.map(({ path, method }) => [method, path]), [["GET", "/api/live"]]);
   assert.match(f.root.text, /Reale Hardware \(kein Simulator\)/);
   assert.match(f.root.text, /S2\.Q0 → Eingang S3\.I1/);
   assert.ok(f.root.text.includes("Letzter Scan: " + new Date(EPOCH * 1000).toLocaleString("de-DE") + " · Aktuell"));
   assert.match(f.root.text, /Adresse 2: Ident 0x0017 · ET 200L/);
-  assert.match(f.root.text, /Adresse 3: Ident 0xABCD · Unbekannter Typ/);
+  assert.match(f.root.text, /Adresse 3: Ident 0x0015 · ET 200L/);
+  const unknown = fixture({ beforeMount(f) { f.state.stations[1].ident = 0xabcd; } });
+  await flush();
+  assert.match(unknown.root.text, /Adresse 3: Ident 0xABCD · Unbekannter Typ/);
   f.window.dispatchEvent(new Event("pagehide"));
   assert.equal(f.start.disabled, true);
   f.window.dispatchEvent(Object.assign(new Event("pageshow"), { persisted: true }));
   await flush();
+  confirmBench(f);
   assert.equal(f.start.disabled, false);
   assert.equal(f.posts().length, 0);
 });
@@ -157,6 +189,11 @@ test("Hardware-Editor überträgt nur den explizit bestätigten ST-Schnappschuss
   f.approve = () => false;
   editor.value = "S2.Q0 := NOT S3.I0;";
   editor.dispatchEvent(new Event("input"));
+  f.state.installed = installedIdentity(editor.value);
+  await f.tick();
+  await f.finishDigests();
+  confirmBench(f);
+  assert.equal(run.disabled, false);
   run.click(); // Abbrechen
   assert.equal(f.posts().length, 0);
   f.approve = () => true;
@@ -164,7 +201,9 @@ test("Hardware-Editor überträgt nur den explizit bestätigten ST-Schnappschuss
   await flush();
   assert.equal(f.posts().length, 1);
   assert.equal(f.posts()[0].path, "/api/live/program");
-  assert.deepEqual(JSON.parse(f.posts()[0].body), {source: editor.value, ticket:"status-version", confirmed:true});
+  assert.deepEqual(JSON.parse(f.posts()[0].body), {
+    installed_id: INSTALLED_ID, source: editor.value, ticket: "status-version", confirmed: true,
+  });
 });
 
 function importControls(f) {
@@ -312,6 +351,7 @@ test("pollt weiter und sperrt den Start ohne frischen, fehlerfreien und freigege
     f.state = healthy;
   }
   await f.tick();
+  confirmBench(f);
   assert.equal(f.start.disabled, false);
   f.get = () => Promise.reject(new Error("offline"));
   await f.tick();
@@ -337,15 +377,23 @@ test("Tab schließen bei RUN sendet kein STOP; nach Wiederöffnen bleibt STOP ve
 });
 
 test("Langsame Bestätigung prüft das Ticket erneut und sendet bei Änderung keinen Impuls", async () => {
-  const f = fixture();
-  await flush();
+  const f = fixture({ jsonGets: true });
+  await f.finishDigests();
+  confirmBench(f);
+  const refreshed = deferredGet(f);
+  const before = f.calls.length;
   f.approve = () => { f.advance(7000); f.state.ticket = "neu"; return true; };
   f.start.click();
   assert.equal(f.posts().length, 0);
   await flush();
+  assert.equal(refreshed.replies.length, 1);
+  assert.deepEqual(f.calls.slice(before).map(({ method, path }) => [method, path]), [["GET", "/api/live"]]);
+  assert.doesNotMatch(f.root.text, /Freigabe(?: oder ST-Entwurf)? inzwischen geändert/);
+  refreshed.restore();
+  refreshed.replies[0]();
+  await flush();
   assert.equal(f.posts().length, 0);
   assert.match(f.root.text, /Freigabe(?: oder ST-Entwurf)? inzwischen geändert/);
-  assert.equal(f.calls[1]?.method, "GET");
 });
 
 test("Abweichende Browseruhr und langsame Bestätigung bei unverändertem Ticket", async () => {
@@ -354,6 +402,7 @@ test("Abweichende Browseruhr und langsame Bestätigung bei unverändertem Ticket
   f.advance(86400000);
   f.get = () => ({ok:true, headers:{get:()=>new Date(EPOCH * 1000).toUTCString()}, json:async()=>f.state});
   await f.tick();
+  confirmBench(f);
   assert.equal(f.start.disabled, false);
   f.approve = () => { f.advance(7000); return true; };
   f.start.click();
@@ -369,6 +418,7 @@ test("Stopp ist eine getrennte Anforderung ohne Token, auch bei verlorener Pulse
     f.state = { ...f.state, busy: "program" };
     return Promise.reject(new Error("Antwort verloren"));
   };
+  confirmBench(f);
   f.start.click();
   await flush();
   assert.equal(f.posts().length, 1);
@@ -471,7 +521,6 @@ for (const ok of [true, false]) {
   });
 }
 
-const DEFAULT_ST = "S2.Q0 := S3.I0;";
 const TEXT_MATCH = /ST-Text stimmt mit dem quittierten Programmstand der letzten bestätigten Abfrage überein/;
 const TEXT_DIFFERS = /ST-Text weicht vom quittierten Programmstand der letzten bestätigten Abfrage ab/;
 const NOT_COMPARABLE = /ST-Text nicht vergleichbar/;
@@ -502,8 +551,11 @@ function deferredGet(f) {
   const previous = f.get;
   const replies = [];
   f.get = (path) => {
-    const snapshot = f.snapshot(path);
-    return new Promise((resolve) => replies.push((reply = snapshot) => resolve({ ok: true, json: async () => reply })));
+    const snapshot = JSON.parse(JSON.stringify(f.snapshot(path)));
+    return new Promise((resolve) => replies.push((reply = snapshot) => {
+      const body = JSON.stringify(reply);
+      resolve({ ok: true, json: async () => JSON.parse(body) });
+    }));
   };
   return { replies, restore: () => { f.get = previous; } };
 }
@@ -599,6 +651,7 @@ test("STOP, Fehler, historischer, unbekannter oder zu alter Status erlauben kein
     if (status && status.last === undefined) delete status.last;
     await f.tick();
     assertNotComparable(f);
+    if (f.state.busy === "idle") confirmBench(f);
     assert.equal(f.start.disabled, f.state.busy !== "idle");
     assert.equal(f.stop.disabled, false);
   }
@@ -723,7 +776,8 @@ test("Tabwechsel und lokale STOP-Anforderung entwerten ausstehende Polls für de
 });
 
 test("Überholte Digests aus Eingabe oder Import überschreiben weder neuen Entwurf noch neueren Poll", async () => {
-  const f = fixture();
+  // Dieser Ablauf prüft nur den quittierten Lauf, ohne parallelen Dienststandvergleich.
+  const f = fixture({ beforeMount(f) { f.state.installed = null; } });
   await flush();
   const { editor, select } = importControls(f);
   const pending = [];
@@ -768,6 +822,7 @@ test("Fehlende oder ablehnende WebCrypto-Unterstützung beeinflusst Start und ST
     const f = fixture();
     f.window.crypto = crypto;
     await flush();
+    confirmBench(f);
     assert.equal(f.start.disabled, false);
     programState(f);
     await f.tick();
@@ -1117,6 +1172,7 @@ for (const [label, contradiction] of [
       });
       await expectPoll(50, wait); // A wurde erneut als laufend geliefert.
       assertFeedback(f, FEEDBACK_NEUTRAL);
+      if (!lockout) confirmBench(f);
       assert.equal(f.start.disabled, lockout);
       assert.equal(f.stop.disabled, false);
 
@@ -1228,7 +1284,8 @@ test("Fehlende oder inkonsistente Probe ist kein Kontaktbeleg; alte GETs bleiben
 
   const f = fixture();
   await flush();
-  assertFeedback(f, FEEDBACK_NEUTRAL); // Ohne neues Feld im kompatiblen Leerlauf.
+  assertFeedback(f, FEEDBACK_NEUTRAL); // Ohne feedback_status im kompatiblen Leerlauf.
+  confirmBench(f);
   assert.equal(f.start.disabled, false);
   feedbackState(f);
   delete f.state.feedback_status;
@@ -1353,6 +1410,7 @@ test("STOP hat Vorrang: Anzeige verschwindet vor POST-Antwort und ignoriert auss
   assertFeedback(f, FEEDBACK_NEUTRAL);
   assert.equal(f.stopResult.textContent, STOP_GENERIC);
   assert.equal(f.stop.disabled, false);
+  confirmBench(f);
   assert.equal(f.start.disabled, false); // Die Diagnose ist keine neue Startvoraussetzung.
 
   feedbackState(f, { cycle: 3 }); // Selbst ein scheinbar neuer Zyklus des beendeten Laufs zählt nicht.
@@ -1369,6 +1427,7 @@ for (const [action, path] of [["start", "/api/live/program"], ["reset", "/api/li
     let finishPost;
     f.post = () => new Promise((resolve) => { finishPost = resolve; });
     await flush();
+    if (action === "start") confirmBench(f);
     f[action].click();
     await flush();
     assert.deepEqual(f.posts().map((call) => call.path), [path]);
@@ -1416,6 +1475,7 @@ for (const access of [OBSERVER, OPERATOR, MAINTAINER, LEAD]) {
       if (access === OBSERVER) f.state.ticket = "";
     } });
     await flush();
+    if (access.can_program) confirmBench(f);
     assert.equal(f.start.disabled, !access.can_program);
     assert.equal(f.reset.disabled, true); // Reset ist fachlich noch nicht möglich.
     assert.equal(f.stop.disabled, false);
@@ -1492,6 +1552,7 @@ for (const [action, path] of [["start", "/api/live/program"], ["reset", "/api/li
     const { f, storage } = actionFixture();
     await flush();
     assert.equal(f.calls.length, 1);
+    if (action === "start") confirmBench(f);
     f[action].click();
     assert.equal(f.posts().length, 0, "vor dem neuen Status-GET kein POST");
     await flush();
@@ -1503,7 +1564,7 @@ for (const [action, path] of [["start", "/api/live/program"], ["reset", "/api/li
     const [post] = f.posts();
     assert.deepEqual(Object.keys(post.headers), ["Content-Type"]);
     assert.deepEqual(JSON.parse(post.body), action === "start"
-      ? { source: DEFAULT_ST, ticket: "status-version", confirmed: true }
+      ? { installed_id: INSTALLED_ID, source: DEFAULT_ST, ticket: "status-version", confirmed: true }
       : { ticket: "status-version", confirmed: true });
     assert.ok(f.calls.filter((call) => call.method === "GET").every((call) => call.headers === undefined));
     assert.deepEqual(storage, [["local", "read", "sentinel.live.st"]]);
@@ -1519,6 +1580,7 @@ for (const [action, path] of [["start", "/api/live/program"], ["reset", "/api/li
       const { f } = actionFixture();
       await flush();
       f.approve = () => { f.state.access = next; return true; };
+      if (action === "start") confirmBench(f);
       f[action].click();
       await flush();
       assert.equal(f.confirmations.length, 1);
@@ -1538,6 +1600,7 @@ for (const [action, path] of [["start", "/api/live/program"], ["reset", "/api/li
       const { editor } = importControls(f);
       editor.value = "S2.Q0 := FALSE;";
       editor.dispatchEvent(new Event("input"));
+      f.state.installed = installedIdentity(editor.value);
       f.post = (path) => path === "/api/live/stop" ? stopAccepted(true) : accepted();
       f.stop.click();
       await flush();
@@ -1545,11 +1608,13 @@ for (const [action, path] of [["start", "/api/live/program"], ["reset", "/api/li
       assert.match(f.root.text, /DiagnoseAusAlterSitzung/);
       const scannedAt = new Date(EPOCH * 1000).toLocaleString("de-DE");
       assert.ok(f.root.text.includes(scannedAt));
+      await f.finishDigests();
       f.approve = () => {
         if (label === "403") f.get = denied;
         else f.state.access = { ...LEAD, can_reset: "true" };
         return true;
       };
+      if (action === "start") confirmBench(f);
       f[action].click();
       await flush();
       assert.equal(f.confirmations.length, 1);
@@ -1568,6 +1633,7 @@ for (const [action, path] of [["start", "/api/live/program"], ["reset", "/api/li
     const { f } = actionFixture();
     await flush();
     const refresh = deferredGet(f);
+    if (action === "start") confirmBench(f);
     f[action].click();
     await flush();
     assert.equal(refresh.replies.length, 1);
@@ -1590,6 +1656,7 @@ for (const [action, path] of [["start", "/api/live/program"], ["reset", "/api/li
     const { f } = actionFixture();
     await flush();
     f.post = denied;
+    if (action === "start") confirmBench(f);
     f[action].click();
     await flush();
     await f.tick();
@@ -1609,6 +1676,7 @@ test("6e-L: STOP bleibt vor Anmeldung und nach Status-403 ohne Identität oder B
     if (authenticatedBeforeDenial) {
       f.get = authorizedGet;
       await f.tick();
+      confirmBench(f);
       assert.equal(f.start.disabled, false);
       f.get = denied;
       await f.tick();
@@ -1709,6 +1777,7 @@ test("6e-L: Nach erneut bestätigtem Zugriff enthält der Start nur das neue Tic
   Object.assign(f.state, { access: OPERATOR, ticket: "neue-freigabe" });
   f.get = authorizedGet;
   await f.tick();
+  confirmBench(f);
   assert.equal(f.start.disabled, false);
   assert.match(f.root.text, /TestBedienung/);
   assert.doesNotMatch(f.root.text, /TestLeitung/);
@@ -1716,7 +1785,7 @@ test("6e-L: Nach erneut bestätigtem Zugriff enthält der Start nur das neue Tic
   f.start.click();
   await flush();
   assert.deepEqual(f.posts().map(({ path, body }) => [path, JSON.parse(body)]), [
-    ["/api/live/program", { source: DEFAULT_ST, ticket: "neue-freigabe", confirmed: true }],
+    ["/api/live/program", { installed_id: INSTALLED_ID, source: DEFAULT_ST, ticket: "neue-freigabe", confirmed: true }],
   ]);
 });
 
@@ -1730,6 +1799,7 @@ test("6e-L: Ein vor dem Start-Refresh begonnener Poll kann nach dessen 403 keine
   };
   await f.tick();
   assert.ok(finishOld);
+  confirmBench(f);
   assert.equal(f.start.disabled, false);
   f.approve = () => true;
   f.start.click();
@@ -1750,7 +1820,9 @@ const stopRaceReplies = [
 ];
 
 async function stopRaceFixture(action) {
+  const draft = "(* Lokaler Entwurf bleibt *)\n" + DEFAULT_ST;
   const f = fixture({ jsonGets: true, beforeMount(f) {
+    f.state.installed = installedIdentity(draft);
     if (!action) feedbackState(f, { cycle: 83 });
     if (action === "reset") Object.assign(f.state, { locked: true, enabled: false, can_reset: true });
     Object.assign(f.state, {
@@ -1762,9 +1834,9 @@ async function stopRaceFixture(action) {
   } });
   await flush();
   const { editor } = importControls(f);
-  const draft = "(* Lokaler Entwurf bleibt *)\n" + DEFAULT_ST;
   editor.value = draft;
   editor.dispatchEvent(new Event("input"));
+  await f.finishDigests();
   assert.match(f.root.text, /TestLeitung/);
   assert.match(f.root.text, /DiagnoseVorStopp/);
   assert.match(f.root.text, /Adresse 61: Ident 0xFAB1/);
@@ -1774,13 +1846,14 @@ async function stopRaceFixture(action) {
   else assert.match(f.root.text, /47\.25 ms/);
 
   const path = action ? "/api/live" : "/api/live/wait?after=7";
-  const snapshot = { ...f.snapshot(path) };
+  const snapshot = JSON.parse(JSON.stringify(f.snapshot(path)));
   let finishOld;
   const get = f.get;
   f.get = () => new Promise((resolve) => { finishOld = resolve; });
   const before = f.calls.length;
   if (action) {
     f.approve = () => true;
+    if (action === "start") confirmBench(f);
     assert.equal(f[action].disabled, false);
     f[action].click();
     await flush();
@@ -1872,6 +1945,8 @@ for (const [action, access] of [["start", OPERATOR], ["reset", MAINTAINER]]) {
         assert.doesNotMatch(f.root.text, /TestLeitung|DiagnoseVorStopp|0xFAB1|InternesTestdetail/);
       };
       assertNewStatus(); // Der neue Benutzer ist bereits im DOM, bevor der alte GET antwortet.
+      if (action === "start") confirmBench(f);
+      assert.equal(f[action].disabled, false, "der alte Refresh darf die neue Aktion nicht blockieren");
 
       // Kein weiterer erfolgreicher Poll darf eine zwischenzeitliche Überschreibung verdecken.
       const later = deferredGet(f);
@@ -1892,6 +1967,63 @@ for (const [action, access] of [["start", OPERATOR], ["reset", MAINTAINER]]) {
       }
     });
   }
+}
+
+for (const [displaced, action] of [["start", "start"], ["reset", "reset"], ["reset", "start"]]) {
+  test(`STOP entkoppelt alten ${displaced}-Refresh von laufender neuer ${action}-Aktion`, async () => {
+    const { f, draft, snapshot, finishOld } = await stopRaceFixture(displaced);
+    const isStart = action === "start";
+    const path = isStart ? "/api/live/program" : "/api/live/reset";
+    const pendingText = isStart ? "Programmstart wird angefordert …" : "Reset wird angefordert …";
+    Object.assign(f.state, {
+      access: isStart ? OPERATOR : MAINTAINER, ticket: "nach-stop", locked: !isStart,
+      enabled: isStart, can_reset: !isStart,
+    });
+    f.stop.click();
+    assert.doesNotMatch(f.root.text, /(?:Programmstart|Reset) wird angefordert/);
+    await f.finishDigests();
+    assert.equal(f.stopResult.textContent, STOP_RESET_DECIDED);
+    assert.equal(f.posts().length, 1);
+    assertStopCall(f.posts()[0]);
+
+    if (isStart) confirmBench(f);
+    assert.equal(f[action].disabled, false);
+    const fresh = deferredGet(f);
+    const post = deferredPost(f, path);
+    const before = f.calls.length;
+    f[action].click();
+    await flush();
+    assert.equal(f.confirmations.length, 2);
+    assert.equal(fresh.replies.length, 1);
+    assert.deepEqual(f.calls.slice(before).map(({ method, path }) => [method, path]), [["GET", "/api/live"]]);
+    const result = f.root.children.find((node) => node.textContent === pendingText);
+    assert.ok(result);
+
+    finishOld(statusReply(snapshot));
+    await flush();
+    assert.equal(f.calls.length, before + 1, "alter Abschluss löst weder POST noch zusätzlichen GET aus");
+    assert.equal(result.textContent, pendingText);
+    assert.equal(f.stopResult.textContent, STOP_RESET_DECIDED);
+    fresh.restore();
+    fresh.replies[0]();
+    await flush();
+    assert.equal(post.replies.length, 1);
+    const body = { ticket: "nach-stop", confirmed: true };
+    assert.deepEqual(postBodies(f), [
+      ["/api/live/stop", {}],
+      [path, isStart ? { ...body, installed_id: INSTALLED_ID, source: draft } : body],
+    ]);
+    await f.tick(); // Ein neuer Poll darf die noch laufende Aktion nicht wieder freigeben.
+    assert.equal(f[action].disabled, true);
+    assert.equal(result.textContent, pendingText);
+    assert.equal(f.posts().length, 2);
+    post.restore();
+    post.replies[0](accepted());
+    await flush();
+    assert.match(result.textContent, ACTION_SUCCESS);
+    assert.equal(f.stopResult.textContent, STOP_RESET_DECIDED);
+    assert.equal(f.posts().length, 2);
+  });
 }
 
 test("6e-L: Überholter Longpoll kann Darstellung nach STOP und verweigertem Status nicht zurückbringen", async () => {
@@ -1929,3 +2061,588 @@ test("6e-L: Überholter Longpoll kann Darstellung nach STOP und verweigertem Sta
   assert.equal(f.stopResult.textContent, STOP_RESET_DECIDED);
   assert.equal(f.posts().length, 1);
 });
+
+// 1c-B: DOM, Fetch und Zeit bleiben vollständig synthetisch.
+const PREVIEW = "/api/live/install-preview";
+const INSTALL = "/api/live/install";
+const PROGRAM = "/api/live/program";
+const WARN_ST = "S2.Q0 := NOT S3.I0 OR S3.I1;";
+const WARN_PROJECT = Object.freeze({ version: 1, addresses: [2, 3], program: WARN_ST });
+const PREVIEW_ROWS = [true, false, true, true]; // Samples 0,1,2,3: I0 ist Bit 0, I1 ist Bit 1.
+const PREVIEW_WARNING = /Warnung|Achtung/i;
+const INSTALL_UNCLEAR = /unklar|nicht bestätigt|unbestätigt/i;
+const INSTALL_CONFLICT = /Konflikt|geändert|409|nicht übernommen|nicht übertragen|abgelehnt/i;
+const postBodies = (f) => f.posts().map(({ path, body }) => [path, JSON.parse(body)]);
+const descendants = (node) => [node, ...node.children.flatMap(descendants)];
+const visibleNodes = (node) => node.hidden ? [] : [node, ...node.children.flatMap(visibleNodes)];
+const shownText = (node) => visibleNodes(node).map((child) => child.ownText).join("\n");
+const okJson = (data) => ({ ok: true, status: 200, json: async () => data });
+const previewReply = () => okJson({ sha256: installedIdentity(WARN_ST).sha256, outputs: PREVIEW_ROWS.slice() });
+const transferred = () => installedIdentity(WARN_ST, NEXT_INSTALLED_ID);
+
+function installControls(f) {
+  const panel = descendants(f.root).find((node) => node.tag === "section"
+    && node.children.some((child) => /^h[2-4]$/.test(child.tag) && child.textContent.includes("Dienststand im RAM")));
+  assert.ok(panel, "eigenständiger Bereich für den Dienststand");
+  const byButtonText = (text) => descendants(panel).find((node) => node.tag === "button" && node.textContent.includes(text));
+  const editor = descendants(f.root).find((node) => node.tag === "textarea");
+  const checkbox = descendants(panel).find((node) => node.tag === "input" && node.type === "checkbox");
+  const preview = byButtonText("Übertragung prüfen");
+  const install = byButtonText("In Dienst-RAM übertragen");
+  return { panel, editor, checkbox, preview, install };
+}
+
+const actionable = (f, control) => Boolean(control && !control.disabled && visibleNodes(f.root).includes(control));
+
+function acknowledge(checkbox, checked = true) {
+  assert.ok(checkbox, "Prüfstand-Bestätigung vorhanden");
+  checkbox.checked = checked;
+  checkbox.dispatchEvent(new Event("input", { bubbles: true }));
+  checkbox.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+function confirmBench(f) {
+  const { checkbox } = installControls(f);
+  assert.equal(actionable(f, checkbox), true);
+  acknowledge(checkbox);
+}
+
+function editDraft(editor, value) {
+  editor.value = value;
+  editor.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+function deferredPost(f, target) {
+  const previous = f.post;
+  const replies = [];
+  f.post = (path, options) => path === target
+    ? new Promise((resolve) => replies.push(resolve)) : previous(path, options);
+  return { replies, restore: () => { f.post = previous; } };
+}
+
+async function installFixture({ installed = null, beforeMount = () => {}, ...options } = {}) {
+  const f = fixture({ jsonGets: true, ...options, beforeMount(f) {
+    f.state.installed = installed;
+    f.approve = () => true;
+    const previous = f.post;
+    f.post = (path, fetchOptions) => path === PREVIEW ? previewReply() : previous(path, fetchOptions);
+    beforeMount(f);
+  } });
+  await flush();
+  const controls = installControls(f);
+  editDraft(controls.editor, WARN_ST);
+  await f.finishDigests();
+  return { f, ...controls };
+}
+
+async function readyPreview(t) {
+  acknowledge(t.checkbox);
+  assert.equal(actionable(t.f, t.preview), true);
+  t.preview.click();
+  await flush();
+  assert.deepEqual(postBodies(t.f), [[PREVIEW, { project: WARN_PROJECT }]]);
+  assert.equal(actionable(t.f, t.install), true);
+}
+
+function assertTruthTable(panel) {
+  const nodes = visibleNodes(panel);
+  const text = shownText(panel);
+  assert.match(text, /Schalter/i);
+  assert.match(text, /Hilfskontakt/i);
+  assert.match(text, /S2\.Q0/);
+  const rows = nodes.filter((node) => (node.tag === "tr" || node.tag === "li") && /\b(?:EIN|AUS)\b/.test(shownText(node)));
+  const bit = (on) => on ? "EIN" : "AUS";
+  assert.deepEqual(rows.map((row) => shownText(row).match(/\b(?:EIN|AUS)\b/g)),
+    PREVIEW_ROWS.map((output, sample) => [bit(sample & 1), bit(sample & 2), bit(output)]));
+  const warning = nodes.find((node) => node.attributes.role === "alert" && PREVIEW_WARNING.test(node.textContent));
+  assert.ok(warning, "sichtbare 00-Warnung mit Warnrolle");
+  assert.match(warning.textContent, /(?:\b00\b|\bbeide\b|(?:I0|Schalter)[^\n]*?(?:\b0\b|AUS)[^\n]*?(?:I1|Hilfskontakt)[^\n]*?(?:\b0\b|AUS))/i);
+  assert.match(warning.textContent, /S2\.Q0.*\bEIN\b/);
+}
+
+for (const [label, changes] of [
+  ...[OBSERVER, OPERATOR, MAINTAINER].map((access) => [access.role, { access, installed: installedIdentity() }]),
+  ["nicht serverbestätigte Leitung", { access: { ...LEAD, can_install: true } }],
+  ["Scan läuft", { busy: "scan" }], ["Lauf aktiv", { busy: "program", enabled: false }],
+  ["nicht freigegeben", { enabled: false }], ["gesperrt", { locked: true, enabled: false }],
+  ["alter Scan", { scanned_at: EPOCH - 61 }], ["kein Ticket", { ticket: "" }],
+  ["Scanfehler", { scan_error: "synthetisch" }],
+]) {
+  test(`1c-B: Keine Übertragungsvorschau ohne wirksame Leitung und freien Prüfstand (${label})`, async () => {
+    const { f, checkbox, preview, install } = await installFixture({ beforeMount(f) { Object.assign(f.state, changes); } });
+    if (checkbox && !checkbox.disabled) acknowledge(checkbox);
+    for (const control of [preview, install]) {
+      assert.equal(actionable(f, control), false);
+      control?.click();
+    }
+    await flush();
+    assert.equal(f.posts().length, 0);
+    assert.equal(f.confirmations.length, 0);
+    assert.equal(f.stop.disabled, false);
+  });
+}
+
+test("1c-B: Vier Vorschauwerte mit 00-Warnung, bewusste Übernahme und erst später getrennter Start", async () => {
+  const t = await installFixture();
+  const { f, checkbox, preview, install, panel, editor } = t;
+  assert.match(shownText(panel), /Master\s*0/i);
+  assert.equal(checkbox.checked, false);
+  assert.equal(actionable(f, preview), false);
+  assert.equal(actionable(f, install), false);
+  assert.equal(f.start.disabled, true);
+  assert.deepEqual(f.calls.map(({ method, path }) => [method, path]), [["GET", "/api/live"]]);
+
+  await readyPreview(t);
+  assertTruthTable(panel);
+  assert.equal(f.start.disabled, true);
+  assert.equal(f.confirmations.length, 0);
+  f.approve = () => false;
+  install.click();
+  await flush();
+  assert.equal(f.confirmations.length, 1);
+  assert.deepEqual(postBodies(f), [[PREVIEW, { project: WARN_PROJECT }]]);
+
+  // Falls das abgebrochene Dialogfenster die Vorschau verwirft, ist eine neue bewusste Vorschau nötig.
+  if (!actionable(f, install)) {
+    acknowledge(checkbox);
+    preview.click();
+    await flush();
+    assert.equal(actionable(f, install), true);
+  }
+  const installPost = deferredPost(f, INSTALL);
+  f.approve = () => true;
+  install.click();
+  await flush();
+  assert.equal(f.confirmations.length, 2);
+  assert.equal(installPost.replies.length, 1);
+  const requests = f.posts();
+  assert.ok(requests.every(({ credentials, headers }) => credentials === "same-origin"
+    && JSON.stringify(Object.keys(headers)) === '["Content-Type"]'));
+  assert.deepEqual(postBodies(f).at(-1), [INSTALL, {
+    project: WARN_PROJECT, expected_id: null, ticket: "status-version", confirmed: true,
+  }]);
+  assert.equal(requests.filter(({ path }) => path === INSTALL).length, 1);
+  assert.equal(f.stop.disabled, false);
+  assert.equal(f.start.disabled, true);
+
+  const beforeReply = f.calls.length;
+  Object.assign(f.state, { installed: transferred(), ticket: "nach-der-uebernahme" });
+  const status = deferredGet(f);
+  installPost.replies[0](okJson(transferred()));
+  await flush();
+  assert.ok(f.calls.slice(beforeReply).some(({ method, path }) => method === "GET" && path === "/api/live"));
+  assert.ok(status.replies.length > 0);
+  assert.equal(f.start.disabled, true, "POST-Empfang allein ist keine neue Startfreigabe");
+  assert.equal(f.stop.disabled, false);
+  status.restore();
+  status.replies.forEach((reply) => reply());
+  await f.finishDigests();
+  assert.equal(checkbox.checked, false);
+  assert.equal(editor.value, WARN_ST);
+  assert.equal(f.posts().filter(({ path }) => path === PROGRAM).length, 0);
+
+  acknowledge(checkbox);
+  assert.equal(f.start.disabled, false);
+  const beforeStart = f.calls.length;
+  f.start.click();
+  assert.equal(f.posts().filter(({ path }) => path === PROGRAM).length, 0, "separater Status-Refresh vor Start");
+  await flush();
+  assert.equal(f.confirmations.length, 3);
+  const startCalls = f.calls.slice(beforeStart);
+  const startIndex = startCalls.findIndex(({ path }) => path === PROGRAM);
+  assert.ok(startIndex > 0 && startCalls.slice(0, startIndex).some(({ method, path }) => method === "GET" && path === "/api/live"));
+  assert.deepEqual(postBodies(f).at(-1), [PROGRAM, {
+    installed_id: NEXT_INSTALLED_ID, source: WARN_ST, ticket: "nach-der-uebernahme", confirmed: true,
+  }]);
+});
+
+for (const [label, changes] of [
+  ["unveränderter Status", null],
+  ["anderer Benutzer gleicher Rolle", { access: { ...LEAD, name: "NeueTestLeitung" } }],
+  ["Leitungsrecht entzogen", { access: { ...OPERATOR, name: LEAD.name } }],
+  ["neues Ticket", { ticket: "anderes-ticket" }],
+  ["andere Installations-ID bei gleichem Hash", { installed: installedIdentity(DEFAULT_ST, NEXT_INSTALLED_ID) }],
+  ["anderer Scan", { scanned_at: EPOCH + 1 }],
+  ["Prüfstand nicht freigegeben", { enabled: false }],
+  ["Scanfehler", { scan_error: "synthetischer Scanfehler" }],
+]) {
+  test(`1c-B: Langer Installationsdialog wartet auf Pflicht-GET (${label})`, async () => {
+    const t = await installFixture({ installed: installedIdentity() });
+    const { f, install } = t;
+    await readyPreview(t);
+    const refresh = deferredGet(f);
+    const pending = deferredPost(f, INSTALL);
+    const before = f.calls.length;
+    f.approve = () => {
+      f.advance(7000); // Status > 6 s alt, Prüfstandsbestätigung weiterhin < 30 s alt.
+      if (changes) Object.assign(f.state, changes);
+      return true;
+    };
+    install.click();
+    await flush();
+    assert.equal(f.confirmations.length, 1);
+    assert.equal(refresh.replies.length, 1);
+    assert.deepEqual(f.calls.slice(before).map(({ method, path }) => [method, path]), [["GET", "/api/live"]]);
+    assert.deepEqual(postBodies(f), [[PREVIEW, { project: WARN_PROJECT }]]);
+
+    refresh.restore();
+    refresh.replies[0]();
+    await flush();
+    const expected = [[PREVIEW, { project: WARN_PROJECT }]];
+    if (!changes) expected.push([INSTALL, {
+      project: WARN_PROJECT, expected_id: INSTALLED_ID, ticket: "status-version", confirmed: true,
+    }]);
+    assert.deepEqual(postBodies(f), expected);
+    assert.equal(pending.replies.length, changes ? 0 : 1);
+    assert.equal(f.stop.disabled, false);
+    pending.restore();
+    if (!changes) {
+      Object.assign(f.state, { installed: transferred(), ticket: "nach-der-uebernahme" });
+      pending.replies[0](okJson(transferred()));
+      await f.finishDigests();
+      assert.deepEqual(postBodies(f), expected);
+    }
+  });
+}
+
+for (const [label, delay, invalidate] of [
+  ["Bestätigung läuft beim GET ab", 29000, ({ f }) => f.advance(1001)],
+  ["Entwurf während des GET geändert und zurückgesetzt", 7000, ({ editor }) => {
+    editDraft(editor, WARN_ST + " ");
+    editDraft(editor, WARN_ST);
+  }],
+]) {
+  test(`1c-B: Langer Installationsdialog sendet nichts, wenn ${label}`, async () => {
+    const t = await installFixture({ installed: installedIdentity() });
+    const { f, install } = t;
+    await readyPreview(t);
+    const refresh = deferredGet(f);
+    f.approve = () => { f.advance(delay); return true; };
+    install.click();
+    await flush();
+    assert.equal(f.confirmations.length, 1);
+    assert.equal(refresh.replies.length, 1);
+    assert.deepEqual(postBodies(f), [[PREVIEW, { project: WARN_PROJECT }]]);
+    invalidate(t);
+    refresh.restore();
+    refresh.replies[0]();
+    await f.finishDigests();
+    assert.deepEqual(postBodies(f), [[PREVIEW, { project: WARN_PROJECT }]]);
+    assert.equal(f.stop.disabled, false);
+  });
+}
+
+test("1c-B: Eine neue Vorschau mit 00 → AUS übernimmt keine Warnung aus der alten Vorschau", async () => {
+  const t = await installFixture();
+  const { f, panel, checkbox, editor, preview } = t;
+  await readyPreview(t);
+  assertTruthTable(panel);
+  editDraft(editor, DEFAULT_ST);
+  assert.doesNotMatch(shownText(panel), PREVIEW_WARNING);
+  const previous = f.post;
+  f.post = (path, options) => path === PREVIEW ? okJson({
+    sha256: installedIdentity().sha256, outputs: [false, true, false, true],
+  }) : previous(path, options);
+  acknowledge(checkbox);
+  preview.click();
+  await flush();
+  assert.equal(actionable(f, t.install), true);
+  assert.doesNotMatch(shownText(panel), PREVIEW_WARNING);
+  assert.deepEqual(postBodies(f), [
+    [PREVIEW, { project: WARN_PROJECT }],
+    [PREVIEW, { project: { ...WARN_PROJECT, program: DEFAULT_ST } }],
+  ]);
+});
+
+test("1c-B: Übernahmeantwort und GET mit unverändertem Ticket ergeben keine Startfreigabe", async () => {
+  const t = await installFixture({ installed: installedIdentity(WARN_ST) });
+  const { f, checkbox, install } = t;
+  await readyPreview(t);
+  f.post = (path) => path === INSTALL ? okJson(transferred()) : accepted();
+  install.click();
+  await flush(); // Der synthetische Status meldet unverändert den alten Stand und das alte Ticket.
+  assert.equal(checkbox.checked, false);
+  if (actionable(f, checkbox)) acknowledge(checkbox);
+  assert.equal(f.start.disabled, true);
+  f.start.click();
+  await flush();
+  assert.deepEqual(f.posts().map(({ path }) => path), [PREVIEW, INSTALL]);
+  assert.equal(f.stop.disabled, false);
+});
+
+for (const failure of ["409", "Timeout"]) {
+  test(`1c-B: ${failure} bei Übernahme startet und wiederholt nichts`, async () => {
+    const t = await installFixture({ installed: installedIdentity(), modelAbort: true });
+    const { f, install, panel, editor } = t;
+    await readyPreview(t);
+    const pending = deferredPost(f, INSTALL);
+    install.click();
+    await flush();
+    assert.equal(pending.replies.length, 1);
+    assert.deepEqual(postBodies(f).at(-1), [INSTALL, {
+      project: WARN_PROJECT, expected_id: INSTALLED_ID, ticket: "status-version", confirmed: true,
+    }]);
+    assert.equal(f.stop.disabled, false);
+    if (failure === "409") pending.replies[0]({ ok: false, status: 409 });
+    else {
+      f.advance(6001);
+      f.runTimeouts(); // Der POST wurde gesendet; sein Ergebnis bleibt ohne Antwort unbekannt.
+    }
+    await flush();
+    assert.match(shownText(panel), failure === "409" ? INSTALL_CONFLICT : INSTALL_UNCLEAR);
+    assert.equal(actionable(f, install), false);
+    assert.equal(editor.value, WARN_ST);
+    await f.tick();
+    if (failure === "Timeout") {
+      const afterTimeout = f.calls.length;
+      pending.replies[0](okJson(transferred()));
+      await flush();
+      assert.equal(f.calls.length, afterTimeout, "eine verspätete Antwort nach Timeout löst keinen Folgeabruf aus");
+      assert.equal(actionable(f, install), false);
+    }
+    assert.deepEqual(f.posts().map(({ path }) => path), [PREVIEW, INSTALL]);
+    assert.equal(f.stop.disabled, false);
+  });
+}
+
+const installChanges = [
+  ["andere Installations-ID bei gleichem Hash", async ({ f }) => {
+    f.state.installed = { ...f.state.installed, id: NEXT_INSTALLED_ID };
+    await f.tick();
+  }],
+  ["anderer Benutzer gleicher Rolle", async ({ f }) => {
+    f.state.access = { ...LEAD, name: "NeueTestLeitung" };
+    await f.tick();
+  }],
+  ["Rollenwechsel bei gleichem Namen", async ({ f }) => {
+    f.state.access = { ...OPERATOR, name: LEAD.name };
+    await f.tick();
+  }],
+  ["neues Ticket", async ({ f }) => { f.state.ticket = "anderes-ticket"; await f.tick(); }],
+  ["Scan nicht mehr bereit", async ({ f }) => {
+    Object.assign(f.state, { enabled: false, scan_error: "synthetischer Scanfehler" });
+    await f.tick();
+  }],
+  ["Edit mit Rückkehr zum identischen Text", async ({ editor }) => {
+    editDraft(editor, WARN_ST + " ");
+    editDraft(editor, WARN_ST);
+    await flush();
+  }],
+  ["Checkbox erneut abgewählt", async ({ checkbox }) => { acknowledge(checkbox, false); await flush(); }],
+  ["Status-403", async ({ f }) => { f.get = denied; await f.tick(); assertNoAccess(f); }],
+  ["Offline", async ({ f }) => { f.get = () => Promise.reject(new Error("synthetisch offline")); await f.tick(); }],
+  ["Ablauf ohne neue Bestätigung", async ({ f }) => { await f.tick(61001); }],
+];
+
+for (const [label, change] of installChanges) {
+  test(`1c-B: Fertige Vorschau wird nach ${label} nicht zur Übernahme`, async () => {
+    const t = await installFixture({ installed: installedIdentity() });
+    await readyPreview(t);
+    await change(t);
+    // Auch ein schon eingereihtes Klickereignis muss die Bedingungen im Handler prüfen.
+    t.install.dispatchEvent(new Event("click"));
+    await flush();
+    assert.equal(actionable(t.f, t.install), false);
+    assert.deepEqual(t.f.posts().map(({ path }) => path), [PREVIEW]);
+    assert.equal(t.f.stop.disabled, false);
+  });
+
+  test(`1c-B: Verspätete Vorschauantwort nach ${label} wird nicht nutzbar`, async () => {
+    const t = await installFixture({ installed: installedIdentity() });
+    const pending = deferredPost(t.f, PREVIEW);
+    acknowledge(t.checkbox);
+    t.preview.click();
+    await flush();
+    assert.equal(pending.replies.length, 1);
+    await change(t);
+    const beforeReply = t.f.calls.length;
+    pending.replies[0](previewReply());
+    await flush();
+    assert.equal(t.f.calls.length, beforeReply);
+    assert.equal(actionable(t.f, t.install), false);
+    t.install.dispatchEvent(new Event("click"));
+    await flush();
+    assert.deepEqual(t.f.posts().map(({ path }) => path), [PREVIEW]);
+    assert.equal(t.f.stop.disabled, false);
+  });
+}
+
+for (const label of ["Benutzerwechsel", "Edit mit Rückkehr zum identischen Text", "Status-403"]) {
+  test(`1c-B: Nach ${label} bestätigt eine alte Übernahmeantwort keinen neuen Dienststand`, async () => {
+    const t = await installFixture({ installed: installedIdentity() });
+    await readyPreview(t);
+    const pending = deferredPost(t.f, INSTALL);
+    t.install.click();
+    await flush();
+    assert.equal(pending.replies.length, 1);
+    if (label === "Edit mit Rückkehr zum identischen Text") {
+      editDraft(t.editor, WARN_ST + " ");
+      editDraft(t.editor, WARN_ST);
+    } else {
+      // Der auf den POST folgende Status-GET, nicht ein zweiter unkoordinierter Poll,
+      // zeigt den inzwischen geltenden Zugriff und den neuen Stand.
+      Object.assign(t.f.state, { installed: transferred(), ticket: "nach-der-uebernahme" });
+      if (label === "Status-403") t.f.get = denied;
+      else t.f.state.access = { ...LEAD, name: "NeueTestLeitung" };
+    }
+    pending.replies[0](okJson(transferred()));
+    await flush();
+    if (label === "Status-403") assertNoAccess(t.f);
+    assert.equal(t.checkbox.checked, false);
+    assert.equal(actionable(t.f, t.install), false);
+    assert.equal(t.f.start.disabled, true);
+    assert.equal(t.f.stop.disabled, false);
+    assert.doesNotMatch(shownText(t.panel), /Übertragung erfolgreich|Übernahme[^.]*bestätigt\.|erfolgreich übertragen/i);
+    assert.deepEqual(t.f.posts().map(({ path }) => path), [PREVIEW, INSTALL]);
+  });
+}
+
+const STOP_INSTALL_UNKNOWN = "Übernahme möglicherweise bereits erfolgt – Ergebnis unklar. STOP löscht den Dienststand nicht.";
+
+for (const [interrupted, slowDigest] of [[PREVIEW, false], [INSTALL, false], [PREVIEW, true], [INSTALL, true]]) {
+  test(`1c-B: STOP hat Vorrang vor offener Antwort auf ${interrupted}${slowDigest ? " bei verspätetem neuem Digest" : ""}`, async () => {
+    const t = await installFixture({ installed: installedIdentity(WARN_ST) });
+    const { f, checkbox, preview, install, panel, editor } = t;
+    const pending = deferredPost(f, interrupted);
+    if (interrupted === PREVIEW) {
+      acknowledge(checkbox);
+      preview.click();
+      await flush();
+    } else {
+      await readyPreview(t);
+      install.click();
+      await flush();
+    }
+    assert.equal(pending.replies.length, 1);
+    assert.equal(f.stop.disabled, false);
+    let finishStop;
+    const previous = f.post;
+    f.post = (path, options) => path === "/api/live/stop"
+      ? new Promise((resolve) => { finishStop = resolve; }) : previous(path, options);
+    const delayedDigests = [];
+    if (slowDigest) {
+      const digest = f.window.crypto.subtle.digest;
+      f.window.crypto.subtle.digest = (...args) => new Promise((resolve) => {
+        delayedDigests.push(() => resolve(digest(...args)));
+      });
+    }
+    const beforeStop = f.calls.length;
+    f.stop.click();
+    assert.ok(finishStop);
+    assertStopCall(f.posts().at(-1));
+    assert.equal(actionable(f, install), false);
+    assert.equal(f.start.disabled, true);
+    const hasNotice = () => visibleNodes(panel).some((node) =>
+      node.attributes.role === "status" && node.textContent === STOP_INSTALL_UNKNOWN);
+    assert.equal(hasNotice(), interrupted === INSTALL, "Hinweis nur für bereits gesendete Übernahme");
+    Object.assign(f.state, { ticket: "nach-stop", message: "NeuBestaetigteDiagnoseNachSTOP" });
+    finishStop(stopAccepted(true));
+    if (slowDigest) await flush();
+    else await f.finishDigests();
+    assert.deepEqual(f.calls.slice(beforeStop).map(({ method, path }) => [method, path]), [
+      ["POST", "/api/live/stop"], ["GET", "/api/live"],
+    ]);
+    assert.equal(hasNotice(), interrupted === INSTALL);
+    assert.match(f.root.text, /NeuBestaetigteDiagnoseNachSTOP/);
+    const text = shownText(panel);
+    const freshText = f.root.text;
+    const count = f.calls.length;
+    const computing = "ST-Textvergleich mit dem Dienststand wird lokal berechnet …";
+    const matching = "Lokaler ST-Entwurf stimmt mit dem installierten Dienststand überein.";
+    assert.ok(text.includes(slowDigest ? computing : matching));
+    assert.equal(f.stopResult.textContent, STOP_RESET_DECIDED);
+    pending.replies[0](interrupted === PREVIEW ? previewReply() : okJson(transferred()));
+    await f.finishDigests();
+    assert.equal(shownText(panel), text);
+    assert.equal(f.root.text, freshText, "die alte Antwort darf den frischen Status nicht überschreiben");
+    if (slowDigest) {
+      assert.equal(delayedDigests.length, 1);
+      delayedDigests[0]();
+      await f.finishDigests();
+      assert.equal(shownText(panel), text.replace(computing, matching), "nur der neue lokale Vergleich darf sich ändern");
+    }
+    assert.equal(f.calls.length, count);
+    assert.equal(editor.value, WARN_ST);
+    assert.equal(actionable(f, install), false);
+    assert.equal(f.stop.disabled, false);
+    assert.equal(f.stopResult.textContent, STOP_RESET_DECIDED);
+    assert.deepEqual(f.posts().map(({ path }) => path), interrupted === PREVIEW
+      ? [PREVIEW, "/api/live/stop"] : [PREVIEW, INSTALL, "/api/live/stop"]);
+  });
+}
+
+for (const changed of [null, "missing", installedIdentity(DEFAULT_ST, NEXT_INSTALLED_ID)]) {
+  test(`1c-B: Start-Refresh ohne ursprüngliche Installations-ID (${changed?.id || changed})`, async () => {
+    const f = fixture({ jsonGets: true });
+    await f.finishDigests();
+    confirmBench(f);
+    assert.equal(f.start.disabled, false);
+    const before = f.calls.length;
+    f.approve = () => {
+      if (changed === "missing") delete f.state.installed;
+      else f.state.installed = changed;
+      return true;
+    };
+    f.start.click();
+    await flush();
+    assert.equal(f.confirmations.length, 1);
+    assert.deepEqual(f.calls.slice(before, before + 1).map(({ method, path }) => [method, path]), [["GET", "/api/live"]]);
+    assert.equal(f.posts().length, 0);
+    assert.equal(f.stop.disabled, false);
+  });
+}
+
+test("1c-B: Lokaler Vergleich mit RAM-Dienststand bleibt vom quittierten Lauf getrennt", async () => {
+  const lf = "(* Café *)\n" + DEFAULT_ST;
+  const t = await installFixture({ installed: installedIdentity(lf) });
+  const { f, panel, editor } = t;
+  const matches = /(?:überein|identisch|entspricht|gleich)/i;
+  const differs = /(?:weicht|abweich|unterschied|nicht identisch|stimmt nicht)/i;
+  editDraft(editor, lf.replace("\n", "\r\n"));
+  programState(f);
+  await f.tick();
+  await f.finishDigests();
+  assert.match(shownText(panel), matches);
+  assert.doesNotMatch(shownText(panel), differs);
+  assert.match(f.root.text, TEXT_DIFFERS);
+  assert.doesNotMatch(shownText(panel), /Café/);
+
+  editDraft(editor, DEFAULT_ST);
+  await f.finishDigests();
+  assert.match(shownText(panel), differs);
+  assert.match(f.root.text, TEXT_MATCH);
+  Object.assign(f.state, { enabled: true, busy: "idle", program_status: null });
+  await f.tick(50);
+  confirmBench(f);
+  assert.equal(f.start.disabled, true, "bekannt abweichender Dienststand kann nicht gestartet werden");
+  f.start.dispatchEvent(new Event("click"));
+  await flush();
+  assert.equal(f.posts().length, 0);
+});
+
+for (const report of [null, "missing", installedIdentity()]) {
+  test(`1c-B: Ohne WebCrypto entscheidet nur ein vorhandener Dienststand über Startfähigkeit (${report?.id || report})`, async () => {
+    const f = fixture({ jsonGets: true, beforeMount(f) {
+      f.window.crypto = undefined;
+      if (report === "missing") delete f.state.installed;
+      else f.state.installed = report;
+    } });
+    await flush();
+    const { panel, editor } = installControls(f);
+    editDraft(editor, WARN_ST); // Mit WebCrypto wäre der Text nachweislich abweichend.
+    await flush();
+    const present = report && report !== "missing";
+    if (present) confirmBench(f);
+    assert.equal(f.start.disabled, !present);
+    assert.equal(f.stop.disabled, false);
+    if (present) assert.match(shownText(panel), /nicht vergleichbar|unbekannt|WebCrypto|nicht verfügbar/i);
+    f.approve = () => true;
+    f.post = () => ({ ok: false, status: 409 }); // Der Server prüft den vollständigen Erwartungswert.
+    f.start.click();
+    await flush();
+    assert.deepEqual(postBodies(f), present ? [[PROGRAM, {
+      installed_id: INSTALLED_ID, source: WARN_ST, ticket: "status-version", confirmed: true,
+    }]] : []);
+    assert.doesNotMatch(f.root.text, ACTION_SUCCESS);
+  });
+}

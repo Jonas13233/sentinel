@@ -29,12 +29,21 @@ RIGHTS = {
     "Leitung": (True, True),
 }
 LEAF = b"synthetic peer-certificate bytes, not a certificate"
+CERT_TIMES = {"notBefore": "Jan  1 00:00:00 2025 GMT", "notAfter": "Jan  2 00:00:00 2025 GMT"}
 HOST = "sentinel.test:8443"
 ORIGIN = "https://" + HOST
-TICKET = "synthetic-ticket"
+TICKET = "b" * 32  # Synthetic raw Bench ticket, not an HTTP credential.
+INSTALLED = {"id": "a" * 32, "sha256": "0" * 64}
+PROJECT = {"version": 1, "addresses": [2, 3], "program": "S2.Q0 := FALSE;"}
 POSTS = {
-    "program": {"source": "S2.Q0 := FALSE;", "ticket": TICKET, "confirmed": True},
+    "program": {"installed_id": INSTALLED["id"], "source": PROJECT["program"],
+                "ticket": TICKET, "confirmed": True},
     "reset": {"ticket": TICKET, "confirmed": True},
+}
+POST_HANDOFF = {"program": "start_installed", "reset": "reset"}
+INSTALL_POSTS = {
+    "install-preview": {"project": PROJECT},
+    "install": {"project": PROJECT, "expected_id": None, "ticket": TICKET, "confirmed": True},
 }
 
 
@@ -62,6 +71,28 @@ def tls_double(*, der=LEAF, metadata=None, mode=ssl.CERT_OPTIONAL, server_side=T
     return conn
 
 
+def memory_request(method, path, *, bench, policy, data=None, raw=None, headers=None):
+    handler = object.__new__(LiveHandler)  # bypass BaseHTTPRequestHandler's socket constructor
+    handler.path = path
+    handler.command = method
+    handler.connection = Mock(spec=ssl.SSLSocket)
+    handler.server = SimpleNamespace(bench=bench, server_address=("sentinel.test", 8443))
+    if policy is not False:
+        handler.server.access_policy = policy
+    request_headers = {"Host": HOST, "Origin": ORIGIN}
+    body = json.dumps(data).encode() if raw is None else raw
+    if method == "POST":
+        request_headers.update({"Content-Type": "application/json", "Content-Length": str(len(body))})
+    request_headers.update(headers or {})
+    handler.headers = Message()
+    for key, value in request_headers.items():
+        if value is not None:
+            handler.headers[key] = value
+    handler.rfile = Mock(spec=io.BytesIO, wraps=io.BytesIO(body))
+    handler.reply = Mock()
+    return handler
+
+
 class PolicyTests(unittest.TestCase):
     def test_role_matrix_on_verified_tls_and_immutable_principals(self):
         rows = [user(f"User{i}", role, LEAF + bytes([i])) for i, role in enumerate(RIGHTS)]
@@ -78,6 +109,22 @@ class PolicyTests(unittest.TestCase):
                     for field in ("name", "role", "can_program", "can_reset"):
                         with self.assertRaises((AttributeError, TypeError)):
                             setattr(principal, field, "changed")
+
+    def test_identification_carries_immutable_inclusive_window(self):
+        start = ssl.cert_time_to_seconds(CERT_TIMES["notBefore"])
+        end = ssl.cert_time_to_seconds(CERT_TIMES["notAfter"])
+        policy = AccessPolicy.from_bytes(document())
+        with patch.object(live_access, "time", SimpleNamespace(time=lambda: start)):
+            principal = policy.identify(tls_double(metadata=CERT_TIMES))
+        self.assertIsInstance(principal, Principal)
+        self.assertEqual((principal.not_before, principal.not_after), (start, end))
+        for field in ("not_before", "not_after"):
+            with self.assertRaises((AttributeError, TypeError)):
+                setattr(principal, field, None)
+        for now, expected in ((start - 1, False), (start, True), (end, True), (end + 1, False)):
+            with self.subTest(now=now):
+                self.assertIs(principal.valid_at(now), expected)
+        self.assertTrue(Principal("Tester", "Beobachtung").valid_at(end + 1))
 
     def test_identification_fails_closed(self):
         policy = AccessPolicy.from_bytes(document())
@@ -97,8 +144,10 @@ class PolicyTests(unittest.TestCase):
             "expired": tls_double(metadata={"notBefore": cert_time(-2), "notAfter": cert_time(-1)}),
             "not_yet_valid": tls_double(metadata={"notBefore": cert_time(1), "notAfter": cert_time(2)}),
             "missing_metadata": tls_double(metadata={}),
+            "missing_start": tls_double(metadata={"notAfter": cert_time(1)}),
             "missing_expiry": tls_double(metadata={"notBefore": cert_time(-1)}),
             "invalid_time": tls_double(metadata={"notBefore": "invalid", "notAfter": cert_time(1)}),
+            "invalid_expiry": tls_double(metadata={"notBefore": cert_time(-1), "notAfter": "invalid"}),
         }
         bad["tls_error"] = tls_double()
         bad["tls_error"].getpeercert.side_effect = ssl.SSLError("synthetic TLS failure")
@@ -186,7 +235,7 @@ class PolicyFileTests(unittest.TestCase):
         with ExitStack() as stack:
             fs, stream = self.file_doubles(stack, document())
             principal = live_access.load_policy(self.PATH).identify(tls_double())
-            self.assertEqual(principal, Principal("Tester", "Beobachtung"))
+            self.assertEqual((principal.name, principal.role), ("Tester", "Beobachtung"))
             fs.open.assert_called_once()
             self.assertEqual(fs.open.call_args.args[0], self.PATH)
             self.assertTrue(fs.open.call_args.args[1] & os.O_NOFOLLOW)
@@ -238,37 +287,33 @@ class PolicyFileTests(unittest.TestCase):
                     fs.close.assert_called_once_with(self.FD)
 
 
+class HttpTicketTests(unittest.TestCase):
+    def test_derivation_is_opaque_and_binds_raw_ticket_name_and_role(self):
+        principal = Principal("Tester", "Leitung", 1, 2)
+        ticket = live_service._http_ticket(TICKET, principal)
+        self.assertRegex(ticket, r"\A[0-9a-f]{32}\Z")
+        self.assertNotEqual(ticket, TICKET)
+        self.assertEqual(ticket, live_service._http_ticket(TICKET, Principal("Tester", "Leitung", 3, 4)))
+        for raw, other in (("c" * 32, principal), (TICKET, Principal("Other", "Leitung", 1, 2)),
+                           (TICKET, Principal("Tester", "Bedienung", 1, 2))):
+            with self.subTest(raw=raw, principal=other):
+                self.assertNotEqual(ticket, live_service._http_ticket(raw, other))
+
+
 class HandlerTests(unittest.TestCase):
     def setUp(self):
         # Return the same snapshot object so a mutation by the handler is visible.
         self.snapshot = {"enabled": False, "can_reset": True, "ticket": TICKET, "edge_revision": 9,
-                         "message": "synthetic diagnostic detail", "wait_ms": 4}
-        self.bench = Mock(spec_set=["state", "wait_state", "program", "reset", "stop"])
+                         "message": "synthetic diagnostic detail", "wait_ms": 4, "installed": INSTALLED}
+        self.bench = Mock(spec_set=["state", "wait_state", "program", "start_installed", "install", "reset", "stop"])
         self.bench.state.return_value = self.snapshot
         self.bench.wait_state.return_value = self.snapshot
         self.policy = Mock(spec_set=["identify"])
         self.policy.identify.return_value = None
 
     def request(self, method, path, *, data=None, raw=None, headers=None, policy=True):
-        handler = object.__new__(LiveHandler)  # bypass BaseHTTPRequestHandler's socket constructor
-        handler.path = path
-        handler.command = method
-        handler.connection = Mock(spec=ssl.SSLSocket)
-        handler.server = SimpleNamespace(bench=self.bench, server_address=("sentinel.test", 8443))
-        if policy is not False:
-            handler.server.access_policy = self.policy if policy is True else policy
-        request_headers = {"Host": HOST, "Origin": ORIGIN}
-        body = json.dumps(data).encode() if raw is None else raw
-        if method == "POST":
-            request_headers.update({"Content-Type": "application/json", "Content-Length": str(len(body))})
-        request_headers.update(headers or {})
-        handler.headers = Message()
-        for key, value in request_headers.items():
-            if value is not None:
-                handler.headers[key] = value
-        handler.rfile = Mock(spec=io.BytesIO, wraps=io.BytesIO(body))
-        handler.reply = Mock()
-        return handler
+        return memory_request(method, path, bench=self.bench, policy=self.policy if policy is True else policy,
+                              data=data, raw=raw, headers=headers)
 
     def response(self, handler, status):
         handler.reply.assert_called_once()
@@ -283,8 +328,11 @@ class HandlerTests(unittest.TestCase):
             self.assertNotIn(detail, json.dumps(result))
 
     def test_read_and_dispatch_rights_for_each_role(self):
+        start, end = (ssl.cert_time_to_seconds(cert_time(offset)) for offset in (-1, 1))
         for role, (program, reset) in RIGHTS.items():
-            self.policy.identify.return_value = Principal("Tester", role)
+            principal = Principal("Tester", role, start, end)
+            self.policy.identify.return_value = principal
+            ticket = live_service._http_ticket(TICKET, principal) if program or reset else ""
             for route in ("/api/live", "/api/live/wait?after=8"):
                 with self.subTest(role=role, route=route):
                     self.bench.reset_mock()
@@ -296,7 +344,7 @@ class HandlerTests(unittest.TestCase):
                                      [call(handler.connection)] * (2 if "wait" in route else 1))
                     result = self.response(handler, 200)
                     self.assertIsNot(result, self.snapshot)
-                    self.assertEqual(result, {**self.snapshot, "ticket": TICKET if program or reset else "",
+                    self.assertEqual(result, {**self.snapshot, "ticket": ticket,
                                              "access": {"name": "Tester", "role": role,
                                                         "can_program": program, "can_reset": reset}})
                     self.assertNotIn("access", self.snapshot)
@@ -305,28 +353,65 @@ class HandlerTests(unittest.TestCase):
                 with self.subTest(role=role, action=action):
                     self.bench.reset_mock()
                     self.policy.reset_mock()
-                    data = POSTS[action]
+                    data = {**POSTS[action], "ticket": ticket}
                     handler = self.request("POST", f"/api/live/{action}", data=data,
                                            headers={"X-User-Role": "Leitung"})
                     handler.do_POST()
                     if permitted:
                         self.assertEqual(self.response(handler, 202), {"accepted": True})
-                        args = (data["source"], TICKET, True) if action == "program" else (TICKET, True)
-                        self.assertEqual(self.bench.mock_calls, [getattr(call, action)(*args)])
+                        self.assertEqual(self.bench.mock_calls, [getattr(call, POST_HANDOFF[action])(
+                            **data, principal=principal, http_ticket=True)])
                         self.assertEqual(self.policy.identify.call_args_list, [call(handler.connection)] * 2)
                     else:
                         self.denied(handler)
                         handler.rfile.read.assert_not_called()
                         self.assertEqual(self.bench.mock_calls, [])
 
+    def test_install_routes_are_leitung_only(self):
+        preview_result = {"sha256": INSTALLED["sha256"], "outputs": [False] * 4}
+        self.bench.install.return_value = INSTALLED
+        with patch.object(live_service, "preview_install", return_value=preview_result) as preview:
+            for role in RIGHTS:
+                principal = Principal("Tester", role)
+                self.policy.identify.return_value = principal
+                for action, data in INSTALL_POSTS.items():
+                    with self.subTest(role=role, action=action):
+                        if action == "install" and role == "Leitung":
+                            data = {**data, "ticket": live_service._http_ticket(TICKET, principal)}
+                        self.bench.reset_mock()
+                        self.policy.reset_mock()
+                        preview.reset_mock()
+                        handler = self.request("POST", f"/api/live/{action}", data=data,
+                                               headers={"X-User-Role": "Leitung"})
+                        handler.do_POST()
+                        checks = 2 if role == "Leitung" else 1
+                        self.assertEqual(self.policy.identify.call_args_list, [call(handler.connection)] * checks)
+                        if role != "Leitung":
+                            self.denied(handler)
+                            handler.rfile.read.assert_not_called()
+                            preview.assert_not_called()
+                            self.assertEqual(self.bench.mock_calls, [])
+                        elif action == "install-preview":
+                            self.assertEqual(self.response(handler, 200), preview_result)
+                            preview.assert_called_once_with(PROJECT)
+                            self.assertEqual(self.bench.mock_calls, [])
+                        else:
+                            self.assertEqual(self.response(handler, 200), INSTALLED)
+                            self.assertEqual(self.bench.mock_calls,
+                                             [call.install(**data, principal=principal, http_ticket=True)])
+                        if role == "Leitung":
+                            handler.connection.settimeout.assert_called_once_with(2)
+
     def test_no_policy_no_principal_or_failure_denies_even_with_claimed_identity(self):
         for policy in (False, None, self.policy):
             for raises in ((False, True) if policy is self.policy else (False,)):
                 self.policy.identify.side_effect = RuntimeError("synthetic internal detail") if raises else None
-                for method, route in (("GET", "/api/live"), ("GET", "/api/live/wait?after=8"),
-                                      ("POST", "/api/live/program"), ("POST", "/api/live/reset")):
+                post_data = {**POSTS, **INSTALL_POSTS}
+                routes = [("GET", "/api/live"), ("GET", "/api/live/wait?after=8")]
+                routes.extend(("POST", f"/api/live/{action}") for action in post_data)
+                for method, route in routes:
                     with self.subTest(policy_present=bool(policy), raises=raises, route=route):
-                        handler = self.request(method, route, policy=policy, data=POSTS.get(route.rsplit("/", 1)[-1]),
+                        handler = self.request(method, route, policy=policy, data=post_data.get(route.rsplit("/", 1)[-1]),
                                                headers={"X-Forwarded-User": "Tester", "X-User-Role": "Leitung",
                                                         "X-SSL-Client-Verify": "SUCCESS", "Cookie": "role=Leitung"})
                         getattr(handler, f"do_{method}")()
@@ -351,7 +436,8 @@ class HandlerTests(unittest.TestCase):
                 handler.do_GET()
                 self.assertEqual(order, ["identify", "wait", "identify"])
                 if next_principal == first:
-                    self.assertEqual(self.response(handler, 200)["ticket"], TICKET)
+                    self.assertEqual(self.response(handler, 200)["ticket"],
+                                     live_service._http_ticket(TICKET, next_principal))
                 else:
                     self.denied(handler)
 
@@ -372,9 +458,10 @@ class HandlerTests(unittest.TestCase):
                     handler.rfile.read.assert_not_called()
                     self.assertEqual(self.bench.mock_calls, [])
 
-    def test_program_and_reset_recheck_identity_after_body_before_handoff(self):
+    def test_mutating_routes_recheck_identity_after_body_and_pass_second_principal(self):
         first = Principal("Tester", "Leitung")
-        for action, data in POSTS.items():
+        for action, payload in {**POSTS, "install": INSTALL_POSTS["install"]}.items():
+            data = {**payload, "ticket": live_service._http_ticket(TICKET, first)}
             for next_principal in (Principal("Tester", "Leitung"), None, Principal("Other", "Leitung"),
                                    Principal("Tester", "Beobachtung"), RuntimeError("synthetic internal detail")):
                 with self.subTest(action=action, next_principal=next_principal):
@@ -390,11 +477,22 @@ class HandlerTests(unittest.TestCase):
 
                     handler = self.request("POST", f"/api/live/{action}", data=data)
                     handler.rfile.read.side_effect = read
-                    getattr(self.bench, action).side_effect = lambda *args: order.append("handoff")
+                    handoff = getattr(self.bench, POST_HANDOFF.get(action, action))
+
+                    def hand_over(**kwargs):
+                        order.append("handoff")
+                        return INSTALLED
+
+                    handoff.side_effect = hand_over
                     handler.do_POST()
                     if next_principal == first:
                         self.assertEqual(order, ["identify", "body", "identify", "handoff"])
-                        self.assertEqual(self.response(handler, 202), {"accepted": True})
+                        handoff.assert_called_once_with(**data, principal=next_principal, http_ticket=True)
+                        self.assertIs(handoff.call_args.kwargs["principal"], next_principal)
+                        if action == "install":
+                            self.assertEqual(self.response(handler, 200), INSTALLED)
+                        else:
+                            self.assertEqual(self.response(handler, 202), {"accepted": True})
                     else:
                         self.assertEqual(order, ["identify", "body", "identify"])
                         self.denied(handler)
@@ -454,7 +552,9 @@ class HandlerTests(unittest.TestCase):
             ("POST", "/stop", {}, b"{", 400),
             ("POST", "/stop", {}, b'{"extra":true}', 400),
             ("POST", "/stop", {"Content-Length": "129"}, None, 400),
-            ("POST", "/program", {}, b'{"source":"x","confirmed":true,"ticket":"x","role":"Leitung"}', 400),
+            ("POST", "/program", {}, json.dumps({**POSTS["program"], "role": "Leitung"}).encode(), 400),
+            ("POST", "/program", {}, json.dumps({key: value for key, value in POSTS["program"].items()
+                                                if key != "installed_id"}).encode(), 400),
             ("GET", "/wait?after=-1", {}, None, 400),
             ("GET", "/wait?after=12345678901234567", {}, None, 400),
         ]
@@ -469,22 +569,33 @@ class HandlerTests(unittest.TestCase):
                 if expected in (403, 404) or suffix == "/stop":
                     self.policy.identify.assert_not_called()
 
-    def test_existing_confirmation_and_ticket_errors_are_not_success(self):
+    def test_json_cannot_supply_internal_principal_or_ticket_mode(self):
         self.policy.identify.return_value = Principal("Tester", "Leitung")
+        for action, data in {**POSTS, "install": INSTALL_POSTS["install"]}.items():
+            for key, value in (("principal", {"name": "Other", "role": "Leitung"}), ("http_ticket", False)):
+                with self.subTest(action=action, field=key):
+                    self.policy.reset_mock()
+                    handler = self.request("POST", f"/api/live/{action}", data={**data, key: value})
+                    handler.do_POST()
+                    self.response(handler, 400)
+                    self.policy.identify.assert_called_once_with(handler.connection)
+                    self.assertEqual(self.bench.mock_calls, [])
+
+    def test_existing_confirmation_and_ticket_errors_are_not_success(self):
+        principal = Principal("Tester", "Leitung")
+        self.policy.identify.return_value = principal
         for action, data in POSTS.items():
             for fields, error, status in (({"confirmed": False}, ValueError("confirmation required"), 400),
-                                          ({"ticket": "stale"}, RuntimeError("invalid ticket"), 409)):
+                                          ({"ticket": "c" * 32}, RuntimeError("invalid ticket"), 409)):
                 with self.subTest(action=action, fields=fields):
                     self.bench.reset_mock()
-                    getattr(self.bench, action).side_effect = error
-                    payload = {**data, **fields}
+                    getattr(self.bench, POST_HANDOFF[action]).side_effect = error
+                    payload = {**data, "ticket": live_service._http_ticket(TICKET, principal), **fields}
                     handler = self.request("POST", f"/api/live/{action}", data=payload)
                     handler.do_POST()
                     self.response(handler, status)
-                    args = (payload["ticket"], payload["confirmed"])
-                    if action == "program":
-                        args = (payload["source"], *args)
-                    self.assertEqual(self.bench.mock_calls, [getattr(call, action)(*args)])
+                    self.assertEqual(self.bench.mock_calls, [getattr(call, POST_HANDOFF[action])(
+                        **payload, principal=principal, http_ticket=True)])
 
     def test_assets_do_not_query_identity(self):
         self.policy.identify.side_effect = AssertionError("public asset must not identify")

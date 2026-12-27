@@ -6,7 +6,9 @@ hat keine Web-Route zum Schalten realer Ausgänge; seine Hardwarediagnose liest
 nur die lokale Statusdatei. Der separate HTTPS-Live-Prüfstand auf Port 8443
 hat dagegen eigene Bedienelemente für seinen fest verdrahteten Schütz-Prüfpfad.
 Er nutzt `Runtime.scan()` für das feste Prüfstandsprofil, aber nicht den
-DP-Runner. Der [Soll/Ist-Vergleich](LIVE.md#sollist-vergleich-am-prüfstand) ist
+DP-Runner: Der Live-Dienst verwendet fest Master 0 statt Master 2 und startet
+nur aus seinem separat [übernommenen V1-Dienststand im RAM](LIVE.md#dienststand-im-ram).
+Der [Soll/Ist-Vergleich](LIVE.md#sollist-vergleich-am-prüfstand) ist
 nur eine Diagnose des Live-Dienstes, keine Funktion der DP-CLI.
 Sein Programm und damit auch ein dauerhafter EIN-Befehl haben keine feste
 Laufzeitgrenze: Das Programm läuft unabhängig vom Browser bis STOP oder

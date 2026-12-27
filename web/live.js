@@ -6,10 +6,16 @@
   const STALE_MS = 60000;
   const PROGRAM_FRESH_MS = 1500;
   const PROGRAM_ACK_MS = 350;
+  const BENCH_CONFIRM_MS = 30000;
   const RETIRED_FEEDBACK_LIMIT = 32;
   const MAX_WAIT_MS = 800;
   const API = "/api/live";
   const PATH = "Ausgang S2.Q0 → Eingang S3.I1";
+  const BENCH_CONFIRMATION = "Ich bestätige: isolierter Prüfstand ohne zweiten Master; nur das Schütz an S2.Q0, Hilfskontakt an S3.I1. Lastkreise getrennt, S3.I0 AUS und physische Abschaltung griffbereit.";
+  const START_PENDING = "Programmstart wird angefordert …";
+  const RESET_PENDING = "Reset wird angefordert …";
+  const INSTALL_UNKNOWN = "Übertragung nicht bestätigt: Ergebnis unklar. Der Dienststand kann sich geändert haben. Aktuellen Live-Status prüfen; keine automatische Wiederholung.";
+  const INSTALL_STOP_UNKNOWN = "Übernahme möglicherweise bereits erfolgt – Ergebnis unklar. STOP löscht den Dienststand nicht.";
   const BUSY = { idle: "Bereit", scan: "Stationsscan läuft", program: "Hardware-Programmbetrieb belegt", reset: "Ruhelage wird geprüft" };
   const RIGHTS = {
     Beobachtung: [false, false], Bedienung: [true, false],
@@ -46,11 +52,41 @@
     return { wall, monotonic: globalThis.performance?.now() ?? wall };
   }
 
-  function freshProgramTime(since, now = programClock()) {
+  function freshTime(since, limit, now = programClock()) {
     // Die Wanduhr erfasst auch Schlafpausen, die monotone Uhr überbrückt Uhrkorrekturen.
     const wall = now.wall - since.wall;
     const monotonic = now.monotonic - since.monotonic;
-    return wall >= 0 && wall < PROGRAM_FRESH_MS && monotonic >= 0 && monotonic < PROGRAM_FRESH_MS;
+    return wall >= 0 && wall < limit && monotonic >= 0 && monotonic < limit;
+  }
+
+  function freshProgramTime(since, now = programClock()) {
+    return freshTime(since, PROGRAM_FRESH_MS, now);
+  }
+
+  function hex(text, length) {
+    return typeof text === "string" && text.length === length && !/[^0-9a-f]/.test(text);
+  }
+
+  function exactKeys(value, ...keys) {
+    return value && typeof value === "object" && !Array.isArray(value)
+      && Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
+  }
+
+  function installedIdentity(value) {
+    return exactKeys(value, "id", "sha256") && hex(value.id, 32) && hex(value.sha256, 64);
+  }
+
+  function installedOf(snapshot) {
+    const value = snapshot?.installed;
+    return value == null ? null : installedIdentity(value) ? value : undefined;
+  }
+
+  function sameInstalled(a, b) {
+    return a === null ? b === null : Boolean(a && b && a.id === b.id && a.sha256 === b.sha256);
+  }
+
+  function validBenchSource(source) {
+    return source.length <= 8192 && [...source].length <= 4096 && !/[\uD800-\uDFFF]/u.test(source);
   }
 
   function programResponseDelay(queried, at, waitMs) {
@@ -63,7 +99,6 @@
 
   function validProgramStatus(value) {
     const duration = (ms) => Number.isFinite(ms) && ms >= 0;
-    const hex = (text, length) => typeof text === "string" && text.length === length && /^[0-9a-f]+$/.test(text);
     const identity = (item) => item === null || (item && hex(item.id, 32) && hex(item.sha256, 64));
     return value && typeof value.phase === "string" && Object.hasOwn(PROGRAM_PHASE, value.phase)
       && identity(value.candidate) && identity(value.current) && identity(value.last)
@@ -133,7 +168,7 @@
     const stop = element("button", "Programm stoppen");
     const reset = element("button", "Sperre zurücksetzen");
     reset.type = "button";
-    const editorLabel = element("label", "ST-Programm für die reale Hardware:");
+    const editorLabel = element("label", "Lokaler ST-Entwurf für die reale Hardware:");
     const editor = element("textarea");
     editor.rows = 6;
     editor.maxLength = 4096;
@@ -144,7 +179,7 @@
     editor.addEventListener("input", () => {
       draftRevision++;
       try { window.localStorage.setItem("sentinel.live.st", editor.value); } catch {}
-      renderProgram();
+      draftChanged();
     });
     editorLabel.append(editor);
     const importLabel = element("label", "Simulator-Export als ST-Entwurf laden (JSON): ");
@@ -163,6 +198,7 @@
       file.value = "";
       if (!selected) return;
       const revision = ++draftRevision;
+      draftChanged();
       try {
         if (selected.size > 65536) throw new Error();
         const text = await selected.text();
@@ -173,15 +209,52 @@
         if (!window.confirm("Aktuellen ST-Entwurf durch den Import ersetzen? Es wird nichts geschaltet.")
             || revision !== draftRevision) return;
         editor.value = project.program;
+        draftRevision++;
         try { window.localStorage.setItem("sentinel.live.st", editor.value); } catch {}
         importResult.textContent = "Nur Entwurf geladen. Simulierte Adressen an die reale Verdrahtung anpassen.";
-        renderProgram();
+        draftChanged();
       } catch {
         if (revision === draftRevision) {
           importResult.textContent = "Kein gültiger SENTINEL-Projektexport (ST maximal 4096 Zeichen).";
         }
       }
     });
+    const installedPanel = element("section");
+    installedPanel.id = "live-installed";
+    const installedHeading = element("h3", "Dienststand im RAM");
+    installedHeading.id = "live-installed-heading";
+    installedPanel.setAttribute("aria-labelledby", installedHeading.id);
+    const installedStatus = element("p");
+    installedStatus.id = "live-installed-status";
+    const installedComparison = element("p");
+    installedComparison.id = "live-installed-comparison";
+    installedComparison.setAttribute("role", "status");
+    const benchLabel = element("label");
+    const benchConfirmed = element("input");
+    benchConfirmed.type = "checkbox";
+    benchConfirmed.id = "live-bench-confirmed";
+    benchLabel.append(benchConfirmed, element("span", "Prüfstand bestätigt. " + BENCH_CONFIRMATION));
+    const previewButton = element("button", "Übertragung prüfen");
+    previewButton.type = "button";
+    previewButton.id = "live-install-preview";
+    const truth = element("ul");
+    truth.id = "live-install-truth";
+    truth.setAttribute("aria-label", "Vier Sollwerte der Übertragungsvorschau");
+    const warning = element("p");
+    warning.id = "live-install-warning";
+    warning.setAttribute("role", "alert");
+    const installButton = element("button", "In Dienst-RAM übertragen");
+    installButton.type = "button";
+    installButton.id = "live-install";
+    const installResult = element("p");
+    installResult.id = "live-install-result";
+    installResult.setAttribute("role", "status");
+    installedPanel.append(installedHeading,
+      element("p", "Festes V1-Prüfstandsprofil: Master 0, Stationen 2 und 3. S2.Q0 wird nur aus S3.I0 (Schalter) und S3.I1 (Hilfskontakt) berechnet."),
+      element("p", "ST-Eingabe und Import ändern nur den lokalen Entwurf. Nur die Leitung darf ihn in den flüchtigen Dienst-RAM übernehmen. Vorschau und Übernahme führen nichts aus. STOP löscht den Dienststand nicht; nach einem Dienstneustart ist eine neue Übernahme nötig."),
+      installedStatus, installedComparison, benchLabel,
+      element("p", "Die Prüfstandsbestätigung gilt höchstens 30 Sekunden und wird bei Änderungen ungültig. Ein Hardwarestart braucht eine separate Bestätigung."),
+      previewButton, truth, warning, installButton, installResult);
     const deploy = element("button", "Programm auf Hardware starten …");
     deploy.type = "button";
     stop.type = "button";
@@ -196,8 +269,8 @@
       element("h2", "Hardware programmieren · Structured Text"),
       element("p", "Eine Zuweisung an S2.Q0; Eingänge: S3.I0 (Schalter) und S3.I1 (Hilfskontakt). AND, OR, XOR, NOT, TRUE, FALSE und Klammern sind möglich. Der Entwurf startet nicht automatisch."),
       importLabel, importResult, editorLabel, programInfo, programStats, comparison,
-      element("p", "Der Vergleich betrifft nur den ST-Text, nicht die physische Rückmeldung."),
-      deploy, stop, reset, startResult, stopResult, resetResult,
+      element("p", "Der Vergleich mit dem quittierten Lauf betrifft nur den ST-Text, nicht die physische Rückmeldung."),
+      installedPanel, deploy, stop, reset, startResult, stopResult, resetResult,
       element("p", "Der Pi führt den bestätigten Programmstand auch bei geschlossenem Browser aus. Der Ausgang kann ohne Zeitlimit EIN bleiben. STOP und Fehlerüberwachung bleiben wirksam. Kein automatischer Wiederanlauf. Schalter zum Start AUS."),
     );
 
@@ -221,6 +294,11 @@
     let visibilityRevision = 0;
     let pageHidden = false;
     let fingerprint = null;
+    let approval = null;
+    let review = null;
+    let shownReview;
+    let transfer = null;
+    let attemptedInstallTicket = null;
     const msFormat = new Intl.NumberFormat("de-DE", { maximumFractionDigits: 2 });
     const ms = (value) => msFormat.format(value) + " ms";
 
@@ -241,8 +319,23 @@
       void digestDraft(source).then((hash) => {
         if (fingerprint !== draft) return;
         draft.hash = hash;
-        renderProgram();
+        renderDraft();
       });
+    }
+
+    function draftHash() {
+      if (fingerprint?.source !== editor.value) fingerprintDraft(editor.value);
+      return fingerprint.hash;
+    }
+
+    function renderDraft() {
+      renderProgram();
+      renderEditorActions();
+    }
+
+    function draftChanged() {
+      revokeApproval("ST-Entwurf geändert. Prüfstand und Übertragung neu prüfen.");
+      renderDraft();
     }
 
     function renderProgram() {
@@ -270,10 +363,10 @@
               phase = "Keine frische Zyklusquittung";
             } else {
               phase += " (Quittungsalter bei Abfrage: " + ms(sample.age_ms) + ")";
-              if (fingerprint?.source !== editor.value) fingerprintDraft(editor.value);
-              if (fingerprint.hash === undefined) result = "ST-Textvergleich wird lokal berechnet …";
-              else if (fingerprint.hash !== null) {
-                result = fingerprint.hash === sample.current.sha256
+              const hash = draftHash();
+              if (hash === undefined) result = "ST-Textvergleich wird lokal berechnet …";
+              else if (hash !== null) {
+                result = hash === sample.current.sha256
                   ? "ST-Text stimmt mit dem quittierten Programmstand der letzten bestätigten Abfrage überein."
                   : "ST-Text weicht vom quittierten Programmstand der letzten bestätigten Abfrage ab.";
               }
@@ -444,14 +537,118 @@
         ? "Veraltet (stale)" : "Aktuell";
     }
 
+    function visibleOnline() {
+      return !document.hidden && !pageHidden && window.navigator?.onLine !== false;
+    }
+
+    function currentStatus(now = Date.now()) {
+      return data && !connection && visibleOnline() && now >= received && now - received <= POLL_MS * 3;
+    }
+
+    function standby(snapshot) {
+      // enabled enthält die serverseitige Prüfung der realen Stationsidentitäten.
+      return snapshot?.enabled === true && snapshot.locked === false && snapshot.busy === "idle"
+        && snapshot.scan_error === null && snapshot.scanned_at !== null && snapshot.ticket !== "";
+    }
+
     function blockReason(now = Date.now()) {
       if (starting || stopping) return "Anfrage läuft";
-      if (!data || connection || now - received > POLL_MS * 3) return "Kein aktueller Live-Status";
+      if (!currentStatus(now)) return "Kein aktueller Live-Status";
       if (data.busy !== "idle") return BUSY[data.busy];
-      if (!data.enabled) return "Programmstart nicht freigegeben";
-      if (data.scan_error !== null || scanState(now) !== "Aktuell") return "Kein aktueller, fehlerfreier Scan";
+      if (!standby(data)) return "Programmstart nicht freigegeben";
+      if (scanState(now) !== "Aktuell") return "Kein aktueller, fehlerfreier Scan";
       return "";
     }
+
+    function matchesApproval(context, snapshot) {
+      return standby(snapshot) && sameAccess(context.access, snapshot.access)
+        && snapshot.ticket === context.ticket && snapshot.scanned_at === context.scannedAt
+        && sameInstalled(context.installed, installedOf(snapshot));
+    }
+
+    function heldApproval(context) {
+      return context && approval === context && benchConfirmed.checked === true
+        && context.version === generation && freshTime(context.at, BENCH_CONFIRM_MS)
+        && context.revision === draftRevision && context.source === editor.value
+        && !connection && visibleOnline() && !starting && !stopping && matchesApproval(context, data);
+    }
+
+    function checkApproval(context) {
+      return heldApproval(context) && !blockReason();
+    }
+
+    function revokeApproval(message = "") {
+      if (approval || review) installResult.textContent = transfer?.sent ? INSTALL_UNKNOWN : message;
+      approval = review = null;
+      benchConfirmed.checked = false;
+    }
+
+    function differentDraft(sha256) {
+      const hash = draftHash();
+      return typeof hash === "string" && hash !== sha256;
+    }
+
+    function awaitingNewTicket() {
+      return attemptedInstallTicket !== null && data?.ticket === attemptedInstallTicket;
+    }
+
+    function renderEditorActions() {
+      const active = currentStatus();
+      const access = active ? data.access : null;
+      const installed = active ? installedOf(data) : undefined;
+      const ready = !blockReason() && access?.can_program === true && installed !== undefined && !awaitingNewTicket();
+      if (approval && !(transfer?.context === approval ? currentTransfer(transfer) : checkApproval(approval))) {
+        revokeApproval("Bestätigung abgelaufen oder Status geändert. Erneut prüfen.");
+      }
+      if (review && differentDraft(review.sha256)) revokeApproval("Vorschau passt nicht zum ST-Entwurf. Keine Übernahme.");
+      const checked = Boolean(approval);
+      const sourceValid = validBenchSource(editor.value);
+      const lead = access?.role === "Leitung";
+      benchConfirmed.disabled = !checked && (!ready || Boolean(transfer) || !sourceValid);
+      previewButton.hidden = installButton.hidden = !lead;
+      previewButton.disabled = !lead || !ready || !checked || Boolean(transfer) || !sourceValid;
+      installButton.disabled = previewButton.disabled || !review;
+      deploy.disabled = !ready || !installed || !checked || Boolean(transfer)
+        || !sourceValid || differentDraft(installed.sha256);
+
+      const waiting = transfer?.sent || (active && awaitingNewTicket());
+      const statusText = waiting ? "Warte auf Live-Status mit frischem Ticket; aktueller Dienststand nicht bestätigt."
+        : installed ? "Ein Programm ist im flüchtigen Dienst-RAM installiert. Das bestätigt keinen Lauf."
+          : installed === null ? "Kein startbarer Dienststand im RAM." : "Kein bestätigter Dienststand verfügbar.";
+      const hash = installed && !waiting ? draftHash() : null;
+      const compareText = hash === undefined ? "ST-Textvergleich mit dem Dienststand wird lokal berechnet …"
+        : hash === null ? "ST-Textvergleich mit dem Dienststand: lokal unbekannt."
+          : hash === installed.sha256 ? "Lokaler ST-Entwurf stimmt mit dem installierten Dienststand überein."
+            : "Lokaler ST-Entwurf weicht vom installierten Dienststand ab. Kein Start.";
+      if (installedStatus.textContent !== statusText) installedStatus.textContent = statusText;
+      if (installedComparison.textContent !== compareText) installedComparison.textContent = compareText;
+      if (shownReview !== review) {
+        shownReview = review;
+        const bit = (on) => on ? "EIN (1)" : "AUS (0)";
+        truth.replaceChildren(...(review?.outputs ?? []).map((output, sample) => element("li",
+          "Schalter S3.I0: " + bit(sample & 1) + " · Hilfskontakt S3.I1: " + bit(sample & 2)
+          + " → S2.Q0 Soll: " + bit(output))));
+        truth.hidden = !review;
+        warning.textContent = review?.outputs[0]
+          ? "Warnung: Bei einem späteren Start kann S2.Q0 auch aus 00 (Schalter und Hilfskontakt AUS) EIN werden." : "";
+        warning.hidden = !warning.textContent;
+      }
+    }
+
+    benchConfirmed.addEventListener("change", () => {
+      if (benchConfirmed.checked && !transfer && !blockReason() && data.access.can_program
+          && !awaitingNewTicket() && installedOf(data) !== undefined && validBenchSource(editor.value)) {
+        const installed = installedOf(data);
+        approval = { version: generation, access: { ...data.access }, ticket: data.ticket,
+          installed: installed && { ...installed }, scannedAt: data.scanned_at,
+          source: editor.value, revision: draftRevision, at: programClock() };
+        review = null;
+        installResult.textContent = "";
+      } else {
+        revokeApproval("Prüfstand nicht bestätigt. Keine neue Aktion freigegeben.");
+      }
+      renderDraft();
+    });
 
     function resetReady(snapshot) {
       return snapshot?.can_reset === true && snapshot.locked === true && snapshot.busy === "idle"
@@ -471,12 +668,11 @@
       if (userStatus.textContent !== userLabel) userStatus.textContent = userLabel;
       const stamp = data?.scanned_at == null ? "—" : new Date(data.scanned_at * 1000).toLocaleString("de-DE");
       scan.textContent = data?.busy === "program" ? "Stationsscan pausiert im Programmbetrieb." : "Letzter Scan: " + stamp + " · " + scanState(Date.now());
-      deploy.disabled = Boolean(reason) || access?.can_program !== true;
       reset.hidden = !data?.locked;
       reset.disabled = !resetReady(data) || access?.can_reset !== true || starting || stopping
         || scanState(Date.now()) !== "Aktuell";
       stop.disabled = stopping;
-      renderProgram();
+      renderDraft();
       renderFeedback();
     }
 
@@ -509,7 +705,9 @@
       return Date.parse(response.headers?.get("Date") || "") || fallback;
     }
 
-    function clearStatus() {
+    function clearStatus({ stoppedTransfer = false } = {}) {
+      // Nur der neutrale lokale Hinweis darf eine Statusentwertung überdauern.
+      const keepInstallNotice = stoppedTransfer || installResult.textContent === INSTALL_STOP_UNKNOWN;
       data = programSample = feedbackRun = fingerprint = null;
       received = serverTime = 0;
       stationVersion = "";
@@ -519,7 +717,11 @@
       history.open = false;
       details.textContent = cycle.textContent = trace.textContent = "";
       stations.replaceChildren();
+      starting = false;
       startResult.textContent = resetResult.textContent = "";
+      revokeApproval();
+      transfer = null;
+      installResult.textContent = keepInstallNotice ? INSTALL_STOP_UNKNOWN : "";
     }
 
     function denyAccess() {
@@ -534,9 +736,50 @@
       return error instanceof AccessError || error?.status === 403;
     }
 
+    function applyStatus(next, response, queried, visibleReply, feedbackAllowed, waitMs = 0) {
+      if (!validStatus(next)) throw new Error("ungültiger Status");
+      data = next;
+      accessBlocked = false;
+      connection = "";
+      received = Date.now();
+      const at = programClock(received);
+      const program = visibleReply && validProgramStatus(next.program_status) ? next.program_status : null;
+      const timely = visibleReply && freshProgramTime(queried, at);
+      const responseDelay = visibleReply ? programResponseDelay(queried, at, waitMs) : 0;
+      programSample = timely ? { at, status: program, responseDelay } : null;
+      if (visibleReply && feedbackAllowed && !starting && !stopping) confirmFeedback(program, at, responseDelay, timely);
+      else clearFeedback();
+      serverTime = statusTime(response, received);
+      details.textContent = [data.message ? "Letzte Statusmeldung (historisch): " + data.message : "",
+        data.scan_error === null ? "" : "Scanfehler: " + data.scan_error]
+        .filter(Boolean).join(" · ");
+      cycle.textContent = data.busy === "program" && Number.isFinite(data.cycle_ms)
+        ? "Letzter gemessener Eingangszyklus: " + data.cycle_ms + " ms"
+          + (Number.isFinite(data.peak_ms) ? " · Maximum seit RUN: " + data.peak_ms + " ms" : "") : "";
+      history.hidden = !Array.isArray(data.edges) || !data.edges.length;
+      if (!history.hidden) {
+        const shown = data.edges.map(([ms,i,q,fb,wait,tx,ack]) => "+" + ms + " ms   I0=" + i
+          + "   I1 Kontakt=" + fb + "   Q0 Soll=" + q
+          + (Number.isFinite(ack) ? "   Auftrag +" + tx + " ms · Busquittung +" + ack + " ms" : "")
+          + (wait ? "   Wiedereinschalten wartet" : "")).join("\n");
+        if (trace.textContent !== shown) trace.textContent = shown;
+      } else {
+        trace.textContent = "";
+      }
+      const versionKey = JSON.stringify(data.stations);
+      if (versionKey !== stationVersion) {
+        stationVersion = versionKey;
+        stations.replaceChildren(...data.stations.map(({ address, ident }) => element("li",
+          "Adresse " + address + ": Ident 0x" + ident.toString(16).padStart(4, "0").toUpperCase()
+          + " · " + (ident === ET200L ? "ET 200L · 16 DI / 16 DO" :
+            ident === 0x0015 ? "ET 200L · 32 DI" : "Unbekannter Typ"))));
+        if (!data.stations.length) stations.append(element("li", "Keine Stationen gemeldet."));
+      }
+    }
+
     async function poll() {
       render();
-      if (reading || stopping) return;
+      if (reading || stopping || transfer?.sent || window.navigator?.onLine === false) return;
       reading = true;
       lastQuery = Date.now();
       let version = generation;
@@ -552,45 +795,8 @@
           version = ++generation;
           clearStatus();
         }
-        if (!validStatus(next)) throw new Error("ungültiger Status");
-        data = next;
-        accessBlocked = false;
-        connection = "";
-        received = Date.now();
-        const at = programClock(received);
         const visibleReply = visible && !document.hidden && !pageHidden && visibility === visibilityRevision;
-        const program = visibleReply && validProgramStatus(next.program_status) ? next.program_status : null;
-        const timely = visibleReply && freshProgramTime(queried, at);
-        const responseDelay = visibleReply ? programResponseDelay(queried, at, wait ? next.wait_ms : 0) : 0;
-        programSample = timely ? { at, status: program, responseDelay } : null;
-        if (visibleReply && feedbackAllowed && !starting && !stopping) confirmFeedback(program, at, responseDelay, timely);
-        else clearFeedback();
-        serverTime = statusTime(response, received);
-        details.textContent = [data.message ? "Letzte Statusmeldung (historisch): " + data.message : "",
-          data.scan_error === null ? "" : "Scanfehler: " + data.scan_error]
-          .filter(Boolean).join(" · ");
-        cycle.textContent = data.busy === "program" && Number.isFinite(data.cycle_ms)
-          ? "Letzter gemessener Eingangszyklus: " + data.cycle_ms + " ms"
-            + (Number.isFinite(data.peak_ms) ? " · Maximum seit RUN: " + data.peak_ms + " ms" : "") : "";
-        history.hidden = !Array.isArray(data.edges) || !data.edges.length;
-        if (!history.hidden) {
-          const shown = data.edges.map(([ms,i,q,fb,wait,tx,ack]) => "+" + ms + " ms   I0=" + i
-            + "   I1 Kontakt=" + fb + "   Q0 Soll=" + q
-            + (Number.isFinite(ack) ? "   Auftrag +" + tx + " ms · Busquittung +" + ack + " ms" : "")
-            + (wait ? "   Wiedereinschalten wartet" : "")).join("\n");
-          if (trace.textContent !== shown) trace.textContent = shown;
-        } else {
-          trace.textContent = "";
-        }
-        const versionKey = JSON.stringify(data.stations);
-        if (versionKey !== stationVersion) {
-          stationVersion = versionKey;
-          stations.replaceChildren(...data.stations.map(({ address, ident }) => element("li",
-          "Adresse " + address + ": Ident 0x" + ident.toString(16).padStart(4, "0").toUpperCase()
-          + " · " + (ident === ET200L ? "ET 200L · 16 DI / 16 DO" :
-            ident === 0x0015 ? "ET 200L · 32 DI" : "Unbekannter Typ"))));
-          if (!data.stations.length) stations.append(element("li", "Keine Stationen gemeldet."));
-        }
+        applyStatus(next, response, queried, visibleReply, feedbackAllowed, wait ? next.wait_ms : 0);
       } catch (error) {
         if (version === generation) {
           if (accessError(error)) denyAccess();
@@ -607,8 +813,12 @@
       }
     }
 
-    function invalidateStatus() {
+    function invalidateStatus({ startingAction = false } = {}) {
       generation++;
+      starting = startingAction;
+      if (startResult.textContent === START_PENDING) startResult.textContent = "";
+      if (resetResult.textContent === RESET_PENDING) resetResult.textContent = "";
+      revokeApproval();
       programSample = null;
       clearFeedback();
       if (!accessBlocked) connection = "Warte auf aktuellen Live-Status …";
@@ -625,54 +835,196 @@
         && scanState(now, next, now, statusTime(response, now), false) === "Aktuell";
     }
 
-    function finishAction(version, result, pending) {
-      if (result.textContent === pending) result.textContent = "";
-      starting = false;
-      if (version !== generation) {
-        render();
-        return;
-      }
+    function finishAction(version) {
+      // Nur der noch gültige Auftrag darf Aktionen freigeben oder Meldungen ändern.
+      if (version !== generation) return;
       invalidateStatus();
       void poll();
     }
 
-    async function postAction(path, body) {
-      const response = await request(API + path, {
+    function postJSON(path, body) {
+      return request(API + path, {
         method: "POST", credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
+    }
+
+    async function postAction(path, body) {
+      const response = await postJSON(path, body);
       if (response.status !== 202 || (await response.json())?.accepted !== true) {
         throw new Error("Auftrag nicht bestätigt");
       }
     }
 
+    function currentTransfer(operation) {
+      if (transfer !== operation) return false;
+      // Die Übernahme bestätigt Scan und Status per Pflicht-GET, nicht per alter Browserkopie.
+      return operation.review ? review === operation.review && heldApproval(operation.context)
+        : checkApproval(operation.context);
+    }
+
+    function refreshTransfer(context) {
+      return refreshForAction(context.version, context.access, "can_program", context.ticket,
+        (next) => matchesApproval(context, next));
+    }
+
+    previewButton.addEventListener("click", async () => {
+      const context = approval;
+      if (transfer || !checkApproval(context) || context.access.role !== "Leitung" || !validBenchSource(context.source)) return;
+      // Ausschließlich der bewusst gewählte Live-ST-Text, keine simulierten Adressen oder Zuordnungen.
+      const project = { version: 1, addresses: [2, 3], program: context.source };
+      const operation = transfer = { context };
+      review = null;
+      installResult.textContent = "Übertragungsvorschau wird geprüft …";
+      renderDraft();
+      try {
+        if (!currentTransfer(operation)) return;
+        const response = await postJSON("/install-preview", { project });
+        const answer = await response.json();
+        if (!currentTransfer(operation)) return;
+        if (response.status !== 200 || !exactKeys(answer, "sha256", "outputs") || !hex(answer.sha256, 64)
+            || !Array.isArray(answer.outputs) || answer.outputs.length !== 4
+            || !answer.outputs.every((bit) => typeof bit === "boolean")) throw new Error("Ungültige Vorschau");
+        const ready = await refreshTransfer(context);
+        if (!currentTransfer(operation)) return;
+        if (!ready || differentDraft(answer.sha256)) {
+          revokeApproval("Status oder ST-Vorschau nicht bestätigt. Keine Übernahme.");
+          return;
+        }
+        review = { project, sha256: answer.sha256, outputs: answer.outputs };
+        installResult.textContent = "Vier Sollwerte der reinen ST-Auswertung; keine Hardwareaktion, keine Verifikation der Kontakte oder Anlauflogik.";
+      } catch (error) {
+        if (transfer !== operation || context.version !== generation) return;
+        if (accessError(error)) denyAccess();
+        else if (currentTransfer(operation)) {
+          installResult.textContent = error?.status === 400 && typeof error.detail === "string"
+            ? "Vorschau abgelehnt: " + error.detail : "Vorschau nicht bestätigt. Nichts übertragen.";
+        }
+      } finally {
+        if (transfer === operation) {
+          transfer = null;
+          renderDraft();
+        }
+      }
+    });
+
+    installButton.addEventListener("click", async () => {
+      const context = approval;
+      const checkedReview = review;
+      if (transfer || !checkedReview || !checkApproval(context) || context.access.role !== "Leitung"
+          || differentDraft(checkedReview.sha256)) return;
+      const caution = checkedReview.outputs[0] ? "\nWarnung: Ein späterer Start kann S2.Q0 auch aus 00 einschalten." : "";
+      const operation = transfer = { context, review: checkedReview, sent: false };
+      if (!window.confirm("Geprüften ST-Entwurf in den flüchtigen Dienst-RAM übertragen und den bisherigen Stand ersetzen? Es wird kein Programm gestartet." + caution)
+          || !currentTransfer(operation) || differentDraft(checkedReview.sha256)) {
+        if (transfer === operation) {
+          transfer = null;
+          renderDraft();
+        }
+        return;
+      }
+      const expectedId = context.installed?.id ?? null;
+      installResult.textContent = "Freigabe zur Übernahme wird erneut geprüft …";
+      renderDraft();
+      let postReturned = false;
+      let verified = false;
+      try {
+        const ready = await refreshTransfer(context);
+        if (!currentTransfer(operation)) return;
+        if (!ready || differentDraft(checkedReview.sha256)) {
+          revokeApproval("Dienststand, Freigabe oder ST-Entwurf inzwischen geändert. Keine Übernahme.");
+          return;
+        }
+        // Keine vor dem POST abgeschickte Statusabfrage darf den Folge-GET ersetzen.
+        context.version = ++generation;
+        operation.sent = true;
+        attemptedInstallTicket = context.ticket;
+        const pending = postJSON("/install", {
+          project: checkedReview.project, expected_id: expectedId, ticket: context.ticket, confirmed: true,
+        });
+        installResult.textContent = "Übernahme angefordert; warte auf einen neuen bestätigten Dienststatus …";
+        renderDraft();
+        const response = await pending;
+        postReturned = true;
+        const answer = await response.json();
+        if (!currentTransfer(operation)) return;
+        if (response.status !== 200 || !installedIdentity(answer) || answer.id === expectedId
+            || answer.sha256 !== checkedReview.sha256) throw new Error("Ungültige Übernahmeantwort");
+        const queried = programClock();
+        const { next, response: statusResponse } = await requestStatus(API);
+        if (!currentTransfer(operation)) return;
+        if (!sameAccess(context.access, next.access) || next.access.role !== "Leitung") throw new AccessError();
+        const now = Date.now();
+        if (!validStatus(next) || !standby(next) || next.ticket === context.ticket || next.scanned_at !== context.scannedAt
+            || !sameInstalled(answer, installedOf(next)) || differentDraft(answer.sha256)
+            || scanState(now, next, now, statusTime(statusResponse, now), false) !== "Aktuell") {
+          throw new Error("Neuer Dienststand nicht bestätigt");
+        }
+        revokeApproval();
+        applyStatus(next, statusResponse, queried, true, true);
+        verified = true;
+        installResult.textContent = "Übernahme in den Dienst-RAM durch frischen Live-Status bestätigt. Kein Programm gestartet. Vor einem Start den Prüfstand erneut bestätigen.";
+      } catch (error) {
+        if (transfer !== operation || context.version !== generation) return;
+        if (operation.sent && !postReturned && [400, 403, 409].includes(error?.status)) attemptedInstallTicket = null;
+        if (accessError(error)) {
+          denyAccess();
+          if (operation.sent && (postReturned || error.status !== 403)) installResult.textContent = INSTALL_UNKNOWN;
+        } else if (currentTransfer(operation)) {
+          revokeApproval();
+          installResult.textContent = !operation.sent ? "Freigabe nicht abrufbar. Keine Übernahme."
+            : !postReturned && error?.status === 409 ? "Keine Übernahme: Dienststand oder Freigabe inzwischen geändert."
+              : !postReturned && error?.status === 400 ? "Keine Übernahme: Server hat die Übertragung abgelehnt."
+                : INSTALL_UNKNOWN;
+        }
+      } finally {
+        if (transfer === operation) {
+          // Bei einem unklaren POST-Ergebnis nur Status neu lesen, niemals den POST wiederholen.
+          revokeApproval();
+          transfer = null;
+          if (operation.sent && !verified) {
+            invalidateStatus();
+            void poll();
+          } else {
+            renderDraft();
+          }
+        }
+      }
+    });
+
     deploy.addEventListener("click", submit);
     async function submit() {
       startResult.textContent = "";
-      if (blockReason() || data.access.can_program !== true) return;
-      const { access, ticket } = data;
-      const source = editor.value;
-      const revision = draftRevision;
-      const question = "Programm starten? S2.Q0 kann sofort anziehen. Der Pi läuft auch ohne Browser bis STOP oder Schutzabschaltung.";
-      if (!window.confirm(question + "\n" + PATH
-        + "\nIch bestätige: isolierter Prüfstand ohne zweiten Master; nur das Schütz an S2.Q0, Hilfskontakt an S3.I1. Lastkreise getrennt, S3.I0 AUS und physische Abschaltung griffbereit.")) return;
-      starting = true;
-      invalidateStatus();
+      const context = approval;
+      if (transfer || !checkApproval(context) || !context.installed || !context.access.can_program
+          || !validBenchSource(context.source) || differentDraft(context.installed.sha256)) return;
+      const { access, ticket, source, revision, installed } = context;
+      const question = "Installiertes Programm starten? S2.Q0 kann sofort anziehen. Der Pi läuft auch ohne Browser bis STOP oder Schutzabschaltung.";
+      if (!window.confirm(question + "\n" + PATH + "\n" + BENCH_CONFIRMATION)) return;
+      // Nach dem modalen Dialog darf nur der verpflichtende neue GET den Scan wieder bestätigen.
+      if (!heldApproval(context) || differentDraft(installed.sha256)) {
+        renderDraft();
+        return;
+      }
+      const visibility = visibilityRevision;
+      invalidateStatus({ startingAction: true });
       let version = generation;
-      const pending = "Programmstart wird angefordert …";
-      startResult.textContent = pending;
+      startResult.textContent = START_PENDING;
       let sent = false;
       try {
         const ready = await refreshForAction(version, access, "can_program", ticket,
-          (next) => next.enabled && next.busy === "idle" && next.scan_error === null);
+          (next) => matchesApproval(context, next));
         if (version !== generation) return;
-        if (!ready || revision !== draftRevision) {
-          startResult.textContent = "Freigabe oder ST-Entwurf inzwischen geändert. Kein Programmstart.";
+        if (!ready || !matchesApproval(context, data) || !visibleOnline() || visibility !== visibilityRevision
+            || !freshTime(context.at, BENCH_CONFIRM_MS) || revision !== draftRevision || source !== editor.value
+            || differentDraft(installed.sha256)) {
+          startResult.textContent = "Dienststand, Freigabe oder ST-Entwurf inzwischen geändert. Kein Programmstart.";
           return;
         }
         sent = true;
-        await postAction("/program", { source, ticket, confirmed: true });
+        // source ist nur der erwartete Text. Der Dienst darf allein die installierte Instanz starten.
+        await postAction("/program", { installed_id: installed.id, source, ticket, confirmed: true });
         if (version === generation) {
           startResult.textContent = "Programmstart angefordert. Maßgeblich ist der aktuelle Live-Status.";
         }
@@ -686,11 +1038,11 @@
           startResult.textContent = "Kein Start: Live-Status für die Freigabe nicht abrufbar.";
         } else {
           startResult.textContent = error?.status === 400 && typeof error.detail === "string" ? "Kein Start: " + error.detail
-            : error?.status === 409 ? "Kein Start: Bus belegt oder Freigabe inzwischen geändert."
+            : error?.status === 409 ? "Kein Start: Dienststand, ST-Text oder Freigabe passt nicht (mehr)."
             : "Programmstart nicht bestätigt. Das Programm kann trotzdem laufen; Live-Status prüfen.";
         }
       } finally {
-        finishAction(version, startResult, pending);
+        finishAction(version);
       }
     }
 
@@ -699,12 +1051,13 @@
       if (starting || stopping || connection || !resetReady(data) || data.access.can_reset !== true
           || scanState(Date.now()) !== "Aktuell") return;
       const { access, ticket } = data;
+      const beforeDialog = generation;
       if (!window.confirm("Prüfstand vor Ort kontrolliert, Fehlerursache behoben, Schalter AUS und Schütz abgefallen? Der Pi prüft die Ruhelage. Es wird kein Programm gestartet.")) return;
-      starting = true;
-      invalidateStatus();
+      if (beforeDialog !== generation || starting || stopping || connection || !visibleOnline()
+          || !resetReady(data) || !sameAccess(access, data.access) || data.ticket !== ticket) return;
+      invalidateStatus({ startingAction: true });
       let version = generation;
-      const pending = "Reset wird angefordert …";
-      resetResult.textContent = pending;
+      resetResult.textContent = RESET_PENDING;
       let sent = false;
       try {
         const ready = await refreshForAction(version, access, "can_reset", ticket, resetReady);
@@ -727,7 +1080,7 @@
             : "Kein Reset: Live-Status für die Freigabe nicht abrufbar.";
         }
       } finally {
-        finishAction(version, resetResult, pending);
+        finishAction(version);
       }
     });
 
@@ -735,7 +1088,7 @@
       if (stopping) return;
       stopping = true;
       // Verdrängte Antworten können auch Zugriffsablehnungen sein. Erst nach STOP neu lesen.
-      clearStatus();
+      clearStatus({ stoppedTransfer: transfer?.sent === true });
       invalidateStatus();
       stopResult.textContent = "Stopp wird angefordert …";
       try {
@@ -764,11 +1117,14 @@
 
     document.addEventListener("visibilitychange", () => {
       visibilityRevision++;
+      if (document.hidden) revokeApproval("Live-Ansicht verlassen. Prüfstand und Übertragung neu prüfen.");
       programSample = null;
       clearFeedback();
-      renderProgram();
+      renderDraft();
       renderFeedback();
     });
+    window.addEventListener("offline", () => invalidateStatus());
+    window.addEventListener("online", () => { void poll(); });
     window.addEventListener("pagehide", () => {
       pageHidden = true;
       invalidateStatus();
@@ -780,9 +1136,9 @@
     });
     void poll();
     setInterval(() => {
-      renderProgram();
+      renderDraft();
       renderFeedback();
-      if (reading || stopping || document.hidden) return;
+      if (reading || stopping || transfer?.sent || document.hidden || window.navigator?.onLine === false) return;
       const interval = data?.busy !== "program" ? POLL_MS
         : Number.isSafeInteger(data.edge_revision) && !connection ? 50 : RUN_POLL_MS;
       if (Date.now() < lastQuery || Date.now() - lastQuery >= interval) void poll();

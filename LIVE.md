@@ -1,6 +1,6 @@
 # Hardware-Bedienseite (Prüfstand)
 
-Der HTTP-Simulator auf Port 8080 und die TLS-Bedienseite auf 8443 sind getrennte Dienste. Nur der Live-Dienst greift auf den konfigurierten seriellen Adapter zu. Der Dienststart aktiviert keinen Schaltauftrag, ist aber nicht buszugriffsfrei: Auch ohne `--client-ca` und `--users` führt der laufende Dienst wie bisher periodisch den internen PROFIBUS-Diagnosescan `Wire.discover()` aus. Dabei parametriert er keine Stationen, schreibt keine Ausgänge und startet kein Programm. Nach dem Scan folgt eine Pause von 30 Sekunden. Die Status-API gibt die zuletzt bestätigten PROFIBUS-Adressen und Typkennungen nur berechtigten Benutzern aus; sie liefert keine elektrische Rückmeldung für alle Kanäle. Keine Adressvergabe und keine Erkennung von doppelt belegten Adressen garantiert. Masteradresse 0 muss frei sein.
+Der HTTP-Simulator auf Port 8080 und die TLS-Bedienseite auf 8443 sind getrennte Dienste. Nur der Live-Dienst greift auf den konfigurierten seriellen Adapter zu. Der Dienststart aktiviert keinen Schaltauftrag, ist aber nicht buszugriffsfrei: Auch ohne `--client-ca` und `--users` führt der laufende Dienst wie bisher periodisch den internen PROFIBUS-Diagnosescan `Wire.discover()` aus. Dabei parametriert er keine Stationen, schreibt keine Ausgänge und startet kein Programm. Nach dem Scan folgt eine Pause von 30 Sekunden. Die Status-API gibt die zuletzt bestätigten PROFIBUS-Adressen und Typkennungen nur berechtigten Benutzern aus; sie liefert keine elektrische Rückmeldung für alle Kanäle. Keine Adressvergabe und keine Erkennung von doppelt belegten Adressen garantiert. Der Live-Dienst verwendet fest Masteradresse 0 (`_MASTER` in [`live_wire.py`](live_wire.py)); sie muss für diesen Master frei sein. Die lokale DP-CLI hat ein anderes Profil mit Masteradresse 2.
 
 ## Bedienung
 
@@ -14,7 +14,8 @@ Der HTTP-Simulator auf Port 8080 und die TLS-Bedienseite auf 8443 sind getrennte
 ### Zugriffsrechte der Live-Seite
 
 Ohne `--client-ca` und `--users` bleiben der API-Abruf von Status und
-Diagnosedaten sowie Programmstart und Reset gesperrt. Die Seite und ihre Assets
+Diagnosedaten sowie Übertragungsvorschau, RAM-Übernahme, Programmstart und
+Reset gesperrt. Die Seite und ihre Assets
 sind wie bisher ohne Benutzerprüfung verfügbar, aber die geschützten API-Aufrufe
 antworten mit `403` ohne Status, Ticket oder Auftragswirkung. Bei fehlendem
 Diagnoserecht ist nur der API-Abruf gesperrt; der interne Diagnosescan läuft
@@ -22,14 +23,14 @@ unabhängig davon weiter. Beide Optionen müssen gemeinsam
 angegeben werden; eine unvollständige oder ungültige Konfiguration verhindert
 den Dienststart vor Bindung und Prüfstandszugriff.
 
-| Benutzerrecht / Verbindung | Status und Diagnose (API-Abruf) | Programmstart | Reset | STOP¹ |
-| --- | --- | --- | --- | --- |
-| Beobachtung | Ja | Nein | Nein | Ja |
-| Bedienung | Ja | Ja | Nein | Ja |
-| Instandhaltung | Ja | Nein | Ja | Ja |
-| Leitung | Ja | Ja | Ja | Ja |
-| Keine Zuordnung, kein gültiges Benutzerrecht oder kein Clientzertifikat bei bestehendem HTTPS | Nein | Nein | Nein | Ja |
-| Kein erreichbares HTTPS (auch bei Ablehnung im TLS-Handshake) | Nein | Nein | Nein | Nein |
+| Benutzerrecht / Verbindung | Status und Diagnose (API-Abruf) | Vorschau und RAM-Übernahme | Programmstart | Reset | STOP¹ |
+| --- | --- | --- | --- | --- | --- |
+| Beobachtung | Ja | Nein | Nein | Nein | Ja |
+| Bedienung | Ja | Nein | Ja | Nein | Ja |
+| Instandhaltung | Ja | Nein | Nein | Ja | Ja |
+| Leitung | Ja | Ja | Ja | Ja | Ja |
+| Keine Zuordnung, kein gültiges Benutzerrecht oder kein Clientzertifikat bei bestehendem HTTPS | Nein | Nein | Nein | Nein | Ja |
+| Kein erreichbares HTTPS (auch bei Ablehnung im TLS-Handshake) | Nein | Nein | Nein | Nein | Nein |
 
 ¹ **STOP** braucht auf einer erreichbaren HTTPS-Verbindung weder Konto noch
 Clientzertifikat, Status, Ticket oder Bestätigung. Die bestehenden Host-,
@@ -37,8 +38,8 @@ Origin- und JSON-Prüfungen gelten weiterhin. Präsentiert der Client ein
 ungültiges Zertifikat und lehnt TLS es ab, erreicht auch STOP den HTTP-Dienst
 nicht. Eine unterbrochene Verbindung ist keine STOP-Strecke. Selbst eine
 beantwortete Stoppanforderung bestätigt kein physisches AUS und ersetzt keinen
-Not-Halt. „Ja“ bei Programmstart oder Reset bezeichnet nur das Benutzerrecht;
-Bestätigung, Ticket und Prüfstandsschutz bleiben zusätzliche Bedingungen.
+Not-Halt. „Ja“ bezeichnet nur das Benutzerrecht; die zusätzlichen Bedingungen
+für Übernahme, Start und Reset bleiben bestehen.
 
 TLS fordert bei eingerichteter Client-CA ein Clientzertifikat an, verlangt es
 aber nicht. Der Server bestimmt Benutzer und Rechte aus dem von seiner
@@ -47,11 +48,27 @@ Zertifikatsnamen (CN), Proxy-Headern oder Angaben im Request. Beide
 Status-GETs liefern zusätzlich `access` mit genau `name`, `role`, `can_program`
 und `can_reset`. Die booleschen Auftragsrechte unter `access` sind von `enabled`
 und `can_reset` auf Statusebene getrennt: Letztere beschreiben ausschließlich
-den Prüfstand. Für reine
-Beobachtung ist `ticket` eine leere Zeichenkette. Der Server muss denselben
-Benutzer mit denselben Rechten nach dem Longpoll vor der Antwort und bei
-Programmstart und Reset nach dem Einlesen des Request-Bodys unmittelbar vor
-der Auftragsübergabe erneut bestätigen.
+den Prüfstand. Für reine Beobachtung ist `ticket` eine leere Zeichenkette.
+Ansonsten liefern beide Status-GETs ein opakes Ticket aus 32 kleingeschriebenen
+Hexzeichen, gebunden an den serverseitig bestimmten Benutzer, seine Rolle und
+den aktuellen Ticketstand. Ein Abruf erneuert oder entwertet das Ticket nicht.
+Der Server muss denselben Benutzer mit denselben Rechten nach dem Longpoll vor
+der Antwort und bei Vorschau, Übernahme, Programmstart und Reset nach dem
+Einlesen des Request-Bodys unmittelbar vor Übergabe an die jeweilige
+Dienstfunktion erneut bestätigen.
+
+Die frühere API-Beschreibung endete bei dieser zweiten TLS-Prüfung. Bei
+RAM-Übernahme, Start und Reset reicht sie allein nicht: Das Zertifikat kann
+während der Kompilierung oder beim Warten auf eine Sperre ablaufen. Deshalb
+prüft der Dienst unter `_control` unmittelbar vor dem Austausch des RAM-Stands
+bzw. vor der Auftragsannahme die erforderliche Rolle und das bereits bestätigte
+Zertifikatszeitfenster (`notBefore`/`notAfter`) anhand des mitgegebenen,
+unveränderlichen Nachweises. Dafür gibt es keinen erneuten TLS- oder
+Dateizugriff und keinen Callback. Die Zuordnung bleibt für die Lebensdauer der
+Serverinstanz unverändert. Die Zeitgrenzen bleiben intern; das öffentliche
+JSON-Schema bleibt unverändert. STOP hängt weder von dieser Prüfung noch von
+Benutzerrechten ab.
+
 Erfolgreiche Auftrags-POSTs für Programmstart und Reset liefern nur `202` mit
 `{"accepted":true}`, keinen Status und kein neues Ticket.
 
@@ -60,7 +77,12 @@ Prüfstandsbereitschaft. Ohne gültiges `access` bleiben Start und Reset auch
 bei fachlich bereitem Prüfstand gesperrt. Vor Start oder Reset prüft die Seite
 Benutzer und Rechte bei einer frischen Statusabfrage erneut. Bei einem `403`
 auf eine Statusabfrage oder einem unbrauchbaren `access` verwirft sie alte
-Live-Daten und das Ticket; der lokale ST-Entwurf bleibt erhalten. Gesperrter Zugriff ist kein
+Live-Daten und das Ticket. Erkennt die Seite einen Benutzerwechsel, verwirft
+sie auch bei gleicher Rolle die alte Prüfstandsbestätigung und die
+Übertragungsvorschau. Der ST-Entwurf bleibt lokal erhalten. Den unter der neuen
+Identität gelesenen RAM-Stand prüfen und den Prüfstand vor weiteren Aktionen
+bewusst neu bestätigen; für eine Übernahme sind außerdem eine neue Vorschau
+und der separate Bestätigungsdialog nötig. Gesperrter Zugriff ist kein
 Transportfehler. Die Seite legt keine Benutzeridentität im Browserspeicher ab
 und wiederholt Auftrags-POSTs nicht automatisch.
 
@@ -75,14 +97,21 @@ mit Reset-Recht und aktuellem Ticket nach Kontrolle des Prüfstands.
 
 Nach bestandener Ruhelageprüfung entfernt der Dienst zuerst `live.lockout`.
 Erst danach fällt unter `_control` die Entscheidung gegenüber STOP und dem Ende
-des Dienstes. Bei einem Abbruch vor dieser Entscheidung bleibt die alte Sperre
-bestehen: Wurde `live.lockout` schon entfernt, stellt der Dienst sie aus dem
-Schutzmarker wieder her. Schlägt die Wiederherstellung fehl, bleibt der
-Schutzmarker aktiv. Trifft STOP erst nach der Entscheidung während der
-Bereinigung ein, meldet der Dienst „Reset bereits entschieden“; STOP macht
-diese Entscheidung nicht rückgängig. Erst wenn auch der Schutzmarker entfernt
-ist, kann der Dienst die alte Sperre aufheben. Schlägt die Bereinigung fehl,
-bleibt der Prüfstand gesperrt.
+des Dienstes. An diesem Punkt prüft der Dienst den bei der Auftragsannahme
+mitgegebenen Nachweis erneut im Speicher. Ist er nicht mehr gültig oder wurde
+der Reset vor der Entscheidung abgebrochen, bleibt die alte Sperre bestehen:
+Wurde `live.lockout` schon entfernt, stellt der Dienst sie aus dem Schutzmarker
+wieder her. Schlägt die Wiederherstellung fehl, bleibt der Schutzmarker aktiv.
+Die Dateioperationen finden außerhalb von `_control` statt.
+
+Ein bereits gesendetes `202` bestätigt nur die Annahme und wird nicht nachträglich
+zu `403`. Ob die Sperre aufgehoben wurde, zeigt erst ein neuer autorisierter
+Statusabruf. Ein späterer Zertifikatsablauf ändert eine bereits getroffene
+Reset-Entscheidung nicht. Trifft STOP erst danach während der Bereinigung ein,
+meldet der Dienst „Reset bereits entschieden“; STOP macht diese Entscheidung
+nicht rückgängig. Erst wenn auch der Schutzmarker entfernt ist, kann der Dienst
+die alte Sperre aufheben. Schlägt die Bereinigung fehl, bleibt der Prüfstand
+gesperrt.
 
 Der Reset startet kein Programm, auch nicht nach einem Dienstneustart. Die
 Markerverwaltung garantiert keine Dateidauerhaftigkeit bei Stromausfall.
@@ -91,9 +120,10 @@ Markerverwaltung garantiert keine Dateidauerhaftigkeit bei Stromausfall.
 
 Der separate Live-Editor **ST-Programm für die reale Hardware** hält zunächst nur
 Text, z. B. `S2.Q0 := S3.I0;`. Ein Editorentwurf wird nach Möglichkeit nur im
-selben Browser wiederhergestellt. `compile_bench_program` prüft den Text vor
-jedem programmbedingten Buszugriff: höchstens 4096 Zeichen, genau eine boolesche
-ST-Zuweisung an `S2.Q0`, als Eingänge nur `S3.I0` und `S3.I1`. Zulässig sind
+selben Browser wiederhergestellt. Vorschau und RAM-Übernahme prüfen den Text
+jeweils mit `compile_bench_program`: Der Text muss als UTF-8 darstellbar sein,
+höchstens 4096 Zeichen lang sein und genau eine boolesche ST-Zuweisung an `S2.Q0`
+enthalten. Als Eingänge sind nur `S3.I0` und `S3.I1` zulässig. Erlaubt sind
 `TRUE`/`FALSE`, `NOT`, `AND`, `XOR`, `OR` und Klammern; keine `VAR`-Deklarationen,
 Funktionen, Funktionsbausteine oder Aliase. Die zustandslose Schnittstelle
 `callable(sample) -> bool` bleibt bestehen: Das Eingabewort muss ein `int` von
@@ -112,25 +142,121 @@ und Tabelle schaltet nur den Download von `sentinel-pruefstand-entwurf.json` fre
 
 **Simulator-Export als ST-Entwurf laden (JSON)** übernimmt nur den ST-Text
 in den separaten Live-Editor. Ein gewöhnlicher Simulator-Export wird dabei
-nicht umadressiert. Vorschau, Bestätigung, Download und Import sind keine
-Freigabe oder Inbetriebnahme. Sie schalten nichts und übertragen kein Programm
-an die Steuerung. Nach dem Import kann die Live-Seite den neuen Editorinhalt
-mit dem zuletzt frisch quittierten Programmstand vergleichen (siehe unten).
+nicht umadressiert. Simulatorvorschau, Download und Import ändern keinen
+Dienststand und sind keine Freigabe oder Inbetriebnahme. ST-Eingabe und
+Import bleiben lokale Entwurfsarbeit.
+
+### Dienststand im RAM
+
+Der Abschnitt **Dienststand im RAM** vergleicht den lokalen ST-Entwurf mit dem
+installierten Stand. Davon getrennt steht der Vergleich mit dem aktuell
+quittierten Lauf. Ein installierter Stand ist weder ein Lauf noch ein
+Nachweis für einen Ausgangs- oder Kontaktzustand.
+
+Nur für den ausdrücklich freigegebenen Prüfstand:
+
+1. Bei bestätigter Rolle **Leitung**, frischer passender Stationsdiagnose und
+   freiem, ungesperrtem Prüfstand **Prüfstand bestätigt** bewusst setzen.
+   **Übertragung prüfen** erstellt aus dem Live-ST-Text ausschließlich ein V1-Projekt
+   für den bestehenden Prüfstand: Master 0, `addresses: [2, 3]`, `S2.Q0` aus
+   `S3.I0` (Schalter) und `S3.I1` (Hilfskontakt). Keine allgemeinen Buspläne,
+   Zuordnungen oder V2–V5-Projekte. Die Vorschau zeigt vier berechnete Sollwerte
+   und warnt bei EIN aus `00` (Schalter AUS, Hilfskontakt offen). Das prüft
+   weder Kontakte noch Anlaufverhalten.
+2. Erst **In Dienst-RAM übertragen** mit separatem Bestätigungsdialog ersetzt
+   den Stand. Die Seite bindet die Vorschau und Übernahme an denselben Entwurf,
+   bestätigten Benutzer und Rolle, Scan und Leerlauf, erwarteten Dienststand,
+   Checkbox und Ticket. Änderungen, Offlinezustand, STOP oder Ablauf der
+   Bestätigung (spätestens nach 30 s) entwerten die Freigabe. Vorschau und
+   Übernahme starten keinen Auftrag, schreiben keine Ausgänge und lösen keinen
+   Buszugriff aus; die unabhängige periodische Diagnose läuft unverändert.
+3. Nach erfolgreicher POST-Antwort gleicht die Seite den Stand per frischem
+   Status-GET ab: `installed.id` und `installed.sha256` müssen zur Antwort
+   passen, und das gelesene Ticket muss sich vom verwendeten unterscheiden.
+   Das bestätigt nur den RAM-Stand, keinen Lauf und keine physische Rückmeldung.
+   Der Entwurf bleibt unverändert. Vor einem späteren Start den Prüfstand
+   bewusst neu bestätigen.
+
+Nach einem Timeout kann die Übernahme bereits erfolgt sein. Die Seite liest
+nur den Status neu; sie wiederholt den POST nicht automatisch. Liefert der GET
+dasselbe Ticket wie beim Übernahmeversuch, bleibt der aktuelle Dienststand in
+der Anzeige unbestätigt; Prüfstandsbestätigung, Vorschau, Übernahme und Start
+bleiben gesperrt. Ein GET allein rotiert kein Ticket. Bleibt die Sperre wegen
+des unveränderten Tickets bestehen, kann **STOP** auf der erreichbaren
+HTTPS-Verbindung das alte Ticket serverseitig entwerten. Danach den neu
+abgefragten RAM-Stand prüfen und erst dann eine weitere Aktion bewusst neu
+freigeben. STOP macht eine bereits erfolgte Übernahme nicht rückgängig und
+bestätigt kein physisches AUS. Ist AUS unklar, physisch abschalten.
+
+Bei STOP während einer ausstehenden Übernahme bleibt der lokale Hinweis auch
+nach dem Verwerfen der Statusanzeige sichtbar: „Übernahme möglicherweise
+bereits erfolgt – Ergebnis unklar. STOP löscht den Dienststand nicht.“ Eine
+verspätete Übernahme-Antwort überschreibt weder den Hinweis noch einen frisch
+abgefragten Status.
+
+Eine erfolgreiche Übernahme vergibt auch bei identischem Text eine neue
+Installations-ID und ein neues Ticket. Bei abgewiesener Übernahme bleiben
+Stand und Ticket unverändert. STOP entwertet das Ticket und verhindert damit
+eine verspätete Übernahme mit dem alten Ticket; er löscht den RAM-Stand nicht.
+Auch Reset setzt keinen installierten Stand voraus. Nach Dienstneustart fehlt
+der Stand: Es gibt keine persistente Ablage und keinen automatischen Start.
+
+### HTTP-Vertrag für Vorschau, Übernahme und Start
+
+| POST | Exakte JSON-Felder | Erfolg |
+| --- | --- | --- |
+| `/api/live/install-preview` | `project` | `200` mit `sha256` und `outputs` |
+| `/api/live/install` | `project`, `expected_id`, `ticket`, `confirmed` | `200` mit `id` und `sha256` |
+| `/api/live/program` | `installed_id`, `source`, `ticket`, `confirmed` | `202` mit `{"accepted":true}` |
+
+`project` hat exakt `version` (Ganzzahl `1`), `addresses` (Liste der Ganzzahlen
+`[2, 3]` in dieser Reihenfolge) und `program` (ST-Text). `outputs` enthält vier
+Boolwerte in der Reihenfolge der S3-Eingangswörter 0, 1, 2, 3; I0 ist Bit 0,
+I1 Bit 1. `expected_id` ist die aktuelle Installations-ID oder `null`, wenn
+noch kein Stand installiert ist. `confirmed` muss für Übernahme und Start der
+JSON-Boolwert `true` sein. `source` ist beim Start nur der erwartete Text, nicht
+die auszuführende Quelle. Alte Bedienclients ohne `installed_id` können
+absichtlich nicht mehr starten; der Dienst kompiliert keinen Request-Text
+für einen HTTP-Start und fällt auch bei fehlender Installation nicht darauf zurück.
+
+Für alle drei POSTs gelten Host- und Origin-Prüfung, `application/json`,
+maximal 32.768 Bytes und ein Socket-Timeout von 2 s beim Lesen des Bodys. Der Handler verlangt
+UTF-8 und lehnt zusätzliche, fehlende oder doppelte Schlüssel auch im
+Projektobjekt ab. `400` bedeutet ungültige Daten, `403` nicht erlaubten Zugriff,
+`409` einen Auftragskonflikt, etwa ein veraltetes Ticket, eine nicht passende
+Installations-ID, eine fehlende Installation oder abweichenden Text. Bei anderem
+Medientyp antwortet der Dienst mit `415`. Vorschau und Übernahme brauchen
+**Leitung**, Start braucht `can_program`. Die Vorschau ändert weder Stand noch
+Ticket; die Übernahme prüft das Projekt erneut, bevor sie Stand und Ticket
+gemeinsam ersetzt.
+
+Bei Übernahme, Start und Reset prüft der Dienst das Ticket unter der
+Prüfstandssperre gegen den aktuellen Ticketstand und die beim POST bestätigte
+Identität. Das Ticket eines anderen Benutzers führt bei dieser Prüfung auch
+bei gleicher Rolle zu `409`, ohne Auftragswirkung. Fehlendes Recht oder ein
+nicht mehr gültiges Zertifikat führen bei der Zugriffsprüfung zu `403`.
+Andere Prüfungen können den Auftrag bereits vorher ablehnen, etwa mit `409`
+bei einem Zustandskonflikt. Bei `403` zuerst gültigen Zugriff herstellen; bei
+`409` den Stand und das Ticket frisch abfragen und den Konflikt klären. Nicht
+automatisch wiederholen; vor einem neuen Versuch den Status prüfen und erneut
+bestätigen.
 
 ### Freigabe, Scan und Ausgabe
 
-**Programm auf Hardware starten** sendet nach ausdrücklicher Bestätigung den
-für diesen Start gewählten Editorstand, Ticket und Bestätigung. Der Dienst nimmt den Auftrag
-nur bei bestätigtem Startrecht, gültigem Programm, aktuellem Ticket, frischer
-passender Diagnose, freiem Busauftrag und ohne Schaltsperre an. Das Ticket
-wird bei Annahme ersetzt; es ist keine Benutzerauthentifizierung. Die Antwort
-bestätigt nur die Annahme, nicht RUN oder eine physische Ausgabe. Ist die
-Antwort unklar, kann der Auftrag bereits angenommen worden sein. Der Browser
-erteilt Aufträge und zeigt den zuletzt abgefragten Status; die Entscheidung
-über Freigabe und Ausgabe liegt beim Dienst.
+**Programm auf Hardware starten** ist ein separater Auftrag mit erneuter
+Bestätigung und frischem Status-GET. Dabei muss dieselbe Installation weiterhin
+bestätigt sein. Bei erkannt abweichendem Entwurf startet die Seite nicht. Der
+Dienst vergleicht Installations-ID, erwarteten Text (nur CRLF und CR werden
+zu LF) und Ticket beim Annehmen des Auftrags. Er verlangt bestätigtes Startrecht,
+frische passende Diagnose, Leerlauf und keine Schaltsperre. Er nutzt nur das
+installierte Programm und ersetzt das Ticket bei Annahme; das Ticket ist
+keine Benutzerauthentifizierung. Die Antwort bestätigt nur die Annahme, nicht
+RUN oder eine physische Ausgabe. Ist die Antwort unklar, kann der Auftrag
+bereits angenommen worden sein. Über Freigabe und Ausgabe entscheidet der Dienst.
 
-Für jeden angenommenen Auftrag entsteht eine eigene Laufzeit in STOP. `Wire`
-verbraucht die Einmalfreigabe im exklusiven Prüfstandslauf, prüft Busruhe und
+Für jeden angenommenen Programmstart entsteht aus dem installierten Programm
+ein neuer Lauf mit eigener Scan-Instanz in STOP. `Wire` verbraucht die
+Einmalfreigabe im exklusiven Prüfstandslauf, prüft Busruhe und
 Stationsidentitäten erneut und parametriert S3/S2 mit Watchdog. In `Wire._baseline`
 schreibt der Dienst S2 null und prüft über mehrere Abtastungen die stabile
 Ruhelage: S3.I0 AUS und S3.I1 offen. Erst das erste gültige zyklische Sample
@@ -157,8 +283,9 @@ Abtastung gültigen Befehl, die Rückmeldung des Hilfskontakts und den danach
 quittierten Befehl. Eine Busquittung ist keine Kontaktbestätigung.
 
 Der Pi führt den Lauf ohne Browser bis STOP oder Schutzabschaltung weiter; ein
-dauerhaftes EIN hat im Web-Programmbetrieb kein Zeitlimit. Rückmeldeprüfung,
-Zyklusüberwachung und der Gerätewatchdog bleiben aktiv. **Schließen des Tabs ist
+nach Auftragsannahme ablaufendes Clientzertifikat löst für sich allein keinen
+STOP aus. Ein dauerhaftes EIN hat im Web-Programmbetrieb kein Zeitlimit.
+Rückmeldeprüfung, Zyklusüberwachung und der Gerätewatchdog bleiben aktiv. **Schließen des Tabs ist
 kein STOP.** `Wire` prüft STOP nach dem zyklischen S3-Lesen vor der
 Programmauswertung und erneut nach der Berechnung vor dem S2-Auftrag. Nach der
 Serialisierung prüft `Wire` STOP und Frist nochmals unmittelbar vor dem seriellen
@@ -166,9 +293,11 @@ Serialisierung prüft `Wire` STOP und Frist nochmals unmittelbar vor dem seriell
 Schreibaufruf lässt sich dadurch nicht zurückrufen.
 
 Bei Laufende, STOP oder Fehler geht die auftragsgebundene Laufzeit zurück nach STOP
-und wird nicht wiederverwendet. `Bench` koordiniert die Steuerung über `_control`;
-STOP und `close()` signalisieren den Abbruch unabhängig von `Bench.lock`. Der
-Diagnoseweg ist beschränkt: Er erfasst Stationen, parametriert aber nicht und
+und wird nicht wiederverwendet. `Bench` koordiniert die Steuerung über `_control`.
+STOP signalisiert den Abbruch vor dem Erwerb von `Bench.lock`; `close()`
+signalisiert ihn unabhängig davon. Die HTTP-Antwort auf STOP kann danach noch
+warten, etwa wenn die Fehlersperre gesichert wird. Der Diagnoseweg ist
+beschränkt: Er erfasst Stationen, parametriert aber nicht und
 schreibt keine Ausgänge. Nach begonnener Parametrierung folgt die separate
 Nullphase: Weder STOP noch eine abgelaufene Zyklusfrist unterdrücken sie, und der
 Übergang zu `_off()` wartet nicht auf `Bench.lock`. Das ist keine Garantie für
@@ -216,13 +345,21 @@ PROFIBUS-Abtastungen werden nicht erfasst.
 
 ### Programmstatus und ST-Textvergleich
 
-Die Live-Seite zeigt den **Stand der letzten bestätigten Abfrage**. Nur bei einem
-frisch quittierten Programmstand vergleicht sie den aktuellen Editorinhalt lokal
-mit dessen Fingerabdruck: Der Text stimmt überein, weicht ab oder ist nicht
-vergleichbar. Ist die Seite im Hintergrund, schlägt die Abfrage fehl, dauert sie
-mindestens 1,5 s oder liegt der Empfang mindestens 1,5 s zurück, gilt die Anzeige
-nicht mehr als bestätigt. Bei Start, STOP oder Reset verwirft die Seite den alten
-Stand und fragt neu ab.
+Die Live-Seite zeigt den **Stand der letzten bestätigten Abfrage**. Beide
+Status-GETs liefern auf oberster Ebene `installed: null` oder ein Objekt mit
+genau `id` (32 kleingeschriebene Hexzeichen) und `sha256`, ohne Quelltext.
+Diese Installations-ID ist nicht die Lauf-ID. Fehlt `installed` bei einem
+Altstatus oder ist es `null`, gibt es für die Seite keinen startbaren Stand.
+Die Seite vergleicht den Entwurf getrennt mit `installed.sha256` und dem
+Fingerabdruck des aktuell frisch quittierten Laufs. Ohne WebCrypto bleibt der
+lokale Vergleich unbekannt; der Dienst prüft beim Start dennoch den vollständigen
+Text gegen die Installation. Die **1500-ms-Frist** betrifft die Anzeige des
+quittierten Laufs, nicht die RAM-Installation oder ihren Standabgleich. Ist die
+Seite im Hintergrund, schlägt die Abfrage fehl, dauert sie mindestens 1500 ms
+oder liegt der Empfang mindestens 1500 ms zurück, gilt der Lauf in der Anzeige
+nicht mehr als bestätigt. Davon getrennt gilt die 350-ms-Grenze für die einzelne
+Zyklusquittung bzw. Soll/Ist-Probe. Bei Start, STOP oder Reset verwirft die Seite
+ihre bisherigen Live-Daten und fragt neu ab.
 
 `GET /api/live` und `GET /api/live/wait?after=<edge_revision>` liefern `wait_ms`
 auf oberster JSON-Ebene, nicht in `program_status`. Beim direkten GET ist der Wert
@@ -262,8 +399,8 @@ Die UI verwendet als Anfragedauer den größeren Messwert aus Wanduhr und monoto
 Uhr. Nur beim Longpoll zieht sie `wait_ms` als Alterspuffer-Korrektur ab: Der Wert
 muss eine ganze Zahl zwischen 0 und 800 sein und darf die gemessene Anfragedauer
 nicht überschreiten. Fehlende oder unplausible Werte zählen als `0`; beim direkten
-GET rechnet die UI immer mit `0`. Die allgemeine Entwertung bei 1.500 ms bleibt
-unverändert und verwendet die ungekürzte Anfragedauer bzw. die Zeit seit Empfang.
+GET rechnet die UI immer mit `0`. Für die 1500-ms-Frist der Laufanzeige zählt
+hingegen die ungekürzte Anfragedauer bzw. die Zeit seit Empfang.
 
 `stop_at` ist die interne monotone Grenzzeit für die Zykluserfassung. Bei
 laufendem Programm setzt der Dienst zuerst `stop_requested`, das bereits vor
@@ -377,8 +514,15 @@ vermessen; daraus folgt keine Aussage über identische tatsächliche Takte.
 Im Projektverzeichnis, ohne Browser, Listener, Netzwerk oder Geräte:
 
 ```sh
-python3 -B -m unittest -v test_bench_scan test_wire_stop test_bench_interlocks test_live_access
+python3 -B -m unittest -v test_install test_bench_scan test_wire_stop test_bench_interlocks test_live_access
+node --test test_live_panel.cjs
 ```
+
+`test_install` deckt V1-Validierung, vier Vorschauwerte, RAM-Stand und Ticket,
+STOP-Konflikte und den separaten Start mit In-Memory-Handlern ab. `test_live_panel.cjs`
+prüft unter anderem Rollen, Vorschau, Übernahme und Start im simulierten Browser.
+Dafür weder einen echten Dienst starten noch TLS, Schlüssel, Loopback oder Geräte
+verwenden.
 
 `test_bench_scan` führt Diagnose, Start mit Ticket und Bestätigung, Ruhelage,
 zyklische `Runtime.scan()`-Aufrufe und STOP bzw. Fehler bis zur Nullphase mit
@@ -439,9 +583,9 @@ Einträgen). Jeder Eintrag enthält genau:
 
 Doppelte JSON-Schlüssel sind auch bei Unicode-Escapes unzulässig. Der Dienst
 speichert oder protokolliert das Blattzertifikat nicht für die Zuordnung. In
-die Statusantwort gehen nur lokaler Name, Rolle und Rechte ein, kein
-Zertifikatsmaterial und kein Zertifikatsfingerabdruck. Es gibt dafür keine
-Passwörter, Anmeldesitzungen, Cookies oder Proxy-Identität. Keinerlei private
+die Statusantwort gehen nur lokaler Name, Rolle und Rechte ein, keine
+Gültigkeitsdaten, kein Zertifikatsmaterial und kein Zertifikatsfingerabdruck.
+Es gibt dafür keine Passwörter, Anmeldesitzungen, Cookies oder Proxy-Identität. Keinerlei private
 Schlüssel, Zertifikate, Benutzerdateien oder Belegdaten versionieren.
 
 Diese Rechte gelten nur für die Live-HTTPS-API. Der Simulator hat weiterhin

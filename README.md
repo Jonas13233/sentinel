@@ -429,8 +429,10 @@ Siehe [E/A-Zuordnung: Bedienung, Profil, Dateiformat und Prüfungen](EA-ZUORDNUN
 Die Vorschau benötigt nur den Simulator, keinen Live-Dienst. Sie ändert
 weder das gespeicherte Projekt noch den Simulatorzustand. Die Bestätigung
 schaltet nur den Download frei: weder Freigabe noch Inbetriebnahme,
-Online-Transfer oder Vergleich mit einem laufenden Programm. Für diese
-Prüfung die Hardwareseite nicht öffnen.
+Online-Transfer oder Vergleich mit einem laufenden Programm. Das Laden des
+Downloads in den Live-Editor würde nur den lokalen ST-Entwurf ändern. Die getrennte
+[Übernahme in den Dienst-RAM](LIVE.md#dienststand-im-ram) ist nicht Teil dieses
+Offline-Ablaufs. Für diese Prüfung die Hardwareseite nicht öffnen.
 
 ## Lokale BOOL-Daten und Standard-Funktionsbausteine
 
@@ -1046,11 +1048,39 @@ ST-Bibliothek, grafischer ST-Logik-Assistent oder virtuelle E/A-Zuordnung für S
 führen sie aus oder übernehmen sie.
 
 Der getrennte HTTPS-Dienst auf Port 8443 verarbeitet nur das feste
-Prüfstandsprofil: eine boolesche Zuweisung an `S2.Q0`, als Eingänge nur `S3.I0`
-und `S3.I1`, höchstens 4096 Zeichen, ohne `VAR`, Funktionen, Funktionsbausteine
-oder Aliase. Ein ausdrücklicher Start braucht serverseitig bestätigtes Startrecht,
-Bestätigung und aktuelles Ticket, eine frische passende Diagnose und einen
-freien, ungesperrten Dienst. Der Dienststart aktiviert keinen Schaltauftrag,
+V1-Prüfstandsprofil mit Master 0 und Stationen `[2, 3]`: eine boolesche
+Zuweisung an `S2.Q0`, als Eingänge nur `S3.I0` und `S3.I1`, höchstens 4096
+Zeichen, ohne `VAR`, Funktionen, Funktionsbausteine oder Aliase. Keine
+V2–V5-Projekte und keine allgemeinen Buspläne oder Kanalzuordnungen.
+
+Nur **Leitung** darf den lokalen Live-ST-Entwurf erst prüfen und dann nach
+separater Bestätigung in den flüchtigen **Dienststand im RAM** übernehmen.
+Die Vorschau berechnet vier Sollwerte, keine Messwerte. Weder Vorschau noch
+Übernahme starten einen Lauf. Der nachträgliche Status-GET mit passender
+Installations-ID und passendem Hash sowie einem neuen Ticket bestätigt nur den
+RAM-Stand. Die 1500-ms-Frist gilt für die Anzeige des quittierten Laufs, nicht
+für den RAM-Abgleich; 350 ms betreffen die einzelne Zyklusquittung bzw. den
+Soll/Ist-Vergleich. Nach Dienstneustart ist eine neue Übernahme nötig.
+
+Bei einem Benutzerwechsel, auch zur gleichen Rolle, verfallen die alte
+Prüfstandsbestätigung und die Vorschau. Der Entwurf bleibt lokal. Den unter
+der neuen Identität gelesenen RAM-Stand prüfen und den Prüfstand bewusst neu
+bestätigen; zur Übernahme erneut Vorschau und Bestätigungsdialog nutzen.
+
+Bei einem Timeout kann die Übernahme bereits erfolgt sein. Die Seite liest
+nur den Status neu und wiederholt den POST nicht automatisch. Meldet der GET
+dasselbe Ticket wie beim Übernahmeversuch, bleiben Vorschau, Übernahme und
+Start gesperrt. Ein GET rotiert kein Ticket. Bei fortbestehender Sperre kann
+**STOP** über erreichbares HTTPS das alte Ticket serverseitig entwerten. Danach
+den RAM-Stand neu prüfen und eine spätere Aktion bewusst neu freigeben. STOP
+löscht den RAM-Stand nicht und bestätigt kein physisches AUS.
+
+Erst ein separater Start mit erneut bestätigtem Prüfstand, serverseitig
+bestätigtem Startrecht, aktuellem Ticket, frischer passender Diagnose und
+freiem, ungesperrtem Dienst darf exakt den installierten Stand nutzen. Alte
+Bedienclients ohne `installed_id` können nicht mehr starten; der Request-Text
+ist nur ein Vergleichswert, kein Ersatzprogramm. Siehe [Ablauf und API](LIVE.md#dienststand-im-ram).
+Der Dienststart aktiviert keinen Schaltauftrag,
 ist aber nicht buszugriffsfrei: Der bisherige interne Diagnosescan
 `Wire.discover()` läuft auch ohne `--client-ca` und `--users` an und wiederholt
 sich periodisch. Die Live-Anleitung nicht ohne ausdrückliche Gerätefreigabe
@@ -1071,7 +1101,7 @@ Schutzlogik. Eine Busquittung, ein fehlender oder ein veralteter Vergleich sind
 kein Nachweis einer physischen Abschaltung.
 
 **Standardmäßig sind der API-Abruf von Live-Status und Diagnosedaten sowie
-Programmstart und Reset gesperrt.** Die Zugriffssperre betrifft bei der Diagnose
+Übertragungsvorschau, RAM-Übernahme, Programmstart und Reset gesperrt.** Die Zugriffssperre betrifft bei der Diagnose
 nur den API-Abruf, nicht den internen Busscan. Nur mit beiden Optionen
 `--client-ca DATEI` und `--users DATEI` kann der Live-Dienst ein von der
 lokalen Client-CA verifiziertes, gültiges TLS-Clientzertifikat einem
@@ -1097,6 +1127,10 @@ Inbetriebnahme. Für die Beispiele hier den Hardware-Prüfstand nicht öffnen.
 
 ## Abnahmetests
 
+- `python3 -B -m unittest -v test_install` und `node --test test_live_panel.cjs`:
+  Offline-Prüfungen für V1-Vorschau, flüchtige Übernahme, getrennten Start,
+  Status- und Ticketwechsel. Nur In-Memory-Handler und simulierte Browser-API,
+  kein echter Dienst, TLS-, Schlüssel-, Loopback- oder Gerätezugriff.
 - `python3 -B -m unittest -v test_bench_scan test_wire_stop`: Offline-Prüfweg
   für Freigabe, echten Scan-Kern, STOP, Fehler und Nullphase mit kontrollierter
   Uhr und Transportdoubles. Prüft auch die Abbruch- und Fristgrenze vor dem

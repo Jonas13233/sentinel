@@ -123,6 +123,34 @@ textarea {
   overflow-wrap: anywhere;
 }
 
+#live-control #live-installed {
+  display: grid;
+  gap: .55rem;
+  min-width: 0;
+  border-block-start: 1px solid var(--edge);
+  padding-block-start: .65rem;
+  overflow-wrap: anywhere;
+}
+
+#live-control #live-installed label {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: .5rem;
+}
+
+#live-control #live-install-truth {
+  padding-inline-start: 1.4rem;
+}
+
+#live-control #live-install-warning:not([hidden]) {
+  border-inline-start: .3rem solid #ffbc80;
+  padding: .5rem .65rem;
+  background: #422817;
+  color: #ffddbd;
+  font-weight: 700;
+}
+
 button, .bit {
   font: inherit;
   color: inherit;

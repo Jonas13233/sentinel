@@ -126,16 +126,38 @@ class ProgramStatusTests(unittest.TestCase):
         with bench.lock:
             self.assertTrue(bench.lock.wait_for(bench.ready, timeout=TIMEOUT), bench.state())
 
-    def accept(self, bench, wire, source=SOURCE):
-        ticket = bench.state()["ticket"]
+    @staticmethod
+    def install(bench, source):
+        before = bench.state()
+        expected_id = None if before["installed"] is None else before["installed"]["id"]
+        return bench.install({"version": 1, "addresses": [2, 3], "program": source},
+                             expected_id, before["ticket"], True)
+
+    def accept(self, bench, wire, source=SOURCE, *, installed=None):
+        if installed is None:
+            installed = self.install(bench, source)
+        raw_ticket = bench.state()["ticket"]
+        state = MemoryHandler(bench, "/api/live")
+        self.assertEqual(state.status, 200)
+        ticket = state.body["ticket"]
         response = MemoryHandler(bench, "/api/live/program", {
-            "source": source, "ticket": ticket, "confirmed": True,
+            "installed_id": installed["id"], "source": source, "ticket": ticket, "confirmed": True,
         })
         self.assertEqual(response.status, 202)
         self.assertEqual(response.body, {"accepted": True})
+        submitted, run = self.checking(bench, wire, ticket, installed)
+        self.assertIsNotNone(submitted["candidate"])
+        self.assertEqual(submitted["candidate"]["sha256"], installed["sha256"])
+        run_id = submitted["candidate"]["id"]
+        self.assertNotEqual(run_id, installed["id"])
+        self.assertNotIn(run_id, (raw_ticket, bench.state()["ticket"]))
+        return submitted, run
+
+    def checking(self, bench, wire, ticket, installed=None):
         run = wire.runs.get(timeout=TIMEOUT)
         observed = MemoryHandler(bench, "/api/live")
         self.assertEqual(observed.status, 200)
+        self.assertEqual(observed.body["installed"], installed)
         submitted = observed.body["program_status"]
         self.assertEqual(submitted["phase"], "checking")
         self.assertIsNone(submitted["current"])
@@ -171,14 +193,21 @@ class ProgramStatusTests(unittest.TestCase):
         self.assertEqual(running, {**EMPTY, "phase": "running", "current": accepted["candidate"],
                                    "last": accepted["candidate"], "age_ms": 0.0, "cycles": 1})
         bus_calls = list(wire.calls)
+        direct = MemoryHandler(bench, "/api/live")
+        self.assertEqual(direct.status, 200)
+        ticket = direct.body["ticket"]
+        self.assertRegex(ticket, r"\A[0-9a-f]{32}\Z")
+        self.assertNotEqual(ticket, before["ticket"])
+        expected = {**before, "ticket": ticket, "access": LEAD_ACCESS}
+        self.assertEqual(direct.body, expected)
+        self.assertEqual(wire.calls, bus_calls)
         # Bei gleicher Revision greift der reguläre Long-Poll-Timeout. Die
         # monotone Diagnosezeit bleibt dabei unabhängig von der Hostzeit stehen.
-        for path in ("/api/live", f"/api/live/wait?after={before['edge_revision']}"):
-            with self.subTest(path=path):
-                observed = MemoryHandler(bench, path)
-                self.assertEqual(observed.status, 200)
-                self.assertEqual(observed.body, {**before, "access": LEAD_ACCESS})
-                self.assertEqual(wire.calls, bus_calls)
+        waiting = MemoryHandler(bench, f"/api/live/wait?after={before['edge_revision']}")
+        self.assertEqual(waiting.status, 200)
+        self.assertEqual(waiting.body, expected)
+        self.assertEqual(wire.calls, bus_calls)
+        self.assertEqual(bench.state()["ticket"], before["ticket"])
         running["current"]["sha256"] = "mutated"
         running["last"]["id"] = "mutated"
         self.assertEqual(self.status(bench)["current"], accepted["candidate"])
@@ -465,11 +494,14 @@ class ProgramStatusTests(unittest.TestCase):
         base = "(* café e\u0301 *)\nS2.Q0 := S3.I0;\n"
         mixed = base.replace("\n", "\r\n", 1).removesuffix("\n") + "\r"
         prior_ids = set()
+        installed = self.install(bench, base)
         for source, canonical in ((base, base), (mixed, base), (base, base),
                                   (base.rstrip(), base.rstrip()), (base.lower(), base.lower()),
                                   (base.replace("e\u0301", "é"), base.replace("e\u0301", "é"))):
             with self.subTest(source=source):
-                accepted, run = self.accept(bench, wire, source)
+                if canonical != base:
+                    installed = self.install(bench, canonical)
+                accepted, run = self.accept(bench, wire, source, installed=installed)
                 identity = accepted["candidate"]
                 self.assertEqual(identity["sha256"], hashlib.sha256(
                     b"sentinel-bench-st-v1\n" + canonical.encode("utf-8")).hexdigest())
@@ -483,7 +515,10 @@ class ProgramStatusTests(unittest.TestCase):
 
     def test_unknown_identity_is_never_current(self):
         bench, wire = self.new_bench()
-        accepted, run = self.accept(bench, wire, "(* \ud800 *)\n" + SOURCE)
+        # Nicht als UTF-8 installierbar; die Altfall-Diagnose bleibt ein interner Bench-Test.
+        ticket = bench.state()["ticket"]
+        bench.program("(* \ud800 *)\n" + SOURCE, ticket, True)
+        accepted, run = self.checking(bench, wire, ticket)
         self.assertIsNone(accepted["candidate"])
         run.ack(self.clock.now)
         unknown = self.status(bench)
