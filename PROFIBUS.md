@@ -2008,15 +2008,26 @@ aktiver Busverkehr und können Ausgänge abschalten.
    Eine Abweichung der Referenz verhindert den Versuch nicht automatisch:
    Der Dienst verwendet ausschließlich den ausgewählten RAM-Stand.
    Bei Unklarheit **nicht bestätigen**.
-3. Die angezeigte Adresse im Browser **auf demselben Rechner** öffnen,
-   das gewünschte Profil im Mischprofil-Editor laden und
-   [Stand abfragen](#dienststand-im-mischprofil-editor-abfragen).
-   Die Seite benutzt die gewohnte Engineering-Oberfläche. Der sichtbare
-   Simulator ist ein **separates STOP-Beispiel** ohne Projektdatei,
-   RETAIN oder Hardwarebericht. Serveraktionen außer dem Standvergleich
-   sind hier gesperrt, auch wenn Schaltflächen sichtbar sind. Der Browser
-   lädt oder installiert nichts im Dienst. Kein Fernzugriff, kein Proxy,
-   keine Weiterleitung. Lokale Anwendungen sind nicht authentifiziert.
+3. Die angezeigte Adresse im Browser **auf demselben Rechner** öffnen.
+   In **Standvergleich → Profil öffnen** eine lokale Mischprofil-JSON
+   (bis 64 KiB) wählen. Unter **ST-Text und Prüfsummen** stehen die
+   beiden SHA-256-Werte der gewählten Kopie zum Vergleich mit dem
+   Terminal. Die Dateiprüfsumme zählt alle Bytes. Für Plan und ST
+   zählen Master, geordnete Stationen mit Typ und Originaltext inklusive
+   Zeilenenden. Anders als beim Bearbeiten im normalen Editor wird CRLF
+   hier nicht nach LF umgewandelt. Keine Ausführung oder ST-Prüfung.
+   Änderungen der Datei auf dem Datenträger erfordern erneutes Öffnen.
+
+   **Stand abfragen** sendet nur die Plan/ST-Prüfsumme. Passt sie zur
+   Serverreferenz, kann die Anzeige auf einen Zwischenstand warten.
+   Bei einer Abweichung gibt es keine Aussage über den Dienst.
+   **Plan und ST** vergleicht den Dienst mit dem gewählten Profil,
+   **Dateibytes** den Dienst mit der beim Start geladenen Serverreferenz,
+   **nicht** mit der Browserdatei. Wie im
+   [normalen Editor](#dienststand-im-mischprofil-editor-abfragen) gilt
+   die Grenze von unter 300 ms einschließlich Anfrage. **Auswahl löschen**
+   oder eine neue Dateiwahl entfernt die Kopie und beendet die Abfrage,
+   auch bei Abbruch des Dateidialogs.
 4. Nur nach eigener Startfreigabe den vollständigen Terminaldialog
    bestätigen. Hinter `DIENST` steht zusätzlich
    `ENGINEERING-PORT-DATEIKÜRZEL` mit der Portnummer und den ersten
@@ -2029,6 +2040,13 @@ aktiver Busverkehr und können Ausgänge abschalten.
    Bei Abbruch oder Verbindungsverlust keine alte Anzeige verwerten.
    Abschlussbericht, Sperrzustand und Exit 0 des Dienstes separat prüfen.
    Keine automatischen Wiederholungen und keine automatische Entsperrung.
+
+Die Leseansicht enthält **keinen Simulator**. Der lokale HTTP-Prozess
+liefert nur die Standseite mit ihrem Stylesheet und zwei Skripten aus.
+Als einzige API ist `POST /api/shadow-status` verfügbar. Keine
+Betriebsbefehle, keine E/A-Daten und kein Upload der Profildatei.
+Kein Fernzugriff, kein Proxy, keine Weiterleitung. Lokale Anwendungen
+sind nicht authentifiziert.
 
 **Prozessgrenzen:** Vertrauenswürdige Linux-Installation mit echtem
 procfs, stabilen Deskriptoren und normaler Kindprozessverwaltung
@@ -2054,10 +2072,11 @@ bleibt bestehen. Bei ungeklärtem Prozessende vor Ort prüfen.
 
 ```sh
 python3 -B -m unittest -v test_shadow_engineering test_shadow_status_api test_shadow_status test_shadow_service
+node --test --test-name-pattern='Standansicht:' dp-profile.test.cjs
 ```
 
 Die Tests verwenden Prozessdoppel, einen isolierten Kindprozess mit
-Simulator-Doppel, anonyme Pipes, HTTP im Speicher und einen Speicherbus.
+HTTP-Doppel, anonyme Pipes, HTTP im Speicher und einen Speicherbus.
 Kein echter Listener und kein Beleg für Gerätebetrieb oder Erreichbarkeit.
 Native Testfälle benötigen die [lokale Bibliothek](RUST.md#bauen-und-prüfen).
 

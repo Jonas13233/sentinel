@@ -179,7 +179,7 @@
   }
 
   async function hash(raw, subtle) {
-    const digest = new Uint8Array(await subtle.digest("SHA-256", bytes(raw)));
+    const digest = new Uint8Array(await subtle.digest("SHA-256", typeof raw === "string" ? bytes(raw) : raw));
     if (digest.length !== 32) throw Error("Lokaler Vergleich fehlgeschlagen.");
     return Array.from(digest, b => b.toString(16).padStart(2, "0")).join("");
   }
@@ -246,7 +246,7 @@
 
   // Der Dienst meldet nur Zwischenstände. Den Bezug zum Entwurf bis zur
   // Anzeige prüfen; weder eine neue Abfrage noch dieselbe Runde erneuert sie.
-  function watchPanel(get, browser, document, read, bus) {
+  function watchPanel(get, browser, document, read, bus, subject = "Entwurf") {
     const button = get("watch-toggle"), state = get("watch-state"), view = get("watch-result");
     const info = get("watch-info"), plan = get("watch-plan"), file = get("watch-file");
     const expired = "Stand nicht mehr frisch. Abfrage beendet.";
@@ -287,7 +287,7 @@
     function guard(job) {
       if (job !== active) return false;
       if (document.hidden || job.profile !== read()) {
-        end("Entwurf oder Ansicht geändert. Abfrage beendet.");
+        end(subject + " oder Ansicht geändert. Abfrage beendet.");
         return false;
       }
       const stamp = time(job);
@@ -324,7 +324,7 @@
       if (!last) say("Momentaufnahme aus dem Nullprüfbetrieb · Abfrage läuft.");
       info.textContent = "Lauf " + data.run + " · " + data.scans + " von " + data.rounds + " Scans";
       plan.dataset.equal = String(data.same_plan);
-      plan.textContent = "Plan und ST: " + (data.same_plan ? "gleich" : "abweichend") + " · Dienst ↔ Entwurf";
+      plan.textContent = "Plan und ST: " + (data.same_plan ? "gleich" : "abweichend") + " · Dienst ↔ " + subject;
       file.dataset.equal = String(data.same_file);
       file.textContent = "Dateibytes: " + (data.same_file ? "gleich" : "abweichend") + " · Dienst ↔ Serverreferenz";
       view.hidden = false;
@@ -351,7 +351,7 @@
           if (!guard(job)) return;
           accept(job, data, start);
         } else {
-          return end(response.status === 409 ? "Entwurf passt nicht zur Serverreferenz. Abfrage beendet."
+          return end(response.status === 409 ? subject + " passt nicht zur Serverreferenz. Abfrage beendet."
             : response.status === 404 ? "Standkanal nicht freigeschaltet."
             : response.status === 403 ? "Lokale Abfrage nicht erlaubt." : rejected);
         }
@@ -380,7 +380,7 @@
         job.body = JSON.stringify({plan_sha256: digest});
         await poll(job);
       } catch {
-        if (!job || job === active) end("Entwurf oder Prüfsumme nicht verfügbar.");
+        if (!job || job === active) end(subject + " oder Prüfsumme nicht verfügbar.");
       }
     });
     function leave() {
@@ -395,6 +395,77 @@
       else say("Keine Abfrage aktiv.");
       button.disabled = disabled;
     };
+  }
+
+  // Eigene Leseansicht: nur die ausdrücklich gelesene Kopie, keine
+  // editierbaren Felder, keine Zeilenenden-Normalisierung im Textfeld.
+  function mountReader(root, bus, browser) {
+    if (!bus?.readStrictJson) return;
+    const get = id => root.querySelector("#mp-" + id);
+    const choose = get("choose"), file = get("file"), clear = get("clear");
+    const status = get("status"), source = get("source");
+    let selected = null, generation = 0;
+    const resetWatch = watchPanel(get, browser, root.ownerDocument, () => {
+      if (!selected) throw Error();
+      return selected;
+    }, bus, "Profil");
+
+    function reset(message, error = false) {
+      generation++;
+      selected = null;
+      resetWatch(true);
+      file.value = "";
+      clear.disabled = true;
+      source.hidden = true;
+      get("details").open = false;
+      for (const id of ["name", "stations", "program", "digest", "plan-digest"]) get(id).textContent = "";
+      status.dataset.error = String(error);
+      status.textContent = message;
+    }
+    choose.addEventListener("click", () => {
+      reset("Profil auswählen …");
+      file.click();
+    });
+    file.addEventListener("cancel", () => reset("Keine Datei gewählt."));
+    clear.addEventListener("click", () => {
+      reset("Auswahl gelöscht.");
+      choose.focus();
+    });
+    browser.addEventListener("pagehide", () => reset("Kein Profil gewählt."));
+    file.addEventListener("change", async () => {
+      const item = file.files?.length === 1 ? file.files[0] : null;
+      reset("Kein Profil gewählt.");
+      if (!item) return;
+      const id = generation;
+      clear.disabled = false;
+      status.textContent = "Profil wird gelesen …";
+      try {
+        if (!browser.crypto?.subtle) return reset("SHA-256 ist nicht verfügbar.", true);
+        if (item.size > limit) return reset(sizeError, true);
+        const raw = new Uint8Array(await item.arrayBuffer());
+        if (id !== generation) return;
+        if (raw.length !== item.size) throw Error();
+        const doc = decode(raw, bus);
+        const [digest, plan] = await Promise.all([
+          hash(raw, browser.crypto.subtle), hash(canonicalProfile(doc), browser.crypto.subtle),
+        ]);
+        if (id !== generation) return;
+        get("name").textContent = item.name;
+        get("stations").textContent = "Master " + doc.master + " · " + doc.stations.map(row =>
+          "S" + row.address + (row.ident === 21 ? " (32 DI)" : " (16 DI/DO)")).join(" → ");
+        get("program").textContent = doc.program;
+        get("digest").textContent = digest;
+        get("plan-digest").textContent = plan;
+        selected = encode(doc);
+        source.hidden = false;
+        status.textContent = "Lokale Kopie geladen · ST nicht ausgeführt.";
+        resetWatch(false);
+      } catch {
+        if (id === generation) reset("Mischprofil nicht lesbar oder ungültig.", true);
+      }
+    });
+    reset("Kein Profil gewählt.");
+    file.disabled = choose.disabled = false;
   }
 
   function mount(root, bus, browser) {
@@ -936,10 +1007,12 @@
     });
   }
 
-  const api = Object.freeze({ encode, decode, recordedExport, results, compareReceipt, compareStand, compareService, compareDiagnosis, directLink, mount });
+  const api = Object.freeze({ encode, decode, recordedExport, results, compareReceipt, compareStand, compareService, compareDiagnosis, directLink, mount, mountReader });
   if (typeof module === "object" && module.exports) module.exports = api;
   else {
     const root = document.getElementById("dp-profile");
-    if (root) window.SentinelMixedDraft = mount(root, window.SentinelBusPlan, window);
+    const reader = document.getElementById("stand-view");
+    if (reader) mountReader(reader, window.SentinelBusPlan, window);
+    else if (root) window.SentinelMixedDraft = mount(root, window.SentinelBusPlan, window);
   }
 })();

@@ -1,0 +1,63 @@
+:root {
+  font: 100%/1.5 system-ui, sans-serif;
+  background: #edf2f6;
+  color: #17314b;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body, h1, h2, p, pre { margin: 0; }
+main {
+  max-width: 62rem;
+  margin: 0 auto;
+  padding: clamp(.8rem, 3vw, 2rem);
+  display: grid;
+  gap: 1rem;
+  overflow-wrap: anywhere;
+}
+header, section {
+  min-width: 0;
+  padding: clamp(1rem, 2.5vw, 1.5rem);
+  border-radius: .65rem;
+}
+header { background: #14324d; color: white; }
+.brand { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .5rem; font-weight: 700; }
+.brand span { color: #95efe1; }
+h1 { font-size: clamp(1.55rem, 4vw, 2rem); margin: .4rem 0; }
+h2 { font-size: 1.2rem; }
+section { background: white; border: 1px solid #becdd9; }
+section > * + *, details, pre { margin-top: .75rem; }
+.actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+button, summary {
+  font: inherit;
+  font-weight: 650;
+  min-height: 2.8rem;
+  cursor: pointer;
+  padding: .55rem .8rem;
+}
+button { max-width: 100%; color: white; background: #006258; border: 1px solid #006258; border-radius: .35rem; }
+button:hover:not(:disabled) { background: #004a43; }
+#mp-clear, button:disabled { background: white; color: #294861; border-color: #70869a; }
+#mp-clear:hover:not(:disabled) { background: #e6f4f2; }
+button:disabled, #mp-clear:disabled { background: #e8edf2; color: #506070; cursor: default; }
+:focus-visible { outline: 3px solid #1f67ad; outline-offset: 3px; }
+summary { background: #edf2f6; }
+pre {
+  max-height: 14rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  padding: .75rem;
+  background: #142e44;
+  color: #fff;
+}
+details p, #mp-stations { margin-top: .45rem; }
+code { font-size: .9rem; }
+#mp-name, #mp-watch-info { font-weight: 650; }
+#mp-watch-result { display: grid; gap: .5rem; }
+[data-equal], [data-error="true"] { padding: .6rem; border-left: .3rem solid; font-weight: 650; }
+[data-equal="true"] { color: #005950; background: #e8f7f3; }
+[data-equal="false"], [data-error="true"] { color: #84243a; background: #fff3f4; }
+.note, footer { font-size: .94rem; color: #40586d; }
+@media (min-width: 55rem) {
+  main { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  header, footer, noscript { grid-column: 1 / -1; }
+}

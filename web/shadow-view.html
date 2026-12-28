@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Standvergleich · SENTINEL</title>
+  <link rel="stylesheet" href="shadow-view.css">
+  <script src="bus-plan.js" defer></script>
+  <script src="dp-profile.js" defer></script>
+</head>
+<body id="dp-profile">
+  <main id="stand-view">
+    <header>
+      <p class="brand">SENTINEL <span>ET 200L · Nur lesen</span></p>
+      <h1>Standvergleich</h1>
+      <p>Diese Ansicht zeigt Momentaufnahmen des Nullprüfbetriebs.
+        Der Dienst wird ausschließlich am Terminal bedient.</p>
+    </header>
+    <section aria-labelledby="profile-title">
+      <h2 id="profile-title">Lokales Mischprofil</h2>
+      <p id="file-hint">Eine JSON-Datei bis 64 KiB wählen. Datei und ST-Text bleiben im Browser.</p>
+      <div class="actions">
+        <button id="mp-choose" type="button" aria-describedby="file-hint" disabled>Profil öffnen</button>
+        <input id="mp-file" type="file" accept=".json,application/json" hidden disabled>
+        <button id="mp-clear" type="button" disabled>Auswahl löschen</button>
+      </div>
+      <p id="mp-status" role="status" aria-atomic="true">Kein Profil gewählt.</p>
+      <div id="mp-source" hidden>
+        <p id="mp-name"></p>
+        <p id="mp-stations"></p>
+        <details id="mp-details">
+          <summary>ST-Text und Prüfsummen</summary>
+          <pre id="mp-program" tabindex="0" aria-label="Lokaler ST-Text"></pre>
+          <p>SHA-256 der gewählten Datei (nur lokal)</p>
+          <code id="mp-digest"></code>
+          <p>SHA-256 von Plan und ST (für die Abfrage)</p>
+          <code id="mp-plan-digest"></code>
+        </details>
+      </div>
+    </section>
+    <section aria-labelledby="watch-title">
+      <h2 id="watch-title">Dienststand</h2>
+      <p id="mp-watch-hint">Bis zu 15 Sekunden abfragen. Nur die Prüfsumme von Plan und ST
+        geht an den lokalen Server.</p>
+      <button id="mp-watch-toggle" type="button" aria-describedby="mp-watch-hint" disabled>Stand abfragen</button>
+      <p id="mp-watch-state" role="status" aria-atomic="true">Keine Abfrage aktiv.</p>
+      <div id="mp-watch-result" hidden>
+        <p id="mp-watch-info"></p>
+        <p id="mp-watch-plan"></p>
+        <p id="mp-watch-file"></p>
+      </div>
+      <p class="note">Die Dateibytes des Dienstes werden mit der Serverreferenz verglichen,
+        nicht mit der hier gewählten Datei.</p>
+    </section>
+    <footer>Kein Nachweis für Betrieb, sichere Ausgänge oder erfolgreichen Abschluss.
+      Das Schließen dieser Seite beendet den Versuch nicht.</footer>
+    <noscript>Diese Ansicht benötigt JavaScript.</noscript>
+  </main>
+</body>
+</html>

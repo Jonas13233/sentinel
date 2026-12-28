@@ -67,6 +67,13 @@ und Startfreigaben benötigen, ohne eine atomare Freigabe zu schaffen.
 `test_shadow_engineering.py` prüft die Kopplung auch mit nativem
 Mischprofil-Scan. Keine Leistungsaussage oder neue ABI.
 
+Die Leseansicht nutzt nur die HTTP-Basis und den bestehenden
+Standvergleich, keinen Simulator und keinen Zyklusthread.
+`web/shadow-view.html` verwendet dieselbe Prüfung in `web/dp-profile.js`
+wie der Editor. Die lokale Dateiwahl prüft die Originalbytes mit
+WebCrypto und behält die ST-Zeilenenden bei. Diese Browserarbeit
+benötigt weder einen Rust-Scan noch eine zusätzliche ABI.
+
 Die [Standabfrage im Editor](PROFIBUS.md#dienststand-im-mischprofil-editor-abfragen)
 nutzt die vorhandene WebCrypto-Kanonisierung, den strikten JSON-Leser
 und die Browser-Ereignisse für Entwurfswechsel, Zeitprüfung und Abbruch.

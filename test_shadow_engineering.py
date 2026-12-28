@@ -280,13 +280,16 @@ class View(unittest.TestCase):
         self.visits = []
         self.clock = 10
 
-    def request(self, method, path, status, data=b""):
+    def request(self, method, path, status, data=b"", *, origin=None):
         host = f"127.0.0.1:{PORT}"
-        raw = (f"{method} {path} HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\n"
+        if origin is None:
+            origin = "http://" + host
+        raw = (f"{method} {path} HTTP/1.1\r\nHost: {host}\r\nOrigin: {origin}\r\n"
                f"Content-Type: application/json\r\nContent-Length: {len(data)}\r\n\r\n").encode() + data
 
-        class Request(self.sim.handler_type, MemoryHandler):
-            pass
+        class Request(self.handler, MemoryHandler):
+            # Keine Simulator-Sperre im reinen HTTP-Leser.
+            _send_bytes = server.Handler._send_bytes
 
         handler = Request(raw, ("127.0.0.1", 10000), self.sim)
         header, body = handler.wfile.getvalue().split(b"\r\n\r\n", 1)
@@ -297,7 +300,7 @@ class View(unittest.TestCase):
     def run_view(self, visit):
         def bind(sim, address, handler):
             self.assertEqual(address, ("127.0.0.1", 0))
-            self.assertIs(handler, sim.handler_type)
+            self.handler = handler
             sim.server_address = ("127.0.0.1", PORT)
             sim.server_port = PORT
             self.sim = sim
@@ -318,36 +321,40 @@ class View(unittest.TestCase):
 
         with (patch.object(ThreadingHTTPServer, "__init__", bind),
               patch.object(ThreadingHTTPServer, "server_close"),
-              patch.object(server.Simulator, "handle_request", handle),
+              patch.object(ThreadingHTTPServer, "handle_request", handle),
+              patch.object(server.Simulator, "__init__", side_effect=AssertionError),
               patch.object(server, "restore_checkpoint", side_effect=AssertionError),
               patch.object(server, "save_checkpoint", side_effect=AssertionError),
               patch.object(server, "_lease_project", side_effect=AssertionError),
               patch.object(shadow_status, "monotonic_ns", lambda: self.clock),
-              patch("server.threading.Thread") as thread, patch.object(os, "write", emit)):
-            thread.return_value.ident = None
+              patch("server.threading.Thread", side_effect=AssertionError), patch.object(os, "write", emit)):
             try:
                 local.serve(self.r, self.case.path)
             finally:
                 with self.assertRaises(OSError):
                     os.fstat(self.r)
 
-    def test_handler_has_only_a_volatile_stop_state_and_comparison(self):
+    def test_handler_serves_only_comparison_without_simulator(self):
         def visit():
             self.assertEqual(self.ready, [READY])
             self.assertEqual(self.sim.timeout, 0.1)
-            self.assertIsNone(self.sim.project)
-            self.assertIsNone(self.sim.hardware_status)
-            self.assertIn(b'mp-watch-toggle', self.request("GET", "/", 200))
-            self.assertIn(b'/api/shadow-status', self.request("GET", "/dp-profile.js", 200))
-            self.assertEqual(json.loads(self.request("GET", "/api/state", 200))["mode"], "STOP")
-            self.assertFalse(json.loads(self.request("GET", "/api/hardware", 200))["active"])
-            before = self.sim.runtime.station_words()
+            self.assertFalse(hasattr(self.sim, "runtime"))
+            page = self.request("GET", "/", 200)
+            self.assertEqual(page, (server.ROOT / "shadow-view.html").read_bytes())
+            self.assertIn(b'mp-watch-toggle', page)
+            self.assertNotIn(b'app.js', page)
+            self.assertEqual(page, self.request("GET", "/index.html", 200))
+            for name in ("dp-profile.js", "bus-plan.js", "shadow-view.css"):
+                self.assertEqual(self.request("GET", "/" + name, 200), (server.ROOT / name).read_bytes())
+            for path in ("/api/state", "/api/hardware", "/app.js", "/live.html", "/style.css",
+                         "/index.html?x", "//dp-profile.js", "/hmi-operator.html"):
+                self.request("GET", path, 404)
             for path in ("mode", "input", "project", "program", "recipes", "alarms/ack",
                          "profile-check", "profile-map-preview", "live/program", "shadow-status?x"):
                 self.request("POST", "/api/" + path, 404, b'{"mode":"RUN"}')
             for path in ("events", "trace?address=5", "shadow-status"):
                 self.request("GET", "/api/" + path, 404)
-            self.assertEqual((self.sim.runtime.mode, self.sim.runtime.station_words()), ("STOP", before))
+            self.assertFalse(hasattr(self.sim, "runtime"))
             self.request("POST", "/api/shadow-status", 503, REQUEST)
             progress = tests.service.Progress()
             progress.scan(1, self.clock)
@@ -362,6 +369,35 @@ class View(unittest.TestCase):
         self.run_view(visit)
         self.assertEqual(self.visits, [1])
         self.assertTrue(self.sim.done.is_set())
+
+    def test_missing_or_empty_asset_prevents_readiness(self):
+        for name in ("shadow-view.html", "shadow-view.css", "bus-plan.js", "dp-profile.js"):
+            original = Path.read_bytes
+
+            def read(path):
+                return b"" if path.name == name else original(path)
+
+            with (self.subTest(name=name), patch.object(Path, "read_bytes", read),
+                  patch.object(ThreadingHTTPServer, "__init__", side_effect=AssertionError),
+                  self.assertRaisesRegex(ValueError, "unvollständig")):
+                local._view()
+        with (patch.object(server, "ROOT", self.case.path.parent),
+              patch.object(ThreadingHTTPServer, "__init__", side_effect=AssertionError),
+              self.assertRaises(FileNotFoundError)):
+            local._view()
+
+    def test_no_draft_upload_and_no_cross_origin_status(self):
+        def visit():
+            self.request("GET", "/", 403, origin="http://localhost:9000")
+            for origin in ("http://localhost:9000", "null", ""):
+                self.request("POST", "/api/shadow-status", 403, REQUEST, origin=origin)
+            for data in (RAW, b"{}", REQUEST.replace(b"}", b', "start": true}')):
+                self.request("POST", "/api/shadow-status", 400, data)
+            self.request("POST", "/api/shadow-status", 409,
+                         json.dumps({"plan_sha256": "0"*64}).encode())
+            self.writer.close()
+
+        self.run_view(visit)
 
     def test_no_browser_needed_for_hup(self):
         self.run_view(self.writer.close)
@@ -408,14 +444,14 @@ class View(unittest.TestCase):
 
 
 class Process(unittest.TestCase):
-    """Echter Kindprozess mit festem Simulator-Doppel, ohne HTTP-Server oder Geräte."""
+    """Echter Kindprozess mit HTTP-Doppel, ohne Listener oder Geräte."""
 
     def test_isolated_child_reads_only_the_stand_pipe(self):
         # Den HTTP-Server vor dem normalen Einstieg vollständig ersetzen.
         # Das Kind erbt neben 0-2 nur die Leseseite, nicht einmal die
         # zusätzlich als vererbbar markierte fremde Testpipe.
         bootstrap = """
-import os, select, sys, types
+import http.server, os, select, sys
 assert os.getsid(0) == os.getpid()
 assert not os.read(0, 1)
 fd = int(sys.argv[2])
@@ -423,11 +459,10 @@ assert sys.flags.isolated and sys.flags.dont_write_bytecode
 assert not os.get_blocking(fd)
 assert not any(int(n) > 2 and int(n) != fd and os.path.exists('/proc/self/fd/'+n)
                for n in os.listdir('/proc/self/fd'))
-class Simulator:
+class Server:
     server_port = 32871
-    done = types.SimpleNamespace(is_set=lambda: False)
-    def __init__(self, *, bind, port, project, hardware_status):
-        assert (bind, port, project, hardware_status) == ('127.0.0.1', 0, None, None)
+    def __init__(self, address, handler):
+        assert address == ('127.0.0.1', 0)
     def __enter__(self):
         return self
     def __exit__(self, *exc):
@@ -441,10 +476,7 @@ class Simulator:
         assert not os.get_inheritable(fd)
         # Erst nach dem Lesen beenden wir im Doppel die Ansicht.
         self.shadow_channel.close()
-    def check_cycle(self):
-        pass
-sys.modules['server'] = types.SimpleNamespace(ASSETS={}, Handler=object,
-    Simulator=Simulator, _SHADOW_PATH='/api/shadow-status')
+http.server.ThreadingHTTPServer = Server
 """
         from tempfile import TemporaryDirectory
         from time import monotonic_ns

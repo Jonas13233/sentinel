@@ -21,25 +21,46 @@ _CHILD = ("import sys; sys.path.insert(0,sys.argv[1]); "
 
 
 def _view():
-    from server import ASSETS, Handler, Simulator, _SHADOW_PATH
+    from http.server import ThreadingHTTPServer
+    from threading import Event
+
+    from server import Handler, ROOT, _SHADOW_PATH
+
+    # Vor dem Binden alle vier Bestandteile gemeinsam bereithalten.
+    assets = {}
+    for name, mime in (("shadow-view.html", "text/html"), ("shadow-view.css", "text/css"),
+                       ("dp-profile.js", "text/javascript"), ("bus-plan.js", "text/javascript")):
+        data = (ROOT / name).read_bytes()
+        if not data:
+            raise ValueError("Standansicht unvollständig.")
+        assets["/" if name == "shadow-view.html" else "/" + name] = (data, mime)
+    assets["/index.html"] = assets["/"]
 
     class ReadOnly(Handler):
         def do_GET(self):
-            # Die gemeinsame Oberfläche erwartet ihren separaten STOP-Simulator.
-            if self.path not in ASSETS and self.path not in ("/api/state", "/api/hardware"):
+            if not self.local():
+                return
+            if self.path not in assets or self.requestline.split()[1] != self.path:
                 return self.send(404, {"error": "Nur Standvergleich verfügbar."})
-            return super().do_GET()
+            return self.send(200, *assets[self.path])
 
         def do_POST(self):
             if self.path != _SHADOW_PATH:
                 self.close_connection = True
                 return self.send(404, {"error": "Nur Standvergleich verfügbar."})
-            return super().do_POST()
+            if self.local():
+                self._shadow_status()
 
-    class View(Simulator):
-        handler_type = ReadOnly
+    class View(ThreadingHTTPServer):
+        def __init__(self):
+            self.done = Event()
+            super().__init__(("127.0.0.1", 0), ReadOnly)
 
-    return View(bind="127.0.0.1", port=0, project=None, hardware_status=None)
+        def server_close(self):
+            self.done.set()
+            super().server_close()
+
+    return View()
 
 
 def serve(fd, reference):
@@ -65,7 +86,6 @@ def serve(fd, reference):
                 if server.done.is_set():
                     raise OSError("Standansicht vorzeitig beendet.")
                 server.handle_request()
-                server.check_cycle()
     finally:
         channel.close()
 

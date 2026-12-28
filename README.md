@@ -729,6 +729,10 @@ Für einen separat freigegebenen Aufbau kann der Vordergrunddienst mit
 die Pipe und eine kurzlebige lokale HTTP-Leseansicht selbst einrichten.
 Keine Dienstbefehle im Browser. Das Terminal behält die Startbestätigung
 und den Abbruch; die normale Engineering-Instanz ist nicht beteiligt.
+Die eigene Seite **Standvergleich** zeigt unter **Profil öffnen → ST-Text
+und Prüfsummen** die gewählte Kopie ohne Simulator oder Betriebsanzeige.
+**Stand abfragen** sendet nur die Prüfsumme von Plan und ST.
+
 Im [Mischprofil-Editor](PROFIBUS.md#dienststand-im-mischprofil-editor-abfragen)
 unter **Dienststand · Nur lesen** mit **Stand abfragen** für bis zu
 15 Sekunden vergleichen. **Abfrage beenden** schließt nur die Anzeige.

@@ -349,6 +349,151 @@ test("Dienstabfrage: Originalantwort streng lesen und Frist nach dem Zeichnen pr
   }
 });
 
+const readerPage = fs.readFileSync(__dirname + "/web/shadow-view.html", "utf8");
+
+function readerFixture() {
+  const {document} = htmlDocument(readerPage, name => () => assert.fail(name), () => assert.fail("Navigation"));
+  const events = new EventTarget();
+  document.addEventListener = events.addEventListener.bind(events);
+  const win = new EventTarget();
+  const get = id => document.getElementById("mp-" + id);
+  const root = document.getElementById("stand-view");
+  const w = watchFixture({win, document, get, calls:[], sample() {}});
+  profile.mountReader(root, bus, win);
+  const load = async (item=file(example)) => {
+    get("file").files = [item];
+    get("file").dispatchEvent(new Event("change"));
+    await flush();
+  };
+  return {...w, root, events, load};
+}
+
+test("Standansicht: beide Prüfsummen vor dem Start, nur Planhash an den Server", async () => {
+  const w = readerFixture();
+  assert.deepEqual(w.root.querySelectorAll("button").map(b=>b.id),["mp-choose","mp-clear","mp-watch-toggle"]);
+  assert.deepEqual(w.root.querySelectorAll("input").map(b=>b.type),["file"]);
+  assert.doesNotMatch(readerPage,/app\.js|Simulator|\bRUN\b|\bSTOP\b|<form|<textarea/);
+  assert.equal(w.button.disabled,true);
+  const bytes = JSON.stringify(doc,null,4);
+  await w.load({...file(bytes),name:"Lokal <Profil>.json"});
+  assert.equal(w.get("source").hidden,false);
+  assert.equal(w.get("name").textContent,"Lokal <Profil>.json");
+  assert.match(w.get("stations").textContent,/Master 0 · S5 .*S6 .*S7 \(32 DI\)/);
+  assert.equal(w.get("program").textContent,doc.program);
+  const digest = "e2e9c6338f4690b3e4f608103e91a7ea300dffb071bfcc9290e5f1dcd598706f";
+  assert.equal(w.get("digest").textContent,createHash("sha256").update(bytes).digest("hex"));
+  assert.equal(w.get("plan-digest")?.textContent,digest);
+  assert.equal(w.calls.length,0);
+  await w.start();
+  assert.equal(w.calls.length,1);
+  assert.equal(w.calls[0].url,"/api/shadow-status");
+  assert.equal(w.calls[0].options.body,JSON.stringify({plan_sha256:digest}));
+  await w.answer({same_file:false});
+  assert.match(w.view.textContent,/Plan und ST: gleich · Dienst ↔ Profil/);
+  assert.match(w.view.textContent,/Dateibytes: abweichend · Dienst ↔ Serverreferenz/);
+  w.get("clear").click();
+  w.empty();
+  assert.equal(w.document.activeElement,w.get("choose"));
+  assert.equal(w.get("source").hidden,true);
+  for(const name of ["name","stations","program","digest","plan-digest"]) assert.equal(w.get(name).textContent,"");
+});
+
+test("Standansicht: Reihenfolge, Unicode und originale Zeilenenden einschließlich CRLF zählen", async () => {
+  const w=readerFixture(), hashes=new Set();
+  for(const sorted of [true,false]){
+    for(const ending of ["\n","\r\n","\r"]){
+      const stations=sorted?doc.stations:[...doc.stations].reverse();
+      const program="(* Öl 🚦 *)"+ending+doc.program;
+      const canonical=JSON.stringify({format:doc.format,master:doc.master,program,stations,version:1});
+      const digest=createHash("sha256").update(canonical).digest("hex");
+      await w.load(file(JSON.stringify({...doc,program,stations})));
+      assert.equal(w.get("program").textContent,program);
+      await w.start();
+      assert.equal(JSON.parse(w.calls.at(-1).options.body).plan_sha256,digest);
+      hashes.add(digest);
+      await w.answer({},409);
+      w.empty();
+      assert.match(w.state.textContent,/Profil passt nicht zur Serverreferenz/);
+    }
+  }
+  assert.equal(hashes.size,6);
+});
+
+test("Standansicht: auch fehlgeschlagene oder abgebrochene Auswahl verwirft den Stand", async () => {
+  for(const item of [file("{}"), file(example.replace("{",'{"version":1,')),
+    file(example.replace('"master": 0','"master": 0.0')), {size:65537}, {...file(example),size:1},
+    {size:1,arrayBuffer:async()=>new Uint8Array([255]).buffer},
+    {size:1,arrayBuffer:async()=>{throw Error("intern");}},null]) {
+    const w=readerFixture();
+    await w.load();
+    await w.start();
+    await w.answer();
+    assert.equal(w.view.hidden,false);
+    if(item) await w.load(item);
+    else {
+      w.get("choose").click();
+      w.empty();
+      w.get("file").dispatchEvent(new Event("cancel"));
+    }
+    w.empty();
+    assert.equal(w.button.disabled,true);
+    assert.equal(w.get("source").hidden,true);
+    assert.equal(w.get("status").dataset.error,String(!!item));
+    assert.doesNotMatch(w.get("status").textContent,/intern/);
+    assert.equal(w.calls.length,1);
+  }
+});
+
+test("Standansicht: überholte Dateilesung, SHA-Prüfung und ausstehende Antwort", async () => {
+  for(const phase of ["file","hash","request"]) {
+    const w=readerFixture();
+    let release;
+    const pending=new Promise(resolve=>{release=resolve;});
+    if(phase==="file") await w.load({size:Buffer.byteLength(example),arrayBuffer:()=>pending});
+    else if(phase==="hash"){
+      const crypto=w.win.crypto;
+      w.win.crypto={subtle:{digest:()=>pending}};
+      await w.load();
+      w.win.crypto=crypto;
+    } else {
+      await w.load();
+      await w.start();
+    }
+    await w.load({...file(JSON.stringify({...doc,master:12})),name:"neu.json"});
+    await w.start();
+    await w.answer({scans:3});
+    if(phase==="request") {
+      assert.equal(w.calls[0].options.signal.aborted,true);
+      await w.answer({},200,w.calls[0]);
+    } else release(phase==="file"?await file(example).arrayBuffer():new Uint8Array(32));
+    await flush();
+    assert.match(w.get("stations").textContent,/Master 12/);
+    assert.equal(w.get("name").textContent,"neu.json");
+    assert.match(w.view.textContent,/3 von 4/);
+    w.win.dispatchEvent(new Event("pagehide"));
+    w.empty();
+    assert.equal(w.get("source").hidden,true);
+  }
+});
+
+test("Standansicht: Frist, Kanalende und fremde Antwort löschen jeden Vergleich", async () => {
+  for(const end of ["expire","pipe","malformed","change","offline"]) {
+    const w=readerFixture();
+    await w.load();
+    await w.start();
+    await w.answer({age_ns:120000000});
+    await w.advance(100);
+    assert.equal(w.view.hidden,false);
+    if(end==="expire") await w.advance(80);
+    if(end==="pipe") await w.answer({},503);
+    if(end==="malformed") await w.answer({inputs:[1]});
+    if(end==="change") await w.answer({run:"b".repeat(16)});
+    if(end==="offline") w.win.dispatchEvent(new Event("offline"));
+    w.empty();
+    assert.equal(w.get("source").hidden,false);
+  }
+});
+
 function chooseLink(f) {
   f.sample();
   f.edit(f.get("from"), "7");
