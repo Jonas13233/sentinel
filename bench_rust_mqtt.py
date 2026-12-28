@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from mqtt_publish import telemetry_packet
 from runtime import Runtime
 from rust_mqtt import RustMqtt
-from server import _mqtt_callbacks
+from server import _word_callbacks
 
 
 def compare(native, size):
@@ -19,7 +19,7 @@ def compare(native, size):
     sim = SimpleNamespace(lock=Lock(), _ready=Event(), runtime=core)
     sim._ready.set()
     allowed = frozenset(addresses if size else [5])
-    snapshot, current = _mqtt_callbacks(sim, allowed, lambda: False)
+    snapshot, current = _word_callbacks(sim, allowed, lambda: False)
 
     def packet(codec):
         rows = snapshot()

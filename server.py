@@ -1225,7 +1225,8 @@ def _station_callbacks(server, stopping, copy_words):
     return snapshot, current
 
 
-def _mqtt_callbacks(server, stations, stopping):
+def _word_callbacks(server, stations, stopping):
+    """Separate one-shot bindings for the Modbus and MQTT workers."""
     return _station_callbacks(server, stopping, lambda runtime: tuple(
         row for row in runtime.station_words() if row[0] in stations))
 
@@ -1461,7 +1462,8 @@ def main(argv=None):
                 if modbus_port is not None and not adapters_stopping():
                     try:
                         # Nur die Freigabe bleibt fest, nicht die beim Start aktive Runtime.
-                        reader = ModbusReader(modbus_port, lambda: server.modbus_snapshot(modbus_stations),
+                        snapshot, current = _word_callbacks(server, modbus_stations, adapters_stopping)
+                        reader = ModbusReader(modbus_port, snapshot, current=current,
                                               stopping=adapters_stopping, codec=codec)
                         if not adapters_stopping():
                             reader.start()
@@ -1471,7 +1473,7 @@ def main(argv=None):
                         _report_modbus("Adapter konnte nicht gestartet werden; der Websimulator läuft weiter.")
                 if mqtt_port is not None and not adapters_stopping():
                     try:
-                        mqtt_snapshot, mqtt_current = _mqtt_callbacks(server, mqtt_stations, adapters_stopping)
+                        mqtt_snapshot, mqtt_current = _word_callbacks(server, mqtt_stations, adapters_stopping)
                         publisher = MqttPublisher(mqtt_port, mqtt_stations, mqtt_snapshot,
                                                   current=mqtt_current, stopping=adapters_stopping,
                                                   report=_report_mqtt, encode=mqtt_encode)

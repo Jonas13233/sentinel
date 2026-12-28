@@ -1,5 +1,6 @@
 """Modbus-ADU inklusive Simulatorabbild messen, ohne Listener oder Zyklusthread."""
 
+import argparse
 from statistics import median
 import struct
 from threading import Event, Lock
@@ -12,7 +13,52 @@ from rust_modbus import RustModbus
 from server import Simulator
 
 
-def compare(native, stations, count, function=4):
+class _Stream:
+    """Ein MBAP-Header und ein Rumpf pro Anfrage; keinerlei Socketzugriff."""
+
+    def __init__(self, data):
+        self.data = data
+        self.position = 0
+        self.sent = []
+
+    def recv(self, size):
+        start = self.position
+        self.position += size
+        return self.data[start:self.position]
+
+    def settimeout(self, seconds):
+        if not 0 < seconds <= 2:
+            raise ValueError("Zeitbudget fehlt")
+
+    def sendall(self, data):
+        self.sent.append(data)
+
+
+def _exchange(sim, allowed, frames, expected):
+    from modbus_read import serve_client
+    from server import _word_callbacks
+
+    stop = Event()
+    stopping = sim.done.is_set
+    snapshot, current = _word_callbacks(sim, allowed, stopping)
+    batches = [b"".join(frames[:128]), b"".join(frames[128:])]
+
+    def run(codec):
+        answers = []
+        for batch in batches:
+            stream = _Stream(batch)
+            serve_client(stream, snapshot, stop, codec=codec, stopping=stopping,
+                         current=current, clock=lambda: 0.0)
+            if stream.position != len(batch):
+                raise ValueError("Anfragen nicht vollständig gelesen")
+            answers.extend(stream.sent)
+        if answers != expected:
+            raise ValueError("Abweichende Antworten im Speichertransport")
+
+    return run
+
+
+def compare(native, stations, count, function=4, *, stream=False):
     addresses = ([*range(3, 126), 0, 1])[:stations]
     core = Runtime(addresses)
     core.set_program("S3.Q15 := S3.I0;")
@@ -26,16 +72,26 @@ def compare(native, stations, count, function=4):
         return Simulator.modbus_snapshot(sim, allowed)
 
     frames = [struct.pack("!HHHBBHH", i * 257, 0, 6, i, function, 6, count) for i in range(256)]
+    expected = []
     for frame in frames:
         reference = reply(frame, snapshot)
+        expected.append(reference)
         if reference != native(frame, snapshot) or reference[7] != (4 if function == 4 else 0x86):
             raise ValueError("Abweichende Modbus-Antwort oder unerwarteter Funktionscode")
+
+    def batch(codec):
+        for frame in frames:
+            codec(frame, snapshot)
+
+    if stream:
+        batch = _exchange(sim, allowed, frames, expected)
+        batch(reply)
+        batch(native)
 
     def measure(codec):
         start = perf_counter_ns()
         for _ in range(8):
-            for frame in frames:
-                codec(frame, snapshot)
+            batch(codec)
         return (perf_counter_ns() - start) / (8 * len(frames)) / 1000
 
     samples = [[], []]
@@ -48,7 +104,10 @@ def compare(native, stations, count, function=4):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--stream", action="store_true", help="Mit Speichertransport und letzter Abbildprüfung")
+    options = parser.parse_args()
     codec = RustModbus()
     for size, quantity in ((1, 2), (16, 2), (16, 32), (63, 125), (125, 2), (125, 125)):
-        compare(codec, size, quantity)
-    compare(codec, 1, 1, function=6)
+        compare(codec, size, quantity, stream=options.stream)
+    compare(codec, 1, 1, function=6, stream=options.stream)

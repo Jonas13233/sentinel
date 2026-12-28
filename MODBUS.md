@@ -58,8 +58,8 @@ kann der Python-Codec schneller sein.
   in einem eigenen Puffer in Netzwerk-Bytefolge. Kein Wiederholen bei Fehler.
 - Eine leere Freigabeschnittmenge ergibt `02`, ein nicht verfügbares Abbild
   `04`. STOP der Runtime lässt IW lesbar und setzt Soll-QW auf null.
-  Beenden des Adapters ist davon getrennt. Wie beim Python-Codec kann sich
-  der Zustand seit der Momentaufnahme geändert haben.
+  Beenden des Adapters ist davon getrennt. Für beide Codecs gilt die
+  [letzte Prüfung vor der Datenantwort](#letzte-prüfung-vor-der-fc04-datenantwort).
 
 ### Offline-Vergleich
 
@@ -99,6 +99,41 @@ Die Messung betrifft nur die Antwortbildung bei konstantem Prozessabbild,
 nicht den SPS-Zyklus, den Stream-Empfang oder die Übertragung. Kein
 Nachweis für Raspberry Pi, TCP-Interoperabilität oder Echtzeit.
 
+### Kosten der letzten Prüfung im Speichertransport
+
+Nach demselben lokalen Bau: `MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B bench_rust_modbus.py --stream`.
+Diese zweite Messung umfasst auch `serve_client`: zwei Speicherströme
+mit je 128 Anfragen, Header und Rumpf getrennt, kontrollierte konstante
+Uhr, Stoppsignal inaktiv, Aufbereitung, Timeout-Einstellung im Doppel
+und Übergabe der Bytes. Die vollständigen Antworten jedes Blocks werden
+mit den vorher ermittelten Referenzbytes verglichen. Kein Socket, Listener
+oder laufender SPS-Zyklus. Wie oben sechs Blöcke mit je 2.048 Anfragen
+und wechselnder Reihenfolge der Codecs.
+
+Vergleich mit `0973421` auf derselben lokalen x86-64-CPU 3, Python
+3.14.10 und derselben Rust-Bibliothek. Für die alte Variante in einer
+separaten Kopie `modbus_read.py` und `server.py` aus diesem Stand
+verwenden, in `_exchange` den Import von `_word_callbacks` entfernen,
+`snapshot = lambda: Simulator.modbus_snapshot(sim, allowed)` statt des
+Callback-Paars einsetzen und `current=current` beim Aufruf weglassen.
+Alle anderen Bedingungen und Eingaben gleich. Median in µs je Anfrage:
+
+| Funktion | Stationen | Register | Python alt → neu | Rust alt → neu |
+|---|---:|---:|---:|---:|
+| FC04 | 1 | 2 | 5,04 → 5,69 | 6,00 → 6,68 |
+| FC04 | 16 | 2 | 10,05 → 10,67 | 9,04 → 9,76 |
+| FC04 | 16 | 32 | 11,05 → 11,71 | 8,98 → 9,84 |
+| FC04 | 63 | 125 | 27,99 → 28,30 | 17,54 → 18,28 |
+| FC04 | 125 | 2 | 42,68 → 42,44 | 28,59 → 29,11 |
+| FC04 | 125 | 125 | 46,98 → 46,48 | 28,83 → 29,42 |
+| FC06 abgewiesen | 1 | 1 | 2,99 → 3,08 | 3,54 → 3,74 |
+
+Die letzte Prüfung kostet meist zusätzliche Zeit. Die kleinen Unterschiede
+bei 125 Stationen mit Python belegen keine Beschleunigung durch die Prüfung.
+Bei einem einzelnen Teilnehmer ist der Rust-Codec langsamer als Python, bei
+den größeren FC04-Fällen hier schneller. Keine Aussage über echte TCP-Latenz,
+Raspberry Pi oder Echtzeit.
+
 ## Register und E/A-Bindungen
 
 | Nullbasierte Adresse | Bindung | Inhalt |
@@ -130,6 +165,42 @@ einer Momentaufnahme. Eine Lücke im Bereich oder ein Ende oberhalb von
 nicht verfügbarer Stand (etwa bei belegtem Simulatorlock) oder eine
 fehlerhafte bzw. inkonsistente Momentaufnahme ergibt `04`. Der Adapter
 wartet nicht auf den Lock und löst keine Aktualisierung aus.
+
+### Letzte Prüfung vor der FC04-Datenantwort
+
+Der Simulator merkt sich beim Kopieren die Runtime, den Modus und den
+STOP-Zähler. Nach dem Aufbereiten und dem Einstellen des Sendetimeouts
+prüft der Worker diese Bindung **einmal** unter der nicht blockierend
+angeforderten Simulatorsperre. Er hält die Sperre nicht beim Senden.
+Die Bindung gilt nur für die aktuelle Anfrage, nicht für den nächsten
+Frame. Sie wird auch bei identischen Projektdateien nach einem Austausch
+der Runtime ungültig. MQTT verwendet einen eigenen, getrennten Stand.
+
+- **STOP, STOP und erneutes RUN, Projektwechsel oder belegte Sperre
+  bei der letzten Prüfung:** keine Datenantwort, Verbindung endet.
+  Die vorbereiteten Wörter werden weder durch Nullen ersetzt noch aus
+  einem anderen Scan nachgeladen. Nach einer unterbrochenen Verbindung
+  muss der Client erneut verbinden und den aktuellen Stand neu lesen.
+- **Neue Abfrage in STOP:** Die gehaltenen Eingänge bleiben lesbar,
+  Sollausgänge sind null. Eine schon bei der ersten Abfrage nicht
+  erhältliche Momentaufnahme liefert unverändert Exception `04`.
+  Exception-Antworten enthalten keine Stationswörter und benötigen daher
+  keine letzte Abbildfreigabe.
+- **Weitere Scans im selben RUN:** Der Client erhält eine Momentaufnahme,
+  nicht zwingend das neueste Wort. Die Prüfung kontrolliert keinen
+  maximalen Abstand zum letzten Scan. Sie erkennt keinen dauerhaft
+  gestörten Takt allein anhand eines unveränderten Modus.
+- **Zeitbudget:** Passt der eingerichtete Timeout nach der Prüfung nicht
+  mehr in das Restbudget, entfällt die Antwort. Kein erneutes Einrichten
+  oder Nachprüfen. Bei erkanntem Adapterende beginnt kein neuer Versand.
+
+Beispiel aus dem Speicherdoppel: Bei QW = 1 erfolgte STOP während der
+Timeout-Einstellung. Früher ging trotzdem QW = 1 an `sendall`, jetzt
+wird die Antwort verworfen. **Letzte Prüfung und Übergabe sind nicht
+atomar.** Wenn STOP erst innerhalb von `sendall` eintrifft, kann die alte
+Antwort den Client noch erreichen. Das wurde mit einer angehaltenen
+Speicherausgabe für beide Codecs geprüft. Keine Garantie einer TCP-Zustellung,
+keine physische Abschaltbestätigung.
 
 ## Zugriffs- und Protokollgrenzen
 

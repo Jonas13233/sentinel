@@ -206,6 +206,8 @@ class ModbusServiceTest(unittest.TestCase):
         self.reader_context = self.sim._ready.is_set(), self.sim.done.is_set()
         self.snapshot = snapshot
         self.codec = kwargs["codec"]
+        self.current = kwargs["current"]
+        self.assertTrue(callable(self.current))
         self.assertTrue(callable(stopping), "CLI muss den aktuellen Stopzustand bereitstellen")
         self.stopping = stopping
         return self.reader
@@ -233,9 +235,9 @@ class ModbusServiceTest(unittest.TestCase):
 
     def exchange(self, snapshot, *requests):
         stream = MemoryStream(b"".join(requests))
-        millis = count()
-        serve_client(stream, snapshot, threading.Event(), clock=lambda: next(millis) / 1000,
-                     codec=self.codec)
+        ticks = count()
+        serve_client(stream, snapshot, threading.Event(), clock=lambda: next(ticks) / 10000,
+                     codec=self.codec, current=getattr(self, "current", None))
         self.assertLessEqual(stream.reads, 96)
         self.assertEqual(stream.data, b"")
         self.assertEqual(len(stream.sent), len(requests))
@@ -360,6 +362,96 @@ class ModbusServiceTest(unittest.TestCase):
         self.assertEqual(self.reader_cls.call_args.args[0], PORT)
         self.reader.start.assert_called_once_with()
         self.assert_closed()
+
+    def test_fc04_drops_superseded_data_before_handoff(self):
+        self._check_handoff(OPT_IN)
+
+    @unittest.skipUnless(LIBRARY.is_file(), "Optionalen Rust-Codec zuerst lokal bauen.")
+    def test_native_fc04_drops_superseded_data_before_handoff(self):
+        self._check_handoff(OPT_IN + ["--rust-modbus"])
+
+    def _check_handoff(self, argv):
+        def exercise(sim):
+            for point in ("codec", "lookup", "timeout"):
+                for change in ("stable", "STOP", "restart", "replace", "busy", "unready", "input",
+                               "fault", "STOP again", "start"):
+                    with self.subTest(point=point, change=change):
+                        self._interleave(sim, point, change)
+        self.on_web_request = exercise
+        main(argv)
+        self.assert_closed()
+
+    def _interleave(self, sim, point, change):
+        original = sim.runtime = build_runtime(PROJECT)
+        original.set_input(5, 0, True)
+        running = change not in ("STOP again", "start")
+        if running:
+            original.set_mode("RUN")
+            original._outputs[5] = 1  # Held value, no scan or hardware access.
+        lock = sim.lock
+        calls = []
+
+        def interrupt(stage):
+            if stage != point:
+                return
+            calls.append(stage)
+            if change == "busy":
+                self.assertTrue(lock.acquire(False))
+                return
+            with lock:
+                if change in ("STOP", "restart", "STOP again"):
+                    original.set_mode("STOP")
+                if change in ("restart", "start"):
+                    original.set_mode("RUN")
+                elif change == "replace":
+                    sim.runtime = build_runtime(PROJECT)
+                    sim.runtime.set_mode("RUN")  # Same mode and STOP counter.
+                elif change == "unready":
+                    sim._ready.clear()
+                elif change == "input":
+                    original.set_input(5, 0, False)
+                elif change == "fault":
+                    original.watchdog_stop()
+
+        class Client(MemoryStream):
+            @property
+            def sendall(stream):
+                interrupt("lookup")
+                return super().sendall
+
+            def settimeout(stream, seconds):
+                super().settimeout(seconds)
+                if stream.reads == 4 and not stream.sent:
+                    interrupt("timeout")
+
+        def codec(frame, snapshot):
+            data = self.codec(frame, snapshot)
+            self.assertEqual(data[-4:], bytes.fromhex("0001 0001" if running else "0001 0000"))
+            interrupt("codec")
+            return data
+
+        stream = Client(fc04(10) * 2)
+        # A normal input change can overtake a snapshot in the same RUN.
+        permitted = change in ("stable", "input")
+        if permitted:
+            stream.data = fc04(10)
+        try:
+            with patch.object(sim, "lock", NonblockingLock(lock)), patch.object(
+                    original, "station_words", wraps=original.station_words) as read:
+                serve_client(stream, self.snapshot, threading.Event(), clock=lambda: 0,
+                             codec=codec, current=self.current, stopping=self.stopping)
+                read.assert_called_once_with()
+        finally:
+            if change == "busy" and lock.locked():
+                lock.release()
+            sim._ready.set()
+        self.assertEqual(calls, [point])
+        self.assertEqual(stream.sent, [bytes.fromhex("1234 0000 0007 ff 04 04 0001 0001")] if permitted else [])
+        self.assertEqual(stream.data, b"" if permitted else fc04(10))
+        self.assertFalse(self.current(), "No second release after success or rejection")
+        if change == "STOP":
+            self.assertEqual(self.exchange(self.snapshot, fc04(10)),
+                             [bytes.fromhex("1234 0000 0007 ff 04 04 0001 0000")])
 
     def test_project_replacement_uses_same_static_allowlist_on_new_runtime(self):
         self._check_replacement(OPT_IN)

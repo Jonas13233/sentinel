@@ -69,6 +69,11 @@ Nur der [Modbus-Codec](MODBUS.md#optionaler-rust-codec) benötigt zusätzlich
 Stationswörter, **nicht** die Freigabe oder das Abbild. Das Laden des Scankerns
 aktiviert keinen Kommunikationsadapter. Umgekehrt stellen `--rust-modbus` und
 `--rust-mqtt` keine Scans auf Rust um.
+Beim [Modbus-Speichertransport](MODBUS.md#kosten-der-letzten-prüfung-im-speichertransport)
+bleibt die letzte Freigabe für beide Codecs beim Python-Worker. Nur dort
+liegen die aktuelle Runtime-Identität, die Simulatorsperre, der STOP-Zähler
+und das verbleibende Zeitbudget unmittelbar vor der Übergabe vor. Diese
+Prüfung gehört nicht zur nativen Telegrammbildung oder zum SPS-Scan.
 Getestet unter Linux mit rustc 1.100.1 (Edition 2021) und lokalem Linker, ohne Cargo-Download.
 
     rustc --edition=2021 -D warnings -O --crate-type cdylib scan_kernel.rs -o libsentinel_scan.so

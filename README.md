@@ -63,6 +63,9 @@ Schreibfunktionen, Live, PROFIBUS-DP und Hardware werden nicht unterstützt.
 Siehe [Startoptionen, Registerbelegung, Klartextgrenzen und Offline-Testvektoren](MODBUS.md).
 Optional verarbeitet ein [lokal gebauter Rust-Codec](MODBUS.md#optionaler-rust-codec)
 die Telegramme. `--rust-modbus` ersetzt keine Port- oder Stationsfreigabe.
+Erkennt der Adapter [vor der FC04-Datenantwort](MODBUS.md#letzte-prüfung-vor-der-fc04-datenantwort)
+einen STOP oder Projektwechsel seit dem Abbild, verwirft er die Antwort
+und schließt die Verbindung. Bereits begonnene Ausgaben sind nicht widerrufbar.
 Für die Modbus-Offline-Prüfung gezielt
 `python3 -B -m unittest test_modbus_read test_modbus_service test_rust_modbus` ausführen.
 Die manuelle Verbindung wurde nicht erprobt; echte TCP-Interoperabilität ist

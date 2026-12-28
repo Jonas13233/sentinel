@@ -396,6 +396,74 @@ class StreamTests(unittest.TestCase):
         self.assertEqual(client.position, len(REFERENCE_REQUEST))
         self.assertEqual(client.send_attempts, 0)
 
+    def test_only_data_uses_final_check_and_every_adu_needs_its_own_sample(self):
+        requests = [adu(b'\x06'), read_request(8, 0), read_request(10),
+                    REFERENCE_REQUEST, REFERENCE_REQUEST, REFERENCE_REQUEST, REFERENCE_REQUEST]
+        client = Client(b''.join(requests))
+        snapshot = Mock(side_effect=[WORDS, None, WORDS, WORDS])
+        current = Mock(side_effect=[True, False])
+        serve_client(client, snapshot, threading.Event(), clock=client.clock,
+                     codec=self.codec, current=current)
+        self.assertEqual(client.sent, [exception(6, 1), exception(4, 3), exception(4, 2),
+                                       exception(4, 4), REFERENCE_REPLY])
+        self.assertEqual((snapshot.call_count, current.call_count), (4, 2))
+        self.assertEqual(client.data[client.position:], REFERENCE_REQUEST)
+
+    def test_final_check_must_confirm_within_installed_timeout_budget(self):
+        for result, delay, stopping, sent in ((True, 0.0009, False, 1), (True, 0.0011, False, 0),
+                                              (True, 2, False, 0), (True, 0, True, 0),
+                                              (1, 0, False, 0), (None, 0, False, 0)):
+            with self.subTest(result=result, delay=delay, stopping=stopping):
+                stop = threading.Event()
+                client = Client(REFERENCE_REQUEST)
+
+                def confirm():
+                    self.assertEqual(client.position, len(REFERENCE_REQUEST))
+                    self.assertAlmostEqual(client.timeout, 1.999)
+                    client.clock.now += delay
+                    if stopping:
+                        stop.set()
+                    return result
+
+                current = Mock(side_effect=confirm)
+                serve_client(client, lambda: WORDS, stop, clock=client.clock,
+                             codec=self.codec, current=current)
+                self.assertEqual(client.send_attempts, sent)
+                current.assert_called_once_with()
+
+    def test_missing_sample_or_disguised_data_cannot_skip_final_check(self):
+        def fake(frame, sample):
+            if frame == REFERENCE_REQUEST:
+                return answer
+            return self.codec(frame, sample)
+
+        for answer in (REFERENCE_REPLY, exception(4, 4) + b'\x00\x01', b'', None):
+            with self.subTest(answer=answer):
+                client = Client(read_request(10) + REFERENCE_REQUEST)
+                snapshot = Mock(return_value=WORDS)
+                current = Mock(return_value=True)
+                serve_client(client, snapshot, threading.Event(), clock=client.clock, codec=fake, current=current)
+                self.assertEqual(client.sent, [exception(4, 2)])
+                snapshot.assert_called_once_with()
+                current.assert_not_called()
+
+    def test_worker_closes_stale_stream_and_accepts_fresh_client(self):
+        old = Client(REFERENCE_REQUEST * 2)
+        new = Client(REFERENCE_REQUEST)
+        listener = Listener([], clients=((old, ("127.0.0.1", 40101)), (new, ("127.0.0.1", 40102))))
+        current = Mock(side_effect=[False, True])
+        reader = ModbusReader(15020, lambda: WORDS, codec=self.codec, current=current,
+                              socket_factory=lambda *_: listener, report=lambda _: None)
+        try:
+            reader.start()
+            self.assertTrue(listener.idle.wait(1))
+        finally:
+            reader.close()
+        self.assertEqual((old.position, old.sent), (len(REFERENCE_REQUEST), []))
+        self.assertEqual(new.sent, [REFERENCE_REPLY])
+        self.assertTrue(old.closed and new.closed and listener.closed.is_set())
+        self.assertEqual(current.call_count, 2)
+
     def test_connection_is_bounded_to_128_adus(self):
         client = Client(REFERENCE_REQUEST * 129)
         snapshot = self.serve(client)
