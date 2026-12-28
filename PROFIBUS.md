@@ -1528,6 +1528,17 @@ Port und die Rundenanzahl. Kein Start über eine Profildatei als Argument.
 Ein eigenes interaktives Linux-Terminal im Zeilenmodus verwenden, keine
 Umleitung, keinen zweiten Leser, keine gemeinsam genutzte Sitzung.
 
+Die Konsole, die einmalige Startbestätigung und die Bedienung verwenden
+im Dienst **denselben Eingabedeskriptor ohne Textpuffer**. So bleibt
+eine weitere lesbare Zeile für die Prüfung vor dem Start sichtbar.
+Voraussetzung ist der normale Linux-Zeilenmodus (`ICANON` an, `EXTPROC`
+aus) von Anfang an. Keine anderen Leser, keine Umstellung während der
+Sitzung. Im Profildialog gilt die Eingabekodierung des Terminals,
+für die Bestätigung die exakte ASCII-Zeile mit Enter. Dialogzeilen
+ab 4096 Byte einschließlich Zeilenende, ein fehlendes Zeilenende oder
+mehrere Zeilen in einem Lesezugriff führen zum Abbruch. Befehle einzeln
+nach Aufforderung eingeben, nicht als Befehlsblock einfügen.
+
 1. Wie [oben](#mischprofil-in-den-ram-übernehmen) das Profil prüfen,
    ausdrücklich übernehmen und die Stand-ID kontrollieren. Weder der
    Prozessstart noch die Übernahme öffnet den Adapter.
@@ -1540,9 +1551,10 @@ Umleitung, keinen zweiten Leser, keine gemeinsam genutzte Sitzung.
    Start des Busarbeiters prüft die Bedienung das Terminal. Erst nach
    der zweiten Prüfung darf der Arbeiter den Adapterpfad auflösen.
    Bereits lesbare Eingabe, EOF oder ein Lesefehler verhindern die
-   Freigabe. Erst danach eintreffende Befehle können sich mit dem
-   Öffnen überschneiden. Der
-   Arbeiter führt Prüfung, Nullrunden, Berechnung und Abschluss unabhängig
+   Freigabe. Die letzte Abfrage und die Freigabe sind nicht atomar.
+   Befehle, die erst nach dieser Abfrage eintreffen, können sich mit dem
+   Öffnen überschneiden, auch wenn sie noch vor der Freigabe eintreffen.
+   Der Arbeiter führt Prüfung, Nullrunden, Berechnung und Abschluss unabhängig
    von Browser und weiteren Befehlen aus. Die Grenzen **1–256 Runden,
    höchstens drei Stationen und 10 s für Vor- und Rechenrunden** bleiben.
 3. Währenddessen `stand` und Enter: Momentaufnahme mit Lauf-ID,
@@ -1590,6 +1602,15 @@ ersetzen eine unabhängige Abschaltung. Kein Hintergrundbetrieb, kein
 automatischer Wiederanlauf und keine neue Fernsteuerung oder Rollenprüfung.
 `test_shadow_service.py` verwendet Testterminals, eine lokale anonyme Pipe
 und Speichertransport – kein reales Terminal, Gerät oder PROFIBUS-Netz.
+
+Offline-Nachweis: `python3 -B -m unittest test_shadow_service.ServiceInput`.
+Bei einer anonymen Pipe mit nachgebildeten Terminalmerkmalen konnte der
+frühere Textleser ein direkt nach der Bestätigung folgendes `stop`
+vorab lesen. Der Dienst sah es nicht und meldete nach 18 Nulltransfers
+am Speicherbus Erfolg. Jetzt verhindert sowohl ein gemeinsamer Lesezugriff
+auf beide Zeilen als auch ein beim Start noch lesbares `stop` die
+Adapteröffnung. Kein Beleg, dass der frühere Fehler an einem echten
+Terminal auftrat.
 
 ### Kopierten Dienststand lokal vergleichen
 

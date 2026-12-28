@@ -12,6 +12,8 @@ from shadow_events import reason
 
 
 _FRESH_NS = 300_000_000
+# Linux asm-generic/termbits.h (auch für Python ohne termios.EXTPROC).
+_EXTPROC = getattr(termios, "EXTPROC", 0x10000)
 
 
 class Progress:
@@ -50,10 +52,45 @@ class Terminal:
     def __init__(self):
         self.fd = sys.stdin.fileno()
         self.output = sys.stdout.fileno()
-        if not sys.stdin.isatty() or not sys.stdout.isatty() or not termios.tcgetattr(self.fd)[3] & termios.ICANON:
-            raise ValueError("Für den Dienst ist ein interaktives Terminal im Zeilenmodus erforderlich.")
+        self._check_terminal()
         self._poll = select.poll()
         self._poll.register(self.fd, select.POLLIN)
+
+    def _check_terminal(self):
+        try:
+            flags = termios.tcgetattr(self.fd)[3]
+            canonical = flags & termios.ICANON and not flags & _EXTPROC
+        except (termios.error, OSError):
+            raise WireError("Terminalmodus nicht lesbar.") from None
+        if (not canonical or sys.stdin.fileno() != self.fd or sys.stdout.fileno() != self.output
+                or not sys.stdin.isatty() or not sys.stdout.isatty()):
+            raise WireError("Für den Dienst ist ein unverändertes Terminal im Zeilenmodus erforderlich.")
+
+    def _read_line(self, limit):
+        # Linux ICANON liefert je read höchstens eine Zeile. Kein Textpuffer:
+        # Folgeeingaben müssen für poll vor der Arbeiterfreigabe sichtbar bleiben.
+        self._check_terminal()
+        data = os.read(self.fd, min(limit, 4096))
+        self._check_terminal()
+        if not data:
+            return b""
+        # Bei 4096 Bytes kann die Zeilendisziplin schon Zeichen verworfen haben.
+        if len(data) >= 4096 or not data.endswith(b"\n") or data.count(b"\n") != 1:
+            raise WireError("Dienstbefehl zu lang, unvollständig oder mehrdeutig.")
+        return data
+
+    def readline(self, limit):
+        data = self._read_line(limit)
+        try:
+            return data.decode(sys.stdin.encoding or "utf-8")
+        except (UnicodeError, LookupError):
+            raise WireError("Dienstbefehl passt nicht zur Terminalkodierung.") from None
+
+    def confirm(self, key):
+        from runner_service import _write
+        self._check_terminal()
+        _write(sys.stdout, f"Zum einmaligen Start exakt eingeben: {key}")
+        return self._read_line(256) == key.encode("ascii") + b"\n"
 
     @staticmethod
     def _once(fd, operation, data):
@@ -69,7 +106,9 @@ class Terminal:
                 os.set_blocking(fd, True)
 
     def read(self, timeout_ms):
+        self._check_terminal()
         ready = self._poll.poll(timeout_ms)
+        self._check_terminal()
         if not ready:
             return None
         if ready != [(self.fd, select.POLLIN)]:

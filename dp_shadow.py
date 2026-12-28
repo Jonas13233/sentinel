@@ -374,7 +374,9 @@ class _ShadowLink(MixedDiagnosticLink):
 
 
 def _run(port, scan, rounds, *, events=None, service=False, diagnosis=None, fdl=None,
-         zero=None, diag_request=None, setup=None):
+         zero=None, diag_request=None, setup=None, terminal=None):
+    if service != (terminal is not None):
+        raise WireError("Bedienterminal passt nicht zum Dienstmodus.")
     stopped = False
 
     def stop(signum, frame):
@@ -407,8 +409,8 @@ def _run(port, scan, rounds, *, events=None, service=False, diagnosis=None, fdl=
             for sig in signals:
                 previous[sig] = signal.signal(sig, stop)
             if service:
-                from shadow_service import Terminal, supervise
-                trace = supervise(exchange, lambda: stopped, Terminal(), events.service_identity, rounds)
+                from shadow_service import supervise
+                trace = supervise(exchange, lambda: stopped, terminal, events.service_identity, rounds)
             else:
                 trace = exchange(lambda: stopped)
         finally:
@@ -479,9 +481,14 @@ def main(argv=None):
         if args.rust_scan:
             from rust_scan import RustScan
             backend = RustScan()
+        terminal = None
+        if args.service:
+            from shadow_service import Terminal
+            terminal = Terminal()
         if args.console:
             from profile_console import select_profile
-            job = select_profile(sys.stdin, sys.stdout, allow_shadow=active, rust_backend=backend)
+            reader = terminal if args.service else sys.stdin
+            job = select_profile(reader, sys.stdout, allow_shadow=active, rust_backend=backend)
             if job is None:
                 return 0
             raw = job.source
@@ -518,11 +525,13 @@ def main(argv=None):
                   "Jede andere Eingabe bricht ab. Kein automatischer Wiederanlauf.")
             key += " DIENST"
         key += " " + secrets.token_hex(8)
-        if input(f"Zum einmaligen Start exakt eingeben: {key}\n") != key:
+        confirmed = (terminal.confirm(key) if args.service
+                     else input(f"Zum einmaligen Start exakt eingeben: {key}\n") == key)
+        if confirmed is not True:
             raise ValueError("Keine Bestätigung. Kein Adapter geöffnet.")
         events = ShadowEvents(digest, job.installation if job else None, target_digest=target_digest)
         try:
-            trace = _run(port, scan, rounds, events=events, service=args.service,
+            trace = _run(port, scan, rounds, events=events, service=args.service, terminal=terminal,
                          diagnosis=diagnosis, fdl=fdl, zero=zero, diag_request=diag_request, setup=setup)
         except (Exception, KeyboardInterrupt, SystemExit) as exc:
             events.failed(exc)

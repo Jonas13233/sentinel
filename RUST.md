@@ -24,6 +24,14 @@ Bei nativer DP-Dekodierung prüft der Kern außerdem ein stationsabhängiges
 Muster mit gesetztem höchstem Eingangsbit gegen Python. Die Vorprüfung
 belegt keine allgemeine Gleichheit.
 
+Beim [begrenzten Vordergrunddienst](PROFIBUS.md#begrenzter-vordergrunddienst-für-mischprofile)
+liest derselbe Python-Terminaladapter vom ersten Konsolenbefehl bis
+zur letzten STOP-Abfrage direkt vom Eingabedeskriptor. Der Wechsel zu
+einem zweiten gepufferten Leser könnte ausstehende Befehle verdecken.
+Die Prüfung des Terminalmodus und die Abfragen vor der Arbeiterfreigabe
+sind unabhängig von der Wahl des Scankerns und nicht Teil von
+`Runtime.scan()`. Keine weitere Eingabequelle in der Rust-Bibliothek.
+
 ## Bauen und prüfen
 
 Nur im vertrauenswürdigen, vor fremden Schreibzugriffen geschützten

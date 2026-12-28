@@ -627,6 +627,9 @@ Aktive Aufrufe benötigen die gemeinsame
 Nach einem unklaren Abschluss bleibt ein weiterer Versuch gesperrt.
 Optional bleibt die lokale Konsole als [begrenzter Vordergrunddienst](PROFIBUS.md#begrenzter-vordergrunddienst-für-mischprofile)
 während genau eines bestätigten Nullversuchs für `stand` und `stop` bedienbar.
+Im Dienst ein eigenes Linux-Terminal im normalen Zeilenmodus verwenden.
+Jeden Befehl einzeln mit Enter abschließen. Schon vor der Arbeiterfreigabe
+prüft der Dienst auf ausstehende Eingaben.
 `stand` zeigt die Hashes des übernommenen Profils und bei frischer
 Momentaufnahme ab dem zweiten Scan die bisherigen Scan-Startabstände.
 Nur mit Testdoubles geprüft, keine Inbetriebnahmefreigabe.

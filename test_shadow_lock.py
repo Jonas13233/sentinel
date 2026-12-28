@@ -165,8 +165,11 @@ cli._run("/synthetic", cli.ProfileScan(encode()), 1)
         with (redirect_stdout(out), redirect_stderr(err), patch.object(cli.sys, "stdin", script),
               patch.object(cli.secrets, "token_hex", side_effect=["aa"*8, "bb"*16, "cc"*8]),
               patch("builtins.input", side_effect=lambda text: text.split(": ", 1)[1].strip()) as ask,
+              patch("shadow_service.Terminal") as terminal,
               patch.object(cli, "_pinned_port") as opened):
+            terminal.return_value.readline.side_effect = script.readline
             code = cli.main([*mode, "--port", "/synthetic", "--rounds", "1"])
+            terminal.return_value.confirm.assert_not_called()
         return code, out.getvalue(), err.getvalue(), ask.call_count, opened.call_count
 
     def test_missing_shutdown_reply_blocks_reconfirmed_run(self):

@@ -26,6 +26,148 @@ CODE, STAND, NONCE = "11"*8, "22"*16, "33"*8
 ARGS = ["--service", "--console", "--port", "/synthetic", "--rounds", "2"]
 
 
+class ServiceInput(unittest.TestCase):
+    """Echte Pipe und poll; nur die Terminaleigenschaften und der Bus sind nachgebildet."""
+
+    def dialog(self, *, trailing=b"", split=False, burst=False, fault=None, encoding="utf-8"):
+        bus = Bus()
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        path = root / "Prüfung mit Leerzeichen.json"
+        path.write_bytes(encode())
+        key = f"NULLRUN M0 S1 S2 S3 2 {sha256(encode()).hexdigest()[:12]} {STAND} DIENST {NONCE}"
+        commands = [f"pruefen {path}", f"uebernehmen {CODE}", f"nulllauf {STAND}", key]
+        lines = [(command + "\n").encode(encoding) for command in commands]
+        lines[-1] += trailing
+        raw_read = os.read
+        r, w = os.pipe2(os.O_NONBLOCK)
+        self.addCleanup(os.close, w)
+        reader = os.fdopen(r, "r", encoding=encoding)
+        self.addCleanup(reader.close)
+        reader.isatty = lambda: True
+        attrs = [0, 0, 0, termios.ICANON]
+        if burst:
+            os.write(w, b"".join(lines))
+        prompts = []
+
+        class Output(StringIO):
+            def fileno(self):
+                return w
+
+            def isatty(self):
+                return True
+
+            def write(self, text):
+                if not burst:
+                    for index, marker in enumerate(("nulllauf ID →", "Nach Abgleich:", "STOP · RAM-Stand",
+                                                    "Zum einmaligen Start exakt eingeben:")):
+                        if marker in text:
+                            prompts.append(index)
+                            if index == 3:
+                                if fault == "short":
+                                    return len(text) - 1
+                                if fault == "mode":
+                                    attrs[3] |= service._EXTPROC
+                                if fault == "wrong":
+                                    os.write(w, b"nein\n")
+                                    break
+                            os.write(w, lines[index])
+                            break
+                return super().write(text)
+
+            def flush(self):
+                if fault == "flush" and 3 in prompts:
+                    raise OSError
+                super().flush()
+
+        def read(fd, count):
+            # ICANON liefert bei der Bestätigung nur die erste Zeile.
+            # Bei der normalen Pipe kämen beide mit demselben read zurück.
+            if fd == r and split and count == 256:
+                count = len(key) + 1
+            return raw_read(fd, count)
+
+        output, error = Output(), StringIO()
+        with (redirect_stdout(output), redirect_stderr(error),
+              patch.object(cli.shadow_lock, "_ROOT", root),
+              patch.object(service.sys, "stdin", reader),
+              patch.object(service.termios, "tcgetattr", return_value=attrs),
+              patch.object(service.os, "read", read),
+              patch("builtins.input", side_effect=AssertionError),
+              patch.object(reader, "readline", side_effect=AssertionError),
+              patch.object(cli.secrets, "token_hex", side_effect=[CODE, STAND, NONCE]),
+              patch.object(cli, "_pinned_port", return_value=nullcontext("synthetic")) as opened,
+              patch.object(cli._ShadowLink, "__enter__", lambda link: bus.bind(link)),
+              patch.object(live_wire, "monotonic", lambda: bus.now),
+              patch.object(cli, "monotonic_ns", lambda: round(bus.now * 1e9)),
+              patch.object(service, "monotonic_ns", lambda: round(bus.now * 1e9))):
+            code = cli.main(ARGS)
+        self.assertEqual(prompts, [] if burst else [0, 1, 2, 3])
+        self.assertFalse((root / cli.shadow_lock._NAME).exists())
+        self.assertNotIn(key, error.getvalue())
+        if fault or trailing or burst:
+            self.assertEqual((code, opened.call_count, bus.dx), (1, 0, 0), error.getvalue())
+            self.assertNotIn("SENTINEL-MISCHLAUF", output.getvalue())
+            self.assertNotIn(" IW=", output.getvalue())
+        else:
+            self.assertEqual((code, opened.call_count, bus.dx, bus.closed), (0, 1, 18, True), error.getvalue())
+            self.assertIn("SENTINEL-MISCHLAUF", output.getvalue())
+            self.assertTrue(all(not any(req.du) for req in bus.requests if req.kind == "dx"))
+        return error.getvalue()
+
+    def test_pipe_read_ahead_and_pending_command_never_open(self):
+        self.assertIn("mehrdeutig", self.dialog(burst=True, trailing=b"stop\n"))
+        for data in (b"stop\n", b"stand\n", b"ende\n", b"stop", b"\n"):
+            with self.subTest(data=data):
+                self.assertIn("mehrdeutig", self.dialog(trailing=data))
+                self.assertIn("ausstehende Terminaleingabe", self.dialog(trailing=data, split=True))
+
+    def test_single_lines_with_configured_path_encoding_and_memory_bus(self):
+        for encoding in ("utf-8", "latin-1"):
+            with self.subTest(encoding=encoding):
+                self.assertEqual(self.dialog(encoding=encoding), "")
+
+    def test_invalid_confirmation_mode_and_prompt_failure(self):
+        for fault in ("wrong", "mode", "short", "flush"):
+            with self.subTest(fault=fault):
+                self.assertTrue(self.dialog(fault=fault))
+
+    def test_command_limits_and_invalid_terminal_during_poll(self):
+        with (patch.object(service.sys, "stdin") as reader, patch.object(service.sys, "stdout"),
+              patch.object(service.termios, "tcgetattr") as modes,
+              patch.object(service.select, "poll") as poll, patch.object(service.os, "read") as read):
+            reader.fileno.return_value = 22
+            reader.encoding = "utf-8"
+            canonical = [0, 0, 0, termios.ICANON]
+            external = [0, 0, 0, termios.ICANON | service._EXTPROC]
+            modes.return_value = external
+            with self.assertRaises(live_wire.WireError):
+                service.Terminal()
+            modes.return_value = canonical
+            terminal = service.Terminal()
+            for data in (b"x" * 4095 + b"\n", b"\xff\n", b"stand", b"stand\nstop\n"):
+                read.return_value = data
+                with self.assertRaises(live_wire.WireError):
+                    terminal.readline(4097)
+            read.return_value = b"x" * 4094 + b"\n"
+            self.assertEqual(len(terminal.readline(4097)), 4095)
+            read.return_value = b""
+            self.assertEqual(terminal.readline(4097), "")
+            poll.return_value.poll.return_value = []
+            modes.side_effect = [canonical, external, termios.error("intern")]
+            for _ in range(2):
+                with self.assertRaises(live_wire.WireError) as fault:
+                    terminal.read(0)
+                self.assertNotIn("intern", str(fault.exception))
+
+    def test_no_service_fallback_without_the_dialog_terminal(self):
+        with patch.object(cli.shadow_lock, "restart_lock", side_effect=AssertionError):
+            for flag, terminal in ((True, None), (False, Mock())):
+                with self.assertRaisesRegex(live_wire.WireError, "Dienstmodus"):
+                    cli._run("/synthetic", cli.ProfileScan(encode()), 1, service=flag, terminal=terminal)
+
+
 class ServiceTests(unittest.TestCase):
     def setUp(self):
         tmp = TemporaryDirectory()
@@ -88,13 +230,16 @@ class ServiceTests(unittest.TestCase):
             self.handlers[sig] = fn
             return old
 
-        def confirm(prompt):
-            self.assertIn(key, prompt)
+        def confirm(request):
+            self.assertEqual(request, key)
             self.path.write_bytes(encode(master=9))
-            return key if answer is None else answer
+            return answer is None or answer == key
+
+        self.terminal.readline.side_effect = script.readline
 
         with (redirect_stdout(output), redirect_stderr(error), patch.object(cli.sys, "stdin", script),
-              patch("builtins.input", side_effect=confirm) as ask,
+              patch("builtins.input", side_effect=AssertionError),
+              patch.object(self.terminal, "confirm", side_effect=confirm) as ask,
               patch.object(service, "Terminal", return_value=self.terminal),
               patch.object(service, "Thread", Worker),
               patch.object(cli, "_pinned_port", return_value=nullcontext("synthetic")) as opened,
@@ -562,7 +707,7 @@ class ServiceTests(unittest.TestCase):
               patch.object(service.select, "poll") as poll, patch.object(service.os, "read") as read):
             reader.fileno.return_value = 22
             modes.return_value = [0]*4
-            with self.assertRaises(ValueError):
+            with self.assertRaises(live_wire.WireError):
                 service.Terminal()
             modes.return_value = [0, 0, 0, termios.ICANON]
             terminal = service.Terminal()
@@ -624,8 +769,8 @@ class ServiceTests(unittest.TestCase):
             handlers[sig] = fn
 
         with (patch.object(cli.signal, "signal", side_effect=replace),
-              patch.object(service, "Terminal"), patch.object(service, "supervise", return_value="Erfolg"),
+              patch.object(service, "supervise", return_value="Erfolg"),
               self.assertRaises(live_wire._Stop)):
             cli._run("synthetic", cli.ProfileScan(encode()), 2,
-                     events=cli.ShadowEvents("a"*64, STAND, target_digest="b"*64), service=True)
+                     events=cli.ShadowEvents("a"*64, STAND, target_digest="b"*64), service=True, terminal=Mock())
         self.assertTrue(all(h is None for h in handlers.values()))
