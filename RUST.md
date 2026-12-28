@@ -36,6 +36,16 @@ Die Prüfung des Terminalmodus und die Abfragen vor der Arbeiterfreigabe
 sind unabhängig von der Wahl des Scankerns und nicht Teil von
 `Runtime.scan()`. Keine weitere Eingabequelle in der Rust-Bibliothek.
 
+Die [Fristaufsicht](PROFIBUS.md#wenn-der-busarbeiter-nicht-zurückkehrt)
+bleibt beim Python-Terminaladapter. Sie muss auch dann prüfen, wenn der
+Busarbeiter in einem Treiber oder einem nativen Prüfaufruf wartet und
+gar kein neuer Scan beginnt. Der Arbeiter veröffentlicht sein aktuelles
+Zeitfenster als unveränderliches Tupel. Die Aufsicht setzt Abbruchflags,
+ohne den Adapter oder den Scankern aufzurufen. Eine weitere Prüfung nur
+im Rust-Scan würde diesen Stillstand nicht erkennen. Kein zweiter
+Portbesitzer, keine neue ABI, kein unabhängiger Hardware-Watchdog und
+keine Aussage über die Scangeschwindigkeit.
+
 Der optionale [Standkanal](PROFIBUS.md#lokaler-standkanal-ohne-prozesswerte)
 bleibt beim selben Python-Bedienablauf: Er prüft die Identität des
 veröffentlichten Fortschrittstupels nach der Terminalabfrage und schreibt

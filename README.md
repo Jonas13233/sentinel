@@ -736,6 +736,10 @@ Jeden Befehl einzeln mit Enter abschließen. Schon vor der Arbeiterfreigabe
 prüft der Dienst auf ausstehende Eingaben.
 `stand` zeigt die Hashes des übernommenen Profils und bei frischer
 Momentaufnahme ab dem zweiten Scan die bisherigen Scan-Startabstände.
+Die [Dienstaufsicht](PROFIBUS.md#wenn-der-busarbeiter-nicht-zurückkehrt)
+prüft laufende Zeitfenster auch ohne Bedienbefehl. Sie kann bei einer
+Überschreitung STOP anfordern und warnen, aber keinen blockierten
+Treiber unterbrechen. Die Startsperre bleibt bei einem Abbruch bestehen.
 Nur mit Testdoubles geprüft, keine Inbetriebnahmefreigabe.
 Optional vergleicht ein [lokaler Standkanal](PROFIBUS.md#lokaler-standkanal-ohne-prozesswerte)
 Zwischenstände ohne manuelles Kopieren mit einer Offline-Datei.

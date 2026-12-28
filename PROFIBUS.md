@@ -1876,7 +1876,8 @@ nach Aufforderung eingeben, nicht als Befehlsblock einfügen.
    Nach dem Formatieren prüft der Dienst den Stand erneut. Ist der
    Scan inzwischen zu alt, die Uhr zurückgesprungen oder der Stand
    ersetzt worden, erscheint statt der Zwischenwerte „Momentaufnahme
-   überholt“. Bei Bedarf erneut `stand` eingeben.
+   überholt“. Bei Bedarf erneut `stand` eingeben. Bei einem erkannten
+   Fristfehler des Versuchs hat die Abbruchwarnung Vorrang.
    Die Zeile altert nach der Ausgabe; sie ist weder eine laufende Anzeige
    noch eine elektrische Rückmeldung oder die abschließende Vergleichszeile.
 4. `stop` und Enter, `ende`, Ctrl+C, SIGTERM oder SIGHUP fordern den
@@ -1918,6 +1919,52 @@ am Speicherbus Erfolg. Jetzt verhindert sowohl ein gemeinsamer Lesezugriff
 auf beide Zeilen als auch ein beim Start noch lesbares `stop` die
 Adapteröffnung. Kein Beleg, dass der frühere Fehler an einem echten
 Terminal auftrat.
+
+#### Wenn der Busarbeiter nicht zurückkehrt
+
+Im Dienst prüft die Terminalbedienung auch ohne `stand` die jeweils
+früheste vom Busarbeiter gesetzte Grenze. Sie verwendet dieselbe monotone
+Zeitbasis: 4 s Einrichtung, ab der ersten Bereitschaftsanforderung
+zusätzlich 300 ms, bei Vor- und Rechenrunden 300 ms je Runde bzw. seit
+dem letzten Scanstart und insgesamt 10 s. Die zulässigen Abschlussversuche
+haben ein eigenes Fenster von 600 ms. **Das Erreichen der Grenze zählt
+bereits als Fehler.** Die Bedienung fordert höchstens 50 ms Wartezeit an,
+bei bekanntem kürzerem Rest auf volle Millisekunden aufgerundet. Ein
+neues Fenster kann in einer schon laufenden Wartezeit beginnen.
+
+Bei erkannter Überschreitung fordert die Aufsicht STOP an, schließt den
+optionalen Standkanal und versucht einmal, am Terminal zu warnen, etwa:
+
+> Dienstaufsicht: Zeitgrenze des Prüflaufs erreicht. STOP angefordert. Abschluss ausstehend · keine AUS-Bestätigung.
+
+Auch bei einem Fehler der Prüfuhr oder einer misslungenen Warnung bleibt
+der Versuch abgebrochen. Die Aufsicht wartet auf denselben Busarbeiter.
+Sie öffnet keinen weiteren Port und schließt dem Arbeiter den Adapter
+nicht unter der Hand. Nach STOP nimmt sie keine weiteren Befehle an,
+beobachtet aber das Abschlussfenster weiter. Ein vom Arbeiter gemeldeter
+Zeitfehler bleibt auch beim Wechsel in den Abschluss oder bei einem
+hängenden Schließen erkennbar. Kein Erfolgsbericht, keine Vergleichszeile,
+keine automatische Aufhebung der Startsperre.
+
+Vor einer weiteren regulären Schreibübergabe prüft der Arbeiter die
+Dienstflags auch nach der letzten Zeitabfrage. Ein abgelaufenes
+Abschlussfenster erlaubt keine weiteren Nullanforderungen. Ein früherer
+STOP verhindert dagegen nicht die getrennt zulässigen Abschlussversuche
+bei eindeutiger Buslage. **Eine Abbruchanforderung unterbricht keinen
+laufenden Treiberaufruf.** Die letzte Prüfung und der Schreibaufruf sind
+nicht atomar. Für Pfadauflösung, Adapteröffnung und Schließen kommt keine
+neue Frist hinzu. Hängen der Prozess, die Bedienung oder die Ausgabe,
+können Erkennung, Warnung oder Abschluss ausbleiben. Bei Unklarheit
+unabhängig abschalten und vor Ort prüfen.
+
+Offline-Nachweis: `python3 -B -m unittest test_shadow_watch test_shadow_service`.
+Bei einem Halt vor dem zehnten Datenaustausch fordert der Dienst schon
+vor der Rückkehr des Arbeiters STOP an. Nach der Rückkehr folgen im
+eindeutigen Dreistationen-Test nur noch die sechs Abschlussanforderungen
+mit Nullausgängen. Der Versuch scheitert trotz beantworteter
+Abschlussrunden. Kontrollierte Uhr und Speicherbus, keine gemessene
+Reaktionszeit auf dem Pi. Der Rust-Paketfall benötigt die lokal gebaute
+[Scanbibliothek](RUST.md).
 
 ### Lokaler Standkanal ohne Prozesswerte
 

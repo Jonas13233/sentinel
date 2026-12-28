@@ -143,7 +143,7 @@ class _ShadowLink(MixedDiagnosticLink):
         if ready and not self._verified:
             # Schon die erste Bereitschaftsantwort kann im Decoder warten.
             # Das 300-ms-Fenster beginnt daher vor ihrer Anforderung.
-            self._deadline = min(self._deadline, self._last + _FRESH_NS)
+            self._budget(min(self._deadline, self._last + _FRESH_NS))
         d = self._diag(a)
         if d is None or d.ident != layout.ident:
             raise WireError(f"S{a}: Identnummer fehlt oder weicht ab.")
@@ -196,12 +196,27 @@ class _ShadowLink(MixedDiagnosticLink):
             replies[address] = bytes(frame.du)
         return replies
 
+    def _budget(self, deadline):
+        self._deadline = deadline
+        if self._progress is not None:
+            # Eine neue, unteilbar lesbare Referenz auch bei gleichem Endzeitpunkt.
+            self._progress.window = (self._last, deadline)
+
+    def _time_error(self, message):
+        if self._progress is not None:
+            # Auch beim Wechsel in den Abschluss und beim Schließen sichtbar lassen.
+            self._progress.time_error = message
+        return WireError(message)
+
     def _now(self):
-        now = monotonic_ns()
+        try:
+            now = monotonic_ns()
+        except Exception as exc:
+            raise self._time_error("Prüfuhr nicht lesbar.") from exc
         if type(now) is not int or now < 0:
-            raise WireError("Ungültige Prüfuhr.")
+            raise self._time_error("Ungültige Prüfuhr.")
         if now < self._last:
-            raise WireError("Rückläufige Prüfuhr.")
+            raise self._time_error("Rückläufige Prüfuhr.")
         self._last = now
         return now
 
@@ -216,7 +231,7 @@ class _ShadowLink(MixedDiagnosticLink):
         # und auch einen STOP während der Zeitabfrage noch erkennen.
         self._check_stop()
         if self._now() >= self._deadline:
-            raise WireError("Zeitgrenze des Prüflaufs erreicht.")
+            raise self._time_error("Zeitgrenze des Prüflaufs erreicht.")
         self._check_stop()
         return False
 
@@ -229,11 +244,17 @@ class _ShadowLink(MixedDiagnosticLink):
             self._activity("Unerwarteter Empfang während der Sendevorbereitung.")
         self._check_stop()
         # Auch eine verzögerte letzte Abbruchabfrage darf die Frist
-        # nicht verlängern. Danach nur noch die Generation lesen.
+        # nicht verlängern. Danach nur noch Generation und Dienstflags lesen.
         if self._now() >= self._deadline:
-            raise WireError("Zeitgrenze des Prüflaufs erreicht.")
+            raise self._time_error("Zeitgrenze des Prüflaufs erreicht.")
         if not self._ending and self._scan.stop_generation != self._generation:
             raise WireError("STOP-Generation geändert.")
+        progress = self._progress
+        if progress is not None:
+            if progress.expired is not None and progress.expired is progress.window:
+                raise WireError("Zeitfenster durch Dienstaufsicht gesperrt.")
+            if not self._ending and progress.stopping:
+                raise _Stop()
 
     def _finish(self, uncertain):
         if self._contended:
@@ -251,7 +272,7 @@ class _ShadowLink(MixedDiagnosticLink):
             try:
                 # Kein neues Budget nach STOP, Phasenmeldung oder Busruhe.
                 if self._verified:
-                    self._deadline = self._now() + _END_NS
+                    self._budget(self._now() + _END_NS)
                     self._ending = True
             finally:
                 self._scan.stop()
@@ -278,7 +299,7 @@ class _ShadowLink(MixedDiagnosticLink):
             self._generation = self._scan.stop_generation
             self._cancel = cancel
             self._ending = False
-            self._deadline = self._now() + _SYNC_NS
+            self._budget(self._now() + _SYNC_NS)
             trace = ShadowTrace()
             trace.claim()
             configuring = None
@@ -320,9 +341,10 @@ class _ShadowLink(MixedDiagnosticLink):
                 for index in range(rounds + 2):
                     phase, number = ("Vorrunde", index + 1) if index < 2 else ("Rechenrunde", index - 1)
                     self._guard()
-                    self._deadline = min(end, self._last + _FRESH_NS)
+                    deadline = min(end, self._last + _FRESH_NS)
                     if previous is not None:
-                        self._deadline = min(self._deadline, previous + _FRESH_NS)
+                        deadline = min(deadline, previous + _FRESH_NS)
+                    self._budget(deadline)
                     replies = self._round()
                     if index < 2:
                         if index == 1:
@@ -359,7 +381,11 @@ class _ShadowLink(MixedDiagnosticLink):
                 raise
             finally:
                 try:
-                    self._shutdown(not complete)
+                    try:
+                        self._shutdown(not complete)
+                    finally:
+                        if self._progress is not None:
+                            self._progress.window = None
                 except (Exception, KeyboardInterrupt, SystemExit) as exc:
                     self._mark("Abschlussfehler", error=exc)
                     raise
@@ -384,12 +410,17 @@ def _run(port, scan, rounds, *, events=None, service=False, diagnosis=None, fdl=
             or (engineering is not None and (not service or status_fd is not None))):
         raise WireError("Bedienterminal passt nicht zum Dienstmodus.")
     stopped = False
+    active = None
 
     def stop(signum, frame):
         nonlocal stopped
         stopped = True
+        if active is not None:
+            active.stopping = True
 
     def exchange(cancel, progress=None):
+        nonlocal active
+        active = progress
         if cancel():
             raise _Stop()
         arm()

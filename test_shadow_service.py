@@ -406,7 +406,10 @@ class ServiceTests(unittest.TestCase):
             code, _, err, _, _ = self.invoke(args=[*ARGS[:-1], "3"])
         self.assertEqual((code, self.bus.dx), (1, 18))
         self.assertIn("Zeitgrenze", err)
-        self.terminal.show.assert_called_once_with("Momentaufnahme überholt · stand erneut anfordern.")
+        self.terminal.show.assert_called_once()
+        warning = self.terminal.show.call_args.args[0]
+        self.assertIn("Dienstaufsicht: Zeitgrenze", warning)
+        self.assertNotIn("Min/Mittel/Max", warning)
 
     def test_status_age_boundary_and_clock_reversal_before_publication(self):
         for last, valid in ((300_000_099, True), (300_000_100, False), (199, False)):
@@ -502,7 +505,10 @@ class ServiceTests(unittest.TestCase):
         code, _, err, _, _ = self.invoke(command=late)
         self.assertEqual((code, self.bus.dx), (1, 15))
         self.assertIn("Zeitgrenze", err)
-        self.assertIn("kein frischer Scan bestätigt", self.terminal.show.call_args.args[0])
+        warning = self.terminal.show.call_args.args[0]
+        self.assertIn("Dienstaufsicht: Zeitgrenze", warning)
+        self.assertIn("STOP angefordert", warning)
+        self.assertNotIn("letzter Scanstart", warning)
 
     def test_stop_after_serialization_no_second_scan_and_shutdown_only(self):
         code, _, err, _, opens = self.invoke(command=b"stop\n")
