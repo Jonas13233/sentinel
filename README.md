@@ -533,7 +533,13 @@ am Simulatorserver prüfen und sie anschließend im Entwurf ergänzen.
 [lokale Prüfung per CLI](PROFIBUS.md#mischprofil-ohne-bus-prüfen).
 Keine Busöffnung und keine Änderung am folgenden Festplan.
 
-Für symbolisches ST **V2-Symbole auf Mischprofilkanäle legen** öffnen.
+Unter **ST- und KOP-Symbole auf Mischprofilkanäle legen** lässt sich ein
+[Kontaktplan V3 lokal zuordnen](PROFIBUS.md#kontaktplan-als-mischprofil-prüfen).
+**KOP V3 öffnen** zeigt nur verwendete Ein- und Ausgänge an. Nach der
+Bitwahl die Kanaldatei herunterladen und mit dem Originalprojekt über
+`profile_map.py --kop` prüfen. Keine Übernahme oder Gerätefreigabe.
+
+Für symbolisches ST im selben Bereich **V2-Projekt öffnen** wählen.
 Die [Schrittfolge zum Beispiel](PROFIBUS.md#v2-symbole-im-mischprofil-zuordnen)
 zeigt die Bitwahl für Start und Lampe, das Speichern der Kanaldatei und
 die separate Prüfung von Zieltext und Nullbild. Danach lässt sich per

@@ -190,6 +190,11 @@ Pi-Zyklustakts oder von Echtzeitverhalten.
 
 ## KOP und Mischprofil vergleichen
 
+Die grafische Zuordnung verwendet den vorhandenen Projektleser im Browser.
+Dateiauswahl, Kanalknöpfe und WebCrypto bleiben in JavaScript. Der Browser
+führt für die Zuordnung keine Scans aus. Eine zweite Übersetzung oder ein
+zusätzlicher Rust-Kern im Browser ist dafür nicht nötig.
+
 Bei der [expliziten V3-Übersetzung](PROFIBUS.md#kontaktplan-als-mischprofil-prüfen)
 bleiben Prüfung der Dateien, Kanalauflösung und Erzeugung des Zieltexts
 in Python. Sie verwenden den bestehenden KOP-Compiler und ST-Parser im

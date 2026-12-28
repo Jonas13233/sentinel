@@ -81,7 +81,9 @@
   padding: .3rem;
   border-top: 1px solid #b2c7d7;
 }
-.simulator #pm-review { padding: .6rem; color: #162f47; background: #eef5fb; }
+.simulator #pm-review, .simulator #pm-kop { padding: .6rem; color: #162f47; background: #eef5fb; }
+.simulator #pm-kop { margin-block: .6rem; border-left: .25rem solid #31718b; }
+.simulator #pm-kop pre { margin: 0; user-select: all; }
 .simulator #pm-probe, .simulator #pm-package {
   border-top: 1px solid #647c93;
   padding-top: .65rem;

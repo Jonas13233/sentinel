@@ -69,7 +69,7 @@ Live-Konfiguration und legt keine Zuordnung zum ST- oder Simulatorprojekt an.
 
 Im Projektbaum **ET 200L · Mischprofil** wählen. Das ist ein eigener
 Entwurf ohne Verbindung zu einem laufenden Projekt. Änderungen gelten
-weder für die grafische V2-Kanalzuordnung noch für den Live-Dienst.
+weder für die grafische V2-/V3-Kanalzuordnung noch für den Live-Dienst.
 
 1. **Beispiel laden** und Ersatz bestätigen. Alternativ **Profil öffnen**
    und [mischprofil.shadow.json](examples/mischprofil.shadow.json)
@@ -511,7 +511,7 @@ für einen aktiven Versuch.
 1. Im Projektbaum **ET 200L · Mischprofil → Beispiel laden** wählen und
    den Ersatz des lokalen Entwurfs bestätigen. Prüfen: Master 0, S5 und S6
    mit je 16 DI/16 DO, danach S7 mit 32 DI. Das ist ein synthetischer Plan.
-2. **V2-Symbole auf Mischprofilkanäle legen → V2-Projekt öffnen**.
+2. **ST- und KOP-Symbole auf Mischprofilkanäle legen → V2-Projekt öffnen**.
    [symbolik.json](examples/symbolik.json) wählen. Die Bestätigung bindet
    die Originaldatei an diesen Plan und leert die bisherige Zuordnung.
    Weder der aktuelle ST-Editor noch der Text unter der Zuordnung ist die Quelle.
@@ -599,6 +599,42 @@ Mit `--kop` liest **nur die lokale Übersetzung** ein V3-Projekt statt
 V2-ST. Der Kontaktplan bleibt unverändert. Ziel ist ein separates
 Einzelprofil mit neu kompiliertem, zustandslosem ST, kein KOP-Programm
 für den Bus. Es wird nichts installiert oder gesendet.
+
+**Kanaldatei im Browser erstellen**
+
+1. Unter **ET 200L · Mischprofil → Beispiel laden** den synthetischen
+   Plan bestätigen: Master 0, S5 und S6 mit je 16 DI/16 DO, S7 mit 32 DI.
+   **ST- und KOP-Symbole auf Mischprofilkanäle legen → KOP V3 öffnen**
+   wählen und [kontaktplan.json](examples/kontaktplan.json) bestätigen.
+   Maßgeblich ist diese Datei, nicht der aktuelle Editor oder das direkte ST.
+   Eine neue Projektauswahl leert nach Bestätigung die Zuordnung.
+2. Für jede Tabellenzeile unten das Symbol und die Zielstation wählen,
+   dann das gewünschte Bit anklicken. Beispielsweise **Start · S5.I0 → S7 → I31**.
+   Nur verwendete Kanäle stehen zur Auswahl. Belegte Bits sind gesperrt,
+   für die Spule wird S7 nicht angeboten. Mit **Lösen** lässt sich eine
+   Verbindung ändern. Alternativ die [Kanaldatei](examples/kontaktplan.kanaele.json)
+   über **Kanaldatei öffnen** laden und die Ersetzung bestätigen.
+3. **Kanalentwurf herunterladen** sichert auch Zwischenstände. Zum Fortsetzen
+   denselben geordneten Plan und die bytegleiche Projektdatei wählen.
+   Bei einem abweichenden Plan ist die Bearbeitung gesperrt.
+   Erst wenn kein Signal mehr offen ist, **Kanaldatei herunterladen** wählen.
+   Den Speicherort und den tatsächlichen Dateinamen kontrollieren.
+4. Die Anzeige **5 von 5** bedeutet nur, dass alle Signale verbunden sind.
+   Die KOP-Datei und ihre Zuordnung bleiben im Browser. Es gibt hier keine
+   V2-Servervorschau, Signalprobe oder Paketübernahme. Die vollständige
+   Prüfung erfolgt separat am Terminal. Bei einem Download ins Projektverzeichnis:
+
+   ```sh
+   python3 -B profile_map.py --kop examples/kontaktplan.json kontaktplan.kanaele.json
+   ```
+
+   Dieselbe Zuordnung ergibt denselben Zieltext. Die kompakte Browserdatei
+   hat aber andere Bytes als die eingerückte Beispieldatei. Für einen Export
+   immer die tatsächlich geprüfte Datei und **deren** Prüfsumme verwenden.
+   Ein unveränderter Import behält seine Originalbytes. Beide Dateien sind
+   jeweils auf 64 KiB begrenzt; SHA-256 benötigt WebCrypto im sicheren Kontext.
+
+**Vollständiger Vergleich und separater Export mit den Beispieldateien**
 
 1. [Kontaktplan](examples/kontaktplan.json) und [Kanaldatei](examples/kontaktplan.kanaele.json)
    vergleichen. Das Beispiel verwendet Master 0 und die synthetischen
@@ -875,7 +911,7 @@ Kanaldatei deren Hash, aber nicht die Zuordnung oder das erzeugte ST.
    Paketübernahme `stand` eingeben. Die vollständige Zeile **SENTINEL-MISCHPAKET**
    kopieren, nicht die letzte Zeile **SENTINEL-MISCHSTAND**. Bei einer
    Einzeldatei gibt es keine Paketzeile.
-2. Im Simulator unter **ET 200L · Mischprofil → V2-Symbole auf
+2. Im Simulator unter **ET 200L · Mischprofil → ST- und KOP-Symbole auf
    Mischprofilkanäle legen** den [passenden Plan, das V2-Projekt und die
    Kanaldatei](#v2-symbole-im-mischprofil-zuordnen) wählen. **Übersetzung
    vorprüfen** sendet nach Bestätigung die beiden Dateitexte an den

@@ -3644,6 +3644,252 @@ const kopState = (project = KOP, options) => ({
 });
 const kopFixture = (state = kopState()) => fixture(state, { kop: true });
 
+const kopMapExample = readFileSync(join(__dirname, "examples", "kontaktplan.json"), "utf8");
+const kopMapChannels = readFileSync(join(__dirname, "examples", "kontaktplan.kanaele.json"), "utf8");
+
+test("KOP-Kanaldatei: benutzte Signale aus expliziter Datei, ohne Editor- oder Laufzeitänderung", async () => {
+  const f = await kopFixture(kopState(KOP, {mode:"RUN"}));
+  const reader = f.window.SentinelKopSource;
+  const before = await exportedProject(f);
+  const doc = JSON.parse(kopMapExample);
+  const r = doc.graph.rungs[0];
+  r.coil = "s5.q0";
+  r.sections[0].branches[0].push({operand:"s5.i0",negated:true});
+  r.sections[0].branches[0][0].operand = "sTaRt";
+  doc.addresses.push(...Array.from({length:16}, (_,i) => 10+i));
+  for (let i=0; i<252; i++) doc.symbols.push({name:"Frei"+i, address:10+(i>>4), port:"I", bit:i%16});
+  doc.symbols.reverse();
+  const text = JSON.stringify(doc);
+  const selection = reader.read(text.padEnd(65536));
+  assert.deepEqual([...selection.inputs], ["Start","Freigabe","Hand","Sperre"]);
+  assert.deepEqual(Array.from(selection.symbols,s=>s.name), [...selection.inputs, "Lampe"]);
+  selection.symbols[0].name = "Geändert";
+  assert.equal(reader.read(text).symbols[0].name, "Start");
+  assert.throws(()=>reader.read(text.padEnd(65537)), /64 KiB/);
+  assert.deepEqual(await exportedProject(f), before);
+  assert.deepEqual(f.posts(), []);
+});
+
+test("KOP-Kanaldatei: Dateifehler, direkte Kanäle ohne Alias und 13 Eingänge ablehnen", async () => {
+  const f = await kopFixture(), read = f.window.SentinelKopSource.read;
+  for (const text of [kopMapExample.replace('"version": 3','"version": 3.0'),
+    kopMapExample.replace('"coil":','"coil":"Lampe","coil":'),
+    kopMapExample.replace('"negated": false','"negated": 0'),
+    kopMapExample.replace('"operand": "Start"','"operand": "Lampe"'),
+    kopMapExample.replace('"program": ""','"program": "text"'),
+    kopMapExample.replace('"port": "I"','"port": "Q"'),
+    "\ufeff"+kopMapExample, readFileSync(join(__dirname,"examples","symbolik.json"), "utf8")])
+    assert.throws(()=>read(text));
+  assert.throws(()=>read(JSON.stringify(v3(KOP))),/fehlt ein Symbol/);
+  const doc = JSON.parse(kopMapExample);
+  const r = doc.graph.rungs[0];
+  doc.graph.rungs.push({...r, coil:"S5.Q0"});
+  assert.throws(()=>read(JSON.stringify(doc)),/bereits als Spule/);
+  doc.graph.rungs.pop();
+  for(let i=4; i<13; i++) {
+    doc.symbols.push({name:"Input"+i, address:5, port:"I", bit:i});
+    r.sections.push({branches:[[{operand:"Input"+i,negated:false}]]});
+    if(i===11) assert.equal(read(JSON.stringify(doc)).inputs.length,12);
+  }
+  assert.throws(()=>read(JSON.stringify(doc)),/höchstens 12/);
+  assert.deepEqual(f.posts(), []);
+});
+
+async function kopMappingPanel() {
+  const f = await kopFixture();
+  const {htmlDocument} = require("./test-support/offline-dom.cjs");
+  const pm = require("./web/profile-map.js");
+  const {createHash} = require("node:crypto");
+  const files = [], dialogs = [], requests = [];
+  const {document} = htmlDocument(readFileSync(join(__dirname,"web","index.html"),"utf8"),
+    name=>()=>assert.fail(name), a=>files.push(a.download));
+  const field = name=>document.getElementById("pm-"+name);
+  const browser = Object.assign(new EventTarget(), {
+    SentinelKopSource:f.window.SentinelKopSource, yes:true, Blob, AbortSignal,
+    confirm(text){ dialogs.push(text); return this.yes; },
+    URL:{createObjectURL(blob){ browser.saved=blob; return "blob:test"; }, revokeObjectURL(){}},
+    setTimeout(){},
+    crypto:{subtle:{digest: (_, data)=>createHash("sha256").update(data).digest()}},
+    fetch(url,options){ return new Promise(resolve=>requests.push({url,options,resolve})); }
+  });
+  const plan = JSON.parse(kopMapChannels);
+  const listeners = [];
+  const draft = {getPlan:()=>structuredClone(plan),onChange:fn=>listeners.push(fn)};
+  const notify = (type="plan")=>listeners.forEach(fn=>fn(type));
+  pm.mount(document.getElementById("mp-map"),draft,browser);
+  const edit = (name,value)=>{
+    field(name).value=value;
+    field(name).dispatchEvent(new Event("change"));
+  };
+  const pick = async (id,text)=>{
+    field(id).files = [typeof text==="string" ? new Blob([text]) : text];
+    field(id).dispatchEvent(new Event("change"));
+    await flush();
+  };
+  return {f, document, field, browser, plan, files, dialogs, requests, notify, edit, pick};
+}
+
+test("KOP-Kanaldatei: bei Planwechsel sperren und nach Wiederherstellung auf Terminal verweisen", async () => {
+  const {field, plan, pick, notify, requests, files} = await kopMappingPanel();
+  await pick("source-kop",kopMapExample);
+  await pick("file",kopMapChannels);
+  assert.equal(field("links").children.length,5,field("status").textContent);
+  plan.stations.reverse();
+  notify();
+  assert.ok(field("edit").hidden && field("check").disabled);
+  field("save").click();
+  assert.deepEqual(files,[]);
+  plan.stations.reverse();
+  notify();
+  assert.ok(!field("edit").hidden && field("check").disabled && field("check").hidden);
+  assert.match(field("status").textContent,/Terminal/);
+  assert.deepEqual(requests,[]);
+});
+
+async function openV2Mapping(panel) {
+  const {field, pick, requests} = panel;
+  const sha = text => require("node:crypto").createHash("sha256").update(text).digest("hex");
+  const source = readFileSync(join(__dirname,"examples","symbolik.json"), "utf8");
+  const mapping = readFileSync(join(__dirname,"examples","mischprofil.kanaele.json"), "utf8");
+  await pick("source", source);
+  await pick("file", mapping);
+  field("check").click();
+  const request = requests.at(-1);
+  assert.equal(request.url, "/api/profile-map-preview");
+  assert.deepEqual(JSON.parse(request.options.body), {source,mapping});
+  const target = JSON.stringify({format:"sentinel-dp-shadow", master:0, program:"S6.Q15 := S7.I31;\n",
+    stations:JSON.parse(mapping).stations, version:1});
+  const review = sha(["sentinel-profile-export-v1",sha(source),sha(mapping),sha(target)].join("\n"));
+  const at_zero = [0,0,null], zero_sha256 = sha("sentinel-profile-zero-v1\n"+review+"\n"+JSON.stringify(at_zero));
+  return async ()=>{
+    request.resolve({ok:true, json:async ()=>({target, review, at_zero, zero_sha256})});
+    await flush();
+  };
+}
+
+test("KOP-Kanaldatei: abgebrochene Dateiauswahl belässt V2-Prüfung, echter Wechsel trennt V2", async () => {
+  const panel = await kopMappingPanel();
+  const {field,pick,requests} = panel;
+  const answer = await openV2Mapping(panel);
+  await answer();
+  assert.equal(field("review").hidden, false);
+  field("open-kop").click();
+  field("source-kop").dispatchEvent(new Event("cancel"));
+  assert.equal(field("review").hidden, false);
+  assert.equal(field("inputs").children.length, 1);
+  await pick("source-kop",kopMapExample);
+  assert.ok(field("review").hidden && field("check").disabled);
+  assert.equal(field("inputs").children.length,0);
+  assert.equal(field("program").textContent,"");
+  assert.equal(field("links").children.length,0);
+  assert.equal(requests.length,1);
+});
+
+test("KOP-Kanaldatei: Teilentwurf, explizite Bitwahl, Lösen und Wiederöffnen ohne Server", async () => {
+  const {field, document, pick, browser, files, edit, requests} = await kopMappingPanel();
+  await pick("source-kop",kopMapExample);
+  const channels = JSON.parse(kopMapChannels);
+  assert.equal(document.activeElement,field("symbol"));
+  assert.equal(field("symbol").value,"");
+  assert.match(field("kop-state").textContent,/Noch offen: Start, Freigabe, Hand, Sperre, Lampe/);
+  assert.ok(field("kop-next").hidden);
+  assert.equal(field("save").textContent,"Kanalentwurf herunterladen");
+  for (const {symbol,address,port,bit} of channels.links) {
+    edit("symbol",symbol);
+    assert.equal(field("station").value,"");
+    if (port==="Q") assert.ok(!field("station").children.some(row=>row.value==="7"));
+    edit("station",String(address));
+    const bits = field("bits").children;
+    if (symbol==="Hand") assert.ok(bits[31].disabled);
+    assert.equal(bits[bit].getAttribute("aria-label"),symbol+" mit S"+address+"."+port+bit+" verbinden");
+    bits[bit].click();
+    if (symbol==="Start") {
+      field("save").click();
+      const draft = await browser.saved.text();
+      assert.deepEqual(JSON.parse(draft), {...channels, links:channels.links.slice(0,1)});
+      field("links").querySelector("button").click();
+      assert.equal(field("links").children.length,0);
+      await pick("file",draft);
+      assert.equal(field("links").children.length,1);
+    }
+  }
+  assert.equal(document.activeElement,field("save"));
+  assert.equal(field("kop-next").hidden,false);
+  assert.match(field("kop-inputs").textContent,/Start, Freigabe, Hand, Sperre · 16 Eingangsbilder/);
+  assert.match(field("links").textContent,/Lampe · S5.Q0 → S6.Q15/);
+  field("save").click();
+  assert.deepEqual(JSON.parse(await browser.saved.text()),channels);
+  await pick("file",kopMapChannels);
+  field("save").click();
+  assert.equal(await browser.saved.text(),kopMapChannels);
+  assert.deepEqual(files,Array(3).fill("kontaktplan.kanaele.json"));
+  field("check").dispatchEvent(new Event("click"));
+  field("run-probe").click();
+  assert.deepEqual(requests,[]);
+});
+
+test("KOP-Kanaldatei: falsche Bindung und widersprüchliche Links lassen den Entwurf unangetastet", async () => {
+  const {field, pick, browser, requests} = await kopMappingPanel();
+  await pick("source-kop",kopMapExample);
+  await pick("file",kopMapChannels);
+  const map = JSON.parse(kopMapChannels);
+  for (const alter of [
+    m=>m.stations.reverse(), m=>m.stations[0].ident=21, m=>m.master=1,
+    m=>m.links[0].bit=32, m=>m.links.at(-1).address=7, m=>m.links.at(-1).port="I",
+    m=>m.links[1].symbol="Start", m=>m.links[2].bit=31, m=>m.links[0].symbol="start",
+    m=>m.links.push({symbol:"Unbenutzt",address:7,port:"I",bit:1}),
+  ]) {
+    const changed = structuredClone(map);
+    alter(changed);
+    await pick("file",JSON.stringify(changed));
+    assert.equal(field("status").dataset.error,"true");
+    field("save").click();
+    assert.equal(await browser.saved.text(),kopMapChannels);
+  }
+  browser.yes=false;
+  await pick("source-kop",kopMapExample+" ");
+  assert.match(field("status").textContent,/Nicht übernommen/);
+  assert.equal(field("links").children.length,5);
+  browser.yes=true;
+  await pick("source-kop",kopMapExample.replaceAll("\n","\r\n"));
+  await pick("file",kopMapChannels);
+  assert.match(field("status").textContent,/exakten Projektdatei/);
+  assert.equal(field("links").children.length,0);
+  assert.deepEqual(requests,[]);
+});
+
+test("KOP-Kanaldatei: spätes V2-Ergebnis, überholte Dateilesung und SHA-Berechnung", async () => {
+  const panel = await kopMappingPanel();
+  const {field, pick, browser, plan, notify, requests, files} = panel;
+  const answer = await openV2Mapping(panel);
+  let deliver;
+  await pick("source-kop",{size:1,arrayBuffer:()=>new Promise(resolve=>{deliver=resolve;})});
+  await answer();
+  assert.ok(field("edit").hidden && field("review").hidden && field("check").disabled);
+  field("save").click();
+  assert.deepEqual(files,[]);
+  await pick("source-kop",kopMapExample);
+  await pick("file",kopMapChannels);
+  deliver(Buffer.from(kopMapExample+" "));
+  await flush();
+  assert.equal(field("links").children.length,5);
+  browser.crypto.subtle.digest=()=>new Promise(resolve=>{deliver=resolve;});
+  await pick("source-kop",kopMapExample);
+  assert.ok(field("edit").hidden);
+  plan.master=1;
+  notify();
+  deliver(new Uint8Array(32));
+  await flush();
+  plan.master=0;
+  notify();
+  assert.equal(field("links").children.length,5);
+  browser.crypto={};
+  await pick("source-kop",kopMapExample);
+  assert.match(field("status").textContent,/SHA-256 fehlt/);
+  assert.equal(requests.length,1);
+  assert.ok(field("review").hidden && field("check").disabled);
+});
+
 function flipContact(project = KOP, section = 0) {
   const changed = structuredClone(project);
   const contact = changed.graph.rungs[0].sections[section].branches[0][0];

@@ -51,6 +51,13 @@ KOP läuft nur in diesem Simulatorprofil. Keine Kopplung an DP-CLI, PROFIBUS-Ger
 
 ## Getrennter Offline-Vergleich mit dem Mischprofil
 
+Unter **ET 200L · Mischprofil → ST- und KOP-Symbole auf Mischprofilkanäle
+legen → KOP V3 öffnen** eine gespeicherte Datei wählen. Für die Kanaldatei
+braucht auch eine direkte Adresse wie `S5.I0` ein Symbol. Mehrfach benutzte
+Kontakte am selben Eingang benötigen nur eine Verbindung. Der Browser zeigt
+offene Signale und die Reihenfolge der Maskenbits an. Die Anzahl der
+Eingangsbilder ist noch kein Prüfergebnis.
+
 `python3 -B profile_map.py --kop examples/kontaktplan.json examples/kontaktplan.kanaele.json`
 prüft am Terminal alle 16 Eingangsbilder des Beispiels. Nur die Kombinationen
 3, 5 und 7 ergeben eine aktive Lampe. Dafür ist eine eigene, ausdrücklich

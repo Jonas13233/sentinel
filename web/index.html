@@ -694,18 +694,21 @@ S5.Q0 := M.Aktiv;</code></pre>
         <p id="mp-usage-status" role="status" aria-atomic="true" tabindex="-1"></p>
         <div id="mp-usage-list" hidden></div>
         <details id="mp-map">
-          <summary>V2-Symbole auf Mischprofilkanäle legen</summary>
-          <p>Erst Master und Stationen festlegen, dann die symbolische ST-Datei wählen.
-            Diese Zuordnung nutzt nur den Plan oben, nicht die Prüfbytes oder das direkte ST unten.</p>
+          <summary>ST- und KOP-Symbole auf Mischprofilkanäle legen</summary>
+          <p>Erst Master und Stationen festlegen, dann eine eigene Projektdatei wählen.
+            Diese Zuordnung nutzt nur den Plan oben, nicht die Prüfbytes oder das direkte ST unten.
+            KOP bleibt lokal. Die vollständige KOP-Prüfung erfolgt am Terminal.</p>
           <div class="actions">
             <button type="button" id="pm-open" disabled>V2-Projekt öffnen</button>
             <input id="pm-source" type="file" accept=".json,application/json" hidden>
+            <button type="button" id="pm-open-kop" disabled>KOP V3 öffnen</button>
+            <input id="pm-source-kop" type="file" accept=".json,application/json" hidden>
             <button type="button" id="pm-load" disabled>Kanaldatei öffnen</button>
             <input id="pm-file" type="file" accept=".json,application/json" hidden>
           </div>
           <p id="pm-bound"></p>
           <div id="pm-edit" hidden>
-            <details><summary>Quelltext und Projekt-SHA-256</summary><pre id="pm-original"></pre></details>
+            <details><summary>Projektinhalt und SHA-256</summary><pre id="pm-original"></pre></details>
             <div class="mp-pair">
               <label>Symbol · Simulatoradresse<select id="pm-symbol"></select></label>
               <label>Zielstation<select id="pm-station"></select></label>
@@ -714,6 +717,14 @@ S5.Q0 := M.Aktiv;</code></pre>
             <div class="mp-bits" id="pm-bits"></div>
             <p id="pm-count"></p>
             <div id="pm-links"></div>
+            <div id="pm-kop" hidden>
+              <strong id="pm-kop-state"></strong>
+              <p id="pm-kop-inputs"></p>
+              <div id="pm-kop-next" hidden>
+                <p>Kanaldatei herunterladen. Am Terminal beide Dateinamen anpassen und alle Eingangsbilder prüfen:</p>
+                <pre>python3 -B profile_map.py --kop PROJEKT.json kontaktplan.kanaele.json</pre>
+              </div>
+            </div>
             <div class="actions">
               <button id="pm-save" type="button" disabled>Kanaldatei herunterladen</button>
               <button id="pm-check" type="button" disabled>Übersetzung vorprüfen</button>

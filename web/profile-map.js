@@ -1,4 +1,4 @@
-// Nur lokale Dateientwürfe; ST übersetzt ausschließlich der bestehende Prüfer.
+// Lokale Dateientwürfe. Nur V2 darf nach Bestätigung zur Servervorschau.
 (() => {
   "use strict";
   const common = typeof module === "object" && module?.exports;
@@ -30,6 +30,14 @@
     const snapshot = model.fields.projectFields(project);
     const text = new TextDecoder("utf-8", {fatal: true, ignoreBOM: true}).decode(raw);
     return {...snapshot, text, digest: await hash(text, subtle)};
+  }
+
+  async function kopSource(raw, subtle, reader) {
+    if (!reader?.read) throw Error("KOP-Projektleser nicht verfügbar.");
+    if (!raw.byteLength || raw.byteLength > maxBytes) throw Error(sizeMessage);
+    const text = new TextDecoder("utf-8", {fatal:true, ignoreBOM:true}).decode(raw);
+    const {symbols, inputs} = reader.read(text);
+    return {kop: true, symbols, inputs, text, digest: await hash(text, subtle)};
   }
 
   function mapping(raw, src, plan) {
@@ -278,16 +286,18 @@
       get("review").hidden = true;
       for (const id of ["program", "zero", "hashes"]) get(id).textContent = "";
       const active = current();
-      get("edit").hidden = get("load").disabled = get("save").disabled = get("check").disabled = !active;
+      get("edit").hidden = get("load").disabled = get("save").disabled = !active;
+      get("check").hidden = !!src?.kop;
+      get("check").disabled = !active || !!src?.kop;
       return active;
     }
     draft.onChange(change => {
-      // Prüfbytes und direktes ST gehören nicht zum symbolischen V2-Paket.
+      // Prüfbytes und direktes ST gehören nicht zur Kanalzuordnung.
       if ((change === "sample" || change === "program") &&
           (reading || (current() && !get("edit").hidden))) return;
       if (!src) { clear(); say("Noch kein Projekt gewählt."); return; }
-      if (clear()) say("Plan passt · Übersetzung erneut prüfen.");
-      else say("Plan nicht bestätigt. Gebundenen Plan wiederherstellen oder V2-Projekt neu wählen.", true);
+      if (clear()) say(src.kop ? "Plan passt · KOP-Prüfung am Terminal." : "Plan passt · Übersetzung erneut prüfen.");
+      else say("Plan nicht bestätigt. Gebundenen Plan wiederherstellen oder Projekt neu wählen.", true);
     });
     function options(select, label, rows) {
       select.replaceChildren(...[["", label], ...rows].map(([value, name]) => {
@@ -311,6 +321,19 @@
       symbol.disabled = links.length === src.symbols.length;
       selectSymbol();
       get("count").textContent = links.length + " von " + src.symbols.length + " Symbolen verbunden";
+      get("kop").hidden = !src.kop;
+      get("save").textContent = src.kop && !symbol.disabled ? "Kanalentwurf herunterladen" : "Kanaldatei herunterladen";
+      if (src.kop) {
+        const missing = src.symbols.filter(s => !links.some(l => l.symbol === s.name));
+        get("kop-state").textContent = missing.length ? "Noch offen: " + missing.map(s => s.name).join(", ")
+          : "Alle verwendeten Signale verbunden · noch nicht geprüft";
+        get("kop-inputs").textContent = "Maskenbits ab Bit 0: " + src.inputs.join(", ") +
+          " · " + (2 ** src.inputs.length) + " Eingangsbilder";
+        get("kop-next").hidden = !!missing.length;
+      } else {
+        get("kop-state").textContent = get("kop-inputs").textContent = "";
+        get("kop-next").hidden = true;
+      }
       get("links").replaceChildren(...links.map(link => {
         const row = el("div");
         const label = link.symbol + " · " + channel(src.symbols.find(s => s.name === link.symbol)) + " → " + channel(link);
@@ -324,6 +347,9 @@
         return row;
       }));
     }
+    function focusNext() {
+      (symbol.disabled ? get(src.kop ? "save" : "check") : symbol).focus();
+    }
     function change(next) {
       clear();
       const raw = serialize(src, plan, next);
@@ -333,7 +359,7 @@
       dirty = true;
       render();
       say("Zuordnung geändert · ungeprüft.");
-      (symbol.disabled ? get("check") : symbol).focus();
+      focusNext();
     }
     symbol.addEventListener("change", selectSymbol);
     station.addEventListener("change", () => {
@@ -359,18 +385,24 @@
       }
     });
 
-    function picker(trigger, id, project) {
+    function picker(trigger, id, kind) {
+      const project = kind !== "mapping";
       const file = get(id);
       get(trigger).addEventListener("click", () => {
-        clear();
+        // Ein nur geöffneter KOP-Dialog ersetzt noch keine geprüfte V2-Datei.
+        // Eine bereits laufende Dateilesung dagegen immer entwerten.
+        if (kind !== "kop" || reading) {
+          clear();
+          say("Datei wählen. Bisherige Zuordnung bleibt bis zur Bestätigung erhalten.");
+        }
         file.value = "";
-        say("Datei wählen. Bisherige Zuordnung bleibt bis zur Bestätigung erhalten.");
         file.click();
       });
       file.addEventListener("change", async () => {
-        clear();
-        const item = file.files?.[0], start = generation;
+        const item = file.files?.[0];
         if (!item) return;
+        clear();
+        const start = generation;
         // Während des Einlesens nicht versehentlich den alten Entwurf
         // herunterladen oder zur Vorprüfung an den Server senden.
         reading = true;
@@ -382,13 +414,16 @@
           say("Datei wird gelesen …");
           const raw = new Uint8Array(await item.arrayBuffer());
           if (start !== generation) return;
-          const next = project ? await source(raw, browser.crypto?.subtle) : src;
+          const next = kind === "kop" ? await kopSource(raw, browser.crypto?.subtle, browser.SentinelKopSource)
+            : project ? await source(raw, browser.crypto?.subtle) : src;
           const rows = project ? [] : mapping(raw, next, selected);
           if (start !== generation) return;
           const label = "Master " + selected.master + " · " + selected.stations.map(row =>
             "S" + row.address + (row.ident === 21 ? " (32 DI)" : " (16 DI/DO)")).join(", ");
-          const accept = browser.confirm((project ? "V2-Projekt öffnen und Zuordnung leeren?"
-            : "Zuordnung durch " + rows.length + " Dateiverbindungen ersetzen?") + "\n" + label);
+          const type = next.kop ? "KOP V3" : "V2-Projekt";
+          const accept = browser.confirm((project ? type + " öffnen und Zuordnung leeren?"
+            : "Zuordnung durch " + rows.length + " Dateiverbindungen ersetzen?") + "\n" + label +
+            "\n" + type + " · SHA-256: " + next.digest);
           if (start !== generation) return;
           if (!accept) return say("Nicht übernommen.");
           if (planKey(selected) !== planKey(draft.getPlan())) throw Error("Plan geändert.");
@@ -398,12 +433,12 @@
           text = project ? serialize(src, plan, links)
             : new TextDecoder("utf-8", {fatal:true, ignoreBOM:true}).decode(raw);
           dirty = false;
-          get("bound").textContent = label + " · Projekt-SHA-256: " + src.digest.slice(0, 12) + "…";
-          get("original").textContent = src.program + "\nSHA-256: " + src.digest;
+          get("bound").textContent = type + " · " + label + " · Projekt-SHA-256: " + src.digest.slice(0, 12) + "…";
+          get("original").textContent = (src.kop ? src.text : src.program) + "\nSHA-256: " + src.digest;
           clear();
           render();
-          say("Lokal geladen · noch nicht übersetzt.");
-          (symbol.disabled ? get("check") : symbol).focus();
+          say(src.kop ? "KOP lokal geladen · nur verwendete Symbole. Keine Übernahme." : "Lokal geladen · noch nicht übersetzt.");
+          focusNext();
         } catch (error) {
           if (start === generation) say("Nicht übernommen: " + error.message, true);
         } finally {
@@ -411,26 +446,29 @@
         }
       });
     }
-    picker("open", "source", true);
-    picker("load", "file", false);
+    picker("open", "source", "st");
+    picker("open-kop", "source-kop", "kop");
+    picker("load", "file", "mapping");
     get("open").disabled = false;
+    get("open-kop").disabled = !browser.SentinelKopSource?.read;
     browser.addEventListener("beforeunload", event => {
       if (dirty) { event.preventDefault(); event.returnValue = ""; }
     });
     get("save").addEventListener("click", () => {
       if (get("save").disabled || !current()) return;
       const a = el("a");
-      a.download = "mischprofil.kanaele.json";
+      a.download = src.kop ? "kontaktplan.kanaele.json" : "mischprofil.kanaele.json";
       try {
         const url = browser.URL.createObjectURL(new browser.Blob([text], {type:"application/json"}));
         a.href = url;
         try { a.click(); }
         finally { browser.setTimeout(() => browser.URL.revokeObjectURL(url), 30000); }
-        say("Kanaldatei angefordert · Speicherung prüfen. Kein Export des Zielprogramms.");
+        say(src.kop && !symbol.disabled ? "Unvollständiger Entwurf angefordert · fehlende Signale ergänzen."
+          : "Kanaldatei angefordert · Speicherung prüfen. Kein Export des Zielprogramms.");
       } catch { say("Download fehlgeschlagen.", true); }
     });
     get("check").addEventListener("click", async () => {
-      if (get("check").disabled || !clear()) return;
+      if (src?.kop || get("check").disabled || !clear()) return;
       const start = generation;
       const valid = () => start === generation && current();
       try {
@@ -465,7 +503,7 @@
     });
   }
 
-  if (common) module.exports = {source, mapping, verify, comparePackage, mount};
+  if (common) module.exports = {source, kopSource, mapping, verify, comparePackage, mount};
   else {
     const root = document.getElementById("mp-map");
     if (root) mount(root, window.SentinelMixedDraft, window);

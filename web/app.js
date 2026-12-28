@@ -2306,7 +2306,7 @@ function signalResolver(addresses, symbols) {
   };
 }
 
-function checkKOPReferences({ graph, addresses, symbols }) {
+function checkKOPReferences({ graph, addresses, symbols }, used) {
   const resolve = signalResolver(addresses, symbols);
   const coils = new Set();
   graph.rungs.forEach(({ coil, sections }, r) => {
@@ -2314,8 +2314,10 @@ function checkKOPReferences({ graph, addresses, symbols }) {
     const target = resolve(coil, "Q", `${where}, Endspule`);
     if (coils.has(target)) throw new Error(`${where}, Endspule: Ausgang ${target} ist bereits als Spule belegt.`);
     coils.add(target);
+    used?.add(target);
     sections.forEach(({ branches }, s) => branches.forEach((branch, b) => branch.forEach(({ operand }, c) => {
-      resolve(operand, "I", `${where}, Abschnitt ${s + 1}, Zweig ${b + 1}, Kontakt ${c + 1}`);
+      const input = resolve(operand, "I", `${where}, Abschnitt ${s + 1}, Zweig ${b + 1}, Kontakt ${c + 1}`);
+      used?.add(input);
     })));
   });
 }
@@ -2372,7 +2374,7 @@ function graphDraftProblem(draft, tooLarge) {
   return api.problem(draft.graph, draft.addresses, draft.symbols);
 }
 
-function parseProjectFile(text) {
+function parseProjectFile(text, kopSignals) {
   // Only legacy ST imports allow a UTF-8 BOM.
   const bom = text.startsWith("\ufeff");
   const json = bom ? text.slice(1) : text;
@@ -2406,10 +2408,32 @@ function parseProjectFile(text) {
     const { api, view, label } = graphEditors[kind];
     if (!view) throw new Error(`${label}-Editor für den Import nicht verfügbar.`);
     draft.graph = api.normalize(project.graph);
-    if (kind === "KOP") checkKOPReferences(draft);
+    if (kind === "KOP") checkKOPReferences(draft, kopSignals);
   }
   return draft;
 }
+
+// Nur die ausdrücklich gewählte Datei auflösen, weder den Editor noch das
+// laufende Projekt lesen oder verändern. Auch direkte Operanden brauchen
+// für die Kanaldatei ein eindeutiges Symbol.
+window.SentinelKopSource = Object.freeze({
+  read(text) {
+    if (typeof text !== "string" || text.length > maxProjectBytes || new Blob([text]).size > maxProjectBytes)
+      throw new Error(projectTooLargeMessage);
+    const used = new Set();
+    const {graph, symbols} = parseProjectFile(text, used);
+    if (graph?.language !== "KOP") throw new Error("KOP-Projekt Version 3 erforderlich.");
+    const byChannel = new Map(symbols.map(s => [`S${s.address}.${s.port}${s.bit}`, s]));
+    const selected = Array.from(used, name => {
+      if (!byChannel.has(name)) throw new Error(`Für ${name} fehlt ein Symbol. Im Kontaktplan ergänzen.`);
+      return byChannel.get(name);
+    });
+    selected.sort((a, b) => a.port === b.port ? a.address - b.address || a.bit - b.bit : a.port === "I" ? -1 : 1);
+    const inputs = selected.filter(s => s.port === "I").map(s => s.name);
+    if (inputs.length > 12) throw new Error("KOP-Vergleich: höchstens 12 verschiedene benutzte Eingänge.");
+    return {symbols: selected, inputs};
+  },
+});
 
 async function readProjectFile(file) {
   if (file.size > maxProjectBytes) throw new Error(projectTooLargeMessage);
