@@ -594,13 +594,20 @@ separat unter **Profilbytes** und **Plan und ST**. Mit der anschließenden
 Zeile `SENTINEL-GRAFIKZIEL` lässt sich [die Kopie im Engineering den
 geöffneten Dateien zuordnen](PROFIBUS.md#grafikziel-im-engineering-vergleichen).
 Keine Live-Abfrage.
+
+Für die [gemeinsame RAM-Übernahme von Grafik, Kanaldatei und ST-Export](PROFIBUS.md#grafikpaket-in-der-stop-konsole)
+`kop-paket-pruefen ORDNER` oder `fup-paket-pruefen ORDNER` verwenden.
+Erst nach Prüfung `uebernehmen CODE`, dann `stand` und
+`kop-paket-vergleichen ORDNER` bzw. `fup-paket-vergleichen ORDNER`.
+Keine automatische Übertragung oder Aktivierung.
+
 Für eine gemeinsame Übernahme von V2-Projekt, Kanaldatei und exportiertem
 Zielprofil [ein Paket prüfen](PROFIBUS.md#v2-paket-in-der-stop-konsole):
 `paket-pruefen ORDNER`, nach Abgleich `uebernehmen CODE`, dann
 `paket-vergleichen ORDNER`. Der Einzeldateiweg vergleicht keine Quellen.
 Die [32-Bit-Probe](PROFIBUS.md#32-eingänge-offline-nachrechnen) zeigt die
 Bytefolge und die berechneten Wörter mit und ohne Rust-Dekodierung.
-Bei einem vollständigen Paket liefert `stand` die Zeile `SENTINEL-MISCHPAKET`.
+Nur bei einem V2-Paket liefert `stand` die Zeile `SENTINEL-MISCHPAKET`.
 Nach der Übersetzungsvorschau lassen sich damit [Projekt, Kanaldatei und
 Ziel getrennt vergleichen](PROFIBUS.md#v2-paket-im-browser-vergleichen).
 Die letzte Zeile `SENTINEL-MISCHSTAND` ist weiterhin für den

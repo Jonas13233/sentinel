@@ -1,0 +1,422 @@
+"""V3/V4 als gemeinsame RAM-Pakete. Nur temporäre Dateien und Speicherbus."""
+
+from dataclasses import FrozenInstanceError, replace
+from hashlib import sha256
+from io import StringIO
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+import profile_map
+from profile_console import ProfileStation, _command, select_profile
+from project_store import canonical_json
+from project_versions import read_regular_file
+from runtime import ScanError
+from rust_scan import LIBRARY, RustScan
+import test_fup_profile as fup
+import test_kop_profile as kop
+from test_profile_console import CODE, JOB
+import test_shadow_service as service
+
+
+CASES = (("kop", kop, profile_map.preview_kop, 16), ("fup", fup, profile_map.preview_fup, 8))
+
+
+def write(folder, graph, preview, pair=None):
+    project, channels = pair or (graph.PROJECT.read_bytes(), graph.CHANNELS.read_bytes())
+    raw = preview(project, channels)[0]
+    paths = folder / graph.PROJECT.name, folder / graph.CHANNELS.name, folder / "mischprofil.shadow.json"
+    for path, data in zip(paths, (project, channels, raw)):
+        path.write_bytes(data)
+    return paths
+
+
+class GraphPackages(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name) / "Paket mit Leerzeichen"
+        self.folder.mkdir(mode=0o700)
+        self.station = ProfileStation()
+        for name in ("dp_shadow._run", "dp_runner.open_bus", "live_wire._pinned_port"):
+            guard = patch(name, side_effect=AssertionError(name))
+            mock = guard.start()
+            self.addCleanup(guard.stop)
+            self.addCleanup(mock.assert_not_called)
+
+    def prepare(self, language, backend=None):
+        return _command(self.station, f"{language}-paket-pruefen {self.folder}", backend)
+
+    def install(self, language, backend=None):
+        proposal = self.prepare(language, backend)
+        status = _command(self.station, proposal.split("Nach Abgleich: ")[1], backend)
+        job = self.station.installed
+        self.assertIn(f"STOP · RAM-Stand {job.installation}", status)
+        self.assertIn(f"{language.upper()}-RAM-Paket", status)
+        return job
+
+    def compare(self, language):
+        return _command(self.station, f"{language}-paket-vergleichen {self.folder}")
+
+    def test_examples_are_distinct_from_target_comparison_and_legacy_package(self):
+        for language, graph, preview, count in CASES:
+            paths = write(self.folder, graph, preview)
+            job = self.install(language)
+            p = job.package
+            self.assertEqual((p.project, p.channels, p.profile), tuple(path.read_bytes() for path in paths))
+            self.assertEqual((job.source, job.target), (p.profile, p.profile))
+            self.assertEqual(p.review, graph.REVIEW)
+            self.assertIn(f"{count} von {count} Eingangsbildern gleich · beide Prüfkerne in STOP", p.report)
+            self.assertIn(graph.TARGET, p.report)
+            with self.assertRaises(FrozenInstanceError):
+                p.project = b""
+            self.assertEqual(self.compare(language).count(": gleich"), 4)
+            self.assertIn("kein Quellenvergleich", _command(self.station, f"vergleichen {paths[2]}"))
+            target = _command(self.station, f"{language}-vergleichen {job.installation} {self.folder}")
+            self.assertIn("Nur Zielvergleich", target)
+            with self.assertRaisesRegex(ValueError, "V2"):
+                job.comparison_line()
+            for path in paths:
+                path.unlink()
+            with patch("profile_console.read_regular_file", side_effect=AssertionError):
+                status = _command(self.station, "stand")
+                self.assertIn(p.report, status)
+                digest = sha256(p.profile).hexdigest()
+                self.assertEqual([x for x in status.splitlines() if x.startswith("SENTINEL-")],
+                                 [f"SENTINEL-MISCHSTAND 1 {job.installation} {digest} {digest}"])
+                for word, value in (("00000000", 0), ("00000080", 32768), ("00000000", 0)):
+                    response = _command(self.station, f"probe {job.installation} S5:0100 S6:0000 S7:{word}")
+                    self.assertIn(f"S6 · 0x0017 · E/A 2/2 Byte · Eingang=00 00 · berechnet={value}", response)
+                self.assertIs(self.station.select(job.installation), job)
+        self.assertIsNone(ProfileStation().installed)
+
+    def test_rereads_all_three_files_and_consumes_offer_on_error(self):
+        for language, graph, preview, _ in CASES:
+            paths = write(self.folder, graph, preview)
+            job = self.install(language)
+            for path in paths:
+                code = self.prepare(language).split()[-1]
+                data = path.read_bytes()
+                path.write_bytes(data + b" ")
+                with self.assertRaises(ValueError):
+                    self.station.install(code)
+                path.write_bytes(data)
+                with self.assertRaisesRegex(ValueError, "offene Prüfung"):
+                    self.station.install(code)
+                self.assertIs(self.station.installed, job)
+            code = self.prepare(language).split()[-1]
+            new = paths[0].read_bytes() + b"\n"
+            write(self.folder, graph, preview, (new, graph.tagged(new)))
+            with self.assertRaisesRegex(ValueError, "Prüfergebnis geändert"):
+                self.station.install(code)
+            self.assertEqual(self.compare(language).count(": abweichend"), 2)
+            again = self.install(language)
+            self.assertNotEqual(job.installation, again.installation)
+            self.assertEqual(job.source, again.source)
+            with self.assertRaisesRegex(ValueError, "ersetzt"):
+                self.station.select(job.installation)
+
+    def test_invalid_packages_distinguish_file_bytes_from_new_translation(self):
+        for language, graph, preview, _ in CASES:
+            source, mapping, target = write(self.folder, graph, preview)
+            job = self.install(language)
+            source.write_bytes(job.package.project + b" ")
+            with self.assertRaisesRegex(ValueError, "Übersetzung nicht bestätigt.*Projektbytes: abweichend"
+                                        ".*Kanaldateibytes: gleich.*Profilbytes: gleich") as error:
+                self.compare(language)
+            self.assertNotIn("Plan und ST:", str(error.exception))
+            source.write_bytes(job.package.project)
+            mapping.write_bytes(graph.tagged(job.package.project, master=9))
+            with self.assertRaisesRegex(ValueError, "Kanaldateibytes: abweichend.*Profilbytes: gleich"
+                                        ".*Neu übersetztes Ziel gegen RAM: abweichend") as error:
+                self.compare(language)
+            self.assertNotIn("Plan und ST: gleich", str(error.exception))
+            mapping.write_bytes(job.package.channels)
+            for bad in (job.source + b" ", b'{"version":1}', job.source.replace(b"Q15", b"Q14")):
+                target.write_bytes(bad)
+                with self.assertRaisesRegex(ValueError, "Profilbytes: abweichend.*Ziel gegen RAM: gleich"):
+                    self.compare(language)
+                with self.assertRaisesRegex(ValueError, "bytegleiche"):
+                    self.prepare(language)
+            self.assertIs(self.station.installed, job)
+
+    def test_partial_read_and_distinct_reviews_for_ram_and_retranslation(self):
+        for language, graph, preview, _ in CASES:
+            source, mapping, target = write(self.folder, graph, preview)
+            job = self.install(language)
+            mapping.write_bytes(job.package.channels + b" ")
+            new_review = preview(job.package.project, mapping.read_bytes())[2]
+            self.assertNotEqual(job.package.review, new_review)
+            report = _command(self.station, f"{language}-vergleichen {job.installation} {self.folder}")
+            self.assertIn("RAM-Paket · Prüfsumme für Export: " + job.package.review, report)
+            self.assertIn("Neue Übersetzung · Prüfsumme für Export: " + new_review, report)
+            mapping.write_bytes(job.package.channels)
+            source.write_bytes(job.package.project + b" ")
+            target.unlink()
+            with self.assertRaisesRegex(ValueError, "mischprofil.shadow.json nicht lesbar.*Ziel nicht geprüft"
+                                        ".*Projektbytes: abweichend.*Kanaldateibytes: gleich"
+                                        ".*Profilbytes: nicht geprüft"):
+                self.compare(language)
+            self.assertIs(self.station.installed, job)
+
+    def test_explicit_kind_even_with_all_sources_and_same_st(self):
+        source, channels, target = write(self.folder, fup, profile_map.preview_fup)
+        doc = json.loads(source.read_bytes())
+        del doc["graph"]
+        doc.update(version=2, program="Lampe := Wahl AND Links OR NOT Wahl AND Rechts;")
+        v2 = canonical_json(doc)
+        (self.folder / "projekt.json").write_bytes(v2)
+        (self.folder / "mischprofil.kanaele.json").write_bytes(fup.tagged(v2))
+        old = self.install("fup")
+        for command in ("kop-paket-vergleichen", "paket-vergleichen"):
+            with self.assertRaisesRegex(ValueError, "FUP-Paket im RAM"):
+                _command(self.station, f"{command} {self.folder}")
+        proposal = _command(self.station, f"paket-pruefen {self.folder}")
+        self.assertIn("V2-Paket ersetzt FUP-Paket", proposal)
+        self.assertIn("kein Quellenvergleich", proposal)
+        self.assertNotIn("Projektbytes:", proposal)
+        self.assertIn("Plan und ST: gleich", proposal)
+        self.station.install(proposal.split()[-1])
+        self.assertIn("SENTINEL-MISCHPAKET", _command(self.station, "stand"))
+        self.assertIn("FUP-Paket ersetzt V2-Paket", self.prepare("fup"))
+        new = self.install("fup")
+        self.assertEqual(new.source, old.source)
+        with self.assertRaisesRegex(ValueError, "kontaktplan.json"):
+            self.prepare("kop")
+        proposal = _command(self.station, f"pruefen {target}")
+        self.assertIn("Einzelprofil ersetzt das Paket", proposal)
+        self.station.install(proposal.split()[-1])
+        with self.assertRaisesRegex(ValueError, "Einzelprofile"):
+            self.compare("fup")
+
+    def test_single_offer_and_no_launch_on_install_or_short_output(self):
+        write(self.folder, kop, profile_map.preview_kop)
+        job = self.install("kop")
+        for cmd in ("stop", "stand", "uebernehmen falsch", "fup-paket-pruefen fehlt",
+                    "kop-paket-vergleichen " + str(self.folder), "kop-paket-pruefen " + str(self.folder)):
+            code = self.prepare("kop").split()[-1]
+            if cmd in ("uebernehmen falsch", "fup-paket-pruefen fehlt"):
+                with self.assertRaises(ValueError):
+                    _command(self.station, cmd)
+            else:
+                _command(self.station, cmd)
+            with self.assertRaises(ValueError):
+                self.station.install(code)
+            self.assertIs(self.station.installed, job)
+        self.prepare("kop")
+        with self.assertRaisesRegex(ValueError, "Offene Übernahme"):
+            self.station.select(job.installation)
+        script = f"kop-paket-pruefen {self.folder}\nuebernehmen {CODE}\n"
+        with patch("runner_service.secrets.token_hex", side_effect=[CODE, JOB]):
+            self.assertIsNone(select_profile(StringIO(script + "ende\n"), StringIO(), allow_shadow=True))
+
+        class Short(StringIO):
+            def write(self, text):
+                return super().write(text[:-1] if "Nach Abgleich:" in text else text)
+
+        lines = StringIO(script + f"nulllauf {JOB}\n")
+        with patch("runner_service.secrets.token_hex", return_value=CODE), self.assertRaises(OSError):
+            select_profile(lines, Short(), allow_shadow=True)
+        self.assertTrue(lines.read().startswith("uebernehmen "))
+
+    def test_paths_and_pinned_directory(self):
+        source, mapping, target = write(self.folder, fup, profile_map.preview_fup)
+        job = self.install("fup")
+        for directory in (" " + str(self.folder), str(self.folder) + " ", "name\t"):
+            with self.assertRaisesRegex(ValueError, "Quellordner"):
+                _command(self.station, "fup-paket-pruefen " + directory)
+        for path in (source, mapping, target):
+            for fault in ("link", "fifo", "size", "missing"):
+                pending = self.prepare("fup").split()[-1]
+                original = path.with_suffix(".original")
+                path.rename(original)
+                if fault == "link":
+                    path.symlink_to(original)
+                elif fault == "fifo":
+                    os.mkfifo(path)
+                elif fault == "size":
+                    path.write_bytes(bytes(65537))
+                with self.assertRaisesRegex(ValueError, path.name):
+                    self.station.install(pending)
+                self.assertIs(self.station.installed, job)
+                path.unlink(missing_ok=True)
+                original.rename(path)
+        reads = []
+
+        def move(name, limit, *, directory):
+            reads.append(directory)
+            if len(reads) == 1:
+                self.folder.rename(self.folder.with_name("alt"))
+                self.folder.mkdir()
+            return read_regular_file(name, limit, directory=directory)
+
+        with patch("profile_console.read_regular_file", move):
+            code = self.prepare("fup").split()[-1]
+        self.assertEqual((len(reads), len(set(reads))), (3, 1))
+        with self.assertRaises(ValueError):
+            self.station.install(code)
+        self.assertIs(self.station.installed, job)
+
+    def test_exact_limits_and_no_format_detection_from_filenames(self):
+        for language, graph, preview, _ in CASES:
+            source = graph.PROJECT.read_bytes().ljust(65536)
+            mapping = graph.tagged(source).ljust(65536)
+            paths = write(self.folder, graph, preview, (source, mapping))
+            job = self.install(language)
+            self.assertEqual(self.compare(language).count(": gleich"), 4)
+            other = kop if graph is fup else fup
+            paths[0].write_bytes(other.PROJECT.read_bytes())
+            paths[1].write_bytes(other.CHANNELS.read_bytes())
+            with self.assertRaises(ValueError):
+                self.prepare(language)
+            self.assertIs(self.station.installed, job)
+
+    def test_validation_limits_and_zero_warning(self):
+        for language, graph, make, preview in (("kop", kop, kop.boundary, profile_map.preview_kop),
+                                               ("fup", fup, fup.network, profile_map.preview_fup)):
+            write(self.folder, graph, preview, make(12))
+            self.assertIn("4096 von 4096", self.prepare(language))
+            src, mapping = make(13)
+            (self.folder / graph.PROJECT.name).write_bytes(src)
+            (self.folder / graph.CHANNELS.name).write_bytes(mapping)
+            with self.assertRaisesRegex(ValueError, "12"):
+                self.prepare(language)
+        write(self.folder, fup, profile_map.preview_fup, fup.network(1, invert=1))
+        self.install("fup")
+        self.assertIn("WARNUNG: Bei Eingängen 0 wären Ausgänge EIN.", _command(self.station, "stand"))
+
+    def test_status_probe_compare_and_selection_reverify_ram_only(self):
+        for language, graph, preview, _ in CASES:
+            write(self.folder, graph, preview)
+            job = self.install(language)
+            self.station._installed = replace(job, package=replace(job.package, report="falsch"))
+            for cmd in ("stand", f"probe {job.installation} S5:0000 S6:0000 S7:00000000",
+                        f"{language}-paket-vergleichen {self.folder}", f"{language}-vergleichen {job.installation} {self.folder}"):
+                with self.assertRaisesRegex(ValueError, "RAM-Paket"):
+                    _command(self.station, cmd)
+            with self.assertRaisesRegex(ValueError, "RAM-Paket"):
+                self.station.select(job.installation)
+            self.station._installed = job
+            for cmd in ("stand", f"probe {job.installation} S5:0000 S6:0000 S7:00000000"):
+                def exchanged(*args, **kwargs):
+                    self.station._installed = replace(job)
+                    return preview(*args, **kwargs)
+                with patch.object(profile_map, "preview_" + language, exchanged), self.assertRaisesRegex(
+                        ValueError, "ersetzt"):
+                    _command(self.station, cmd)
+
+    def test_stop_at_last_mask_prevents_install(self):
+        for language, graph, preview, count in CASES:
+            write(self.folder, graph, preview)
+            old = self.install(language)
+            code = self.prepare(language).split()[-1]
+            verify = profile_map._verified
+            pairs = []
+
+            def interrupted(*args, **kwargs):
+                pair = verify(*args, **kwargs)
+                evaluate = pair.scan.evaluate
+
+                def step(*values, **options):
+                    result = evaluate(*values, **options)
+                    if options["now_ns"] == count - 1:
+                        pair.runtime.set_mode("STOP")
+                    return result
+
+                pair.scan.evaluate = step
+                pairs.append(pair)
+                return pair
+
+            with patch.object(profile_map, "_verified", interrupted), self.assertRaisesRegex(ValueError, "Maske"):
+                self.station.install(code)
+            self.assertEqual(len(pairs), 1)
+            self.assertEqual((pairs[0].runtime.mode, pairs[0].scan.mode), ("STOP", "STOP"))
+            self.assertIs(self.station.installed, old)
+
+    @unittest.skipUnless(LIBRARY.exists(), "optionaler Rust-Kern nicht gebaut")
+    def test_native_selection_retained_and_no_retry_on_failure(self):
+        for language, graph, data, preview in (("kop", kop, kop.wide(16), profile_map.preview_kop),
+                                               ("fup", fup, fup.full(), profile_map.preview_fup)):
+            write(self.folder, graph, preview, data)
+            old = self.install(language)
+            backend = RustScan()
+            job = self.install(language, backend)
+            self.assertEqual((old.source, old.package.review), (job.source, job.package.review))
+            self.assertIn(f"{language.upper()} Rust · Mischprofil Rust", _command(self.station, "stand"))
+            code = self.prepare(language, backend).split()[-1]
+            with patch.object(backend, "_execute_flow", return_value=1) as execute:
+                for action in (lambda: self.station.install(code), lambda: self.station.select(job.installation),
+                               lambda: _command(self.station, "stand")):
+                    with self.assertRaises(ScanError):
+                        action()
+                    execute.assert_called_once()
+                    execute.reset_mock()
+                    self.assertIs(self.station.installed, job)
+
+
+class GraphService(unittest.TestCase):
+    def exercise(self, language, graph, preview, *, native=False, stop=False, wrong=False):
+        t = service.ServiceTests()
+        t.setUp()
+        self.addCleanup(t.doCleanups)
+        # Nur die drei synthetischen Stationen des Speicherdoppels.
+        # Für den nativen Fall groß genug für beide Automatikschwellen.
+        source, channels = graph.PROJECT.read_bytes(), graph.CHANNELS.read_bytes()
+        expected = 32768
+        if native and graph is kop:
+            rows = [kop.rung(bit, kop.section([kop.contact(0) for _ in range(8)])) for bit in range(16)]
+            source, channels = kop.make_plan(1, rows)
+            expected = 65535
+        elif native:
+            source, channels = fup.full()
+            expected = 65534
+        doc = json.loads(channels)
+        for row in doc["stations"] + doc["links"]:
+            row["address"] -= 4
+        for row in doc["links"]:
+            if row["symbol"] in ("Freigabe", "Links"):
+                row["bit"] = 15
+            if row["symbol"] == "Sperre":
+                row["bit"] = 0
+        data = source, canonical_json(doc)
+        _, _, t.path = write(t.path.parent, graph, preview, data)
+        digest = sha256(t.path.read_bytes()).hexdigest()
+        args = ["--rust-scan", *service.ARGS] if native else service.ARGS
+        code, result, err, asks, opens = t.invoke(
+            package=True, package_command=language + "-paket-pruefen", args=args,
+            command=b"stop\n" if stop else b"stand\n", answer=service.CODE if wrong else None)
+        self.assertIn(language.upper() + "-Paket", result)
+        if native:
+            self.assertIn(f"Kernwahl im Vergleich: {language.upper()} Rust · Mischprofil Rust", result)
+            self.assertIn("Scankern: Rust", result)
+            self.assertIn("Eingangsdekodierung: Rust", result)
+        else:
+            self.assertIn("Scankern: Python", result)
+        self.assertNotIn("SENTINEL-MISCHPAKET", result)
+        self.assertEqual((code, asks, opens, t.bus.dx),
+                         (int(wrong or stop), 1, int(not wrong), 0 if wrong else 15 if stop else 18), err)
+        self.assertNotEqual(sha256(t.path.read_bytes()).hexdigest(), digest)
+        self.assertEqual((t.path.parent / service.cli.shadow_lock._NAME).exists(), stop)
+        if wrong:
+            self.assertIn("Keine Bestätigung", err)
+        elif stop:
+            self.assertIn("Beide Abschlussrunden beantwortet", err)
+        else:
+            self.assertIn(f"berechnet={expected}", result)
+            self.assertEqual(result.splitlines()[-1].split()[3:], [service.STAND, "2", digest, digest])
+
+    def test_explicit_separate_confirmation_and_stop(self):
+        for language, graph, preview, _ in CASES:
+            for options in ({}, {"wrong": True}, {"stop": True}):
+                with self.subTest(language=language, options=options):
+                    self.exercise(language, graph, preview, **options)
+
+    @unittest.skipUnless(LIBRARY.exists(), "optionaler Rust-Kern nicht gebaut")
+    def test_optional_rust_and_stop(self):
+        for language, graph, preview, _ in CASES:
+            for stop in (False, True):
+                with self.subTest(language=language, stop=stop):
+                    self.exercise(language, graph, preview, native=True, stop=stop)

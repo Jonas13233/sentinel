@@ -270,6 +270,17 @@ vergleicht JavaScript die Zeile lokal über WebCrypto und verwirft veraltete
 Antworten bei Datei-, Plan- oder Eingabewechsel. Keine zyklische Aufgabe,
 kein zweiter Übersetzer oder weiterer Rust-Aufruf.
 
+Die [Grafikpakete](PROFIBUS.md#grafikpaket-in-der-stop-konsole)
+verwenden bei Vorschlag, Übernahme und RAM-Nachprüfung dieselbe Wahl
+der Prüfkerne. `profile_console.py` hält die drei unveränderlichen
+Dateiinhalte zusammen mit Sprache, Bericht und Exportprüfsumme.
+Die Kernwahl kommt aus dem Konsolenprozess, nie aus dem Paket. Die
+Prüfung vor einer Probe oder der Auswahl für einen getrennten Startdialog
+läuft vollständig vor dem Busbetrieb. Ordnerzugriff, Einmalcode und
+Austausch des einzigen RAM-Standes bleiben bei der Python-Konsole;
+sie sind keine zyklischen Aufgaben. Kein zusätzliches natives Dateiformat
+und keine Änderung von `Runtime.scan()`.
+
 ## FUP und Mischprofil vergleichen
 
 Die grafische Zuordnung nutzt in JavaScript den V4-Leser und die Pinprüfung

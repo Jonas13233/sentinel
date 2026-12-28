@@ -67,6 +67,9 @@ V3-Projekt. Die private KOP-Auswertung bleibt eine Simulation. Der Vergleich
 ändert weder den Editor noch den Betriebsmodus eines laufenden Dienstes.
 Mit `kop-vergleichen ID examples` lässt sich diese Übersetzung in der
 [STOP-Konsole mit dem RAM-Ziel vergleichen](PROFIBUS.md#kop-und-fup-mit-dem-ram-ziel-vergleichen).
+Mit `kop-paket-pruefen ORDNER` lassen sich darüber hinaus Projekt,
+Kanaldatei und ST-Export als [Grafikpaket in STOP](PROFIBUS.md#grafikpaket-in-der-stop-konsole)
+prüfen und anschließend ausdrücklich in den RAM übernehmen. Kein automatischer Start.
 
 ## Dateiformat und Fehlergrenzen
 

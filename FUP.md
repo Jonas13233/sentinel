@@ -84,6 +84,9 @@ enthält nur ST, keinen FUP-Graphen. Der Vergleich benutzt zwei private
 Kerne, nicht das Projekt im Browser oder einen laufenden Dienst.
 Mit `fup-vergleichen ID examples` lässt sich diese Übersetzung in der
 [STOP-Konsole mit dem RAM-Ziel vergleichen](PROFIBUS.md#kop-und-fup-mit-dem-ram-ziel-vergleichen).
+Mit `fup-paket-pruefen ORDNER` lassen sich darüber hinaus Projekt,
+Kanaldatei und ST-Export als [Grafikpaket in STOP](PROFIBUS.md#grafikpaket-in-der-stop-konsole)
+prüfen und anschließend ausdrücklich in den RAM übernehmen. Kein automatischer Start.
 
 ## Dateiformat und Grenzen
 

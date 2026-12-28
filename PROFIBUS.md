@@ -1070,6 +1070,95 @@ RAM-Ziel. Der letzte Wert prüft den ASCII-Text bis einschließlich ZIEL
 ohne nachfolgendes Leerzeichen. Ein abschließender Zeilenumbruch
 (LF oder CRLF) ist zulässig. Keine weiteren Zeilen einfügen.
 
+### Grafikpaket in der STOP-Konsole
+
+Mit einem Grafikpaket bleiben **Quellprojekt, Kanaldatei und übersetztes
+ST-Profil** zusammen im RAM. So lässt sich später auch ein anders
+verdrahteter oder neu gespeicherter Graph mit demselben Zieltext erkennen.
+Anders als beim [reinen Zielvergleich](#kop-und-fup-mit-dem-ram-ziel-vergleichen)
+müssen hier alle drei Dateien vorliegen. Das Ziel bleibt das ST-Profil.
+Eine Übernahme startet weder den Graphen noch einen Buszugriff.
+
+1. Das Beispiel [KOP](#kontaktplan-als-mischprofil-prüfen) oder
+   [FUP](#funktionsplan-als-mischprofil-prüfen) wie dort beschrieben prüfen
+   und mit der vollständigen Prüfsumme in einen neuen Ordner exportieren.
+   Im selben Terminal den tatsächlich verwendeten Quell- und Kanalstand
+   zu `mischprofil.shadow.json` legen. Für das **FUP-Beispiel**:
+
+   ```sh
+   test -n "$ziel" && test -f "$ziel/mischprofil.shadow.json" &&
+   cp -n examples/funktionsplan.json examples/funktionsplan.kanaele.json "$ziel/" &&
+   printf 'Paketordner: %s\n' "$ziel" &&
+   python3 -B dp_shadow.py --console
+   ```
+
+   Für **KOP** beide Vorkommen von `funktionsplan` durch `kontaktplan`
+   ersetzen. Bei eigenen Dateien gelten dieselben Namen. Nicht die
+   gleichnamige Profildatei aus `examples/` verwenden. Der Ordner muss
+   vertrauenswürdig sein und während beider Prüfungen unverändert bleiben.
+   Linux mit procfs, reguläre Dateien bis je 64 KiB, keine symbolischen
+   Links am letzten Ordner oder an den Dateien. Ein geöffneter Ordner
+   pro Durchgang schützt vor einem Pfadwechsel zwischen den Lesezugriffen,
+   liefert aber keinen atomaren Schnappschuss.
+
+2. Die Befehle **einzeln** eingeben. `ORDNER` ist der ausgegebene Pfad
+   ohne Anführungszeichen oder Shell-Variablen, auch bei Leerzeichen.
+   Für KOP jeweils `kop-` statt `fup-` verwenden.
+
+   ```text
+   fup-paket-pruefen ORDNER
+   uebernehmen CODE
+   stand
+   fup-paket-vergleichen ORDNER
+   probe ID S5:0100 S6:0000 S7:00000000
+   probe ID S5:0100 S6:0000 S7:00000080
+   probe ID S5:0100 S6:0000 S7:00000000
+   ende
+   ```
+
+   Vor `uebernehmen` Projekt- und Kanalhash, Signalzuordnung, Stationen,
+   Ziel-ST, Nullbild und Exportprüfsumme prüfen. Erwartet: FUP **8 von 8**,
+   KOP **16 von 16** Eingangsbilder gleich, beide Prüfkerne in STOP.
+   Die Konsole prüft alle Kombinationen der benutzten Eingänge (höchstens
+   zwölf), keine Stichprobe. `--rust-scan` wählt wie bei der Übersetzung
+   die Kerne je nach Größe. Die Warnung **Bei Eingängen 0 wären Ausgänge
+   EIN** betrifft die berechneten Sollwerte, keine gesendeten Ausgänge.
+
+3. Nur bei Übereinstimmung den angezeigten Einmalcode für `CODE` einsetzen.
+   Die Konsole liest alle drei Dateien neu, übersetzt und prüft erneut.
+   Alle Bytes, der Bericht und die Prüfsumme müssen unverändert sein.
+   Ein Fehler lässt das bisherige Paket bestehen. Jeder Zwischenbefehl
+   einschließlich `stop` verwirft das Angebot. Alle Paketarten und das
+   Einzelprofil teilen sich **einen** Angebotsplatz und **einen** RAM-Stand.
+   Ein bestätigter Wechsel ersetzt diesen Stand samt Quellen.
+
+4. `stand` zeigt nach erneuter RAM-Prüfung die Vorschau. Die vollständige
+   RAM-ID für `ID` verwenden. Beim Paketvergleich werden Projektbytes,
+   Kanaldateibytes, Profilbytes sowie Plan und ST jeweils als **gleich**
+   erwartet. Eine bloß neu formatierte Kanaldatei kann trotz gleicher
+   Übersetzung abweichen. Bei einer geänderten Masteradresse und altem
+   Export können die Profilbytes noch gleich sein, das **neu übersetzte
+   Ziel gegen RAM** aber abweichen. Das Paket wird dann abgelehnt.
+   Bei ungültiger Projektbindung werden nur die drei Dateistände verglichen,
+   nicht die Übersetzung. Nach einem Lesefehler steht bei nicht gelesenen
+   Dateien **nicht geprüft**. Der Vergleich ändert den RAM-Stand nicht.
+
+5. Die drei künstlichen Proben ergeben bei beiden Beispielen an S6
+   **0 → 32768 → 0**. Die Auswahl für eine Probe oder einen separat
+   freizugebenden Nullversuch prüft erneut die **RAM-Bytes**, keine
+   späteren Dateistände. Der Einmalcode erlaubt keinen Start. Ohne Port
+   gibt es keinen Buszugriff. `ende` verwirft den RAM-Stand.
+
+`SENTINEL-MISCHSTAND` aus `stand` und `SENTINEL-GRAFIKZIEL` aus dem
+separaten Zielvergleich bleiben reine Zielvergleiche. Sie bestätigen
+nicht die im Paket enthaltenen Quellen. `paket-pruefen`,
+`paket-vergleichen`, `SENTINEL-MISCHPAKET` und der Archivmodus
+`project_versions.py --mischpaket` bleiben ausschließlich für V2. Keine der Prüfsummen
+authentifiziert Absender oder Bediener.
+
+Offline-Prüfung: `python3 -B -m unittest test_graph_package test_graph_comparison test_profile_package test_shadow_service`.
+Für die optionalen nativen Fälle vorher die [Bibliothek bauen](RUST.md).
+
 ### V2-Paket in der STOP-Konsole
 
 Damit die Konsole neben dem übersetzten Ziel auch den **Ursprung** kennt,

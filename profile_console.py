@@ -14,6 +14,51 @@ from runner_service import Station, _write, canonical_json
 from runtime import ScanError
 
 
+_GRAPH_STEMS = {"KOP": "kontaktplan", "FUP": "funktionsplan"}
+_PACKAGE_COMMANDS = {
+    "paket-pruefen": "V2", "paket-vergleichen": "V2",
+    "kop-paket-pruefen": "KOP", "kop-paket-vergleichen": "KOP",
+    "fup-paket-pruefen": "FUP", "fup-paket-vergleichen": "FUP",
+}
+
+
+def _preview(language, project, channels, rust_backend):
+    if language == "V2":
+        return profile_map.preview(project, channels)
+    translate = {"KOP": profile_map.preview_kop, "FUP": profile_map.preview_fup}[language]
+    return translate(project, channels, rust_backend=rust_backend)
+
+
+def _graph_directory(directory):
+    if not directory or directory != directory.strip() or not directory.isprintable():
+        raise ValueError("Quellordner ohne führende oder abschließende Leerzeichen angeben.")
+    return Path(directory)
+
+
+def _read_graph(directory, language, *, package=False, compare=None):
+    if language not in _GRAPH_STEMS:
+        raise ValueError("KOP oder FUP für das Grafikpaket erforderlich.")
+    stem = _GRAPH_STEMS[language]
+    names = [(stem + ".json", MAX_FILE_BYTES), (stem + ".kanaele.json", MAX_BYTES)]
+    if package:
+        names.append(("mischprofil.shadow.json", MAX_BYTES))
+    files = []
+    try:
+        with _directory(directory) as fd:
+            for name, limit in names:
+                files.append(_graph_file(fd, name, limit))
+    except OSError:
+        raise ValueError("Quellordner nicht lesbar oder nicht korrekt geschlossen.") from None
+    except ValueError as exc:
+        if compare is None:
+            raise
+        # Nur die bis zum Lesefehler geprüften Bytes zuordnen. Kein
+        # Übersetzungsurteil und kein erneutes Öffnen über den Pfad.
+        details = _package_files(compare, *files).replace("\n", " · ")
+        raise ValueError(f"{exc} Ziel nicht geprüft. {details}") from exc
+    return tuple(files)
+
+
 @dataclass(frozen=True, repr=False)
 class _Package:
     project: bytes
@@ -21,20 +66,25 @@ class _Package:
     profile: bytes
     report: str
     review: str
+    language: str
 
     @classmethod
-    def checked(cls, project, channels, profile):
-        expected, report, review = profile_map.preview(project, channels)
+    def checked(cls, project, channels, profile, language, rust_backend):
+        expected, report, review = _preview(language, project, channels, rust_backend)
         if expected != profile:
             raise ValueError("Mischprofil ist nicht der bytegleiche Export dieses Projekts und Kanalplans.")
-        # Anders als der generierte Zieltext kann das Original beliebige
-        # Kommentare enthalten. Auch Zeilenumbrüche nur als JSON anzeigen.
-        original = parse_project_json(project.decode("utf-8"))["program"]
-        report = "V2-Quelltext (JSON): " + json.dumps(original, ensure_ascii=True) + "\n" + report
-        return cls(project, channels, profile, report, review)
+        if language == "V2":
+            # Kommentare und Zeilenumbrüche nur als JSON anzeigen.
+            original = parse_project_json(project.decode("utf-8"))["program"]
+            report = "V2-Quelltext (JSON): " + json.dumps(original, ensure_ascii=True) + "\n" + report
+        else:
+            report = f"{language}-Paket · Grafik und Kanaldatei als Quellen, nur das ST-Profil als Ziel.\n" + report
+        return cls(project, channels, profile, report, review, language)
 
 
-def _read_package(directory):
+def _read_package(directory, language, *, compare=None):
+    if language != "V2":
+        return _read_graph(directory, language, package=True, compare=compare)
     # Derselbe geöffnete Ordner für alle drei regulären Endpunkte.
     with _directory(directory) as fd:
         project = read_regular_file("projekt.json", MAX_FILE_BYTES, directory=fd)
@@ -48,12 +98,14 @@ class _PackageOffer:
     confirmation: str
     directory: Path
     package: _Package
+    rust_backend: object
 
 
 @dataclass(frozen=True, repr=False)
 class _PackageJob:
     installation: str
     package: _Package
+    rust_backend: object
 
     # Wie bei der Einzeldatei sind source die tatsächlichen Profilbytes und
     # target das kanonische Dokument. Beim geprüften Export sind sie identisch.
@@ -69,10 +121,12 @@ class _PackageJob:
         # Keine Pfade nach der Übernahme: auch vor Ausgabe der Paketzeile
         # nur den unveränderlichen RAM-Stand erneut übersetzen.
         p = self.package
-        if _Package.checked(p.project, p.channels, p.profile) != p:
+        if _Package.checked(p.project, p.channels, p.profile, p.language, self.rust_backend) != p:
             raise ValueError("RAM-Paket nicht bestätigt. Neu prüfen und übernehmen.")
 
     def comparison_line(self):
+        if self.package.language != "V2":
+            raise ValueError("Nur V2-Pakete haben eine V2-Paketzeile.")
         self.verify()
         p = self.package
         hashes = " ".join(sha256(raw).hexdigest() for raw in (p.project, p.channels, p.profile))
@@ -89,41 +143,60 @@ class ProfileStation(Station):
         preview = check(raw, [])
         return raw, {"target": parse_project_json(raw.decode("utf-8")), "preview": preview}
 
-    def prepare_package(self, directory):
+    def prepare_package(self, directory, language="V2", rust_backend=None):
         self.stop()
         directory = Path(directory).absolute()
-        package = _Package.checked(*_read_package(directory))
-        self._offer = _PackageOffer(secrets.token_hex(8), directory, package)
+        package = _Package.checked(*_read_package(directory, language), language, rust_backend)
+        self._offer = _PackageOffer(secrets.token_hex(8), directory, package, rust_backend)
         return self._offer
 
     def _recheck(self, offer):
         if not isinstance(offer, _PackageOffer):
             return super()._recheck(offer)
-        package = _Package.checked(*_read_package(offer.directory))
+        language = offer.package.language
+        package = _Package.checked(*_read_package(offer.directory, language), language, offer.rust_backend)
         if package != offer.package:
             raise ValueError("Paket oder Prüfergebnis geändert. Erneut prüfen.")
-        return _PackageJob(secrets.token_hex(16), package)
+        return _PackageJob(secrets.token_hex(16), package, offer.rust_backend)
 
-    def compare_package(self, directory):
+    def compare_package(self, directory, language="V2"):
         self.stop()
         job = self.installed
         if not isinstance(job, _PackageJob):
             raise ValueError("Kein vollständiges Paket im RAM. Einzelprofile enthalten keine Quellen.")
-        project, channels, profile = _read_package(directory)
-        expected, _, _ = profile_map.preview(project, channels)
+        if job.package.language != language:
+            raise ValueError(f"{job.package.language}-Paket im RAM, kein {language}-Paket.")
+        job.verify()
+        project, channels, profile = _read_package(directory, language, compare=job)
+        try:
+            expected, _, _ = _preview(language, project, channels, job.rust_backend)
+        except (ValueError, ScanError) as exc:
+            if language == "V2":
+                raise
+            details = _package_files(job, project, channels, profile).replace("\n", " · ")
+            raise ValueError(f"Paket nicht übernehmbar: Übersetzung nicht bestätigt. {details} · {exc}") from exc
+        if self.installed is not job:
+            raise ValueError("RAM-Stand während des Vergleichs ersetzt. Erneut abgleichen.")
         if expected != profile:
+            if language != "V2":
+                details = _package_files(job, project, channels, profile).replace("\n", " · ")
+                result = "gleich" if expected == job.target else "abweichend"
+                raise ValueError(f"Paket nicht übernehmbar: Profil weicht vom Export ab. {details} · "
+                                 f"Neu übersetztes Ziel gegen RAM: {result}")
             # Eine abweichende, aber gültige Einzeldatei nur diagnostizieren.
             # Kein Angebot und nie ein positives Gesamturteil für dieses Paket.
             check(profile, [])
             target = canonical_json(parse_project_json(profile.decode("utf-8")))
-            details = _package_comparison(job, project, channels, profile, target).replace("\n", " · ")
+            details = _package_comparison(job, project, channels, profile, target, language).replace("\n", " · ")
             raise ValueError(f"Paket nicht übernehmbar: Profil weicht vom Export ab. {details}")
-        return _package_comparison(job, project, channels, profile, expected)
+        return _package_comparison(job, project, channels, profile, expected, language)
 
     def select(self, installation):
         job = super().select(installation)
         if isinstance(job, _PackageJob):
             job.verify()
+            if self.installed is not job:
+                raise ValueError("RAM-Stand während der Prüfung ersetzt. Erneut abgleichen.")
         return job
 
 
@@ -132,14 +205,28 @@ def _comparison(source, target, *, label="Dateibytes"):
             "\nPlan und ST: " + ("gleich" if target else "abweichend"))
 
 
-def _package_comparison(job, project, channels, profile, target):
+def _package_files(job, project=None, channels=None, profile=None):
+    def label(data, original):
+        if data is None:
+            return "nicht geprüft"
+        return "gleich" if data == original else "abweichend"
+
+    p = job.package
+    return (f"Vergleich mit RAM-Stand {job.installation}\n"
+            f"{p.language}-Projektbytes: {label(project, p.project)}\n"
+            f"Kanaldateibytes: {label(channels, p.channels)}\n"
+            f"Profilbytes: {label(profile, p.profile)}")
+
+
+def _package_comparison(job, project, channels, profile, target, language):
+    if isinstance(job, _PackageJob) and job.package.language == language:
+        plan = "gleich" if job.target == target else "abweichend"
+        return _package_files(job, project, channels, profile) + "\nPlan und ST: " + plan
     comparison = _comparison(job.source == profile, job.target == target, label="Profilbytes")
     if not isinstance(job, _PackageJob):
         return "Bisher nur Einzelprofil, kein Quellenvergleich möglich.\n" + comparison
-    source = "gleich" if job.package.project == project else "abweichend"
-    mapping = "gleich" if job.package.channels == channels else "abweichend"
-    return (f"Vergleich mit RAM-Stand {job.installation}\nV2-Projektbytes: {source}\n"
-            f"Kanaldateibytes: {mapping}\n{comparison}")
+    return (f"Achtung: {language}-Paket ersetzt {job.package.language}-Paket. "
+            "Nur Zielvergleich, kein Quellenvergleich.\n" + comparison)
 
 
 def _status(job, *, details=False):
@@ -149,12 +236,16 @@ def _status(job, *, details=False):
     text = (f"STOP · RAM-Stand {job.installation}\n"
             f"Datei SHA-256: {source}\nPlan und ST SHA-256: {target}")
     if isinstance(job, _PackageJob):
-        text += f"\nV2-Paket · Prüfsumme für Export: {job.package.review}"
+        label = "V2-Paket" if job.package.language == "V2" else job.package.language + "-RAM-Paket"
+        text += f"\n{label} · Prüfsumme für Export: {job.package.review}"
     if details:
         if isinstance(job, _PackageJob):
             text += "\nÜbernommene Vorschau:\n" + job.package.report
-            text += "\nKopierzeile für den V2-Paketvergleich:\n" + job.comparison_line()
-            text += "\nKopierzeile nur für Zielprofil, kein Vergleich von V2-Projekt und Kanaldatei."
+            if job.package.language == "V2":
+                text += "\nKopierzeile für den V2-Paketvergleich:\n" + job.comparison_line()
+            else:
+                job.verify()
+            text += f"\nKopierzeile nur für Zielprofil, kein Vergleich von {job.package.language}-Projekt und Kanaldatei."
         else:
             text += "\n" + _describe({"target": json.loads(job.target), "preview": check(job.source, [])})
         text += f"\nSENTINEL-MISCHSTAND 1 {job.installation} {source} {target}"
@@ -188,23 +279,14 @@ def _graph_line(language, job, project, channels, raw):
 def _compare_graph(station, command, arg, rust_backend):
     installation, _, directory = arg.partition(" ")
     job = station.select(installation)
-    if not directory or directory != directory.strip() or not directory.isprintable():
-        raise ValueError("Quellordner ohne führende oder abschließende Leerzeichen angeben.")
-    language, stem, preview = {
-        "kop-vergleichen": ("KOP", "kontaktplan", profile_map.preview_kop),
-        "fup-vergleichen": ("FUP", "funktionsplan", profile_map.preview_fup),
-    }[command]
+    directory = _graph_directory(directory)
+    language = command.partition("-")[0].upper()
     # Das tatsächliche RAM-Profil neu dekodieren, nicht seine frühere Datei.
     installed = ProfileScan(job.source).document()
     if canonical_json(installed) != job.target:
         raise ValueError("RAM-Ziel passt nicht zum übernommenen Profil. Vergleich abgebrochen.")
-    try:
-        with _directory(Path(directory)) as fd:
-            project = _graph_file(fd, stem + ".json", MAX_FILE_BYTES)
-            channels = _graph_file(fd, stem + ".kanaele.json", MAX_BYTES)
-    except OSError:
-        raise ValueError("Quellordner nicht lesbar oder nicht korrekt geschlossen.") from None
-    raw, report, review = preview(project, channels, rust_backend=rust_backend)
+    project, channels = _read_graph(directory, language)
+    raw, report, review = _preview(language, project, channels, rust_backend)
     target = json.loads(raw)
     if station.installed is not job:
         raise ValueError("RAM-Stand während des Vergleichs ersetzt. Erneut abgleichen.")
@@ -215,10 +297,11 @@ def _compare_graph(station, command, arg, rust_backend):
     verdict = _comparison(raw == job.source, raw == job.target, label="Profilbytes")
     if different:
         verdict += "\nAbweichung: " + ", ".join(different)
+    origin = "Neue Übersetzung · " if isinstance(job, _PackageJob) and job.package.language != "V2" else ""
     message = ("Nur Zielvergleich · keine Aussage zur Herkunft, keine Übernahme oder Freigabe.\n"
                f"{_status(job)}\n{verdict}\n"
                "Signalbildprüfung nur für die neue Übersetzung, nicht für den RAM-Stand:\n"
-               f"{report}\nPrüfsumme für Export: {review}\n"
+               f"{report}\n{origin}Prüfsumme für Export: {review}\n"
                f"Ende Zielvergleich · RAM-Stand {job.installation}")
     return message, _graph_line(language, job, project, channels, raw)
 
@@ -233,18 +316,20 @@ def _command(station, line, rust_backend=None, *, copies=None):
             copies.append(copy)
         return message
     station.stop()
-    if command == "paket-pruefen" and arg:
-        offer = station.prepare_package(arg)
+    language = _PACKAGE_COMMANDS.get(command)
+    if language and arg:
+        directory = Path(arg) if language == "V2" else _graph_directory(arg)
+        if command.endswith("-vergleichen"):
+            return station.compare_package(directory, language)
+        offer = station.prepare_package(directory, language, rust_backend)
         job = station.installed
         replacement = "Kein Mischprofil im RAM."
         if job:
             p = offer.package
             replacement = (f"Ersetzt RAM-Stand {job.installation} nur bei Bestätigung.\n"
-                           + _package_comparison(job, p.project, p.channels, p.profile, p.profile))
+                           + _package_comparison(job, p.project, p.channels, p.profile, p.profile, language))
         return (f"{offer.package.report}\nPrüfsumme für Export: {offer.package.review}\n"
                 f"{replacement}\nNach Abgleich: uebernehmen {offer.confirmation}")
-    if command == "paket-vergleichen" and arg:
-        return station.compare_package(Path(arg))
     if command == "pruefen" and arg:
         proposal = station.prepare(Path(arg))
         replacement = "Kein Mischprofil im RAM."
@@ -266,7 +351,11 @@ def _command(station, line, rust_backend=None, *, copies=None):
             raise ValueError("Probe benötigt für jede Station explizite Eingangsbytes.")
         return _status(job) + "\n" + check(job.source, inputs, rust_backend=rust_backend)
     if line in ("stand", "stop"):
-        return _status(station.installed, details=line == "stand")
+        job = station.installed
+        result = _status(job, details=line == "stand")
+        if station.installed is not job:
+            raise ValueError("RAM-Stand während der Prüfung ersetzt. Erneut abgleichen.")
+        return result
     raise ValueError("Unbekannter Befehl oder fehlendes Argument.")
 
 
@@ -277,6 +366,8 @@ def select_profile(reader, writer, *, allow_shadow=False, rust_backend=None):
         raise OSError("Konsoleneingabe oder -ausgabe fehlt.")
     _write(writer, "Mischprofil · STOP · Nur RAM, keine automatische Übertragung.\n"
            "paket-pruefen ORDNER | paket-vergleichen ORDNER\n"
+           "kop-paket-pruefen ORDNER | kop-paket-vergleichen ORDNER\n"
+           "fup-paket-pruefen ORDNER | fup-paket-vergleichen ORDNER\n"
            "kop-vergleichen ID ORDNER | fup-vergleichen ID ORDNER\n"
            "pruefen PFAD | uebernehmen CODE | vergleichen PFAD | stand | stop | probe ID S…:HEX … | ende")
     if allow_shadow:
