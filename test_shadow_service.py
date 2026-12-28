@@ -196,11 +196,14 @@ class ServiceTests(unittest.TestCase):
                 raise AssertionError("Kein Bedienbefehl am Testhaltepunkt.")
 
     def invoke(self, *, args=ARGS, answer=None, command=b"stand\n", package=False,
-               package_command="paket-pruefen", late_report=False, copy_stand=False, revision=None):
+               package_command=None, late_report=False, copy_stand=False, revision=None):
         output, error = StringIO(), StringIO()
-        prepare = f"{package_command} {self.path.parent}" if package else f"pruefen {self.path}"
         if revision is not None:
-            prepare = f"v2-revision-pruefen {revision}"
+            prepare = f"{package_command or 'v2-revision-pruefen'} {revision}"
+        elif package:
+            prepare = f"{package_command or 'paket-pruefen'} {self.path.parent}"
+        else:
+            prepare = f"pruefen {self.path}"
         check = "stand\n" if copy_stand else ""
         script = StringIO(f"{prepare}\nuebernehmen {CODE}\n{check}nulllauf {STAND}\n")
         script.isatty = output.isatty = lambda: True

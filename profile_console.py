@@ -22,6 +22,12 @@ _PACKAGE_COMMANDS = {
 }
 
 
+_REVISION_COMMANDS = {
+    f"{language.lower()}-revision-{action}": language
+    for language in ("V2", "KOP", "FUP") for action in ("pruefen", "vergleichen")
+}
+
+
 def _preview(language, project, channels, rust_backend):
     if language == "V2":
         return profile_map.preview(project, channels)
@@ -67,12 +73,15 @@ class _Package:
     revision: Optional[PackageRevision] = None
 
     @classmethod
-    def from_revision(cls, revision):
-        digest, files = revision.unpack()
-        package = cls.checked(*files, "V2", None)
-        header = (f"V2-Mischpaket · Revision {revision.number:04d} · nur diese Datei geprüft.\n"
+    def from_revision(cls, revision, language, rust_backend):
+        digest, files = revision.unpack(language)
+        # Die Archivprüfung übersetzt statisch. Zusätzlich dieselbe vollständige
+        # Signalbildprüfung wie beim gleichsprachigen Paketordner ausführen.
+        package = cls.checked(*files, language, rust_backend)
+        label = "Mischpaket" if language == "V2" else f"{language}-Mischpaket"
+        header = (f"{language}-Mischpaket · Revision {revision.number:04d} · nur diese Datei geprüft.\n"
                   f"Revisionsdatei SHA-256: {sha256(revision.raw).hexdigest()}\n"
-                  f"Mischpaket SHA-256: {digest}\n")
+                  f"{label} SHA-256: {digest}\n")
         return replace(package, report=header + package.report, revision=revision)
 
     @classmethod
@@ -128,7 +137,7 @@ class _PackageJob:
         # Keine Pfade nach der Übernahme: auch vor Ausgabe der Paketzeile
         # nur den unveränderlichen RAM-Stand erneut übersetzen.
         p = self.package
-        checked = (_Package.from_revision(p.revision) if p.revision is not None else
+        checked = (_Package.from_revision(p.revision, p.language, self.rust_backend) if p.revision is not None else
                    _Package.checked(p.project, p.channels, p.profile, p.language, self.rust_backend))
         if checked != p:
             raise ValueError("RAM-Paket nicht bestätigt. Neu prüfen und übernehmen.")
@@ -167,11 +176,11 @@ class ProfileStation(Station):
         self._offer = _PackageOffer(secrets.token_hex(8), directory, package, rust_backend)
         return self._offer
 
-    def prepare_revision(self, path):
+    def prepare_revision(self, path, language="V2", rust_backend=None):
         self.stop()
         path = _revision_path(path)
-        package = _Package.from_revision(PackageRevision.read(path))
-        self._offer = _PackageOffer(secrets.token_hex(8), path, package, None)
+        package = _Package.from_revision(PackageRevision.read(path), language, rust_backend)
+        self._offer = _PackageOffer(secrets.token_hex(8), path, package, rust_backend)
         return self._offer
 
     def _recheck(self, offer):
@@ -179,7 +188,7 @@ class ProfileStation(Station):
             return super()._recheck(offer)
         language = offer.package.language
         if offer.package.revision is not None:
-            package = _Package.from_revision(PackageRevision.read(offer.path))
+            package = _Package.from_revision(PackageRevision.read(offer.path), language, offer.rust_backend)
         else:
             package = _Package.checked(*_read_package(offer.path, language), language, offer.rust_backend)
         if package != offer.package:
@@ -366,18 +375,18 @@ def _revision_comparison(job, package):
     return "Revisionsbytes: " + ("gleich" if same else "abweichend")
 
 
-def _compare_revision(station, arg):
+def _compare_revision(station, arg, language, rust_backend):
     installation, _, path = arg.partition(" ")
     job = station.select(installation)
-    if not isinstance(job, _PackageJob) or job.package.language != "V2":
-        raise ValueError("Vollständiges V2-Paket im RAM erforderlich.")
+    if not isinstance(job, _PackageJob) or job.package.language != language:
+        raise ValueError(f"Vollständiges {language}-Paket im RAM erforderlich.")
     path = _revision_path(path)
-    package = _Package.from_revision(PackageRevision.read(path))
+    package = _Package.from_revision(PackageRevision.read(path), language, rust_backend)
     _confirm_revision(path, package.revision)
     if station.installed is not job:
         raise ValueError("RAM-Stand während des Vergleichs ersetzt. Erneut abgleichen.")
-    details = _package_comparison(job, package.project, package.channels, package.profile, package.profile, "V2")
-    return (f"V2-Revision {package.revision.number:04d} · nur Vergleich, keine Übernahme.\n"
+    details = _package_comparison(job, package.project, package.channels, package.profile, package.profile, language)
+    return (f"{language}-Revision {package.revision.number:04d} · nur Vergleich, keine Übernahme.\n"
             f"{details}\n{_revision_comparison(job, package)}")
 
 
@@ -390,12 +399,13 @@ def _command(station, line, rust_backend=None, *, copies=None):
         if copies is not None:
             copies.append("Kopierzeile für das Engineering · kein Live-Stand:\n" + copy)
         return message
-    if command == "v2-revision-vergleichen":
-        return _compare_revision(station, arg)
+    revision = _REVISION_COMMANDS.get(command)
+    if revision and command.endswith("-vergleichen"):
+        return _compare_revision(station, arg, revision, rust_backend)
     station.stop()
     language = _PACKAGE_COMMANDS.get(command)
-    if command == "v2-revision-pruefen":
-        offer = station.prepare_revision(arg)
+    if revision:
+        offer = station.prepare_revision(arg, revision, rust_backend)
     elif language and arg:
         directory = Path(arg) if language == "V2" else _graph_directory(arg)
         if command.endswith("-vergleichen"):
@@ -410,7 +420,7 @@ def _command(station, line, rust_backend=None, *, copies=None):
         if job:
             replacement = (f"Ersetzt RAM-Stand {job.installation} nur bei Bestätigung.\n"
                            + _package_comparison(job, p.project, p.channels, p.profile, p.profile, p.language))
-            if isinstance(job, _PackageJob) and job.package.language == "V2":
+            if isinstance(job, _PackageJob) and job.package.language == p.language:
                 if p.revision is not None:
                     replacement += "\n" + _revision_comparison(job, p)
                 elif job.package.revision is not None:
@@ -457,6 +467,8 @@ def select_profile(reader, writer, *, allow_shadow=False, rust_backend=None):
     _write(writer, "Mischprofil · STOP · Nur RAM, keine automatische Übertragung.\n"
            "paket-pruefen ORDNER | paket-vergleichen ORDNER\n"
            "v2-revision-pruefen PFAD | v2-revision-vergleichen ID PFAD\n"
+           "kop-revision-pruefen PFAD | kop-revision-vergleichen ID PFAD\n"
+           "fup-revision-pruefen PFAD | fup-revision-vergleichen ID PFAD\n"
            "kop-paket-pruefen ORDNER | kop-paket-vergleichen ORDNER\n"
            "fup-paket-pruefen ORDNER | fup-paket-vergleichen ORDNER\n"
            "kop-vergleichen ID ORDNER | fup-vergleichen ID ORDNER\n"

@@ -1161,6 +1161,60 @@ authentifiziert Absender oder Bediener.
 Offline-Prüfung: `python3 -B -m unittest test_graph_package test_graph_comparison test_profile_package test_shadow_service`.
 Für die optionalen nativen Fälle vorher die [Bibliothek bauen](RUST.md).
 
+### Eine Grafikrevision direkt in STOP übernehmen
+
+Für ein bereits [archiviertes KOP- oder FUP-Paket](PROJEKTVERSIONEN.md#kop--und-fup-pakete-gemeinsam-sichern)
+genügt die einzelne lokale Datei, etwa `archiv/0001.sentinel-rev` aus
+dem dortigen Beispiel. Kein Entpacken, kein `restore`, keine automatische
+Sprachwahl. Die Konsole prüft nur diese Revision, nicht das übrige Archiv.
+
+`python3 -B dp_shadow.py --console` **ohne Port** starten. Beispiel für FUP:
+Die Befehle einzeln eingeben. `PFAD` durch den vollständigen Dateipfad
+ersetzen, auch bei Leerzeichen ohne Anführungszeichen. Für KOP in beiden
+Befehlen `fup-` durch `kop-` ersetzen und die KOP-Revision wählen.
+
+```text
+fup-revision-pruefen PFAD
+uebernehmen CODE
+stand
+fup-revision-vergleichen ID PFAD
+probe ID S5:0100 S6:0000 S7:00000000
+probe ID S5:0100 S6:0000 S7:00000080
+probe ID S5:0100 S6:0000 S7:00000000
+ende
+```
+
+1. **Vor der Übernahme** Nummer und Paket-SHA-256 mit der Ausgabe von
+   `project_versions.py --fup-paket check ARCHIV 1` bzw. `--kop-paket`
+   am Ursprung vergleichen. „Revisionsdatei SHA-256“ gilt für die gesamte
+   Datei einschließlich Metadaten. Belegung, ST und Exportprüfsumme prüfen.
+   Anders als das Archiv führt die Konsole die Grafik und das übersetzte
+   ST für alle Eingangsbilder auf privaten Prüfkernen aus und vergleicht
+   beide mit der unabhängigen Solltabelle. Erwartet: FUP **8 von 8**,
+   KOP **16 von 16**, beide Prüfkerne in STOP.
+2. **Nur bei Übereinstimmung** den angezeigten Einmalcode als nächsten
+   Befehl verwenden. Die Konsole wiederholt Archiv- und Signalbildprüfung
+   und liest anschließend die Datei nochmals bytegenau zurück. Bei
+   erkannten Änderungen, falscher Sprache, Rechenfehler oder Abbruch
+   bleibt der alte RAM-Stand erhalten. `stop` verwirft ein Angebot.
+3. **Nach der Übernahme** die vollständige RAM-ID aus `stand` einsetzen.
+   Bei unveränderter Datei stimmen Projekt, Kanaldatei, Profil, Plan und
+   ST sowie Revisionsbytes überein. Nach einer Ordnerübernahme sind nur
+   die Revisionsbytes nicht vergleichbar. Die [Grafikpaketzeile](#grafikpaket-im-engineering-vergleichen)
+   bindet weiterhin die drei Inhalte, nicht die Archivmetadaten.
+   Die drei Proben ergeben bei beiden Beispielen S6 **0 → 32768 → 0**.
+   `stand`, Proben und die Auswahl für einen getrennten Startdialog
+   prüfen die RAM-Kopie, auch wenn die Revisionsdatei nicht mehr vorliegt.
+
+Es gelten dieselben [Dateigrenzen und Voraussetzungen wie bei V2](#eine-v2-paketrevision-direkt-in-stop-übernehmen):
+ursprünglicher Name `0001.sentinel-rev` bis `0256.sentinel-rev`, höchstens
+512 KiB, je Inhalt 64 KiB, stabile lokale Dateien. Letzte Lesung und
+RAM-Wechsel sind nicht atomar. Prüfsummen bestätigen keine Herkunft.
+Keine automatische Übertragung, kein Start, keine Gerätefreigabe.
+
+Offline-Prüfung: `python3 -B -m unittest test_graph_revision test_graph_package test_graph_versions test_profile_revision`.
+Für die optionalen nativen Fälle vorher die [Bibliothek bauen](RUST.md).
+
 ### Grafikpaket im Engineering vergleichen
 
 **Welcher Vergleich passt?** `SENTINEL-GRAFIKZIEL` vergleicht eine neue

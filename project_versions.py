@@ -471,7 +471,7 @@ def _decode_revision(raw, number, kind):
 
 @dataclass(frozen=True, repr=False)
 class PackageRevision:
-    """Einzelne V2-Transportdatei. Erst unpack() prüft Inhalt und Paket."""
+    """Einzelne Transportdatei. Erst unpack() prüft Inhalt und gewählte Paketart."""
 
     number: int
     raw: bytes
@@ -481,17 +481,21 @@ class PackageRevision:
         path = Path(path)
         match = _REV_NAME.fullmatch(path.name)
         if not match or not 1 <= int(match[1]) <= _MAX_REVISIONS:
-            raise _Error("V2-Paketdatei 0001.sentinel-rev bis 0256.sentinel-rev erforderlich.")
+            raise _Error("Paketdatei 0001.sentinel-rev bis 0256.sentinel-rev erforderlich.")
         with _directory(path.parent) as directory:
-            raw = read_regular_file(path.name, _PACKAGE.limit, directory=directory)
+            raw = read_regular_file(path.name, _MAX_CONTAINER, directory=directory)
         return cls(int(match[1]), raw)
 
-    def unpack(self):
+    def unpack(self, language="V2"):
+        # Nur die explizite Auswahl bestimmt das Schema, nie der Dateiinhalt.
+        kind = {"V2": _PACKAGE, "KOP": _KOP_PACKAGE, "FUP": _FUP_PACKAGE}.get(language)
+        if kind is None:
+            raise _Error("V2, KOP oder FUP für die Paketrevision erforderlich.")
         if (type(self.number) is not int or not 1 <= self.number <= _MAX_REVISIONS
-                or type(self.raw) is not bytes or not 0 < len(self.raw) <= _PACKAGE.limit):
-            raise _Error("Ungültige V2-Paketrevision.")
-        record, _, _ = _decode_revision(self.raw, self.number, _PACKAGE)
-        files = tuple(record["source"][name].encode("utf-8") for name in _PACKAGE.files)
+                or type(self.raw) is not bytes or not 0 < len(self.raw) <= kind.limit):
+            raise _Error(f"Ungültige {language}-Paketrevision.")
+        record, _, _ = _decode_revision(self.raw, self.number, kind)
+        files = tuple(record["source"][name].encode("utf-8") for name in kind.files)
         return record["sha256"], files
 
 

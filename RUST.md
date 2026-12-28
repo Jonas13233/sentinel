@@ -405,6 +405,16 @@ bestätigten Nullversuch bleibt `--rust-scan` unabhängig davon verfügbar.
 die native Eingangsdekodierung am Speicherbus. Keine Änderung der Scanzeit
 behauptet.
 
+Auch bei einer [einzelnen Grafikrevision](PROFIBUS.md#eine-grafikrevision-direkt-in-stop-übernehmen)
+prüft Python den Container mit dem ausdrücklich gewählten Archivschema.
+Die Konsole nutzt danach denselben vollständigen Signalbildvergleich wie
+beim Paketordner. Die Wahl von `--rust-scan` bleibt beim Angebot, bei der
+Bestätigung und für die Prüfung der RAM-Kopie erhalten. Die bestehenden
+Rust-Kerne übernehmen bei geeigneter Größe Grafik und ST, die unabhängige
+Solltabelle bleibt in Python. Kein neues Dateiformat und keine weitere ABI.
+`test_graph_revision` prüft unter anderem den letzten Maskenvergleich und
+einen nativen Fehler ohne Wiederholung mit Python.
+
 ## FUP und Mischprofil vergleichen
 
 Die grafische Zuordnung nutzt in JavaScript den V4-Leser und die Pinprüfung

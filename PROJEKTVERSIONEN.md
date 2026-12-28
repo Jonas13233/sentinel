@@ -256,8 +256,12 @@ Dateien per Linux-`renameat2(RENAME_NOREPLACE)`. Kein Scan, keine Übernahme
 und kein Start. Das Archiv ersetzt **nicht** den vollständigen
 Signalbildvergleich: Für eine spätere Prüfung in der STOP-Konsole
 `fup-paket-pruefen ORDNER` bzw. `kop-paket-pruefen ORDNER` mit dem Pfad
-zum wiederhergestellten Ordner verwenden. Erst `uebernehmen CODE` würde
-den RAM-Stand ersetzen.
+zum wiederhergestellten Ordner verwenden. Alternativ die
+[Archivdatei direkt prüfen](PROFIBUS.md#eine-grafikrevision-direkt-in-stop-übernehmen):
+`fup-revision-pruefen PFAD` bzw. `kop-revision-pruefen PFAD`,
+etwa mit dem vollständigen Pfad zu `archiv/0001.sentinel-rev`.
+Beide Wege prüfen alle Eingangsbilder. Erst `uebernehmen CODE`
+würde den RAM-Stand ersetzen.
 
 Offline-Tests: `python3 -B -m unittest test_graph_versions`.
 

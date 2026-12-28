@@ -1,5 +1,6 @@
 """V3/V4 als gemeinsame RAM-Pakete. Nur temporäre Dateien und Speicherbus."""
 
+from contextlib import redirect_stdout
 from dataclasses import FrozenInstanceError, replace
 from hashlib import sha256
 from io import StringIO
@@ -11,6 +12,7 @@ import unittest
 from unittest.mock import patch
 
 import profile_map
+import project_versions
 from profile_console import ProfileStation, _command, select_profile
 from project_store import canonical_json
 from project_versions import read_regular_file
@@ -414,7 +416,7 @@ class GraphPackages(unittest.TestCase):
 
 
 class GraphService(unittest.TestCase):
-    def exercise(self, language, graph, preview, *, native=False, stop=False, wrong=False):
+    def exercise(self, language, graph, preview, *, native=False, stop=False, wrong=False, revision=False):
         t = service.ServiceTests()
         t.setUp()
         self.addCleanup(t.doCleanups)
@@ -442,10 +444,24 @@ class GraphService(unittest.TestCase):
         original = t.path.read_bytes()
         digest = sha256(original).hexdigest()
         args = ["--rust-scan", *service.ARGS] if native else service.ARGS
+        path = None
+        command = language + "-paket-pruefen"
+        if revision:
+            tmp = TemporaryDirectory()
+            self.addCleanup(tmp.cleanup)
+            archive = Path(tmp.name) / "Archiv"
+            with redirect_stdout(StringIO()):
+                self.assertEqual(project_versions.main([
+                    f"--{language}-paket", "save", str(archive), str(t.path.parent), "--label", "Test"]), 0)
+            path = archive / "0001.sentinel-rev"
+            command = language + "-revision-pruefen"
         code, result, err, asks, opens = t.invoke(
-            package=True, package_command=language + "-paket-pruefen", args=args, copy_stand=True,
+            package=True, package_command=command, args=args, copy_stand=True, revision=path,
             command=b"stop\n" if stop else b"stand\n", answer=service.CODE if wrong else None)
         self.assertIn(language.upper() + "-Paket", result)
+        if revision:
+            self.assertIn(language.upper() + "-RAM-Paket · Revision 0001", result)
+            self.assertFalse(path.exists())  # am getrennten Startdialog entfernt
         if native:
             self.assertIn(f"Kernwahl im Vergleich: {language.upper()} Rust · Mischprofil Rust", result)
             self.assertIn("Scankern: Rust", result)
@@ -478,6 +494,19 @@ class GraphService(unittest.TestCase):
             self.assertIn("Grafik/ST 10 · Bericht 10", signals)
             with self.assertRaisesRegex(ValueError, "Kopien"):
                 replay_graph(language.upper(), (*data, t.path.read_bytes()), history)
+
+    def test_revision_requires_start_confirmation_and_preserves_stop(self):
+        for language, graph, preview, _ in CASES:
+            for options in ({}, {"wrong": True}, {"stop": True}):
+                with self.subTest(language=language, options=options):
+                    self.exercise(language, graph, preview, revision=True, **options)
+
+    @unittest.skipUnless(LIBRARY.exists(), "optionaler Rust-Kern nicht gebaut")
+    def test_revision_native_with_and_without_stop(self):
+        for language, graph, preview, _ in CASES:
+            for stop in (False, True):
+                with self.subTest(language=language, stop=stop):
+                    self.exercise(language, graph, preview, revision=True, native=True, stop=stop)
 
     def test_explicit_separate_confirmation_and_stop(self):
         for language, graph, preview, _ in CASES:

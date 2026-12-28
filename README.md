@@ -612,6 +612,10 @@ Für die [gemeinsame RAM-Übernahme von Grafik, Kanaldatei und ST-Export](PROFIB
 `kop-paket-pruefen ORDNER` oder `fup-paket-pruefen ORDNER` verwenden.
 Erst nach Prüfung `uebernehmen CODE`, dann `stand` und
 `kop-paket-vergleichen ORDNER` bzw. `fup-paket-vergleichen ORDNER`.
+Alternativ eine [einzelne Grafikrevision](PROFIBUS.md#eine-grafikrevision-direkt-in-stop-übernehmen)
+mit `kop-revision-pruefen PFAD` bzw. `fup-revision-pruefen PFAD`
+vollständig prüfen. Nach Bestätigung und `stand` folgt
+`kop-revision-vergleichen ID PFAD` bzw. `fup-revision-vergleichen ID PFAD`.
 Mit der Zeile `SENTINEL-GRAFIKPAKET` aus `stand` lassen sich
 [alle drei Dateien im Engineering mit der RAM-Kopie vergleichen](PROFIBUS.md#grafikpaket-im-engineering-vergleichen).
 Die Kopie ist keine Live-Abfrage und bestätigt keine Herkunft.
