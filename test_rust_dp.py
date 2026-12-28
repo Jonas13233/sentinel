@@ -59,6 +59,42 @@ class NativeProfileTests(unittest.TestCase):
         cls.backend = RustScan()
         cls.forced = RustScan(force=True)
 
+    def test_adapter_word_on_input_only_station_never_commits(self):
+        for packed in (False, True):
+            with self.subTest(packed=packed):
+                backend = RustScan(force=True)
+                if not packed:
+                    backend._execute_dp = None  # Ältere Bibliothek, ST ohne DP-Decoder.
+                scan = ProfileScan(encode(), rust_backend=backend)
+                self.assertTrue(scan.native)
+                self.assertEqual(scan.native_inputs, packed)
+                self.assertEqual(scan.evaluate(data(128, 1), now_ns=1), {1: 32768, 2: 1})
+                core = scan._core
+                inputs = tuple((a, iw, 0) for a, iw, _ in core.station_words())
+                instructions, initial, evaluate = core._native_scan
+                calls = []
+
+                class Adapter:
+                    def __call__(self, words):
+                        result = evaluate(words)
+                        calls.append(result[3])
+                        result[3] = 1
+                        return result
+
+                    def decode_scan(self, raw):
+                        decoded, result = evaluate.decode_scan(raw)
+                        calls.append(result[3])
+                        result[3] = 1
+                        return decoded, result
+
+                core._native_scan = instructions, initial, Adapter()
+                with self.assertRaisesRegex(ScanError, "Rust-Ausgangsabbild"):
+                    scan.evaluate(data(), now_ns=2)
+                self.assertEqual(calls, [0])
+                self.assertEqual((core.mode, core._scan_seq, core.station_words()), ("STOP", 1, inputs))
+                with self.assertRaisesRegex(ValueError, "Prüflauf beendet"):
+                    scan.evaluate(data(), now_ns=3)
+
     def test_all_word_pairs_including_bit31(self):
         raw = encode(program=PROGRAM)
         native = ProfileScan(raw, rust_backend=self.backend)

@@ -1132,6 +1132,7 @@ class Runtime:
         self._cycle_ms = 0.0
         self._inputs = dict.fromkeys(self._addresses, 0)
         self._input_limits = dict.fromkeys(self._addresses, 0xFFFF)
+        self._output_limits = dict.fromkeys(self._addresses, 0xFFFF)
         self._outputs = dict.fromkeys(self._addresses, 0)
         self._symbols = ()
         self._program = None
@@ -1162,6 +1163,19 @@ class Runtime:
         if len(inputs) != len(self._addresses):
             raise invalid("INPUT", addresses_error)
         return inputs
+
+    def _native_outputs(self, image):
+        # Auch die FFI-Adapter mit 32-Bit-Puffern müssen ein vollständiges
+        # Stationsbild liefern. Erst die abgetrennte Kopie prüfen und übernehmen.
+        limits = self._output_limits
+        if type(image) is not dict or len(image) != len(limits):
+            raise ValueError("Unvollständiges Rust-Ausgangsabbild.")
+        outputs = image.copy()
+        for address, word in outputs.items():
+            if (type(address) is not int or type(word) is not int
+                    or not 0 <= word <= limits.get(address, -1)):
+                raise ValueError("Rust-Ausgangsabbild passt nicht zum Stationsprofil.")
+        return outputs
 
     def scan(self, input_words: Mapping[int, int] | bytes, *, now_ns: int | None = None) -> dict[int, int]:
         """Übernimmt ein vollständiges E/A-Abbild oder stoppt mit ScanError.
@@ -1220,6 +1234,7 @@ class Runtime:
                         outputs = evaluate(inputs)
                     else:
                         outputs, pending = evaluate(inputs, pending, now)
+                    outputs = self._native_outputs(outputs)
                 elif sfc_plan is not None:
                     active, _ = sfc_cursor
                     sfc_cursor = scan_sfc(sfc_plan, active, inputs, outputs), active
@@ -1425,21 +1440,25 @@ class Runtime:
             if evaluate is not None:
                 # Genau den später verwendeten zustandslosen Kern prüfen, ohne
                 # RUN, Zeitstempel, E/A-Übernahme oder zweiten Übersetzungslauf.
-                zeros = dict.fromkeys(self._addresses, 0)
-                expected = zeros.copy()
-                _scan_stateless(instructions, zeros, expected)
-                if evaluate(zeros) != expected:
-                    raise ValueError("Nullbild von Rust und Python weicht ab.")
+                def check_probe(probe, label):
+                    expected = dict.fromkeys(self._addresses, 0)
+                    _scan_stateless(instructions, probe, expected)
+                    image = evaluate(probe)
+                    try:
+                        actual = self._native_outputs(image)
+                    except ValueError as exc:
+                        raise ValueError(f"{label}: {exc}") from exc
+                    if actual != expected:
+                        raise ValueError(f"{label} von Rust und Python weicht ab.")
+
+                check_probe(dict.fromkeys(self._addresses, 0), "Nullbild")
                 widths = self._profile_widths
                 if verify_dp_words and widths is None:
                     widths = (2,) * len(self._addresses)
                 if widths is not None and (verify_dp_words or hasattr(evaluate, "decode_scan")):
                     for probe in _dp_probes(self._addresses, widths, verify_dp_words):
                         check_binding()
-                        expected = zeros.copy()
-                        _scan_stateless(instructions, probe, expected)
-                        if evaluate(probe) != expected:
-                            raise ValueError("DP-Prüfmuster von Rust und Python weicht ab.")
+                        check_probe(probe, "DP-Prüfmuster")
         elif initial and all(type(value) is bool for value in initial.values()):
             evaluate = backend.compile(instructions, self.addresses, tuple(initial))
         else:
@@ -1661,6 +1680,7 @@ def _profile_runtime(source, port_bits):
     core._addresses = addresses
     core._init_state(monotonic_ns)
     core._input_limits = {a: (1 << port_bits[a, "I"]) - 1 for a in addresses}
+    core._output_limits = {a: (1 << port_bits[a, "Q"]) - 1 for a in addresses}
     core._profile_widths = tuple(port_bits[a, "I"] // 8 for a in addresses)
     core._program = source
     core._instructions = instructions

@@ -218,6 +218,9 @@ class Native(Harness):
                 code, msg = dp.run(bus, core, addresses, 1, shadow=trace, clock=bus.clock, pause=bus.pause,
                                    publish=status.append, stop_requested=lambda: case == "signal" and bool(calls))
                 self.assertEqual((code, trace.count, core.mode, len(calls)), (1, 0, "STOP", 1), msg)
+                if case == "overflow":
+                    self.assertEqual(core._scan_seq, 0)
+                    self.assertIn("Rust-Ausgangsabbild", core.scan_error)
                 self.assertEqual(bus.null_start, 2)
                 self.assertTrue(len(bus.calls) > 2)
                 self.assertTrue(all(not any(words.values()) for _, words in bus.calls))

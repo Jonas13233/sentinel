@@ -326,7 +326,10 @@ keine Programmlogik (ST, KOP, FUP oder SFC) ausgeführt. Gültige Eingänge werd
 trotzdem übernommen und alle Sollausgänge bleiben null. Erst bei Erfolg werden
 die neuen Abbilder und die berechneten Zustände (etwa der SFC-Folgeschritt
 oder der PID-Folgezustand) übernommen; der Rückgabewert ist eine separate
-Kopie des Ausgangsabbilds.
+Kopie des Ausgangsabbilds. Beim optionalen Rust-Kern prüft die Runtime
+[das vollständige Ausgangsabbild](RUST.md#ausgangsabbild-vor-der-übernahme-prüfen)
+nach der Auswertung und vor der Übernahme. Ein ungültiges Wort verwirft
+den ganzen Scan, auch die noch nicht übernommenen RETAIN-Änderungen.
 
 Ohne `now_ns` liest der Kern am Scanbeginn die monotone Uhr (`monotonic_ns`
 standardmäßig). Explizite Zeiten sind nichtnegative `int`-Nanosekunden und

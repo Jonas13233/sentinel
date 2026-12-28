@@ -8,8 +8,9 @@ import json
 from pathlib import Path
 import random
 import tempfile
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import weakref
 
 from project_store import build_runtime, decode_project, project_of, save_project
@@ -23,6 +24,64 @@ from test_retain_service import MemoryHandler, PROGRAM
 
 SOURCE = "\n".join(f"S5.Q{i} := (S5.I{i} AND NOT S6.I{i}) OR (S6.I{(i+1) % 16} XOR S5.I{15-i});"
                    for i in range(16))
+
+
+class OutputImageTests(unittest.TestCase):
+    """Prüfung der letzten Adaptergrenze, auch ohne geladene Bibliothek."""
+
+    def test_bad_image_discards_scan_and_never_retries(self):
+        class Number(int):
+            pass
+
+        class Mapping(dict):
+            def copy(self):
+                raise AssertionError("Fremde Kopiermethode aufgerufen")
+
+        inputs = {1: 1, 0: 0}
+        for image in (None, (), {}, {1: 1}, {1: 1, 0: 0, 3: 0}, {1: 1, 3: 0},
+                      {True: 1, 0: 0}, {1: 1, False: 0}, {1.0: 1, 0: 0}, {Number(1): 1, 0: 0},
+                      {1: 1, 0: False}, {1: True, 0: 0}, {1: 1.0, 0: 0}, {1: 1, 0: Number(0)},
+                      {1: 1, 0: -1}, {1: 65536, 0: 0}, {1: 1, 0: 0xffffffff}, Mapping(inputs)):
+            with self.subTest(image=image):
+                core = Runtime([1, 0])
+                evaluate = Mock(side_effect=[{1: 0, 0: 0}, inputs.copy(), image])
+                self.assertTrue(core.enable_rust_scan(SimpleNamespace(compile=lambda *_: evaluate)))
+                core.set_mode("RUN")
+                self.assertEqual(core.scan(inputs, now_ns=1), inputs)
+                cycle = core.state()["cycle_ms"]
+                with self.assertRaisesRegex(ScanError, "Rust-Ausgangsabbild"):
+                    core.scan({1: 0, 0: 65535}, now_ns=2)
+                self.assertEqual((core.mode, core._scan_seq, core.stop_generation), ("STOP", 1, 1))
+                self.assertEqual(core.station_words(), ((1, 1, 0), (0, 0, 0)))
+                self.assertEqual(core.state()["cycle_ms"], cycle)
+                self.assertEqual(core.scan(inputs, now_ns=3), {1: 0, 0: 0})
+                self.assertEqual(evaluate.call_count, 3)  # Nullbild, Erfolg, Fehler.
+
+    def test_binding_does_not_accept_boolean_aliases_in_probe(self):
+        for probe in (False, True):
+            with self.subTest(probe=probe):
+                core = Runtime([1])
+                # Beide Fehler bleiben bei bloßem dict-Vergleich unentdeckt.
+                evaluate = Mock(side_effect=[{1: 0}, {True: 0}] if probe else [{1: False}])
+                label = "DP-Prüfmuster" if probe else "Nullbild"
+                with self.assertRaisesRegex(ValueError, label + ": Rust-Ausgangsabbild"):
+                    core.enable_rust_scan(SimpleNamespace(compile=lambda *_: evaluate), verify_dp_words=True)
+                self.assertEqual(evaluate.call_count, 2 if probe else 1)
+                self.assertFalse(core.native_scan_bound)
+                self.assertEqual((core.mode, core.station_words()), ("STOP", ((1, 0, 0),)))
+
+    def test_backend_and_return_value_cannot_change_committed_image(self):
+        core = Runtime([125, 0])
+        core.set_program(" ".join(f"S125.Q{i} := S125.I{i};" for i in range(16)))
+        image = {125: 65535, 0: 0}
+        evaluate = Mock(side_effect=[{125: 0, 0: 0}, image])
+        self.assertTrue(core.enable_rust_scan(SimpleNamespace(compile=lambda *_: evaluate)))
+        core.set_mode("RUN")
+        result = core.scan(image.copy(), now_ns=0)
+        image.clear()
+        self.assertEqual(result, {125: 65535, 0: 0})
+        result.clear()
+        self.assertEqual(core.station_words(), ((125, 65535, 65535), (0, 0, 0)))
 
 
 class SelectionTests(unittest.TestCase):
@@ -74,6 +133,91 @@ class NativeScanTests(unittest.TestCase):
     def setUpClass(cls):
         cls.auto = rust_scan.RustScan()
         cls.native = rust_scan.RustScan(force=True)
+
+    def test_overflow_after_successful_ffi_discards_even_retain(self):
+        core = Runtime([5])
+        core.set_program("VAR RETAIN M : BOOL; END_VAR M := S5.I0; S5.Q0 := M;")
+        backend = rust_scan.RustScan(force=True)
+        execute = backend._execute_memory
+        values = []
+
+        def interrupt(*args):
+            status = execute(*args)
+            values.append((status, args[3][0], args[5][0]))
+            if len(values) == 2:
+                args[3][0] = 65536
+            return status
+
+        backend._execute_memory = interrupt
+        self.assertTrue(core.enable_rust_scan(backend))
+        core.set_mode("RUN")
+        self.assertEqual(core.scan({5: 1}, now_ns=0), {5: 1})
+        with self.assertRaisesRegex(ScanError, "Rust-Ausgangsabbild"):
+            core.scan({5: 0}, now_ns=1)
+        self.assertEqual(values, [(0, 1, 1), (0, 0, 0)])
+        self.assertEqual((core.mode, core.retained_values()), ("STOP", {"M": True}))
+        self.assertEqual(core.station_words(), ((5, 1, 0),))
+        self.assertEqual(core._scan_seq, 1)
+        core.set_mode("RUN")
+        self.assertEqual(core.scan({5: 0}, now_ns=0), {5: 0})
+        self.assertEqual(core.retained_values(), {"M": False})
+
+    def test_bad_graph_or_pid_word_after_ffi_leaves_only_error_gap(self):
+        for file, function in (("kontaktplan", "_execute_flow"), ("funktionsplan", "_execute_flow"),
+                               ("regler", "_execute_analog")):
+            with self.subTest(file=file):
+                raw = Path(__file__).with_name("examples").joinpath(file + ".json").read_bytes()
+                core = decode_project(raw)
+                backend = rust_scan.RustScan(force=True)
+                execute = getattr(backend, function)
+                calls, trace = [], []
+
+                def corrupt(*args):
+                    status = execute(*args)
+                    calls.append(status)
+                    if len(calls) == 2:
+                        args[3][args[4] - 1] = 0xffffffff
+                    return status
+
+                setattr(backend, function, corrupt)
+                self.assertTrue(core.enable_rust_scan(backend))
+                core.set_input(5, 0, True)
+                core.set_input(5, 1, True)
+                core.set_mode("RUN")
+                for _ in range(2):
+                    core.tick(record=lambda *row: trace.append(row))
+                self.assertEqual(calls, [0, 0])
+                self.assertEqual(trace[0][0], "RUN")
+                self.assertEqual(trace[1:], [("ERROR", 1, None)])
+                self.assertEqual((core.mode, core._scan_seq), ("STOP", 1))
+                self.assertIsNone(core._observation)
+                self.assertEqual(core._locals, core._local_initial)
+                self.assertTrue(all(q == 0 for _, _, q in core.station_words()))
+                self.assertIn("Rust-Ausgangsabbild", core.scan_error)
+
+    def test_sfc_bad_table_row_never_advances(self):
+        raw = Path(__file__).with_name("examples").joinpath("schrittkette.json").read_bytes()
+        core = decode_project(raw)
+
+        def bind(plan, addresses):
+            table = self.native.compile_sfc(plan, addresses)
+
+            def evaluate(active, inputs):
+                outputs, following = table(active, inputs)
+                if active == 2:
+                    outputs.clear()
+                return outputs, following
+
+            return evaluate
+
+        self.assertTrue(core.enable_rust_scan(SimpleNamespace(compile_sfc=bind)))
+        core.set_mode("RUN")
+        self.assertEqual(core.scan({5: 1}, now_ns=0), {5: 0})
+        self.assertEqual(core._sfc_cursor, (2, 1))
+        with self.assertRaisesRegex(ScanError, "Rust-Ausgangsabbild"):
+            core.scan({5: 2}, now_ns=1)
+        self.assertEqual((core.mode, core._scan_seq, core._sfc_cursor), ("STOP", 1, (1, None)))
+        self.assertEqual(core.station_words(), ((5, 1, 0),))
 
     def test_every_input_word_full_scan(self):
         reference, rust = Runtime([5, 6]), Runtime([5, 6])

@@ -22,7 +22,10 @@ mit Python. Eine Abweichung verhindert die Übernahme dieses Kerns;
 beim Mischprofil erfolgt die Prüfung vor dem Startdialog und Portzugriff.
 Bei nativer DP-Dekodierung prüft der Kern außerdem ein stationsabhängiges
 Muster mit gesetztem höchstem Eingangsbit gegen Python. Die Vorprüfung
-belegt keine allgemeine Gleichheit.
+belegt keine allgemeine Gleichheit. Die [Ausgangsprüfung im Scan](#ausgangsabbild-vor-der-übernahme-prüfen)
+erfasst auch die endgültige Worttabelle nach der Übergabe. Dort stehen
+die neu gemessenen Laufzeiten; ältere Messreihen in den einzelnen
+Abschnitten enthalten diese zusätzliche Kontrolle noch nicht.
 
 Beim [begrenzten Vordergrunddienst](PROFIBUS.md#begrenzter-vordergrunddienst-für-mischprofile)
 liest derselbe Python-Terminaladapter vom ersten Konsolenbefehl bis
@@ -1246,6 +1249,104 @@ oder Bedienoberfläche; kein Beleg für Pi-, Bus- oder Echtzeitleistung.
   Ein Fehlercode der Bibliothek führt zu Scanfehler und STOP, nicht zur
   erneuten Ausführung in Python. Ein Prozessabsturz wird dadurch nicht abgefangen.
 
+## Ausgangsabbild vor der Übernahme prüfen
+
+`Runtime._native_outputs()` prüft die endgültige Worttabelle nach dem
+Rückweg aus dem nativen Adapter. Ein erfolgreicher Bibliotheksaufruf
+allein reicht nicht: Ein 32-Bit-Puffer kann z. B. auch 65536 enthalten.
+Die Prüfung bleibt an dieser Stelle in Python, weil erst dort die
+Zuordnung zu Stationsadressen, die Python-Typen und das vollständige
+Ergebnis einschließlich der SFC-Tabellenauswahl vorliegen. Eine Prüfung
+ausschließlich vor der Rückgabe aus Rust würde diesen Schritt auslassen.
+
+- Genau ein Eintrag pro konfigurierter Station, auch für unbenutzte
+  Stationen. Schlüssel und Werte müssen echte `int` sein, kein `bool`
+  oder `float`. Die Runtime prüft eine eigene Kopie. Weder der Adapter
+  noch der Aufrufer erhält das übernommene Ausgangs-Dictionary.
+- Sollwörter liegen zwischen 0 und 65535. Eine reine Eingangsstation im
+  Mischprofil muss im internen Abbild den Wert 0 liefern. Die bisherige
+  separate Kontrolle im DP-Adapter vor der Projektion bleibt bestehen.
+- Bei ungültigem Bild im Scan: `ScanError`, STOP, alle Sollausgänge null,
+  kein zweiter Versuch in Python. Die bisherigen Eingänge und übernommenen
+  RETAIN-Werte bleiben erhalten. Flüchtige Zustände werden wie bei STOP
+  zurückgesetzt. Weder neue Schrittfolge noch Stromfluss oder Scanzähler
+  werden übernommen. Die Modus- und STOP-Prüfung bleibt vor der Übernahme.
+- Auch das Nullbild und die DP-Prüfmuster bei der Kernwahl in STOP
+  durchlaufen die Typ- und Bereichsprüfung vor dem Vergleich mit Python.
+  Beispielsweise wäre `{True: 0} == {1: 0}` sonst wahr.
+
+Die Prüfung erkennt **keine logisch falschen, formal gültigen Wörter**.
+Sie ersetzt weder den Referenzvergleich noch einen Rückmeldekontakt.
+Die lokale Bibliothek bleibt vertrauenswürdig vorausgesetzt; gegen
+Speicherfehler oder einen nativen Prozessabsturz schützt die Prüfung nicht.
+
+Nach dem [lokalen Bau](#bauen-und-prüfen) ohne Server oder Geräte prüfen:
+
+```sh
+python3 -B -m unittest -v test_rust_scan test_rust_dp test_rust_runner
+```
+
+`test_overflow_after_successful_ffi_discards_even_retain` setzt im
+Test nach der erfolgreichen nativen Berechnung den Wert 65536 ein.
+Beim ersten Scan (`S5.I0 = 1`) wird `M = TRUE` übernommen. Beim zweiten
+(`S5.I0 = 0`) bleibt nach dem Fehler `M = TRUE`, das letzte Eingangswort
+ist 1, QW ist 0 und der Scanzähler bleibt bei 1. Erst ein ausdrückliches
+RUN lässt den nächsten gültigen Scan `M = FALSE` übernehmen. Der Fehler
+ist künstlich eingefügt, kein Nachweis eines Rust-Rechenfehlers.
+
+### Aufwand der Ausgangsprüfung
+
+Lokaler Vergleich vor und nach der Änderung, vollständige
+`Runtime.scan()`-Aufrufe einschließlich Datenübergabe, ohne `state()`
+im Messfenster. Zwei getrennte Arbeitskopien mit identischen Dateien,
+nur `runtime.py` zuerst aus `dfe1d25`, dann mit der Prüfung. Gleiche
+optimierte Bibliothek (`-O -C codegen-units=1`), Linux x86-64, Python
+3.14.10, rustc 1.100.1, CPU 3. Je Variante 256 Kontrollbilder vor
+der Messung. Median in µs pro Scan aus sechs abwechselnden Blöcken
+(ST/KOP/FUP, je mindestens 512 Scans) bzw. acht rotierenden Blöcken
+(SFC, je 4096 Scans). Die native Wahl ist hier auch für kleine Fälle
+erzwungen; SFC verwendet die in STOP mit Rust erstellte Tabelle.
+
+| Programm | Stationen | Python alt → neu | Nativ gebunden alt → neu |
+|---|---:|---:|---:|
+| 1 BOOL-Ausdruck | 2 | 2,32 → 2,24 | 2,72 → 3,01 |
+| 16 BOOL-Ausdrücke | 2 | 15,95 → 16,08 | 2,95 → 3,29 |
+| 256 BOOL-Ausdrücke | 16 | 239,00 → 240,08 | 9,65 → 10,91 |
+| 204 direkte Bitkopien | 125 | 49,26 → 49,25 | 22,07 → 29,14 |
+| 16 RETAIN-Merker und eine Ausgabe | 1 | 13,45 → 13,51 | 3,79 → 4,24 |
+| KOP, 1024 Kontakte | 1 | 73,33 → 75,30 | 17,68 → 18,11 |
+| FUP, 64 Blöcke | 1 | 4,54 → 4,20 | 3,42 → 3,75 |
+| SFC, 32 Schritte | 1 | 1,27 → 1,29 | 1,11 → 1,38 |
+| SFC, 32 Schritte | 125 | 16,18 → 16,24 | 14,73 → 22,35 |
+
+Die Zusatzprüfung macht alle gemessenen nativen Fälle langsamer als
+zuvor. Größere BOOL- und KOP-Programme bleiben deutlich schneller als
+Python. Bei SFC übersteigt der neue Aufwand in beiden Fällen den zuvor
+gemessenen Tabellenvorteil. Unterschiede im unveränderten Python-Pfad
+zeigen die Messstreuung. Keine Pi-, Bus- oder Echtzeitaussage.
+
+Zum Nachmessen in jeder Kopie aus dem Projektverzeichnis:
+
+```sh
+MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B - <<'PY'
+import bench_rust_scan as b
+from bench_rust_sfc import compare
+from rust_scan import RustScan
+rust = RustScan(force=True)
+for n in (1, 16, 256):
+    b.scenario(n, rust)
+b.scenario(204, rust, stations=125)
+b.memory_scenario(16, rust)
+b.flow_scenario("KOP", 1024, rust, display=False)
+b.flow_scenario("FUP", 64, rust, display=False)
+for stations in (1, 125):
+    compare(32, stations, rust)
+PY
+```
+
+Bei SFC zeigt die erste der vier Zeitspalten die Python-Referenz,
+die letzte die mit Rust vorbereitete Tabelle.
+
 ## SFC-Schritttabelle
 
 Im [SFC-Simulatorprofil V5](SFC.md) hat ein Schritt höchstens eine Aktion
@@ -1270,6 +1371,11 @@ und setzen die Kette auf den Initialschritt zurück. Weder die Tabelle
 noch der Schrittstand werden als Projekt gespeichert.
 
 ### Vergleich der Ausführungswege
+
+Die folgende Messreihe stammt aus der Zeit vor der
+[zusätzlichen Ausgangsprüfung](#aufwand-der-ausgangsprüfung).
+Mit dieser Prüfung ist der Tabellenpfad in den beiden nachgemessenen
+Fällen langsamer als die Python-Referenz.
 
 Nach dem lokalen Bau mit `-O -C codegen-units=1`:
 `taskset -c 3 python3 -B bench_rust_sfc.py` (hier Linux x86-64, Python
