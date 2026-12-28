@@ -29,10 +29,14 @@
     return { samples, span: previous, deltas };
   }
 
-  async function decode(text, doc, subtle, compare) {
+  function splitHistory(text) {
     if (!text || text.length > 65536 || new TextEncoder().encode(text).length > 65536)
       throw Error("Verlauf mit höchstens 64 KiB einfügen.");
-    const lines = text.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n");
+    return text.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n");
+  }
+
+  async function decode(text, doc, subtle, compare) {
+    const lines = splitHistory(text);
     if (lines.length < 2 || lines.length > 257) throw Error("1 bis 256 Runden und Vergleichszeile erforderlich.");
     const receipt = await compare(lines.pop(), doc, subtle);
     if (!receipt.samePlan) throw Error("Plan oder ST weichen vom Entwurf ab.");
@@ -43,12 +47,20 @@
   const level = (sample, channel) => (sample.words[channel.station][channel.port] >>> channel.bit) & 1;
 
   function mount(root, browser, snapshot, compare) {
+    return mountView(root, "mp-past-", snapshot, async (text, {doc}) => {
+      const history = await decode(text, doc, browser.crypto?.subtle, compare);
+      return {...history, doc, notice: "Vergleichszeile passt zum Entwurf. Herkunft und Werte ungeprüft, kein Online-Status."};
+    });
+  }
+
+  function mountView(root, prefix, snapshot, resolve, ready = () => true) {
     const document = root.ownerDocument;
-    const get = name => root.querySelector("#mp-past-" + name);
+    const get = name => root.querySelector("#" + prefix + name);
     const text = get("text"), load = get("load"), remove = get("clear");
     const status = get("status"), view = get("view"), chart = get("chart");
     const input = get("in"), output = get("out"), round = get("round");
     const stats = get("stats"), scale = get("scale"), values = get("values");
+    const sequences = get("sequences");
     let generation = 0, current = null;
     const option = (index, label) => {
       const node = document.createElement("option");
@@ -61,20 +73,29 @@
       current = null;
       view.hidden = true;
       for (const field of [input, output, round, chart, stats, scale, values]) field.replaceChildren();
-      remove.disabled = load.disabled = !text.value;
+      if (sequences) sequences.replaceChildren();
+      remove.disabled = !text.value;
+      load.disabled = !text.value || !ready();
       status.dataset.error = "false";
       status.textContent = text.value ? "Verlauf nicht ausgewertet." : "Kein Verlauf geladen.";
     }
-    function channels(doc, port, field) {
+    function channels({doc, signals}, port, field) {
       const list = [];
-      doc.stations.forEach(({address, ident}, station) => {
-        const count = ident === 23 ? 16 : port === "input" ? 32 : 0;
-        for (let bit = 0; bit < count; bit++) {
-          const label = "S" + address + (port === "input" ? ".I" : ".Q") + bit;
-          field.append(option(list.length, label));
-          list.push({ station, port, bit, label });
-        }
-      });
+      function add(item) {
+        field.append(option(list.length, item.label));
+        list.push(item);
+      }
+      if (signals) {
+        for (const signal of signals) if (signal.port === port) add(signal);
+      } else {
+        doc.stations.forEach(({address, ident}, station) => {
+          const count = ident === 23 ? 16 : port === "input" ? 32 : 0;
+          for (let bit = 0; bit < count; bit++) {
+            const label = "S" + address + (port === "input" ? ".I" : ".Q") + bit;
+            add({ station, port, bit, label });
+          }
+        });
+      }
       if (!list.length) throw Error("Keine passenden Kanäle im Entwurf.");
       field.value = "0";
       return list;
@@ -105,6 +126,10 @@
       chart.replaceChildren(plot);
       values.textContent = "Runde " + (Number(round.value) + 1) + " · +" + ms(selected.ns) + " ms · " +
         left.label + " = " + level(selected, left) + " · " + right.label + " berechnet = " + level(selected, right);
+      if (sequences) {
+        const bits = signal => samples.map(sample => level(sample, signal)).join("");
+        sequences.textContent = left.name + " · " + bits(left) + "\n" + right.name + " · " + bits(right);
+      }
     }
 
     text.disabled = false;
@@ -125,15 +150,15 @@
       reset();
       const id = generation, source = text.value;
       try {
-        const {doc, profile} = snapshot();
+        const context = snapshot(), {profile} = context;
         status.textContent = "Verlauf wird lokal geprüft …";
         status.focus();
         load.disabled = true;
-        const history = await decode(source, doc, browser.crypto?.subtle, compare);
+        const history = await resolve(source, context);
         if (id !== generation) return;
         if (text.value !== source || profile !== snapshot().profile) return reset();
         const { receipt, samples, span, deltas } = history;
-        const inputs = channels(doc, "input", input), outputs = channels(doc, "output", output);
+        const inputs = channels(history, "input", input), outputs = channels(history, "output", output);
         samples.forEach((s, i) => round.append(option(i, "#" + (i + 1) + " · +" + ms(s.ns) + " ms")));
         round.value = "0";
         stats.textContent = deltas.length ? "Startabstände Min / Mittel / Max [ms]: " +
@@ -141,12 +166,13 @@
           : "Nur eine Runde · kein Startabstand.";
         scale.textContent = (span ? "0 bis " + ms(span) + " ms" : "Nur eine Zeitposition") +
           " · oben Eingang, unten berechneter Ausgang. Je Spur oben 1, unten 0. Gestrichelt: gewählte Runde." +
+          " Punkte: Stichproben. Zwischenwerte unbekannt." +
           (deltas.includes(0) ? " Gleiche Zeiten überlagern sich." : "");
         current = { ...history, inputs, outputs, source, profile };
         draw();
-        status.textContent = "Historischer Lauf " + receipt.run + " · " + samples.length +
+        status.textContent = "Lauf-ID der Kopie: " + receipt.run + " · " + samples.length +
           (samples.length === 1 ? " Runde" : " Runden") +
-          " · Vergleichszeile passt zum Entwurf. Herkunft und Werte ungeprüft, kein Online-Status.";
+          ". Die Runden sind nicht an diese ID gebunden. " + history.notice;
         view.hidden = false;
       } catch (error) {
         if (id !== generation) return;
@@ -154,13 +180,13 @@
         status.dataset.error = "true";
         status.textContent = error.message || "Nachschau fehlgeschlagen.";
       } finally {
-        if (id === generation) load.disabled = !text.value;
+        if (id === generation) load.disabled = !text.value || !ready();
       }
     });
     return reset;
   }
 
-  const api = Object.freeze({ decode, mount });
+  const api = Object.freeze({ decode, mount, mountView, splitHistory, parseRows });
   if (typeof module === "object" && module.exports) module.exports = api;
   else window.SentinelProfileHistory = api;
 })();

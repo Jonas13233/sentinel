@@ -1858,8 +1858,8 @@ Die Datei für diesen CLI-Modus besteht aus:
    nach der Übernahme, vor dem Versuch. Kein Zielvergleich und kein V2-Beleg.
 2. Direkt darunter den Zeilen `#1` bis zur letzten Rechenrunde und der
    abschließenden Zeile `SENTINEL-MISCHLAUF`. Keine Überschriften,
-   Leerzeilen oder weiteren Meldungen. Für die bisherige Browser-Nachschau
-   weiterhin nur den Teil ab `#1` verwenden.
+   Leerzeilen oder weiteren Meldungen. Die Grafikansicht im Browser
+   verwendet dieselbe Kopie, die einfache ST-Nachschau nur den Teil ab `#1`.
 
 Je Datei höchstens 64 KiB, UTF-8, Verlauf mit LF oder CRLF. Nur reguläre
 Dateien in einem vertrauenswürdigen, unveränderten Ordner verwenden;
@@ -1884,6 +1884,55 @@ den tatsächlich gewählten Kern.
 Dateihashes und RAM-IDs bestätigen weder die Herkunft der Kopie noch
 einen aktuellen RAM-Stand. Eine Folge von Rechenwerten ist weder ein
 gesendetes Ausgangsbild noch eine physische Rückmeldung.
+
+### Historische Signalspuren mit Quellsymbolen
+
+Die Grafikansicht zeigt die **kopierten** Eingänge und berechneten
+Ausgangsbits. Sie verwendet kein direktes ST aus dem Editor. Zum
+Nachrechnen stattdessen [die CLI](#signalfolgen-eines-grafikpakets-nachrechnen)
+verwenden.
+
+1. Für ein Beispiel ohne Bus zunächst das KOP- oder FUP-Paket wie
+   [oben beschrieben](#signalfolgen-eines-grafikpakets-nachrechnen)
+   lokal erzeugen. Unter **ET 200L · Mischprofil** mit **Beispiel laden**
+   den passenden Stationsplan wählen (Master 0, S5/S6 je 16 DI/DO,
+   S7 mit 32 DI). Das Beispiel ersetzt den Mischprofilentwurf.
+2. Unter **ST-, KOP- und FUP-Symbole auf Mischprofilkanäle legen** mit
+   **KOP V3 öffnen** bzw. **FUP V4 öffnen** das Projekt und danach mit
+   **Kanaldatei öffnen** die zugehörige Zuordnung laden. Bei vollständiger
+   Belegung unter **Grafikpaket mit RAM-Kopie vergleichen** den
+   **ST-Export wählen**: `mischprofil.shadow.json` aus demselben Paket.
+3. Unter **Historische Signalspuren · Grafikpaket** den ganzen Text aus
+   [kontaktplan.verlauf.txt](examples/kontaktplan.verlauf.txt) oder
+   [funktionsplan.verlauf.txt](examples/funktionsplan.verlauf.txt)
+   einfügen. Anders als bei der einfachen ST-Nachschau gehört die
+   Paketzeile **vor** #1 dazu. Das separate Feld für den
+   [Dateivergleich](#grafikpaket-im-engineering-vergleichen) ist dafür
+   nicht nötig. **Signalspuren lokal anzeigen** wählen.
+4. Eingangssymbol, Ausgangssymbol und Rechenrunde einstellen. Oben ist
+   der Eingang, unten der Rechenwert. Bei #3 (+90 ms) zeigt KOP
+   **Sperre · S5.I3 ← S6.I15** = 1 und **Lampe · S5.Q0 → S6.Q15** = 0.
+   FUP zeigt **Wahl** = 1 und **Lampe** = 1. Unter dem Diagramm steht
+   für jede Spur eine Ziffer je Runde. Die drei Startabstände
+   Min/Mittel/Max sind in beiden Beispielen 40/50/60 ms.
+5. **Verlauf leeren** löscht die Eingabe und die Darstellung dieses
+   Verlaufs. Nach einem Dateiwechsel erneut prüfen. Bei externen
+   Änderungen die Dateien neu auswählen.
+
+Nur mit WebCrypto im sicheren Browserkontext. Die Prüfung umfasst die
+Paketzeile, die drei Dateihashes, dieselbe RAM-ID, beide Zielhashes der
+Laufzeile, das kanonische Exportformat, den Stationsplan und die
+[Verlaufsgrenzen](#signalverlauf-im-mischprofil). Maßgeblich sind die
+eingefügten UTF-8-Daten (höchstens 64 KiB nach Zeilenumbruch-Normalisierung
+im Textfeld). Es gibt keinen Upload und keine Übernahme. Die Anzeige
+enthält nur zugeordnete Signale. Beispiel: Nach der Änderung von 32768
+auf 1 in KOP-Runde 2 zeigt sie für Lampe **000100**. Nur die CLI prüft
+die Übersetzung und meldet auch das falsche, unbelegte Q0.
+
+Die Lauf-ID steht in der kopierten Schlusszeile. **Keine Kennzeile bindet
+die Messwerte an diese ID.** Selbst ausgetauschte Runden können formal
+passen. Die Stufen verbinden Stichproben, Zwischenwerte sind unbekannt.
+Kein Beleg für Echtbetrieb, gesendete Ausgänge oder physische Rückmeldung.
 
 ## Ablauf
 

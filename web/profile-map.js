@@ -3,6 +3,7 @@
   "use strict";
   const common = typeof module === "object" && module?.exports;
   const bus = common ? require("./bus-plan.js") : window.SentinelBusPlan;
+  const history = common ? require("./profile-history.js") : window.SentinelProfileHistory;
   const model = common ? require("./hmi-model.js") : window.SentinelHMIModel;
   const maxBytes = 65536;
   const sizeMessage = "Eine UTF-8-Datei mit 1 Byte bis 64 KiB wählen.";
@@ -129,7 +130,7 @@
     return fields.slice(3);
   }
 
-  async function compareGraphPackage(text, proof, subtle, file) {
+  async function readBundle(text, proof, subtle, file) {
     const [installation, project, mapping, target] =
       await graphFields(text, proof, subtle, "SENTINEL-GRAFIKPAKET");
     const mapHash = await hash(proof.mapping, subtle);
@@ -143,8 +144,36 @@
     catch { throw Error("ST-Export nicht lesbar. Datei erneut wählen."); }
     if (raw.byteLength !== file.size) throw Error("ST-Export unvollständig gelesen.");
     const targetHash = await hashBytes(raw, subtle);
-    return {installation, language: proof.language, sameProject: project === proof.projectHash,
+    const result = {installation, language: proof.language, sameProject: project === proof.projectHash,
       sameMap: mapping === mapHash, sameTarget: target === targetHash};
+    return {result, raw, targetHash};
+  }
+
+  async function compareGraphPackage(text, proof, subtle, file) {
+    return (await readBundle(text, proof, subtle, file)).result;
+  }
+
+  async function graphHistory(text, {profile, proof, plan, symbols, links}, subtle, recordedExport) {
+    const lines = history.splitHistory(text);
+    if (lines.length < 3 || lines.length > 258)
+      throw Error("Paketzeile, 1 bis 256 Runden und Laufzeile einfügen.");
+    const {result, raw, targetHash} = await readBundle(lines.shift(), proof, subtle, profile);
+    if (!result.sameProject || !result.sameMap || !result.sameTarget)
+      throw Error("Dateien weichen von der Paketzeile ab. Die drei Dateien oben vergleichen.");
+    const {doc, receipt} = recordedExport(raw, bus, lines.pop(), targetHash);
+    if (receipt.installation !== result.installation) throw Error("RAM-IDs in Paket- und Laufzeile weichen ab.");
+    if (planKey(doc) !== planKey(plan)) throw Error("Stationsplan im ST-Export weicht ab.");
+    const historyRows = history.parseRows(lines, doc, receipt.rounds);
+    const signals = symbols.map(symbol => {
+      const link = links.find(row => row.symbol === symbol.name);
+      const station = doc.stations.findIndex(row => row.address === link.address);
+      const input = symbol.port === "I";
+      const label = symbol.name + " · " + channel(symbol) + (input ? " ← " : " → ") + channel(link);
+      return {name: symbol.name, label, station, port: input ? "input" : "output", bit: link.bit};
+    });
+    const notice = proof.language + " · RAM-ID der Kopie: " + result.installation +
+      ". Nur Berichtswerte, nicht nachgerechnet oder authentifiziert. Kein Online-Status.";
+    return {...historyRows, signals, receipt, notice};
   }
 
   async function compareGraph(text, proof, subtle) {
@@ -368,8 +397,16 @@
     const probe = probePanel(get, el, browser, available);
     const packageCopy = copyPanel(get, browser, available, "package", comparePackage, packageMessage);
     const graphCopy = copyPanel(get, browser, available, "graph", compareGraph, graphMessage);
-    const bundleCopy = copyPanel(get, browser, available, "bundle", compareGraphPackage, packageMessage,
-      get("bundle-file"));
+    const targetFile = get("bundle-file");
+    const bundleCopy = copyPanel(get, browser, available, "bundle", compareGraphPackage, packageMessage, targetFile);
+    let historyProof;
+    const historyReady = () => !!historyProof && available() && !!targetFile.files?.[0];
+    const resetHistory = history?.mountView(root, "pm-past-", () => {
+      if (!historyReady()) throw Error("Grafikpaket oder ST-Export fehlt.");
+      return {profile: targetFile.files[0], proof: historyProof, plan, symbols: src.symbols, links};
+    }, (source, context) => graphHistory(source, context, browser.crypto?.subtle, draft.recordedExport), historyReady);
+    targetFile.addEventListener("change", () => resetHistory?.());
+    get("bundle-open").addEventListener("click", () => resetHistory?.());
     const draftOnly = () => src?.graphic === fup && src.inputs.length > 12;
     const graphReady = () => !!src?.graphic && links.length === src.symbols.length && !draftOnly();
     function bindGraph(active) {
@@ -382,6 +419,10 @@
       const proof = ready ? {language: src.graphic.language, projectHash: src.digest, mapping: text} : null;
       graphCopy.reset(proof);
       bundleCopy.reset(proof);
+      historyProof = proof;
+      get("past").hidden = !ready || !resetHistory;
+      get("past-text").value = "";
+      resetHistory?.();
     }
     function clear(keepReview = false) {
       generation++;

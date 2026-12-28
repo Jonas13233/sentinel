@@ -283,6 +283,13 @@ Widerspruch. Das bleibt außerhalb der gemeinsam genutzten Rust-Logik,
 damit ein identischer falscher Opcode in beiden Kernen erkennbar ist.
 Keine weitere ABI, keine native Gerätefreigabe.
 
+Das [Zeitdiagramm für Grafikpakete](PROFIBUS.md#historische-signalspuren-mit-quellsymbolen)
+führt keinen Scan aus. `web/profile-map.js`, `web/dp-profile.js` und
+`web/profile-history.js` nutzen die bestehenden Dateileser, WebCrypto,
+DOM und SVG für höchstens 256 Runden. Das bleibt in JavaScript: Es
+wird nur je ein Bit aus den kopierten Wörtern ausgewählt, nicht ein
+zweiter Compiler oder ein weiterer Laufzeitkern im Browser betrieben.
+
 Nach dem lokalen Bau:
 
 ```sh

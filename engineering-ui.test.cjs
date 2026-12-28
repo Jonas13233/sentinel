@@ -3715,7 +3715,9 @@ async function kopMappingPanel({fup = false} = {}) {
   });
   const plan = JSON.parse(kopMapChannels);
   const listeners = [];
-  const draft = {getPlan:()=>structuredClone(plan),onChange:fn=>listeners.push(fn)};
+  document.createElementNS = (ns, tag) => document.createElement(tag);
+  const draft = {getPlan:()=>structuredClone(plan),onChange:fn=>listeners.push(fn),
+    recordedExport:require("./web/dp-profile.js").recordedExport};
   const notify = (type="plan")=>listeners.forEach(fn=>fn(type));
   pm.mount(document.getElementById("mp-map"),draft,browser);
   const edit = (name,value)=>{
@@ -4203,6 +4205,189 @@ function bundleLine({language="FUP", id="a".repeat(32), project=fupMapExample,
   const body = ["SENTINEL-GRAFIKPAKET","1",language,id,...values].join(" ");
   return body+" "+graphDigest(body);
 }
+
+const graphicRecords = [
+  ["kop",kopMapExample,kopMapChannels,"kontaktplan","{\"format\":\"sentinel-dp-shadow\",\"master\":0,\"program\":\"S6.Q15 := S7.I31 AND (S5.I0 OR S7.I16) AND NOT S6.I15;\\n\",\"stations\":[{\"address\":5,\"ident\":23},{\"address\":6,\"ident\":23},{\"address\":7,\"ident\":21}],\"version\":1}"],
+  ["fup",fupMapExample,fupMapChannels,"funktionsplan","{\"format\":\"sentinel-dp-shadow\",\"master\":0,\"program\":\"S6.Q15 := S7.I31 AND S5.I0 OR NOT S7.I31 AND S7.I16;\\n\",\"stations\":[{\"address\":5,\"ident\":23},{\"address\":6,\"ident\":23},{\"address\":7,\"ident\":21}],\"version\":1}"],
+].map(([language, project, mapping, stem, target]) => ({language, project, mapping, target,
+  text:readFileSync(join(__dirname,"examples",stem+".verlauf.txt"),"utf8")}));
+
+async function openGraphicHistory(panel, record) {
+  const {pick,field} = panel;
+  await pick("source-"+record.language,record.project);
+  assert.ok(field("past").hidden);
+  await pick("file",record.mapping);
+  assert.ok(!field("past").hidden,field("status").textContent);
+  const p = key => field("past-"+key);
+  const paste = text => {
+    p("text").value = text;
+    p("text").dispatchEvent(new Event("input"));
+  };
+  const show = async text => {
+    paste(text);
+    assert.ok(!p("load").disabled && p("view").hidden);
+    p("load").click();
+    await flush();
+    assert.equal(panel.document.activeElement,p("status"));
+  };
+  paste(record.text);
+  assert.ok(p("load").disabled);
+  await pick("bundle-file",record.target);
+  return {p,paste,show};
+}
+
+test("Grafikverlauf: beide Originaldateien, Quellsymbole, Zeiten und Spuren ohne Anfrage", async () => {
+  const panel = await fupMappingPanel();
+  const {field,edit,requests,files,notify} = panel;
+  for (const record of graphicRecords) {
+    const {p,show} = await openGraphicHistory(panel,record);
+    const kop = record.language === "kop";
+    await show(record.text.replaceAll("\n","\r\n"));
+    assert.ok(!p("view").hidden,p("status").textContent);
+    assert.match(p("status").textContent,/6 Runden\. .*nicht nachgerechnet oder authentifiziert/);
+    assert.equal(p("in").children.length,kop ? 4 : 3);
+    assert.equal(p("out").children.length,1);
+    assert.equal(p("in").children[0].textContent,(kop ? "Start" : "Wahl")+" · S5.I0 ← S7.I31");
+    assert.equal(p("out").children[0].textContent,"Lampe · S5.Q0 → S6.Q15");
+    assert.equal(p("sequences").textContent,(kop ? "Start" : "Wahl")+" · 011100\nLampe · "+(kop ? "010100" : "011010"));
+    assert.match(p("stats").textContent,/40 \/ 50 \/ 60/);
+    edit("past-round","2");
+    assert.equal(Number(p("chart").querySelector("line").getAttribute("x1")),6+788*90/250);
+    assert.ok(p("values").textContent.endsWith("S6.Q15 berechnet = "+(kop ? 0 : 1)));
+    edit("past-in","2");
+    assert.match(p("sequences").textContent,/000110/);
+    assert.match(p("values").textContent,/S5.I2 ← S7.I16 = 0/);
+    notify("program");
+    assert.ok(!p("view").hidden && !field("bundle-status").textContent);
+    await show(record.text.replace("berechnet=32768","berechnet=1"));
+    assert.match(p("sequences").textContent,kop ? /Lampe · 000100/ : /Lampe · 001010/);
+    assert.match(p("status").textContent,/Nur Berichtswerte/);
+    p("clear").click();
+    assert.ok(p("view").hidden && p("load").disabled && !p("sequences").textContent);
+    assert.equal(panel.document.activeElement,p("text"));
+  }
+  assert.deepEqual([requests,files],[[],[]]);
+});
+
+test("Grafikverlauf: zu einer anderen Lauf-ID kopierte Runden bleiben fremde Stichproben", async () => {
+  const panel = await fupMappingPanel();
+  const record = graphicRecords[0];
+  const {p,show} = await openGraphicHistory(panel,record);
+  await show(record.text.replace("0000000000000003","fedcba9876543210"));
+  assert.ok(!p("view").hidden);
+  assert.match(p("status").textContent,/Lauf-ID der Kopie: fedcba9876543210/);
+  assert.match(p("status").textContent,/Runden sind nicht an diese ID gebunden/);
+  assert.match(p("scale").textContent,/Zwischenwerte unbekannt/);
+});
+
+test("Grafikverlauf: falsche Bindung oder letzte Runde verwirft alle Werte", async () => {
+  const panel = await fupMappingPanel();
+  const {pick,requests,browser} = panel;
+  const [kop,record] = graphicRecords;
+  const {p,show} = await openGraphicHistory(panel,record);
+  const rows = record.text.trimEnd().split("\n"), receipt = rows.at(-1);
+  const invalid = async (text, message) => {
+    await show(text);
+    assert.ok(p("view").hidden && !p("chart").children.length && !p("round").children.length);
+    assert.equal(p("values").textContent+p("sequences").textContent,"");
+    assert.equal(p("status").dataset.error,"true");
+    assert.doesNotMatch(p("status").textContent,/Lauf-ID der Kopie/);
+    assert.match(p("status").textContent,message);
+  };
+  await show(record.text);
+  assert.ok(!p("view").hidden);
+  await invalid(kop.text,/Grafiksprache/);
+  await invalid(record.text.replace(rows[0],rows[0].slice(0,-1)+(rows[0].endsWith("0")?"1":"0")),/Prüfsumme/);
+  await invalid(record.text.replace(rows[0],bundleLine({mapping:record.mapping+" ",target:record.target})),/Dateien/);
+  await invalid(record.text.replace(rows[0],bundleLine({project:record.project+" ",target:record.target})),/Projektbindung/);
+  await invalid(record.text.replace(receipt,receipt.replace("4".repeat(32),"a".repeat(32))),/RAM-IDs/);
+  await invalid(record.text.replace(receipt,receipt.replace("4".repeat(32),"-")),/RAM-IDs/);
+  const digest = graphDigest(record.target);
+  for (const index of [5,6]) {
+    const changed = receipt.split(" ");
+    changed[index] = "f".repeat(64);
+    await invalid(record.text.replace(receipt,changed.join(" ")),/Laufzeile/);
+  }
+  for (const last of [rows.at(-2).replace("#6","#5"), rows.at(-2).replace("+250","+500"),
+    rows.at(-2).replace("+250.000000","+199.999999"), rows.at(-2).replace("S6 IW=0","S6 IW=65536"),
+    "#6 +250.000000 ms · S6 IW=0 berechnet=0 · S5 IW=0 berechnet=0 · S7 IW=0 keine Ausgänge",
+    rows.at(-2).replace("S7 IW=0","S7 IW=4294967296"), rows.at(-2).replace("keine Ausgänge","berechnet=1")])
+    await invalid(record.text.replace(rows.at(-2),last),/Rechenrunden/);
+  await invalid(record.text.slice(0,-4),/Vergleichszeile/);
+  await invalid("ä".repeat(32769),/64 KiB/);
+  await pick("bundle-file",record.target+"\n");
+  await invalid(record.text,/Dateien/);
+  for (const [target,message] of [[record.target+"\n", /Laufzeile/],
+          [record.target.replace('"master":0','"master":1'), /Stationsplan/]]) {
+    await pick("bundle-file",target);
+    const line = bundleLine({id:"4".repeat(32),target});
+    await invalid(record.text.replace(rows[0],line).replaceAll(digest,graphDigest(target)),message);
+  }
+  await pick("bundle-file",record.target);
+  browser.crypto = null;
+  await invalid(record.text,/SHA-256/);
+  assert.deepEqual(requests,[]);
+});
+
+test("Grafikverlauf: 1 bis 256 Runden, gleiche Zeiten und volle Wortbreite", async () => {
+  const record=graphicRecords[0], panel=await fupMappingPanel();
+  const {p,show} = await openGraphicHistory(panel,record);
+  const rows=record.text.trimEnd().split("\n");
+  const history = n => [rows[0],...Array.from({length:n},(_,i) =>
+    rows[1].replace("#1","#"+(i+1)).replace("S7 IW=0","S7 IW=4294967295").replace("S6 IW=0 berechnet=0","S6 IW=65535 berechnet=65535")),
+    rows.at(-1).replace(" 6 "," "+n+" ")].join("\n");
+  await show(history(1));
+  assert.match(p("stats").textContent,/kein Startabstand/);
+  await show(history(256));
+  assert.equal(p("round").children.length,256);
+  assert.match(p("scale").textContent,/Gleiche Zeiten/);
+  assert.equal(p("sequences").textContent,"Start · "+"1".repeat(256)+"\nLampe · "+"1".repeat(256));
+  panel.edit("past-round","255");
+  assert.match(p("values").textContent,/Runde 256/);
+  await show(history(257));
+  assert.ok(p("view").hidden && !p("sequences").textContent);
+});
+
+test("Grafikverlauf: später Export oder Hash nach Plan-, Projekt- und Kopiewechsel", async () => {
+  const panel = await fupMappingPanel();
+  const {field,notify,plan,pick,browser,requests} = panel;
+  const record=graphicRecords[1];
+  for (const change of ["file","plan","links","text","project","open","digest"]) {
+    const {p,paste,show}=await openGraphicHistory(panel,record);
+    let finish;
+    const digest=browser.crypto.subtle.digest;
+    if (change==="digest") {
+      browser.crypto.subtle.digest=(algo,data)=>data.length!==record.target.length ? digest(algo,data)
+        : new Promise(resolve=>{finish=()=>resolve(digest(algo,data));});
+    } else await pick("bundle-file",{size:record.target.length,arrayBuffer:()=>new Promise(resolve=>{
+      finish=()=>resolve(new TextEncoder().encode(record.target).buffer);
+    })});
+    await show(record.text);
+    assert.ok(finish && p("load").disabled);
+    browser.crypto.subtle.digest=digest;
+    if (change==="file" || change==="digest") {
+      await pick("bundle-file","anders");
+      await show(record.text);
+      assert.match(p("status").textContent,/Dateien/);
+    } else if (change==="open") field("bundle-open").click();
+    else if (change==="text") paste("neu");
+    else if (change==="project") await pick("source-kop",graphicRecords[0].project);
+    else if (change==="links") field("links").querySelector("button").click();
+    else {
+      plan.stations.reverse();
+      notify();
+      plan.stations.reverse();
+      notify();
+    }
+    const before=p("status").textContent;
+    finish();
+    await flush();
+    assert.ok(p("view").hidden && !p("sequences").textContent && !p("chart").children.length);
+    assert.equal(p("status").textContent,before);
+    assert.doesNotMatch(before,/Lauf-ID der Kopie|wird lokal geprüft/);
+  }
+  assert.deepEqual(requests,[]);
+});
 
 test("Grafikpaket: drei Bytevergleiche, defekte und fremde Kopien, kein ST-Parser", async () => {
   const {compareGraphPackage, compareGraph, comparePackage} = require("./web/profile-map.js");

@@ -763,6 +763,32 @@ S5.Q0 := M.Aktiv;</code></pre>
             <button type="button" id="pm-bundle-check" disabled>Alle drei Dateien vergleichen</button>
             <p id="pm-bundle-status" role="status" aria-atomic="true" tabindex="-1"></p>
           </section>
+          <section id="pm-past" hidden aria-labelledby="pm-past-title">
+            <strong id="pm-past-title">Historische Signalspuren · Grafikpaket</strong>
+            <p id="pm-past-hint">Oben den ST-Export wählen. Hier den ganzen Verlauf einfügen:
+              SENTINEL-GRAFIKPAKET, dann #1 bis SENTINEL-MISCHLAUF. Nur Kopien vollständig
+              abgeschlossener Versuche verwenden. Keine Neuberechnung oder physische Rückmeldung.</p>
+            <label for="pm-past-text">Paketzeile, Runden und Laufzeile</label>
+            <textarea id="pm-past-text" rows="5" spellcheck="false" autocomplete="off"
+              aria-describedby="pm-past-hint" disabled></textarea>
+            <div class="actions">
+              <button type="button" id="pm-past-load" disabled>Signalspuren lokal anzeigen</button>
+              <button type="button" id="pm-past-clear" disabled>Verlauf leeren</button>
+            </div>
+            <p id="pm-past-status" tabindex="-1" role="status" aria-atomic="true"></p>
+            <div id="pm-past-view" hidden>
+              <div class="mp-pair">
+                <label>Eingangssymbol<select id="pm-past-in"></select></label>
+                <label>Ausgangssymbol<select id="pm-past-out"></select></label>
+              </div>
+              <p id="pm-past-stats"></p>
+              <p id="pm-past-scale"></p>
+              <div id="pm-past-chart" aria-hidden="true"></div>
+              <label>Rechenrunde<select id="pm-past-round"></select></label>
+              <p id="pm-past-values" role="status" aria-atomic="true"></p>
+              <p id="pm-past-sequences"></p>
+            </div>
+          </section>
           <div id="pm-review" hidden>
             <strong>Geprüfter Zieltext · keine Übernahme</strong>
             <pre id="pm-program"></pre>

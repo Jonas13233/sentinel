@@ -61,15 +61,38 @@
     return { lines, warning };
   }
 
-  async function compareReceipt(text, doc, subtle) {
+  function receiptFields(text) {
     const invalid = () => { throw Error("Vollständige Vergleichszeile eines Mischprofil-Prüflaufs erforderlich."); };
     if (typeof text !== "string" || text.length > 220) invalid();
     const match = /^SENTINEL-MISCHLAUF 1 ([0-9a-f]{16}) (-|[0-9a-f]{32}) ([1-9]\d{0,2}) ([0-9a-f]{64}) ([0-9a-f]{64})(?:\r?\n)?$/.exec(text);
     if (!match || Number(match[3]) > 256) invalid();
     const [, run, installation, rounds, source, target] = match;
+    return {run, installation, rounds: Number(rounds), source, target};
+  }
+
+  async function compareReceipt(text, doc, subtle) {
+    const {run, installation, rounds, source, target} = receiptFields(text);
     const result = await compareHashes(doc, source, target, subtle);
-    if (result.samePlan && doc.stations.length > 3) invalid();
-    return { run, installation, rounds: Number(rounds), ...result };
+    if (result.samePlan && doc.stations.length > 3)
+      throw Error("Vollständige Vergleichszeile eines Mischprofil-Prüflaufs erforderlich.");
+    return { run, installation, rounds, ...result };
+  }
+
+  function canonicalProfile(doc) {
+    // Feldreihenfolge wie canonical_json in runner_service.py (sortierte Schlüssel).
+    return JSON.stringify({ format: doc.format, master: doc.master, program: doc.program,
+      stations: doc.stations.map(({address, ident}) => ({address, ident})), version: doc.version });
+  }
+
+  // Nur der bytegenaue kanonische Export ist als Grafikpaketziel zulässig.
+  // Keine Prüfung oder Ausführung des ST-Programms im Browser.
+  function recordedExport(raw, bus, line, digest) {
+    const doc = decode(raw, bus);
+    const receipt = receiptFields(line);
+    if (receipt.source !== digest || receipt.target !== digest ||
+        canonicalProfile(doc) !== new TextDecoder("utf-8", {fatal:true, ignoreBOM:true}).decode(raw))
+      throw Error("Laufzeile und ST-Export passen nicht zusammen.");
+    return {doc, receipt};
   }
 
   async function compareStand(text, doc, subtle) {
@@ -155,9 +178,7 @@
   async function compareHashes(doc, source, target, subtle) {
     if (!subtle?.digest) throw Error("Kein lokales SHA-256 verfügbar. Vergleich benötigt einen sicheren Browserkontext.");
     const profile = encode(doc);
-    // Feldreihenfolge wie canonical_json in runner_service.py (sortierte Schlüssel).
-    const canonical = JSON.stringify({ format: doc.format, master: doc.master, program: doc.program,
-      stations: doc.stations.map(({address, ident}) => ({address, ident})), version: doc.version });
+    const canonical = canonicalProfile(doc);
     const hash = async raw => {
       const digest = new Uint8Array(await subtle.digest("SHA-256", bytes(raw)));
       if (digest.length !== 32) throw Error("Lokaler Vergleich fehlgeschlagen.");
@@ -732,6 +753,7 @@
     say("Leerer Entwurf. Beispiel laden oder Master und Stationen eintragen.");
     return Object.freeze({
       encode,
+      recordedExport,
       getPlan() {
         if (importing || confirming) throw Error("Mischprofil-Auswahl noch nicht abgeschlossen.");
         const doc = draft();
@@ -748,7 +770,7 @@
     });
   }
 
-  const api = Object.freeze({ encode, decode, results, compareReceipt, compareStand, compareService, compareDiagnosis, directLink, mount });
+  const api = Object.freeze({ encode, decode, recordedExport, results, compareReceipt, compareStand, compareService, compareDiagnosis, directLink, mount });
   if (typeof module === "object" && module.exports) module.exports = api;
   else {
     const root = document.getElementById("dp-profile");

@@ -34,16 +34,19 @@
 .simulator #dp-profile :focus-visible { outline: 2px solid #176191; outline-offset: 2px; }
 .simulator #dp-profile #mp-receipt { min-height: 5rem; height: 6rem; font: .9rem/1.4 var(--mono); }
 .simulator #dp-profile :is(#mp-compare, #mp-usage, #mp-past-load, #mp-past-clear) { border-color: #647c93; }
-.simulator #dp-profile #mp-past-text { min-height: 7rem; height: 8rem; font: .9rem/1.4 var(--mono); }
-.simulator #mp-past-view { display: grid; min-width: 0; gap: .55rem; }
-.simulator #mp-past-chart svg {
+.simulator #dp-profile :is(#mp-past-text, #pm-past-text) { min-height: 7rem; height: 8rem; font: .9rem/1.4 var(--mono); }
+.simulator :is(#mp-past-view, #pm-past-view) { display: grid; min-width: 0; gap: .55rem; }
+.simulator :is(#mp-past-chart, #pm-past-chart) svg {
   display: block;
   width: 100%;
   height: 8rem;
   background: linear-gradient(#eef5fb 50%, #faf2fc 50%);
 }
-.simulator #mp-past-values { font: bold 1rem/1.4 var(--mono); }
-.simulator #mp-past-status[data-error="true"] { padding: .45rem; color: #7d2235; background: #fff3f4; }
+.simulator :is(#mp-past-values, #pm-past-values) { font: bold 1rem/1.4 var(--mono); }
+.simulator :is(#mp-past-status, #pm-past-status)[data-error="true"] { padding: .45rem; color: #7d2235; background: #fff3f4; }
+.simulator #pm-past { margin-top: .8rem; border-top: 1px solid #647c93; padding-top: .65rem; }
+.simulator #pm-past-sequences { white-space: pre-line; font: 1rem/1.5 var(--mono); }
+.simulator #pm-past-status { line-height: 1.5; }
 .simulator #mp-usage-list { display: grid; gap: .45rem; }
 .simulator #mp-usage-list > div {
   padding: .55rem;

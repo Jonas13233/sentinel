@@ -648,6 +648,8 @@ Mit `profile_replay.py` lassen sich alle Ausgangswörter
 Für vollständige KOP- und FUP-Pakete zeigt die
 [Nachrechnung mit Quellsymbolen](PROFIBUS.md#signalfolgen-eines-grafikpakets-nachrechnen)
 die Eingangsfolge je Symbol und stellt Grafik, ST und Bericht gegenüber.
+Im Engineering zeigt das [Zeitdiagramm mit Quellsymbolen](PROFIBUS.md#historische-signalspuren-mit-quellsymbolen)
+die eingefügten Werte zu den gewählten Kanälen, ohne sie nachzurechnen.
 Das ist kein Online-Status oder Nachweis der physischen Ausgänge.
 
 Für den **Runner-Festplan V2** gibt es eine eigene lokale Zuordnung.
