@@ -296,6 +296,9 @@ die [Blockprüfung](RUST.md#diagnoseblöcke-der-aufzeichnung). Die Optionen
    Datei von Erfolg ausgehen. Nach dem Verlinken kann trotz Fehler oder
    Abbruch die Datei bereits vorliegen. Ziel vor jedem neuen Versuch prüfen.
    Ein erneuter aktiver Versuch erfordert erneut eine Freigabe.
+5. Im [Diagnosepanel die Dateiprüfsumme vergleichen](DIAGNOSE.md#dateiprüfsumme-vergleichen):
+   Nach der Dateiauswahl die 64 Hexzeichen der Speicherbestätigung einfügen.
+   Bei leerem Feld wird ausdrücklich **ohne** Prüfsummenvergleich ausgewertet.
 
 Bei uneindeutiger Antwort, Fremdbindung, widersprüchlichem Decoder,
 Abbruch während der Diagnose oder Schließfehler gibt es keinen Teilexport.

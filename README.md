@@ -647,8 +647,10 @@ immer vor der Treiberübergabe, mit `--rust-diag-request` zusätzlich in Rust.
 
 Die beiden Diagnoserunden lassen sich [mit `--dpdiag ORDNER` aufzeichnen](PROFIBUS.md#beide-diagnoserunden-aufzeichnen)
 (Rust erforderlich). Zum [Ausprobieren ohne Bus](DIAGNOSE.md#aufzeichnung-aus-dem-typabgleich)
-das Mischprofil-Beispiel laden und `examples/typabgleich.dpdiag` mit dem
-Mischprofil auswerten. Erweiterte Diagnosen bleiben Rohreferenzen.
+das Mischprofil-Beispiel laden, `examples/typabgleich.dpdiag` wählen und
+optional die [SHA-256 aus der Speicherbestätigung](DIAGNOSE.md#dateiprüfsumme-vergleichen)
+einfügen. Dann **Mit Mischprofil auswerten** wählen. Erweiterte
+Diagnosen bleiben Rohreferenzen.
 
 `python3 -B dp_shadow.py examples/mischprofil.shadow.json` zeigt offline
 den Plan, den Datei-Hash und das Rechenergebnis für Eingänge null.

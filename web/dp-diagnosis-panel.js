@@ -18,6 +18,8 @@
     const find = (key) => panel.querySelector(`#dpdiag-${key}`);
     const choose = find("choose");
     const input = find("file");
+    const expected = find("expected");
+    const proof = find("proof");
     const status = find("status");
     const actions = find("selection-actions");
     const analyze = find("analyze");
@@ -219,6 +221,9 @@
       }
       comparison = typeNames = null;
       fixedProfile = false;
+      expected.readOnly = false;
+      expected.value = proof.textContent = "";
+      delete proof.dataset.checked;
       input.value = "";
       analyze.disabled = true;
       mixed.disabled = true;
@@ -231,13 +236,17 @@
     }
 
     function fail(message, filename) {
-      const focused = [analyze, mixed, cancel].includes(document.activeElement);
+      const focused = [expected, analyze, mixed, cancel].includes(document.activeElement);
       clearSelection();
       report(message, true, filename);
       if (focused) status.focus();
     }
 
     function current(message = "Mischprofil während der Auswertung geändert. Aufzeichnung erneut wählen.") {
+      if (selection?.expected !== undefined && expected.value !== selection.expected) {
+        fail("Prüfsumme geändert. Aufzeichnung erneut wählen.");
+        return false;
+      }
       if (!selection?.mixed) return !!selection;
       try {
         if (draft.encode(draft.get()) === selection.profile) return true;
@@ -262,7 +271,7 @@
       mixed.hidden = mixed.disabled = !canCompareMixed;
       cancel.textContent = "Auswahl verwerfen";
       report("Ausgewählt, noch nicht gelesen. Starten Sie den Vergleich ausdrücklich.", false, file.name);
-      analyze.focus();
+      expected.focus();
     }
 
     function publish(candidate, finished, plan, filename) {
@@ -279,6 +288,10 @@
       analyze.hidden = mixed.hidden = true;
       cancel.textContent = "Auswertung verwerfen";
       showFrame(0);
+      proof.dataset.checked = String(!!candidate.expected);
+      proof.textContent = candidate.expected
+        ? "SHA-256 stimmt mit der Eingabe überein. Kein Nachweis der Herkunft oder des Sollprofils."
+        : "Dateiprüfsumme nicht geprüft. Auswertung ohne SHA-256-Vergleich.";
       result.hidden = false;
       const count = plan.stations.length;
       const profile = candidate.mixed ? " ET-200L-Mischprofil · nur Sollvergleich, keine Herkunftsprüfung."
@@ -290,11 +303,33 @@
       if (document.activeElement === cancel) time.focus();
     }
 
-    function analyzeRecording(candidate, data, plan) {
+    async function verify(candidate, bytes, plan) {
+      const filename = candidate.file.name;
+      report("SHA-256 der Datei wird lokal geprüft …", false, filename);
+      let actual;
+      try {
+        const digest = await browser.crypto.subtle.digest("SHA-256", bytes);
+        if (Object.prototype.toString.call(digest) !== "[object ArrayBuffer]" || digest.byteLength !== 32) {
+          throw Error();
+        }
+        actual = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
+      } catch {
+        if (selection === candidate) fail("SHA-256 konnte lokal nicht geprüft werden. Keine Auswertung.", filename);
+        return;
+      }
+      if (selection !== candidate || !current()) return;
+      if (actual !== candidate.expected.toLowerCase()) {
+        fail("SHA-256 stimmt nicht mit der Eingabe überein. Datei und Speicherbestätigung prüfen.", filename);
+        return;
+      }
+      analyzeRecording(candidate, bytes, plan);
+    }
+
+    function analyzeRecording(candidate, bytes, plan) {
       const filename = candidate.file.name;
       try {
         const steps = candidate.mixed ? model.analyzeMixedSteps : model.analyzeSteps;
-        candidate.steps = steps(new Uint8Array(data), plan);
+        candidate.steps = steps(bytes, plan);
       } catch {
         fail("Aufzeichnung konnte nicht ausgewertet werden.", filename);
         return;
@@ -331,8 +366,16 @@
 
     function start(useMixed) {
       const candidate = selection;
-      if (!candidate?.file || candidate.reader || candidate.steps) return;
+      if (!candidate?.file || candidate.expected !== undefined) return;
       const { file } = candidate;
+      const value = expected.value;
+      if (value !== "" && !/^[0-9a-fA-F]{64}$/.test(value)) {
+        report("SHA-256: genau 64 Hexzeichen eingeben oder das Feld vollständig leeren.", true, file.name);
+        expected.focus();
+        return;
+      }
+      candidate.expected = value;
+      expected.readOnly = true;
       candidate.mixed = useMixed;
       let plan;
       try {
@@ -361,15 +404,24 @@
         reader.addEventListener("load", () => {
           if (selection !== candidate || candidate.reader !== reader) return;
           candidate.reader = null;
-          if (Object.prototype.toString.call(reader.result) !== "[object ArrayBuffer]") {
+          if (!current()) return;
+          const data = reader.result;
+          if (Object.prototype.toString.call(data) !== "[object ArrayBuffer]") {
             fail("Der Browser hat keine Dateibytes geliefert.", file.name);
             return;
           }
-          if (reader.result.byteLength > model.MAX_BYTES) {
+          if (data.byteLength > model.MAX_BYTES) {
             fail("Die gelesenen Daten überschreiten 262.144 Bytes.", file.name);
             return;
           }
-          analyzeRecording(candidate, reader.result, plan);
+          if (data.byteLength !== file.size) {
+            fail("Dateigröße stimmt nicht mit der Auswahl überein.", file.name);
+            return;
+          }
+          // Nur diese lokale Kopie prüfen und auswerten. Kein zweiter Dateizugriff.
+          const bytes = new Uint8Array(data.slice(0));
+          if (candidate.expected) verify(candidate, bytes, plan);
+          else analyzeRecording(candidate, bytes, plan);
         });
         reader.readAsArrayBuffer(file);
       } catch {
@@ -377,8 +429,13 @@
       }
     }
 
+    expected.addEventListener("input", () => {
+      if (selection?.expected !== undefined) current();
+      else if (selection?.file) report("Ausgewählt, noch nicht gelesen.", false, selection.file.name);
+    });
     choose.addEventListener("click", () => {
-      input.value = "";
+      clearSelection();
+      report("Aufzeichnung wählen.");
       input.click();
     });
     input.addEventListener("change", () => {

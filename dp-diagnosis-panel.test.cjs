@@ -177,7 +177,7 @@ function fixture(t) {
   const items = (key) => D(key).querySelectorAll("li");
   const stations = () => D("rows").querySelectorAll(".dpdiag-station").map((row) => row.querySelector("button"));
   return { $, D, B, G, document, root, readers, confirmations, click, pick, select, start, snapshot, clear, items, stations,
-    clock, computing,
+    browser, clock, computing,
     async previewPlan(bytes = planBytes, name = "lernstation.bus.json") {
       click(B("load"));
       pick(B("file"), file(name, bytes));
@@ -238,7 +238,7 @@ test("mitgelieferte synthetische Lernstation: explizite Auswertung, Soll/Ist, Mo
   assert.match(D("status").textContent, /noch nicht gelesen/);
   assert.equal(D("status").querySelector("bdi").textContent, selected.name);
   assert.equal(panel.querySelector("img"), null);
-  assert.equal(f.document.activeElement, D("analyze"));
+  assert.equal(f.document.activeElement, D("expected"));
   const reader = f.start();
   assert.equal(D("result").hidden, true);
   assert.equal(D("analyze").disabled, true);
@@ -321,6 +321,216 @@ function mixedFixture(t) {
   };
   return f;
 }
+
+const { createHash, webcrypto } = require("node:crypto");
+const sum = raw => createHash("sha256").update(raw).digest("hex");
+const capture = read("examples/typabgleich.dpdiag");
+
+test("SHA-256: einmal lesen, Terminalwert vor der Mischprofilauswertung prüfen", async t => {
+  const f = mixedFixture(t), { D } = f;
+  const selected = file("typabgleich.dpdiag", capture);
+  f.select(selected);
+  assert.ok(D("expected"), "Eingabe für Terminalprüfsumme fehlt");
+  f.browser.crypto = webcrypto;
+  f.value(D("expected"), sum(capture));
+  assert.equal(selected.reads, 0);
+  f.click(D("mixed"));
+  f.readers[0].load();
+  assert.equal(D("result").hidden, true);
+  assert.match(D("status").textContent, /SHA-256/);
+  await settled(f);
+  assert.equal(selected.reads, 1);
+  assert.equal(D("result").hidden, false, D("status").textContent);
+  assert.match(D("proof").textContent, /SHA-256 stimmt/);
+  assert.equal(D("proof").dataset.checked, "true");
+  assert.equal(f.document.activeElement, D("time"));
+  assert.equal(D("time").getAttribute("aria-describedby"), D("proof").id);
+  assert.deepEqual(texts(D("time").children), ["0 ms", "85 ms"]);
+  f.detail(7, "Antwort aufgezeichnet");
+  assert.match(D("faults").textContent, /Kanal 31 \(roh\)/);
+  f.click(D("cancel"));
+  assert.equal(D("expected").value, "");
+  assert.equal(D("proof").textContent, "");
+});
+
+async function settled(f) {
+  for (let n = 0; n < 100 && f.D("result").hidden && !f.D("selection-actions").hidden
+      && !f.clock.pending(); n++) {
+    await new Promise(resolve => setTimeout(resolve, 1));
+  }
+}
+
+test("SHA-256: leer bleibt ungeprüft, ungültige Eingabe nie automatisch leeren", t => {
+  const f = fixture(t), { D } = f;
+  const data = exampleFile();
+  f.select(data);
+  const digest = sum(diagBytes);
+  for (const bad of [" ", digest + " ", digest.slice(1), "x" + digest.slice(1), digest + "a",
+    digest + "\n", "SHA-256 " + digest]) {
+    f.value(D("expected"), bad);
+    f.click(D("analyze"));
+    assert.match(D("status").textContent, /64 Hexzeichen/);
+    assert.equal(D("expected").value, bad);
+    assert.equal(data.reads, 0);
+    f.clear(true);
+  }
+  f.value(D("expected"), "");
+  f.start().load();
+  assert.equal(data.reads, 1);
+  assert.equal(D("proof").dataset.checked, "false");
+  assert.match(D("proof").textContent, /Dateiprüfsumme nicht geprüft/);
+  assert.equal(D("time").getAttribute("aria-describedby"), D("proof").id);
+  assert.equal(D("expected").readOnly, true);
+});
+
+test("SHA-256: BOM, Zeilenenden und Kommentare gehören zu den Dateibytes", async t => {
+  const f = fixture(t), { D } = f;
+  f.browser.crypto = webcrypto;
+  const data = "\uFEFF; Öl\r\n" + source("7 TIMEOUT").replaceAll("\n", "\r\n") + "\r\n";
+  for (const text of [data.slice(1), data.replaceAll("\r",""), data.replace("Öl", "ÖL"), data]) {
+    const picked = file("test.dpdiag", text);
+    f.select(picked);
+    f.value(D("expected"), sum(data).toUpperCase());
+    f.start().load();
+    await settled(f);
+    assert.equal(picked.reads, 1);
+    if (text !== data) {
+      f.clear(false);
+      assert.match(D("status").textContent, /SHA-256 stimmt nicht/);
+    } else {
+      assert.equal(D("result").hidden, false, D("status").textContent);
+      assert.equal(D("proof").dataset.checked, "true");
+      assert.equal(f.stations()[0].textContent, "Adresse 7 · Timeout");
+    }
+  }
+});
+
+test("SHA-256: Fehler vor Parser, keine Bestätigung nach Parserfehler oder falscher Länge", async t => {
+  const f = fixture(t), { D } = f;
+  f.browser.crypto = webcrypto;
+  const bad = source("7 RX 01");
+  for (const [hash, message] of [[sum(capture), /SHA-256 stimmt nicht/], [sum(bad), /Zeile 3:.*RX/]]) {
+    f.select(file("falsch.dpdiag", bad));
+    f.value(D("expected"), hash);
+    f.start().load();
+    await settled(f);
+    f.clear(false);
+    assert.equal(D("proof").textContent, "");
+    assert.match(D("status").textContent, message);
+  }
+  f.select(file("kurz.dpdiag", capture, capture.length + 1));
+  f.value(D("expected"), sum(capture));
+  f.start().load();
+  f.clear(false);
+  assert.match(D("status").textContent, /Dateigröße stimmt nicht/);
+});
+
+test("SHA-256: fehlende, abgelehnte und ungültige Browserantworten verwerfen", async t => {
+  const f = fixture(t), { D } = f;
+  for (const digest of [null, () => { throw Error("Detail"); }, async () => { throw Error("Detail"); },
+    async () => new ArrayBuffer(31), async () => new ArrayBuffer(33), async () => new Uint8Array(32)]) {
+    f.browser.crypto = digest && {subtle: {digest}};
+    f.select(exampleFile());
+    f.value(D("expected"), "0".repeat(64));
+    f.start().load();
+    await settled(f);
+    f.clear(false);
+    assert.match(D("status").textContent, /SHA-256 konnte lokal nicht geprüft werden/);
+    assert.doesNotMatch(D("status").textContent, /Detail/);
+  }
+});
+
+function pendingDigest(f, mixed = true, selected = file("typ.dpdiag", capture)) {
+  const gate = Promise.withResolvers();
+  let calls = 0;
+  f.browser.crypto = {subtle: {digest(name, bytes) {
+    calls++;
+    assert.equal(name, "SHA-256");
+    assert.deepEqual(Buffer.from(bytes), Buffer.from(selected.data));
+    return gate.promise;
+  }}};
+  const digest = createHash("sha256").update(new Uint8Array(selected.data)).digest();
+  f.select(selected);
+  f.value(f.D("expected"), digest.toString("hex"));
+  f.click(f.D(mixed ? "mixed" : "analyze"));
+  f.readers.at(-1).load();
+  assert.equal(calls, 1);
+  assert.equal(f.D("expected").readOnly, true);
+  assert.equal(f.D("result").hidden, true);
+  assert.equal(f.clock.pending(), 0);
+  return async (reject = false) => {
+    if (reject) gate.reject(Error("verspätet"));
+    else gate.resolve(Uint8Array.from(digest).buffer);
+    await new Promise(setImmediate);
+    assert.equal(calls, 1);
+    assert.equal(selected.reads, 1);
+  };
+}
+
+test("SHA-256: eine private Kopie bis zum Parser, keine zweite Auswertung während Digest", async t => {
+  const f = mixedFixture(t), { D } = f;
+  const selected = file("typ.dpdiag", capture);
+  const release = pendingDigest(f, true, selected);
+  new Uint8Array(selected.data).fill(0);
+  D("analyze").dispatchEvent(new Event("click"));
+  D("mixed").dispatchEvent(new Event("click"));
+  await release();
+  assert.equal(f.readers.length, 1);
+  assert.equal(D("result").hidden, false, D("status").textContent);
+  assert.equal(D("proof").dataset.checked, "true");
+  f.click(D("history-toggle"));
+  f.value(D("expected"), "");
+  f.clear(false);
+  assert.equal(D("proof").textContent, "");
+  assert.match(D("status").textContent, /Prüfsumme geändert/);
+});
+
+test("SHA-256: späte Antwort nach Dateiersatz, Dialogabbruch oder Verwerfen inert", async t => {
+  const f = mixedFixture(t), { D } = f;
+  for (const action of ["cancel", "choose", "replace"]) {
+    const late = pendingDigest(f);
+    if (action === "replace") f.run();
+    else {
+      f.click(D(action));
+      f.clear(false);
+    }
+    const before = state(f.$("dp-diagnosis"));
+    await late(action === "replace");
+    assert.deepEqual(state(f.$("dp-diagnosis")), before);
+    assert.equal(D("expected").value, "");
+    assert.equal(D("proof").dataset.checked, action === "replace" ? "false" : undefined);
+  }
+});
+
+test("SHA-256: Profil-, Plan- und Prüfsummenwechsel während WebCrypto", async t => {
+  const f = mixedFixture(t), { D } = f;
+  let late = pendingDigest(f);
+  f.$("mp-master").value = "1";
+  await late();
+  f.clear(false);
+  assert.match(D("status").textContent, /Mischprofil während/);
+  late = pendingDigest(f);
+  D("expected").value = "0".repeat(64);
+  await late();
+  f.clear(false);
+  assert.match(D("status").textContent, /Prüfsumme geändert/);
+  late = pendingDigest(f, false);
+  await f.previewPlan();
+  f.clear(false);
+  const status = D("status").textContent;
+  await late();
+  f.clear(false);
+  assert.equal(D("status").textContent, status);
+});
+
+test("SHA-256: Abbruch auch nach bestätigten 262144 Bytes vor erster Anzeige", async t => {
+  const f = fixture(t);
+  const release = pendingDigest(f, false, largeRecording());
+  await release();
+  f.computing();
+  assert.equal(f.D("proof").textContent, "");
+  cancelAfterRead(f, f.readers[0]);
+});
 
 test("Mischprofil: erweiterte Blöcke ohne MAP, Fremdmaster, Ausfall und Rückkehr", (t) => {
   const f = mixedFixture(t), {D, click} = f;

@@ -478,18 +478,28 @@ S5.Q0 := M.Aktiv;</code></pre>
           <button id="dpdiag-choose" type="button" disabled>Aufzeichnung wählen (.dpdiag)</button>
           <input id="dpdiag-file" type="file" accept=".dpdiag" hidden>
         </div>
-        <div id="dpdiag-selection-actions" class="actions" hidden>
-          <button id="dpdiag-analyze" type="button" disabled>Mit Busentwurf auswerten</button>
-          <button id="dpdiag-mixed" type="button" hidden disabled>Mit Mischprofil auswerten</button>
-          <button id="dpdiag-cancel" type="button">Auswahl verwerfen</button>
+        <div id="dpdiag-selection-actions" hidden>
+          <div class="dpdiag-check">
+            <label for="dpdiag-expected">SHA-256 aus der Speicherbestätigung (optional)</label>
+            <p class="hint" id="dpdiag-check-help">Nur die 64 Hexzeichen der Datei einfügen, nicht den Planhash.
+              Leer lassen für eine Auswertung ohne Prüfsummenvergleich.</p>
+            <textarea id="dpdiag-expected" rows="2" spellcheck="false" autocapitalize="off" autocomplete="off"
+              aria-describedby="dpdiag-check-help"></textarea>
+          </div>
+          <div class="actions">
+            <button id="dpdiag-analyze" type="button" disabled>Mit Busentwurf auswerten</button>
+            <button id="dpdiag-mixed" type="button" hidden disabled>Mit Mischprofil auswerten</button>
+            <button id="dpdiag-cancel" type="button">Auswahl verwerfen</button>
+          </div>
         </div>
         <p id="dpdiag-status" role="status" aria-atomic="true" tabindex="-1"></p>
         <div id="dpdiag-result" hidden>
+          <p id="dpdiag-proof"></p>
           <div class="actions" role="group" aria-label="Zeitnavigation">
             <button id="dpdiag-prev" type="button" aria-label="Zurück zum vorherigen Messzeitpunkt" disabled>Zurück</button>
             <button id="dpdiag-next" type="button" aria-label="Vor zum nächsten Messzeitpunkt" disabled>Vor</button>
             <label for="dpdiag-time">Messzeitpunkt seit Beginn</label>
-            <select id="dpdiag-time"></select>
+            <select id="dpdiag-time" aria-describedby="dpdiag-proof"></select>
           </div>
           <p id="dpdiag-time-status" class="hint" role="status" aria-atomic="true"></p>
           <section aria-labelledby="dpdiag-rows-title">

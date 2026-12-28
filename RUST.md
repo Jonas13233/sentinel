@@ -1044,12 +1044,19 @@ gegen den Typbericht und schreibt die Datei. Abbruchsignale, Rundenstart
 und Dateiveröffentlichung bleiben bei der bestehenden Python-Verbindungs-
 und Dateiverwaltung. Ein zweiter Besitzer dieser Ressourcen würde weder
 STOP noch Veröffentlichung atomar machen. Der Browserparser bleibt unabhängig.
+Für den optionalen [Dateivergleich](DIAGNOSE.md#dateiprüfsumme-vergleichen)
+nutzt `web/dp-diagnosis-panel.js` WebCrypto für die einmal gelesenen lokalen
+Dateibytes. Ein Rust-Dienst würde die lokale Auswertung ohne Upload aufheben;
+ein zusätzlicher WASM-Hash hätte keine eigene Datenquelle. Die Auswahl,
+Abbruchbehandlung und Anzeige gehören zur Browseroberfläche. Keine Änderung
+an Scan oder Buskommunikation.
 
 Offline nach dem Bau:
 
 ```sh
 python3 -B -m unittest -v test_dp_recording test_dp_identify test_dp_diagnosis test_rust_fdl
 node --test dp-diagnosis.test.cjs
+node --test --test-name-pattern='SHA-256:' dp-diagnosis-panel.test.cjs
 MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B bench_dp_recording.py
 ```
 

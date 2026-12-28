@@ -1236,6 +1236,33 @@ button:disabled { opacity: .6; }
 .simulator #dp-diagnosis { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
 .simulator #dp-diagnosis button { min-height: 2.75rem; border-color: #647c93; }
 .simulator #dp-diagnosis [hidden], .simulator #dpdiag-status:empty { display: none; }
+.simulator #dpdiag-selection-actions, .simulator .dpdiag-check {
+  display: grid;
+  gap: .45rem;
+  min-width: 0;
+}
+.simulator .dpdiag-check label { font-weight: 650; }
+.simulator #dpdiag-expected {
+  min-height: 4.5rem;
+  max-width: 68ch;
+  padding: .45rem .6rem;
+  background: white;
+  border-color: #647c93;
+  color: #162e46;
+  overflow-wrap: anywhere;
+}
+.simulator #dpdiag-expected:read-only { background: #f0f4f9; }
+.simulator #dpdiag-proof {
+  border-inline-start: .25rem solid #946019;
+  padding: .45rem .65rem;
+  background: #fff7e6;
+  color: #704316;
+}
+.simulator #dpdiag-proof[data-checked="true"] {
+  border-color: #31715d;
+  background: #eaf6f0;
+  color: #165440;
+}
 .simulator #dpdiag-status[data-error="true"] {
   padding: .35rem .55rem;
   border: 1px solid #b37785;

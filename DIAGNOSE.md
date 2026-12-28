@@ -9,6 +9,36 @@ Der Simulator wertet vorbereitete lokale `.dpdiag`-Dateien mit `Slave_Diag`-Nutz
 3. Mit **Zurück**, **Vor** oder **Messzeitpunkt seit Beginn** eine Runde wählen. Die Stationsliste zeigt Adresse, Beobachtungsart, Ist- und Soll-Typ-ID und bei Antworten Master und drei Statusrohbytes. Für Hinweise und erweiterte Diagnosen die betreffende Adresse öffnen. Details nennen, soweit ableitbar, Steckplatz, Modul, Kanal, Richtung und rohe Diagnosecodes. **Verlauf anzeigen** öffnet die zeitgestempelte Ereignisliste ausdrücklich; Stationsliste, Details und Verlauf sind seitenweise begrenzt.
 4. **Auswahl verwerfen** löscht die noch nicht gelesene Auswahl; Mit **Auswertung abbrechen** können Nutzer die laufende Auswertung auch nach dem Dateilesen zwischen den begrenzten Verarbeitungspaketen abbrechen, solange das Ergebnis noch nicht angezeigt wird. Die synchrone Prüfung der begrenzten Plan-Kopie und die Verarbeitung eines einzelnen Pakets lassen sich nicht mittendrin unterbrechen. Bei Abbruch wird kein Teilergebnis angezeigt. **Auswertung verwerfen** entfernt ein bereits angezeigtes Ergebnis. Eine andere Dateiauswahl, eine Planänderung oder neu offene Planeingaben machen die bisherige Auswahl und Auswertung ungültig. Danach die Datei erneut wählen und den Vergleich neu starten.
 
+### Dateiprüfsumme vergleichen
+
+1. Nach der Dateiauswahl steht der Fokus auf **SHA-256 aus der
+   Speicherbestätigung (optional)**. Für eine Aufnahme aus `dp_identify`
+   zuerst [Speicherbestätigung und Exitcode kontrollieren](PROFIBUS.md#beide-diagnoserunden-aufzeichnen).
+   Nur die 64 Hexzeichen nach **SHA-256** einfügen, ohne Leerzeichen,
+   Zeilenumbruch oder Beschriftung. Groß- und Kleinbuchstaben sind zulässig.
+   Nicht den Datei- oder Planhash aus `SENTINEL-MISCHDIAG` verwenden:
+   Diese Werte beschreiben das Profil, nicht die Aufzeichnung.
+2. **Mit Mischprofil auswerten** oder **Mit Busentwurf auswerten** wählen.
+   Erst jetzt wird die Datei einmal gelesen. Der Browser vergleicht vor
+   der Auswertung die SHA-256 aller Originalbytes, auch BOM, Zeilenenden
+   und Kommentare. Die Auswertung verwendet dieselbe Kopie.
+3. Über der Zeitnavigation steht **SHA-256 stimmt mit der Eingabe überein**
+   oder bei leerem Feld **Dateiprüfsumme nicht geprüft**. Für ältere Dateien
+   ist das leere Feld weiterhin zulässig. Eine falsche Eingabelänge oder
+   ungültige Zeichen lassen sich vor dem Lesen korrigieren. Bei abweichender
+   Prüfsumme oder fehlendem WebCrypto (z. B. in einem unsicheren Browserkontext)
+   erscheint kein Befund. Es gibt keinen automatischen Wechsel zur ungeprüften
+   Auswertung.
+4. Zum Ändern der Eingabe die Auswahl verwerfen und die Datei erneut wählen.
+   Schon das Öffnen des Dateidialogs entfernt den bisherigen Befund und die
+   Prüfsumme, auch wenn der Dialog abgebrochen wird. Ein bereits gestarteter
+   WebCrypto-Aufruf kann noch enden; nach Abbruch wird sein Ergebnis verworfen.
+   Spätere Änderungen der Datei auf dem Datenträger erfordern erneutes Einlesen.
+
+Die Prüfung erkennt Abweichungen von einem **separat** übernommenen Wert.
+Sie belegt weder die Herkunft der Datei noch das passende Sollprofil,
+den Erfolg eines Busversuchs oder die Aktualität der Daten.
+
 ### Alternative: Mischprofil als Soll
 
 1. **ET 200L · Mischprofil → Beispiel laden** wählen. Dann unter
@@ -44,7 +74,16 @@ Zum Ausprobieren ohne Bus **ET 200L · Mischprofil → Beispiel laden**,
 dann unter **Diagnoseaufzeichnung** die Datei
 [`examples/typabgleich.dpdiag`](examples/typabgleich.dpdiag) wählen und
 **Mit Mischprofil auswerten**. Das ist der unveränderte Export eines
-synthetischen Speicherbusses, kein Gerätebefund.
+synthetischen Speicherbusses, kein Gerätebefund. Für den
+[Prüfsummenvergleich](#dateiprüfsumme-vergleichen) vor dem Auswerten
+diesen Wert der unveränderten Beispieldatei einfügen:
+
+```text
+55a015282c64a5036ace6a091babfff3b6253c951527bc9485ba699e5e676b84
+```
+
+Zum Gegenversuch die letzte Ziffer durch `5` ersetzen. Die Datei bleibt
+unverändert, das Panel meldet die Abweichung und zeigt keine Stationen.
 
 - **0 ms**: S5 Timeout. S7 enthält zwei Meldungen zur Rohreferenz 1,
   darunter Kanal 31 (roh), Richtung Eingang, Fehlercode 1.
@@ -65,8 +104,8 @@ vor der DP-Decodierung, einschließlich etwaiger Erweiterungen. `TIMEOUT`
 steht nur für ein leeres Antwortfenster. Es gibt keine `MAP`, keine
 Steckplatzableitung und keine Rekonstruktion aus der Typabgleichszeile.
 Das Format enthält keine Profilbindung, Echtheits- oder Vollständigkeitsprüfung.
-Die Dateiprüfsumme separat mit der Terminalausgabe vergleichen und das
-richtige Sollprofil selbst auswählen.
+Die Dateiprüfsumme mit der Terminalausgabe vergleichen und das richtige
+Sollprofil selbst auswählen.
 
 ## Dateiformat `.dpdiag`, Version 1
 
