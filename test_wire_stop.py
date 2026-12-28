@@ -109,6 +109,180 @@ class FakeCodecWire(Wire):
         return SimpleNamespace(fc=0x08, dae=b"", sae=b"", du=du)
 
 
+class WireReceiveTests(unittest.TestCase):
+    def run_fault(self, medium, wire, expected):
+        wire.confirm_isolated_bench()
+        messages = []
+        with patch("live_wire.monotonic", medium.monotonic), patch("live_wire.sleep", medium.advance):
+            with self.assertRaisesRegex(WireError, expected):
+                wire.run_program(lambda _: True, lambda: medium.stopped, messages.append)
+        self.assertTrue(wire._faulted)
+        self.assertIsNone(wire._cycle_write_cancel)
+        with self.assertRaisesRegex(WireError, "gesperrt"):
+            wire.confirm_isolated_bench()
+        return messages[-1]
+
+    def test_rx_while_preparing_first_or_repeated_on_and_shutdown_zero(self):
+        for stage, after in (("getRawData", 0), ("write lookup", 1), ("cyclic zero getRawData", 1)):
+            with self.subTest(stage=stage):
+                medium = FakeSerial("inside write" if stage.startswith("cyclic") else None)
+                wire = FakeCodecWire(medium)
+                interrupt = medium.interrupt
+                before = []
+
+                def receive(name):
+                    interrupt(name)
+                    if name == stage and medium.outputs.count(1) == after:
+                        before.append(len(medium.outputs))
+                        medium.rx = b"T"
+
+                def evaluate(_):
+                    medium.evaluated = True
+                    return True
+
+                medium.interrupt = receive
+                wire.confirm_isolated_bench()
+                with patch("live_wire.monotonic", medium.monotonic), patch("live_wire.sleep", medium.advance):
+                    with self.assertRaisesRegex(WireError, "Unabhängig physisch abschalten"):
+                        wire.run_program(evaluate, lambda: medium.stopped, lambda _: None)
+                self.assertEqual(before, [len(medium.outputs)])
+                self.assertEqual(medium.outputs.count(1), after)
+                self.assertTrue(wire._contended)
+                self.assertEqual(medium.rx, b"T")
+
+    def test_undecodable_buffer_differs_from_silent_or_invalid_dx(self):
+        for reply in (b"B", b"BT", b"?T", b"T", b"", b"S"):
+            with self.subTest(reply=reply):
+                medium = FakeSerial("inside write")
+                wire = FakeCodecWire(medium)
+                write, frames = medium._write, wire._frames
+
+                def respond(raw):
+                    count = write(raw)
+                    if raw == b"\x02\x01\x00":
+                        medium.rx = reply
+                    return count
+
+                def size(raw):
+                    if raw.startswith(b"?"):
+                        raise ValueError("Format")
+                    return 1
+
+                def decode(raw):
+                    if raw == b"B":
+                        raise ValueError("Prüfsumme")
+                    return SimpleNamespace(sd=220)
+
+                def parse(raw, address):
+                    if raw == b"R":
+                        return frames(raw, address)
+                    if raw == b"S":
+                        return SimpleNamespace(fc=8, dae=[], sae=[], du=b"x")
+                    return Wire._frames(wire, raw, address)
+
+                medium._write = respond
+                wire._fdl.FdlError = ValueError
+                wire._fdl.FdlTelegram = SimpleNamespace(SD4=220, getSizeFromRaw=size, fromRawData=decode)
+                wire._frames = parse
+                ambiguous = reply not in (b"", b"S")
+                message = self.run_fault(medium, wire, "AUS nicht eindeutig" if ambiguous else "Data_Exchange")
+                self.assertEqual(wire._contended, ambiguous)
+                self.assertEqual(medium.outputs[medium.trip_index:], [1] if ambiguous else [1, 0, 0])
+                self.assertEqual("AUS über S3.I1 verifiziert" in message, not ambiguous)
+
+    def test_receive_during_last_feedback_decode_disallows_off_confirmation(self):
+        medium = FakeSerial("inside write")
+        wire = FakeCodecWire(medium)
+        parse = wire._frames
+        seen = []
+
+        def tail(raw, address):
+            frame = parse(raw, address)
+            if medium.stopped and address == 3:
+                seen.append(medium.now)
+                if len(seen) == 2:
+                    medium.rx = b"T"
+            return frame
+
+        wire._frames = tail
+        message = self.run_fault(medium, wire, "AUS nicht eindeutig.*Antwortfenster")
+        self.assertEqual(len(seen), 2)
+        self.assertEqual(medium.outputs[medium.trip_index:], [1, 0, 0])
+        self.assertNotIn("AUS über S3.I1 verifiziert", message)
+        self.assertTrue(wire._contended)
+
+    def test_deadline_during_final_stop_query_prevents_write(self):
+        medium = FakeSerial(None)
+        wire = FakeCodecWire(medium)
+        wire.confirm_isolated_bench()
+        messages = []
+
+        def cancel():
+            if medium.active_request:
+                medium.advance(.4)
+            return False
+
+        with patch("live_wire.monotonic", medium.monotonic), patch("live_wire.sleep", medium.advance):
+            with self.assertRaisesRegex(WireError, "Programmzyklus verspätet"):
+                wire.run_program(lambda _: True, cancel, messages.append)
+        self.assertNotIn(1, medium.outputs)
+        self.assertIn("AUS über S3.I1 verifiziert", messages[-1])
+
+    def test_off_window_uses_returned_sample_times_and_restarts_on_closed_contact(self):
+        for times, success in (
+                ([(0, 0), (.020, 0)], True),
+                ([(.016, 0), (.026, 0), (.700, 2)], False),
+                ([(0, 0), (.010, 2), (.020, 0), (.700, 0)], False),
+                ([(0, 0), (.699999999, 0)], True),
+                ([(0, 0), (.700, 0)], False)):
+            with self.subTest(times=times):
+                medium = FakeSerial(None)
+                wire = FakeCodecWire(medium)
+                samples = iter(times)
+                writes = []
+
+                def io(address, value=0):
+                    if address == 2:
+                        writes.append(value)
+                        return 0
+                    medium.now, sample = next(samples)
+                    return sample
+
+                wire._io = io
+                with patch("live_wire.monotonic", medium.monotonic), patch("live_wire.sleep", medium.advance):
+                    if success:
+                        wire._off(False)
+                    else:
+                        with self.assertRaisesRegex(WireError, "nicht stabil bestätigt"):
+                            wire._off(False)
+                self.assertEqual(writes, [0, 0])
+                self.assertIsNone(next(samples, None))
+
+    def test_reset_settles_from_first_valid_return_not_request(self):
+        for fourth in (0, 1, 2):
+            medium = FakeSerial(None)
+            wire = FakeCodecWire(medium)
+            wire.confirm_isolated_bench()
+            samples = []
+
+            def sample(cancel):
+                if not samples:
+                    medium.advance(.310)
+                samples.append(medium.now)
+                return fourth if len(samples) == 4 else 0
+
+            wire._read_s3 = sample
+            with patch("live_wire.monotonic", medium.monotonic), patch("live_wire.sleep", medium.advance):
+                if fourth:
+                    with self.assertRaisesRegex(WireError, "Schalter|Hilfskontakt"):
+                        wire.verify_reset(lambda: False)
+                    self.assertEqual(len(samples), 4)
+                else:
+                    wire.verify_reset(lambda: False)
+                    self.assertGreaterEqual(samples[-1] - samples[0], .300)
+            self.assertFalse(medium.outputs)
+
+
 class WireStopTests(unittest.TestCase):
     def run_program(self, medium, *, target=True):
         wire = FakeCodecWire(medium)

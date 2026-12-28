@@ -49,16 +49,6 @@ class _ShadowLink(MixedDiagnosticLink):
             self._mark("Schließen des Adapters fehlgeschlagen", error=exc)
             raise
 
-    def _receive(self, address, diagnostic, data):
-        try:
-            return super()._receive(address, diagnostic, data)
-        except (Exception, KeyboardInterrupt, SystemExit):
-            # Ein unlesbarer Anfang kann Fremdverkehr im bereits gelesenen
-            # Rest verdecken. Eine spätere Busruhe klärt den Puffer nicht.
-            if data:
-                self._contended = True
-            raise
-
     def _verify(self, a, layout, *, ready):
         self._guard()
         if ready and not self._verified:
@@ -117,11 +107,6 @@ class _ShadowLink(MixedDiagnosticLink):
             raise WireError("Rückläufige Prüfuhr.")
         self._last = now
         return now
-
-    def _write_guard(self):
-        # Nach der Serialisierung auch den Empfang erneut prüfen, dann STOP und Zeit.
-        self._check_receive()
-        return self._guard()
 
     def _check_stop(self):
         if not self._ending:
@@ -188,7 +173,7 @@ class _ShadowLink(MixedDiagnosticLink):
             closing_only = None
             complete = False
             self._verified = []
-            self._cycle_write_cancel = self._write_guard
+            self._cycle_write_cancel = self._guard
             phase, number = "Busruhe und Typabgleich", None
             try:
                 if self._progress is not None:

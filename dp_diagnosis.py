@@ -73,10 +73,6 @@ class MixedDiagnosticLink(_DiagnosticLink):
     _standard_only = False
     diagnosis_check = None
 
-    def _check_receive(self):
-        if self._contended or self._serial.in_waiting:
-            self._activity("Unerwarteter Empfang während der Sendevorbereitung.")
-
     def _decode_diag(self, address, f):
         # Die FDL-Nutzdaten sichern, bevor der DP-Decoder den Rahmen erhält.
         du = f.du

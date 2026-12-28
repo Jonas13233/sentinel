@@ -315,9 +315,11 @@ STOP aus. Ein dauerhaftes EIN hat im Web-Programmbetrieb kein Zeitlimit.
 Rückmeldeprüfung, Zyklusüberwachung und der Gerätewatchdog bleiben aktiv. **Schließen des Tabs ist
 kein STOP.** `Wire` prüft STOP nach dem zyklischen S3-Lesen vor der
 Programmauswertung und erneut nach der Berechnung vor dem S2-Auftrag. Nach der
-Serialisierung prüft `Wire` STOP und Frist nochmals unmittelbar vor dem seriellen
-`.write()` – auch bei einem zyklischen Nullbefehl. Ein bereits begonnener
-Schreibaufruf lässt sich dadurch nicht zurückrufen.
+Serialisierung prüft `Wire` den Empfangspuffer und bei zyklischen S2-Befehlen
+auch STOP und Frist unmittelbar vor dem seriellen `.write()` – auch bei
+einem zyklischen Nullbefehl. Die Frist gilt auch nach der STOP-Abfrage.
+Die Prüfungen und das Schreiben sind nicht atomar. Ein bereits begonnener
+Schreibaufruf lässt sich nicht zurückrufen.
 
 Bei Laufende, STOP oder Fehler geht die auftragsgebundene Laufzeit zurück nach STOP
 und wird nicht wiederverwendet. `Bench` koordiniert die Steuerung über `_control`.
@@ -329,14 +331,41 @@ schreibt keine Ausgänge. Nach begonnener Parametrierung folgt die separate
 Nullphase: Weder STOP noch eine abgelaufene Zyklusfrist unterdrücken sie, und der
 Übergang zu `_off()` wartet nicht auf `Bench.lock`. Das ist keine Garantie für
 eine maximale Abschaltzeit: Der Worker kann zuvor noch in einem Busaufruf oder
-einem Status-Callback sein. Die Nullphase
-fordert S2 zweimal mit null an und prüft, ob der Hilfskontakt stabil offen ist;
-Bus- oder Rückmeldefehler können die Bestätigung verhindern. Nach einem Fehler gibt es keinen
-automatischen Wiederanlauf; ein Reset prüft die Ruhelage und startet keinen
-Lauf. Ist die Diagnosesperre bei der Zykluserfassung belegt, wartet `record()`
+einem Status-Callback sein. Ist die Diagnosesperre bei der Zykluserfassung belegt, wartet `record()`
 nur in einer begrenzten Zahl kurzer, durch STOP abbrechbarer Versuche
 (`_RECORD_RETRIES`). Bleibt die Sperre ohne STOP belegt, bricht der Lauf ab und
 geht in die Nullphase; das ist keine garantierte Abschaltfrist.
+
+Für die Abschaltprüfung sind drei Fälle zu unterscheiden:
+
+1. **Eindeutiger Empfang:** Zwei S2-Nullanforderungen müssen beantwortet
+   sein. Danach müssen innerhalb von weniger als 700 ms mindestens zwei
+   offene S3.I1-Rückmeldungen mit mindestens 20 ms Abstand vorliegen.
+   Maßgeblich ist jeweils die fertig ausgewertete Antwort, nicht der
+   Beginn der Anfrage. Ein geschlossener Kontakt startet die Prüfung des
+   offenen Zustands neu, verlängert aber nicht die 700 ms.
+2. **Antwort fehlt oder DX-Nutzdaten passen nicht:** Sofern die Busruhe
+   und die Zuordnung der empfangenen Rahmen nicht in Frage stehen, bleiben
+   die beiden Abschaltversuche vorgesehen. Fehlt eine der beiden
+   Nullbestätigungen, gibt es keine AUS-Bestätigung.
+3. **Bus nicht eindeutig exklusiv:** Unerwartete Bytes vor dem Schreiben
+   oder nach dem Antwortfenster, ein fremder Master oder ein nicht eindeutig
+   dekodierbarer FDL-Puffer sperren weitere Telegramme dieser Verbindung.
+   Das gilt auch für Abschaltnullen. Selbst ein einzelner defekter Rahmen
+   kann weiteren Verkehr verdecken. Eine spätere Empfangspause klärt das
+   nicht. **Ein vorheriges EIN kann noch wirken. Unabhängig physisch
+   abschalten und den Prüfstand vor Ort prüfen.**
+
+Nach einem Fehler bleibt Schalten gesperrt. Die Schaltsperre ist **keine
+Busabschaltung**: Der Dienst kann anschließend eine neue Verbindung für
+die automatische Diagnose öffnen. Ein bestätigter Reset startet keinen
+Lauf. Er verlangt mindestens drei gültige S3-Antworten mit S3.I0 und S3.I1
+auf null über mindestens 300 ms ab der ersten solchen Antwort. Zwischen
+Abtastungen bleibt der Kontaktzustand unbekannt.
+
+Offline prüfen: `python3 -B -m unittest test_wire_stop test_bench_scan`
+verwendet Speichertransport und kontrollierte Uhren. Kein Nachweis der
+physischen Kontaktstellung, Busisolation oder Gerätezeiten.
 
 Die `202`-JSON-Antwort auf `POST /api/live/stop` enthält ausschließlich das
 boolesche Feld `reset_already_decided`, keine Statusdaten und kein Ticket.

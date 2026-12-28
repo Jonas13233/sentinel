@@ -166,6 +166,19 @@ class _DiagnosticLink:
             raise WireError(f"S{address}: Mehrere Antworten; Zuordnung mehrdeutig.")
         return frames[0]
 
+    def _write_guard(self, latest):
+        cancel = self._cycle_write_cancel
+        if self._contended or self._serial.in_waiting:
+            self._activity("Unerwarteter Empfang während der Sendevorbereitung.")
+        # STOP auch nach der Zeitabfrage beachten; eine Verzögerung im
+        # Flag-Abruf darf die zyklische S2-Frist nicht verlängern.
+        if latest is not None and monotonic() >= latest:
+            raise _Deadline()
+        if cancel is not None:
+            self._stop(cancel)
+            if latest is not None and monotonic() >= latest:
+                raise _Deadline()
+
     def _exchange(self, request, *, diagnostic=False, latest=None):
         if self._contended or self._serial.in_waiting:
             self._activity("Unerwarteter Empfang vor dem Senden.")
@@ -173,15 +186,26 @@ class _DiagnosticLink:
         request.fc = self._fc.get(address, 0x6D)
         raw = request.toFdlTelegram().getRawData()
         write = self._serial.write
-        cancel = self._cycle_write_cancel
-        if latest is not None and monotonic() >= latest:
-            raise _Deadline()
         # Letzte Softwareprüfung: Ein bereits begonnener write ist nicht rückrufbar.
-        if cancel is not None and cancel():
-            raise _Stop()
+        self._write_guard(latest)
         if write(raw) != len(raw):
             raise WireError(f"S{address}: Unvollständiger Schreibvorgang.")
-        return self._receive(address, diagnostic, bytearray())
+        data = bytearray()
+        try:
+            frame = self._receive(address, diagnostic, data)
+            # Auch hinter der letzten S3-Antwort kann während der
+            # FDL-Auswertung weiterer Verkehr eingetroffen sein.
+            if self._serial.in_waiting:
+                self._activity("Unerwarteter Empfang nach dem Antwortfenster.")
+            return frame
+        except (Exception, KeyboardInterrupt, SystemExit):
+            # Hinter einem unlesbaren Anfang kann ein Masterrahmen stehen.
+            # Busruhe klärt diesen Puffer nicht. Eine ganz ausgebliebene
+            # Antwort allein sperrt dagegen nicht die Abschaltversuche.
+            if data:
+                self._contended = True
+                self._confirmed = False
+            raise
 
     def _receive(self, address, diagnostic, data):
         # Kein potentiell unbeschränktes tcdrain()/flush(). Empfang und
@@ -345,7 +369,7 @@ class Wire(_DiagnosticLink):
             if (not d or d.identNumber != _IDS[3] or d.masterAddr != _MASTER
                     or d.b0 or d.b2 or d.b1 != (d.B1_ONE | d.B1_WD)):
                 raise WireError("Eingangsstation S3 nicht betriebsbereit.")
-            start = monotonic()
+            start = None
             samples = 0
             while True:
                 self._stop(cancel)
@@ -354,8 +378,10 @@ class Wire(_DiagnosticLink):
                     raise WireError("Schalter S3.I0 ist EIN.")
                 if sample & _FEEDBACK:
                     raise WireError("Hilfskontakt S3.I1 ist nicht offen.")
+                now = monotonic()
+                start = now if start is None else start
                 samples += 1
-                if samples >= 3 and monotonic() - start >= _SETTLE:
+                if samples >= 3 and now - start >= _SETTLE:
                     return
                 sleep(_CYCLE)
 
@@ -395,8 +421,11 @@ class Wire(_DiagnosticLink):
         end = monotonic() + _FOLLOW
         opened = None
         while monotonic() < end:
+            sample = self._read_s3()
             now = monotonic()
-            if self._read_s3() & _FEEDBACK:
+            if now >= end:
+                break
+            if sample & _FEEDBACK:
                 opened = None
             elif opened is None:
                 opened = now

@@ -48,15 +48,11 @@ class _ProfileLink(MixedDiagnosticLink):
         self._used = False
 
     def identify(self, cancel):
-        def write_guard():
-            self._check_receive()
-            return cancel()
-
         with self._exclusive():
             if self._used:
                 raise WireError("Diagnoseversuch bereits beendet.")
             self._used = True
-            self._cycle_write_cancel = write_guard
+            self._cycle_write_cancel = cancel
             try:
                 self._start(cancel)
                 seen = {a: [] for a in self._plan.addresses}

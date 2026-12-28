@@ -777,6 +777,72 @@ class LiveScanTest(unittest.TestCase):
                 self.assertEqual(bus.events("confirmed"), [])
                 self.assertEqual(bus.events("write"), [])
 
+    def test_receive_fault_or_late_off_keeps_lock_through_diagnosis_and_restart(self):
+        from test_wire_stop import FakeCodecWire, FakeSerial
+
+        for fault in ("before", "after", "late", None):
+            with self.subTest(fault=fault), TemporaryDirectory() as tmp:
+                bus = Bus()
+                marker = Path(tmp) / "live.lockout"
+                medium = FakeSerial(None)
+                medium.advance = bus.clock.advance
+                medium.close = lambda: bus.record("closed", marker.exists())
+                write = medium._write
+
+                def interrupt(stage):
+                    if fault == "before" and stage == "write lookup":
+                        medium.rx = b"T"
+
+                def respond(raw):
+                    count = write(raw)
+                    if fault == "after" and medium.active_request:
+                        medium.rx = b"BT"
+                    return count
+
+                class ProgramWire(FakeCodecWire):
+                    def __enter__(self):
+                        return self
+
+                    def _frames(self, raw, address):
+                        if raw == b"BT":
+                            raise live_wire.WireError("Unlesbarer Puffer.")
+                        return super()._frames(raw, address)
+
+                    def _read_s3(self, cancel=None):
+                        sample = super()._read_s3(cancel)
+                        if cancel is None:
+                            bus.record("off_sample", sample)
+                            if fault == "late" and len(bus.events("off_sample")) == 2:
+                                bus.clock.advance(.700)
+                        return sample
+
+                medium.interrupt = interrupt
+                medium._write = respond
+                # Die Schaltsperre ist kein Verbot der späteren Diagnosescans.
+                links = iter((TransportWire(bus), ProgramWire(medium), TransportWire(bus)))
+                bus.connect = lambda: next(links)
+                with self.bench(bus, marker, after_ack=lambda b: b.stop()) as bench:
+                    self.submit(bench, ON)
+                    state = self.wait_for_diagnosis(bench, bus, 2)
+                    self.assertIsNone(state["feedback_status"])
+                    self.assertEqual(state["locked"], bool(fault), state)
+                    self.assertEqual(state["enabled"], not fault, state)
+                self.assert_idle_runtime(bus)
+                self.assertEqual(bus.events("closed"), [(True,)])
+                self.assertEqual(len(bus.events("ack")), int(fault not in ("before", "after")))
+                self.assertEqual(medium.outputs.count(1), int(fault != "before"))
+                if fault != "before":
+                    self.assertEqual(medium.outputs[medium.outputs.index(1)+1:], [] if fault == "after" else [0, 0])
+                self.assertEqual(marker.exists(), bool(fault))
+                if fault:
+                    with self.bench(Bus(), marker) as restarted:
+                        self.assertTrue(restarted.state()["locked"])
+                        for message in (state["message"], marker.read_text(), restarted.state()["message"]):
+                            self.assertIn("AUS nicht eindeutig verifiziert! Unabhängig physisch abschalten", message)
+                            self.assertNotIn("AUS über S3.I1 verifiziert", message)
+                else:
+                    self.assertIn("STOP: AUS über S3.I1 verifiziert", state["message"])
+
     def test_marker_survives_until_adapter_close_even_if_error_note_cannot_be_written(self):
         for fail_close in (True, False):
             with self.subTest(fail_close=fail_close), TemporaryDirectory() as tmp:

@@ -675,7 +675,7 @@ class ShadowTests(unittest.TestCase):
         for failure in ("time", "stop"):
             self.bus = Bus()
 
-            def intercept(link):
+            def intercept(link, latest):
                 def cancel():
                     if failure == "time":
                         self.bus.now = 4
@@ -687,7 +687,7 @@ class ShadowTests(unittest.TestCase):
                     return round(self.bus.now * 1e9)
 
                 with patch.object(link, "_cancel", cancel), patch.object(cli, "monotonic_ns", clock):
-                    return original(link)
+                    return original(link, latest)
 
             with patch.object(cli._ShadowLink, "_write_guard", intercept), \
                     self.assertRaisesRegex(cli.WireError, "Zeitgrenze" if failure == "time" else "STOP-Generation"):

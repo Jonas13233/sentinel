@@ -344,9 +344,12 @@ in den Standardbytes oder im Decoder sperrt auch Abschlussübertragungen.
 Bei anderem Teilabbruch bleiben die bisherigen Abschlussregeln für schon
 bestätigte Stationen bestehen.
 
-Der Typabgleich prüft wie der Nullversuch unmittelbar nach der
-Sendevorbereitung erneut, ob bereits Empfang ansteht. Bei einem solchen
-Hinweis auf Fremdverkehr wird nicht geschrieben. Das schließt die Lücke
+Der gemeinsame Transport von Typabgleich, Nullversuch und getrenntem
+[Live-Prüfstand](LIVE.md) prüft unmittelbar nach der Sendevorbereitung
+erneut, ob bereits Empfang ansteht. Bei einem solchen Hinweis auf
+Fremdverkehr wird nicht geschrieben. Auch nach der FDL-Auswertung
+dürfen keine weiteren Bytes anstehen, sonst wird die Antwort nicht
+übernommen. Die Prüfungen schließen die Lücke
 zwischen letzter Prüfung und einem bereits begonnenen Systemaufruf nicht.
 Weder diese Änderungen noch `--rust-diagnosis` erteilen eine Freigabe
 für einen aktiven Versuch.
