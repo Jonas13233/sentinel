@@ -97,6 +97,11 @@ def _verified(source, mapping):
     return _Translation(raw, scan, review, runtime, mapped, names)
 
 
+def export_bytes(source, mapping):
+    """Referenz für den Archivvergleich im STOP, ohne Scan oder Dateizugriff."""
+    return _verified(source, mapping).raw
+
+
 def preview(source, mapping):
     raw, scan, review, _, mapped, names = _verified(source, mapping)
     lines = ["Offline-Vorschau · keine Übernahme, kein Start, keine Gerätefreigabe",

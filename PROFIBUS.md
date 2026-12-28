@@ -580,6 +580,9 @@ sind erforderlich. Ordner und die drei regulären Endpunkte nicht als
 symbolische Links anlegen. Maximal 64 KiB je Datei. Die Dateien werden
 nacheinander über denselben geöffneten Ordner gelesen, nicht als atomare
 Momentaufnahme des Dateisystems. Während der Prüfung nicht bearbeiten.
+Mit `project_versions.py --mischpaket` lassen sich [alle drei Dateien
+gemeinsam versionieren](PROJEKTVERSIONEN.md#v2-mischpaket-gemeinsam-sichern)
+und ohne RAM-Übernahme in einen neuen Ordner zurückholen.
 
 1. `paket-pruefen ORDNER` eingeben. Für `ORDNER` den ausgegebenen Pfad
    einsetzen, auch bei Leerzeichen **ohne** Anführungszeichen. Die Konsole

@@ -103,6 +103,9 @@ Klartext: nicht hochladen. Siehe [Befehle, Offline-Beispiel und Grenzen](PROJEKT
 ET-200L-Mischprofile lassen sich mit `--mischprofil` in einem
 [eigenen Archiv](PROJEKTVERSIONEN.md#eigenes-archiv-für-mischprofile)
 versionieren und bytegleich zurückholen. Keine automatische Übernahme.
+Für [V2-Projekt, Kanaldatei und übersetztes Mischprofil als Einheit](PROJEKTVERSIONEN.md#v2-mischpaket-gemeinsam-sichern)
+`--mischpaket` statt `--mischprofil` verwenden. Das Ziel muss der bytegleiche
+Export sein. Die Wiederherstellung legt einen neuen Ordner an.
 Mit `--bedienprojekt` lassen sich [ST-Projekt, HMI-Bild und Rezepte gemeinsam
 sichern und wiederherstellen](PROJEKTVERSIONEN.md#bedienprojekt-mit-hmi-bild-und-rezepten).
 Diese Option prüft die Projektbindung mit den lokalen Browsermodellen
