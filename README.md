@@ -556,8 +556,12 @@ Zielprofil [ein Paket prüfen](PROFIBUS.md#v2-paket-in-der-stop-konsole):
 `paket-vergleichen ORDNER`. Der Einzeldateiweg vergleicht keine Quellen.
 Die [32-Bit-Probe](PROFIBUS.md#32-eingänge-offline-nachrechnen) zeigt die
 Bytefolge und die berechneten Wörter mit und ohne Rust-Dekodierung.
-Die Zeile `SENTINEL-MISCHSTAND` aus `stand` lässt sich im Editor
-[vor dem Start mit dem Entwurf vergleichen](PROFIBUS.md#entwurf-vor-dem-start-mit-dem-ram-stand-vergleichen).
+Bei einem vollständigen Paket liefert `stand` die Zeile `SENTINEL-MISCHPAKET`.
+Nach der Übersetzungsvorschau lassen sich damit [Projekt, Kanaldatei und
+Ziel getrennt vergleichen](PROFIBUS.md#v2-paket-im-browser-vergleichen).
+Die letzte Zeile `SENTINEL-MISCHSTAND` ist weiterhin für den
+[Vergleich des Zielprofils](PROFIBUS.md#entwurf-vor-dem-start-mit-dem-ram-stand-vergleichen).
+Beides sind lokale Vergleiche mit Kopien, keine Abfrage eines laufenden Geräts.
 Der getrennte [Mischprofil-Prüflauf](PROFIBUS.md#begrenzter-mischprofil-prüflauf)
 ist mit Port- und Rundenoption **aktiver Busbetrieb**: Parametrierung,
 Watchdog und Nullanforderungen, kein Schalten nach Rechenergebnis.

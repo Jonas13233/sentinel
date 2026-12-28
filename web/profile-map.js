@@ -74,7 +74,66 @@
       return "S" + address + ": " + (value === null ? "keine Ausgänge" : value);
     });
     if (zeroHash !== await hash("sentinel-profile-zero-v1\n" + review + "\n" + JSON.stringify(zero), subtle)) invalid();
-    return {program: doc.program, words, zero, warning: zero.some(Boolean), mapHash, targetHash, review};
+    return {program: doc.program, words, zero, warning: zero.some(Boolean),
+      projectHash: src.digest, mapHash, targetHash, review};
+  }
+
+  async function comparePackage(text, proof, subtle) {
+    const match = typeof text === "string" && text.length <= 320 &&
+      /^SENTINEL-MISCHPAKET 1 ([0-9a-f]{32}) ([0-9a-f]{64}) ([0-9a-f]{64}) ([0-9a-f]{64}) ([0-9a-f]{64})(?:\r?\n)?$/.exec(text);
+    if (!match) throw Error("Genau eine vollständige SENTINEL-MISCHPAKET-Zeile erforderlich.");
+    const [, installation, project, mapping, target, checksum] = match;
+    if (checksum !== await hash(text.slice(0, text.lastIndexOf(" ")), subtle))
+      throw Error("Prüfsumme der Paketzeile stimmt nicht. Zeile erneut kopieren.");
+    const sameProject = project === proof.projectHash, sameMap = mapping === proof.mapHash;
+    // Eine identische Kanaldatei bindet immer dieselben V2-Projektbytes.
+    if (sameMap && !sameProject) throw Error("Paketzeile widerspricht der Projektbindung der Kanaldatei.");
+    return {installation, sameProject, sameMap, sameTarget: target === proof.targetHash};
+  }
+
+  function packagePanel(get, browser, current) {
+    const line = get("package-line"), button = get("package-check"), status = get("package-status");
+    let proof, revision = 0;
+    function say(message, error = false) {
+      status.dataset.error = String(error);
+      status.textContent = message;
+    }
+    function invalidate() {
+      revision++;
+      button.disabled = !proof || !line.value;
+      say("");
+    }
+    line.addEventListener("input", invalidate);
+    button.addEventListener("click", async () => {
+      if (!proof || button.disabled || !current()) return;
+      const start = ++revision, text = line.value;
+      const valid = () => revision === start && line.value === text && current();
+      button.disabled = true;
+      say("Paketzeile wird geprüft …");
+      status.focus();
+      try {
+        const result = await comparePackage(text, proof, browser.crypto?.subtle);
+        if (!valid()) return;
+        const {installation, sameProject, sameMap, sameTarget} = result;
+        const equal = sameProject && sameMap && sameTarget;
+        const label = same => same ? "gleich" : "abweichend";
+        say([equal ? "Alle drei Dateihashes stimmen überein." : "Paket weicht ab.",
+          "V2-Projekt: " + label(sameProject), "Kanaldatei: " + label(sameMap),
+          "Zielprofil: " + label(sameTarget), "RAM-ID der Kopie: " + installation].join("\n"), !equal);
+      } catch (error) {
+        if (valid()) say(error.message || "Paketvergleich fehlgeschlagen.", true);
+      } finally {
+        if (revision === start) {
+          if (valid()) button.disabled = false;
+          else invalidate();
+        }
+      }
+    });
+    return next => {
+      proof = next;
+      line.value = "";
+      invalidate();
+    };
   }
 
   async function sample(data, job, active, subtle) {
@@ -200,7 +259,7 @@
       return node;
     };
     const station = get("station"), symbol = get("symbol"), status = get("status");
-    let src, plan, links = [], text, generation = 0, dirty = false;
+    let src, plan, links = [], text, generation = 0, dirty = false, reading = false;
     const say = (message, error = false) => {
       status.dataset.error = String(error);
       status.textContent = message;
@@ -210,17 +269,23 @@
       catch { return false; }
     }
     const resetProbe = probePanel(get, el, browser, current);
+    const resetPackage = packagePanel(get, browser, current);
     function clear() {
       generation++;
+      reading = false;
       resetProbe();
+      resetPackage();
       get("review").hidden = true;
       for (const id of ["program", "zero", "hashes"]) get(id).textContent = "";
       const active = current();
       get("edit").hidden = get("load").disabled = get("save").disabled = get("check").disabled = !active;
       return active;
     }
-    draft.onChange(() => {
-      if (!src) { generation++; say("Noch kein Projekt gewählt."); return; }
+    draft.onChange(change => {
+      // Prüfbytes und direktes ST gehören nicht zum symbolischen V2-Paket.
+      if ((change === "sample" || change === "program") &&
+          (reading || (current() && !get("edit").hidden))) return;
+      if (!src) { clear(); say("Noch kein Projekt gewählt."); return; }
       if (clear()) say("Plan passt · Übersetzung erneut prüfen.");
       else say("Plan nicht bestätigt. Gebundenen Plan wiederherstellen oder V2-Projekt neu wählen.", true);
     });
@@ -306,6 +371,10 @@
         clear();
         const item = file.files?.[0], start = generation;
         if (!item) return;
+        // Während des Einlesens nicht versehentlich den alten Entwurf
+        // herunterladen oder zur Vorprüfung an den Server senden.
+        reading = true;
+        get("edit").hidden = get("save").disabled = get("check").disabled = true;
         try {
           const selected = draft.getPlan();
           if (!project && !current()) throw Error("Gebundener Plan fehlt.");
@@ -337,6 +406,8 @@
           (symbol.disabled ? get("check") : symbol).focus();
         } catch (error) {
           if (start === generation) say("Nicht übernommen: " + error.message, true);
+        } finally {
+          if (start === generation) clear();
         }
       });
     }
@@ -347,7 +418,7 @@
       if (dirty) { event.preventDefault(); event.returnValue = ""; }
     });
     get("save").addEventListener("click", () => {
-      if (!current()) return;
+      if (get("save").disabled || !current()) return;
       const a = el("a");
       a.download = "mischprofil.kanaele.json";
       try {
@@ -359,7 +430,7 @@
       } catch { say("Download fehlgeschlagen.", true); }
     });
     get("check").addEventListener("click", async () => {
-      if (!clear()) return;
+      if (get("check").disabled || !clear()) return;
       const start = generation;
       const valid = () => start === generation && current();
       try {
@@ -382,6 +453,7 @@
           "Alle Eingänge 0 · berechnete Ausgangswörter · " + proof.words.join(" · ");
         get("hashes").textContent = "Kanaldatei SHA-256: " + proof.mapHash + "\nZieldatei SHA-256: " +
           proof.targetHash + "\nPrüfsumme für Export: " + proof.review;
+        resetPackage(proof);
         resetProbe({source: src.text, mapping: text, review: proof.review, zero: proof.zero, plan, links});
         get("review").hidden = false;
         say(proof.warning ? "Warnung: Bei Eingängen 0 wären Ausgänge EIN." : "Übersetzung und Nullbild geprüft.", proof.warning);
@@ -393,7 +465,7 @@
     });
   }
 
-  if (common) module.exports = {source, mapping, verify, mount};
+  if (common) module.exports = {source, mapping, verify, comparePackage, mount};
   else {
     const root = document.getElementById("mp-map");
     if (root) mount(root, window.SentinelMixedDraft, window);

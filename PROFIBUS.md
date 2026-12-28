@@ -390,8 +390,8 @@ Beide Dateien sind UTF-8-JSON mit jeweils höchstens 64 KiB. Der Browser
 benötigt WebCrypto für SHA-256 (sicherer Browserkontext). Ein unveränderter
 Import behält die Dateibytes. Nach dem Bearbeiten wird die Kanaldatei kompakt
 geschrieben: Bei gleicher Zuordnung bleibt der Zielhash gleich, die
-Exportprüfsumme kann sich wegen der Formatierung ändern. Weitere Änderungen
-verwerfen die Vorschau. Die Prüfsummen vergleichen Daten, sie bestätigen
+Exportprüfsumme kann sich wegen der Formatierung ändern. Änderungen an Plan,
+Projekt oder Zuordnung verwerfen die Vorschau. Die Prüfsummen vergleichen Daten, sie bestätigen
 keine Herkunft.
 
 `POST /api/profile-map-preview` erwartet genau `source` und `mapping` als
@@ -625,6 +625,56 @@ Programme können trotz `--rust-scan` den Python-Kern verwenden. Übersetzung,
 Dateiprüfung und Übernahme teilen sich bewusst den bestehenden Python-Prüfweg
 außerhalb des Zyklus. Es gibt keinen zweiten, abweichenden Paketparser.
 
+### V2-Paket im Browser vergleichen
+
+Ein identisches Zielprogramm reicht nicht als Beleg für identische Quellen.
+Zum Beispiel ändert ein zusätzliches Leerzeichen am Dateiende der
+Kanaldatei deren Hash, aber nicht die Zuordnung oder das erzeugte ST.
+
+1. In der [STOP-Konsole](#v2-paket-in-der-stop-konsole) nach gemeinsamer
+   Paketübernahme `stand` eingeben. Die vollständige Zeile **SENTINEL-MISCHPAKET**
+   kopieren, nicht die letzte Zeile **SENTINEL-MISCHSTAND**. Bei einer
+   Einzeldatei gibt es keine Paketzeile.
+2. Im Simulator unter **ET 200L · Mischprofil → V2-Symbole auf
+   Mischprofilkanäle legen** den [passenden Plan, das V2-Projekt und die
+   Kanaldatei](#v2-symbole-im-mischprofil-zuordnen) wählen. **Übersetzung
+   vorprüfen** sendet nach Bestätigung die beiden Dateitexte an den
+   Simulatorserver. Während des Einlesens einer neuen Datei sind Download
+   und Vorprüfung der alten Zuordnung gesperrt.
+3. Unter der Signalprobe in **V2-Paket mit RAM-Kopie vergleichen** die
+   Paketzeile einfügen und **Paket lokal vergleichen** wählen. Nur dieser
+   Vergleich benötigt keinen weiteren Serveraufruf. Die Kopierzeile wird
+   nicht gesendet. Angezeigt werden die RAM-ID der Kopie und je ein
+   Hashvergleich für V2-Projekt, Kanaldatei und das bei der Vorprüfung
+   erzeugte Zielprofil. Es zählen die exakten UTF-8-Bytes, nicht das direkte
+   ST des Mischprofil-Editors und nicht eine andere Datei auf der Festplatte.
+4. Bei unveränderten Dateien müssen alle drei Zeilen **gleich** melden.
+   Für die Gegenprobe eine **Kopie** der Kanaldatei mit einem zusätzlichen
+   Leerzeichen nach der letzten Klammer öffnen und erneut vorprüfen. Dieselbe
+   Paketzeile vergleichen: Projekt und Ziel bleiben gleich, die Kanaldatei
+   erscheint als **abweichend**. Ein Zeichen der Prüfsumme ändern: Statt
+   eines Vergleichs muss eine Fehlermeldung erscheinen.
+
+Änderungen an der Zeile verwerfen das Ergebnis. Planwechsel, neue Dateiwahl,
+geänderte Zuordnungen oder eine neue Vorprüfung verwerfen auch die Zeile.
+Die unabhängigen manuellen Prüfbytes und das direkte ST sind kein Teil des
+V2-Pakets. Der Vergleich ändert weder Plan noch Signalbild, RAM oder Betrieb.
+
+```text
+SENTINEL-MISCHPAKET 1 STAND PROJEKTHASH KANALHASH ZIELHASH ZEILENHASH
+```
+
+STAND sind 32 kleine Hexzeichen, jeder Hash 64. Der letzte SHA-256 gilt
+für die ASCII-Zeichen vom Zeilenbeginn bis einschließlich ZIELHASH mit
+einfachen Leerzeichen, ohne Zeilenende. Er erkennt Kopierfehler, ist **keine
+Authentifizierung** und nicht die Exportprüfsumme. Ein einzelnes abschließendes
+LF oder CRLF ist zulässig. Die Kopie kann veraltet sein. Vor einer Entscheidung
+die RAM-ID erneut mit der Konsole abgleichen. Keine Startfreigabe und kein
+Nachweis für Buszustand oder Verdrahtung.
+
+Offline-Tests: `python3 -B -m unittest test_profile_package` und
+`node --test --test-name-pattern=V2-Paket dp-profile.test.cjs`.
+
 ### Entwurf vor dem Start mit dem RAM-Stand vergleichen
 
 Nach der bestätigten Übernahme in der STOP-Konsole `stand` eingeben.
@@ -640,7 +690,8 @@ vergleichen** wählen. Wie beim [Laufvergleich](#entwurf-mit-abgeschlossenem-lau
 werden die beiden Hashes im Browser berechnet, ohne die Kopie oder den
 Entwurf zu senden. Erforderlich ist ein sicherer Browserkontext mit WebCrypto.
 Auch bei einem V2-Paket stehen in dieser Zeile nur die Hashes des Zielprofils.
-Für Projekt und Kanaldatei in der Konsole `paket-vergleichen ORDNER` nutzen.
+Für Projekt und Kanaldatei in der Konsole `paket-vergleichen ORDNER` nutzen
+oder die eigene [Paketzeile im Browser vergleichen](#v2-paket-im-browser-vergleichen).
 
 Mit der Beispieldatei aus Schritt 1 und **Beispiel laden** im Editor
 stimmen Plan und ST überein. Der kompakte Download unterscheidet sich

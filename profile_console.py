@@ -65,6 +65,20 @@ class _PackageJob:
     def target(self):
         return self.package.profile
 
+    def verify(self):
+        # Keine Pfade nach der Übernahme: auch vor Ausgabe der Paketzeile
+        # nur den unveränderlichen RAM-Stand erneut übersetzen.
+        p = self.package
+        if _Package.checked(p.project, p.channels, p.profile) != p:
+            raise ValueError("RAM-Paket nicht bestätigt. Neu prüfen und übernehmen.")
+
+    def comparison_line(self):
+        self.verify()
+        p = self.package
+        hashes = " ".join(sha256(raw).hexdigest() for raw in (p.project, p.channels, p.profile))
+        line = f"SENTINEL-MISCHPAKET 1 {self.installation} {hashes}"
+        return f"{line} {sha256(line.encode('ascii')).hexdigest()}"
+
 
 class ProfileStation(Station):
     @staticmethod
@@ -115,11 +129,7 @@ class ProfileStation(Station):
         if not job or job.installation != installation:
             raise ValueError("RAM-Stand fehlt oder wurde ersetzt. Mit stand erneut abgleichen.")
         if isinstance(job, _PackageJob):
-            # Keine Pfade nach der Übernahme: nur die installierten Bytes
-            # vor einer Probe oder dem getrennten Startdialog neu übersetzen.
-            p = job.package
-            if _Package.checked(p.project, p.channels, p.profile) != p:
-                raise ValueError("RAM-Paket nicht bestätigt. Neu prüfen und übernehmen.")
+            job.verify()
         return job
 
 
@@ -149,6 +159,7 @@ def _status(job, *, details=False):
     if details:
         if isinstance(job, _PackageJob):
             text += "\nÜbernommene Vorschau:\n" + job.package.report
+            text += "\nKopierzeile für den V2-Paketvergleich:\n" + job.comparison_line()
             text += "\nKopierzeile nur für Zielprofil, kein Vergleich von V2-Projekt und Kanaldatei."
         else:
             text += "\n" + _describe({"target": json.loads(job.target), "preview": check(job.source, [])})

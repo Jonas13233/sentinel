@@ -60,6 +60,36 @@ class PackageTests(unittest.TestCase):
     def install(self):
         return self.station.install(self.station.prepare_package(self.folder).confirmation)
 
+    def test_only_stand_of_checked_package_emits_bound_copy_before_legacy_line(self):
+        prefix = "SENTINEL-MISCHPAKET"
+        self.assertNotIn(prefix, _command(self.station, "stand"))
+        single = self.station.prepare(self.profile)
+        self.station.install(single["confirmation"])
+        self.assertNotIn(prefix, _command(self.station, "stand"))
+        previous = None
+        for mapping in (self.mapping, self.mapping + b" ", self.mapping):
+            self.channels.write_bytes(mapping)
+            proposal = _command(self.station, f"paket-pruefen {self.folder}")
+            self.assertNotIn(prefix, proposal)
+            self.assertNotIn(prefix, _command(self.station, proposal.split("Nach Abgleich: ")[1]))
+            job = self.station.installed
+            self.assertNotIn(prefix, _command(self.station, "stop"))
+            self.assertNotIn(prefix, _command(self.station, f"probe {job.installation} S5:0000 S6:0000 S7:00000000"))
+            body = f"{prefix} 1 {job.installation} " + " ".join(
+                sha256(x).hexdigest() for x in (self.source, mapping, self.raw))
+            line = body + " " + sha256(body.encode("ascii")).hexdigest()
+            status = _command(self.station, "stand").splitlines()
+            self.assertEqual([x for x in status if x.startswith(prefix)], [line])
+            self.assertTrue(status[-1].startswith("SENTINEL-MISCHSTAND 1 " + job.installation))
+            if previous:
+                self.assertEqual(previous[3], line.split()[3])
+                self.assertNotEqual(previous[4], line.split()[4])
+                self.assertEqual(previous[5], line.split()[5])
+            previous = line.split()
+        self.station._installed = replace(job, package=replace(job.package, channels=self.mapping + b" "))
+        with self.assertRaisesRegex(ValueError, "RAM-Paket"):
+            _command(self.station, "stand")
+
     def compare(self):
         return _command(self.station, f"paket-vergleichen {self.folder}")
 

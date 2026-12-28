@@ -728,6 +728,18 @@ S5.Q0 := M.Aktiv;</code></pre>
               <p id="pm-probe-status" role="status" aria-atomic="true" tabindex="-1"></p>
               <div id="pm-values" hidden></div>
             </section>
+            <section id="pm-package" aria-labelledby="pm-package-title">
+              <strong id="pm-package-title">V2-Paket mit RAM-Kopie vergleichen</strong>
+              <p>In der STOP-Konsole <code>stand</code> eingeben. Nur die Zeile
+                <code>SENTINEL-MISCHPAKET</code> aus einem übernommenen Paket einfügen.</p>
+              <label>Paketzeile
+                <textarea id="pm-package-line" rows="4" spellcheck="false" autocomplete="off"></textarea>
+              </label>
+              <button id="pm-package-check" type="button" disabled>Paket lokal vergleichen</button>
+              <p id="pm-package-status" role="status" aria-atomic="true" tabindex="-1"></p>
+              <p>Nur Hashvergleich mit dieser Vorschau. Die Kopie ist nicht authentifiziert
+                und bestätigt weder den aktuellen Stand noch eine Startfreigabe.</p>
+            </section>
           </div>
         </details>
         <details id="mp-link">

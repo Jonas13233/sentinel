@@ -1147,6 +1147,144 @@ async function signalFixture() {
   return {...f,input,button,values};
 }
 
+function packageLine({id="a".repeat(32), project=v2File, mapping=channelFile, target=previewReply().target}={}) {
+  const fields = ["SENTINEL-MISCHPAKET", "1", id, ...[project,mapping,target].map(mapHash)].join(" ");
+  return fields + " " + mapHash(fields);
+}
+
+test("V2-Paket: drei Dateihashes, gemeinsame Prüfsumme inklusive ID und exaktes Format", async () => {
+  const src = await pm.source(Buffer.from(v2File), webcrypto.subtle);
+  const proof = await pm.verify(previewReply(), src, channelFile, doc, webcrypto.subtle);
+  const line = packageLine(), check = text => pm.comparePackage(text, proof, webcrypto.subtle);
+  const expected = {installation:"a".repeat(32),sameProject:true,sameMap:true,sameTarget:true};
+  for (const suffix of ["", "\n", "\r\n"]) assert.deepEqual(await check(line+suffix), expected);
+  await assert.rejects(pm.comparePackage(line, proof, null), /Browserkontext/);
+  await assert.rejects(profile.compareStand(line, doc, webcrypto.subtle), /Vergleichszeile/);
+  for (const bad of [false,null,{},line+" ",line+"\n\n",line+"\r",line.repeat(2)," "+line,
+    line.replace(" 1 "," 2 "),line.replace("PAKET","STAND"),line.replace(" a"," A"),line.replace(" a"," b"),
+    line.replace(" 1 ","  1 "),line.slice(0,-1),line.slice(0,-1)+(line.endsWith("0")?"1":"0"),
+    line.replace(mapHash(channelFile),mapHash(v2File)),packageLine({id:"a".repeat(31)})])
+    await assert.rejects(check(bad), /Paketzeile|MISCHPAKET/);
+  await assert.rejects(check(packageLine({project:v2File+" "})),/Projektbindung/);
+  assert.deepEqual(await check(packageLine({mapping:channelFile+"\n"})), {...expected,sameMap:false});
+  const project = v2File.replaceAll("\n","\r\n");
+  const mapping = channelFile.replace(mapHash(v2File),mapHash(project));
+  assert.deepEqual(await check(packageLine({project,mapping})), {...expected,sameProject:false,sameMap:false});
+  assert.deepEqual(await check(packageLine({target:previewReply().target+" "})), {...expected,sameTarget:false});
+});
+
+test("V2-Paket: nur nach Vorschau, lokale Einzelangaben und keine Änderung am Signalbild", async () => {
+  const {field,edit,get,rows,calls,dialogs,input,button,values,draft} = await signalFixture();
+  const line = field("package-line"), compare = field("package-check"), result = field("package-status");
+  const before = draft.get(), n = dialogs.length;
+  assert.ok(compare.disabled);
+  input.click();
+  edit(line,packageLine());
+  assert.equal(compare.disabled,false);
+  compare.click();
+  await flush();
+  assert.match(result.textContent,/Alle drei Dateihashes stimmen überein/);
+  assert.match(result.textContent,/RAM-ID der Kopie: a{32}/);
+  assert.equal(result.dataset.error,"false");
+  assert.deepEqual(draft.get(),before);
+  assert.equal(input.getAttribute("aria-pressed"),"true");
+  assert.equal(values.hidden,true);
+  assert.equal(button.disabled,false);
+  edit(rows()[0].input,"ffff");
+  edit(get("program"),"S6.Q15 := FALSE;");
+  assert.match(result.textContent,/Alle drei/);
+  edit(line,packageLine({mapping:channelFile+" "}));
+  assert.equal(result.textContent,"");
+  compare.click();
+  await flush();
+  assert.equal(result.dataset.error,"true");
+  assert.match(result.textContent,/Paket weicht ab.\nV2-Projekt: gleich\nKanaldatei: abweichend\nZielprofil: gleich/);
+  edit(line,"SENTINEL-MISCHSTAND 1");
+  compare.click();
+  await flush();
+  assert.equal(result.dataset.error,"true");
+  assert.doesNotMatch(result.textContent,/RAM-ID|: gleich/);
+  assert.equal(calls.length,1);
+  assert.equal(dialogs.length,n);
+  field("links").querySelector("button").click();
+  assert.equal(result.textContent,"");
+  assert.equal(line.value,"");
+  assert.ok(compare.disabled);
+  assert.ok(field("review").hidden);
+});
+
+test("V2-Paket: verspätete Prüfung nach Zeilen-, Master- und Dateiwechsel verfällt", async () => {
+  const {field,edit,get,win,calls} = await signalFixture();
+  const line = field("package-line"), compare = field("package-check"), result = field("package-status");
+  const digest = win.crypto.subtle.digest;
+  const wait = () => {
+    let finish;
+    win.crypto.subtle.digest = (...args) => new Promise(resolve=>{finish=()=>resolve(digest(...args));});
+    edit(line,packageLine());
+    compare.click();
+    assert.ok(compare.disabled);
+    win.crypto.subtle.digest = digest;
+    return finish;
+  };
+  const old = wait();
+  edit(line,packageLine({mapping:channelFile+" "}));
+  compare.click();
+  await flush();
+  old();
+  await flush();
+  assert.match(result.textContent,/Paket weicht ab/);
+  const stale = wait();
+  edit(get("master"),"8");
+  edit(get("master"),"0");
+  stale();
+  await flush();
+  assert.equal(result.textContent,"");
+  assert.equal(line.value,"");
+  assert.ok(compare.disabled);
+  field("check").click();
+  calls.at(-1).answer(previewReply());
+  await flush();
+  const late = wait();
+  field("load").click();
+  late();
+  await flush();
+  assert.equal(result.textContent,"");
+  assert.equal(line.value,"");
+  assert.ok(compare.disabled);
+  assert.equal(calls.length,2);
+});
+
+test("V2-Paket: während Dateilesen kein unbemerkter Versand der vorherigen Zuordnung", async () => {
+  const {field,pick,edit,rows,calls,files} = await signalFixture();
+  let deliver;
+  const changed = channelFile+" ";
+  await pick("file",{size:changed.length,arrayBuffer:()=>new Promise(resolve=>{deliver=resolve;})});
+  edit(rows()[0].input,"ffff");
+  assert.ok(field("review").hidden);
+  assert.ok(field("package-check").disabled);
+  assert.ok(field("check").disabled);
+  field("check").click();
+  field("save").click();
+  assert.equal(calls.length,1);
+  assert.equal(files.length,0);
+  deliver(Buffer.from(changed));
+  await flush();
+  assert.equal(field("check").disabled,false);
+  field("check").click();
+  assert.equal(JSON.parse(calls.at(-1).options.body).mapping,changed);
+  calls.at(-1).answer(previewReply(changed));
+  await flush();
+  edit(field("package-line"),packageLine());
+  field("package-check").click();
+  await flush();
+  assert.match(field("package-status").textContent,/Kanaldatei: abweichend/);
+  await pick("source","{");
+  assert.equal(field("package-status").textContent,"");
+  assert.equal(field("check").disabled,false);
+  assert.equal(field("edit").hidden,false);
+  assert.equal(field("status").dataset.error,"true");
+});
+
 function signalReply(active, rows, review = previewReply().review) {
   const stations = rows || [[5,"0000",0],[6,"0000",active.length ? 32768 : 0],
     [7,active.length ? "00000080" : "00000000",null]];

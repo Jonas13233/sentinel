@@ -255,10 +255,10 @@
       status.dataset.error = String(error);
       status.textContent = text;
     }
-    function clear(loading = false) {
+    function clear(loading = false, change) {
       generation++;
       importing = loading;
-      for (const listener of listeners) listener();
+      for (const listener of listeners) listener(change);
       resetHistory?.();
       clearComparison();
       clearUsage();
@@ -268,8 +268,8 @@
       save.disabled = check.disabled = !rows.length;
       add.disabled = rows.length >= 32;
     }
-    function edited() {
-      clear();
+    function edited(change) {
+      clear(false, change);
       dirty = true;
       say("Entwurf geändert · nicht geprüft.");
     }
@@ -309,7 +309,7 @@
       const reset = () => { input.value = zeros(Number(type.value)); edited(); };
       addr.addEventListener("input", reset);
       type.addEventListener("change", reset);
-      input.addEventListener("input", edited);
+      input.addEventListener("input", () => edited("sample"));
       remove.addEventListener("click", () => {
         if (!rows.includes(row) || !confirm("Station mit ihren Prüfbytes entfernen? ST bleibt unverändert.")) return;
         const index = rows.indexOf(row);
@@ -563,7 +563,7 @@
         if (proposal().profile !== approved.profile) return resetLink();
         program.value = approved.candidate.program;
         planKey = null;
-        edited();
+        edited("program");
         linkMessage("ST-Zeile angehängt · nur im Entwurf, nicht installiert.");
         say("Verbindung an den ST-Entwurf angehängt. Manuelle Prüfbytes unverändert.");
         program.focus();
@@ -636,8 +636,8 @@
         if (id === comparisonId) compare.disabled = !rows.length || !receipt.value;
       }
     });
-    master.addEventListener("input", edited);
-    program.addEventListener("input", edited);
+    master.addEventListener("input", () => edited());
+    program.addEventListener("input", () => edited("program"));
     add.addEventListener("click", () => {
       if (rows.length >= 32) return;
       append().focus();
