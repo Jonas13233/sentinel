@@ -368,8 +368,47 @@ kommen für die bisherigen Abschluss-Nullversuche infrage, nur bei
 eindeutigem Bus und innerhalb der Frist. Die vorbereitete Anfrage ist
 kein Nachweis für Übertragung, Teilnehmeridentität oder sichere Ausgänge.
 
-Die Prüfung gilt nicht für Parametrierung, Konfiguration, den festen
-Live-Prüfstand oder den DPM1-Runner. Keine neue Sendefunktion oder Freigabe.
+Die Diagnoseprüfung gilt nicht für den festen Live-Prüfstand oder
+den DPM1-Runner. Keine neue Sendefunktion oder Freigabe.
+
+### Parametrierung und Konfiguration vor dem Schreiben prüfen
+
+Im begrenzten Mischprofilversuch prüft SENTINEL bei jeder Station die
+fertigen Bytes von `Set_Prm` und `Chk_Cfg` vor der Übergabe an den
+Treiber. Das gilt auch im Vordergrunddienst und **ohne Rust**. Neben
+Master, Teilnehmer, Steuerfeld, Dienst, Länge und Prüfsumme müssen diese
+Felder zum ausgewählten Profil passen:
+
+- `Set_Prm`: Stationsstatus `88` hex (Masterbindung und Watchdog),
+  Faktoren 100 und 1, minTSDR 30, geplante Identnummer, Gruppe 0 und fünf
+  Nullbytes. Auch andere Faktoren mit gleichem Produkt werden abgelehnt.
+- `Chk_Cfg`: genau `21 11` für `0x0017` oder `00 13` für `0x0015`
+  (hex, Reihenfolge verbindlich).
+
+Nach dem lokalen Bau die [zusätzliche Rust-Prüfung](RUST.md#einrichtung-im-mischprofil)
+ohne Port laden:
+
+```sh
+python3 -B dp_shadow.py examples/mischprofil.shadow.json --rust-setup
+```
+
+Erwartet: **Rust-Prüfung für Set_Prm und Chk_Cfg geladen** und **Nur
+Plananzeige**. Das prüft die Verfügbarkeit, nicht die Kommunikation.
+Die Option ist unabhängig von den übrigen Rust-Prüfungen. Fehlt das
+gewählte Symbol, scheitert der Aufruf vor dem Öffnen.
+
+Ein abgelehnter Puffer wird nicht geschrieben. Der nächste Schritt
+erfordert eine Kurzquittung: genau ein empfangenes Byte `E5` und eine
+dazu passende Decodierung. Ein Widerspruch sperrt die Verbindung auch
+für Abschlussversuche. Bei einem reinen Vorbereitungsfehler oder einer
+ausgebliebenen Antwort bleiben die bisherigen Abschluss-Nullversuche
+für **bereits bestätigte** Stationen bei eindeutiger Busruhe und innerhalb
+der Frist möglich. Der Lauf scheitert dennoch, die Startsperre bleibt.
+
+Ein einzelnes `E5` trägt keine Adresse. Es beweist weder die Herkunft
+noch die Wirksamkeit der Parameter. Die anschließende Diagnose und die
+unabhängige Abschaltung bleiben erforderlich. Kein neuer Sendeweg,
+keine Änderung am festen DPM1-Runner oder Live-Prüfstand.
 
 ### Nullanforderungen im Mischprofil prüfen
 
@@ -892,8 +931,9 @@ und vertrauenswürdig sein. Der Beispielplan ist kein realer Gerätebefund.
 2. Der eigenständige Prozess prüft Busruhe und zweimal je Planadresse
    die reine Sechs-Byte-Diagnose. Nur passende, ungebundene Geräte
    (Master FF, Status 1 gleich 00/02, Status 2 gleich 04/05, Status 3 gleich 00)
-   werden akzeptiert. Danach je Station Set_Prm (Watchdog 100 × 10 ms,
-   minTSDR 30, fünf Nullbytes), Chk_Cfg laut Profil und erneute Diagnose.
+   werden akzeptiert. Danach je Station [geprüftes Set_Prm und Chk_Cfg](#parametrierung-und-konfiguration-vor-dem-schreiben-prüfen)
+   (Watchdog 100 × 10 ms,
+   minTSDR 30, fünf Nullbytes, Konfiguration laut Profil) und erneute Diagnose.
    Erforderlich: eigene Masteradresse, Soll-Ident und Status 00 0C 00.
    Erst nach der Auswertung und einer erneuten STOP- und Fristprüfung
    wird die Bereitschaft für den Lauf protokolliert. Trifft STOP während

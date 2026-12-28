@@ -557,6 +557,9 @@ den Plan, den Datei-Hash und das Rechenergebnis für Eingänge null.
 Im Mischprofil werden die [serialisierten Nullanforderungen](PROFIBUS.md#nullanforderungen-im-mischprofil-prüfen)
 vor der Treiberübergabe immer geprüft. `--rust-zero-dx` ergänzt eine
 unabhängige Prüfung derselben Bytes und erteilt keine Ausgangsfreigabe.
+Auch [Parametrierung und Konfiguration](PROFIBUS.md#parametrierung-und-konfiguration-vor-dem-schreiben-prüfen)
+werden vor der Übergabe geprüft, mit `--rust-setup` zusätzlich in Rust.
+Eine Kurzquittung muss als einzelnes Byte `E5` empfangen worden sein.
 
 Mit [Symbolprojekt und Kanaldatei](PROFIBUS.md#symbolisches-st-als-mischprofil-exportieren)
 lässt sich ein neues Mischprofil offline erzeugen. Das Beispiel übersetzt

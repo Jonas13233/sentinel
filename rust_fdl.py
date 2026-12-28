@@ -1,4 +1,4 @@
-"""Optionale Prüfung von FDL-Antworten, Slave_Diag-Anfragen und Null-DX ohne Transport."""
+"""Optionale Prüfung von FDL-Antworten und Mischprofil-Anfragen ohne Transport."""
 
 import ctypes
 
@@ -26,6 +26,29 @@ class RustDiagRequest:
                 or any(type(v) is not int or not 0 <= v <= 255 for v in (master, station, fc))):
             return False
         result = self._execute(raw, len(raw), master, station, fc)
+        return type(result) is int and result == 1
+
+
+class RustSetup:
+    """Prüft Set_Prm und Chk_Cfg unabhängig anhand von Dienst und Identnummer."""
+
+    def __init__(self):
+        from rust_scan import LIBRARY
+
+        try:
+            self._lib = ctypes.CDLL(str(LIBRARY))
+            self._execute = self._lib.sentinel_fdl_setup_v1
+            self._execute.argtypes = [ctypes.c_char_p, ctypes.c_size_t] + [ctypes.c_uint32] * 5
+            self._execute.restype = ctypes.c_uint32
+        except (OSError, AttributeError) as exc:
+            raise ValueError("Rust-Einrichtungsprüfung nicht verfügbar. libsentinel_scan.so neu bauen.") from exc
+
+    def __call__(self, raw, master, station, fc, dsap, ident):
+        if (type(raw) is not bytes or len(raw) not in (13, 23)
+                or type(ident) is not int or not 0 <= ident <= 65535
+                or any(type(v) is not int or not 0 <= v <= 255 for v in (master, station, fc, dsap))):
+            return False
+        result = self._execute(raw, len(raw), master, station, fc, dsap, ident)
         return type(result) is int and result == 1
 
 

@@ -83,6 +83,19 @@ def _octets(data):
     return bytes(data)
 
 
+def matches_sd2(raw, master, station, fc, dsap, size):
+    """Genau ein SD2-Auftrag mit einem DSAP und SSAP MS0; DU prüft der Dienst."""
+    if (type(raw) is not bytes or len(raw) != size or size not in (11, 13, 23)
+            or type(station) is not int or type(master) is not int
+            or not 0 <= station <= 125 or not 0 <= master <= 125 or station == master
+            or type(fc) is not int or fc not in (0x6D, 0x5D, 0x7D)):
+        return False
+    return (raw[0] == raw[3] == 0x68 and raw[1] == raw[2] == size - 6
+            and raw[4] == (station | 128) and raw[5] == (master | 128)
+            and raw[6] == fc and raw[7] == dsap and raw[8] == 62
+            and sum(raw[4:-2]) % 256 == raw[-2] and raw[-1] == 0x16)
+
+
 class _DiagRequest(NamedTuple):
     """Erwartung aus Plan und FC-Zustand, nicht aus dem Telegrammobjekt."""
 
@@ -96,15 +109,7 @@ class _DiagRequest(NamedTuple):
     sizes = (11,)
 
     def accepts(self, raw):
-        if (type(raw) is not bytes or len(raw) != 11
-                or type(self.da) is not int or type(self.master) is not int
-                or not 0 <= self.da <= 125 or not 0 <= self.master <= 125 or self.da == self.master
-                or type(self.fc) is not int or self.fc not in (0x6D, 0x5D, 0x7D)):
-            return False
-        # SD2, genau ein DSAP/SSAP, keine DU. Beide Erweiterungsbits sind Pflicht.
-        if (raw[:4] != b"\x68\x05\x05\x68" or raw[4] != self.da | 128
-                or raw[5] != self.master | 128 or raw[6] != self.fc
-                or raw[7:9] != b"\x3c\x3e" or sum(raw[4:9]) % 256 != raw[9] or raw[10] != 22):
+        if not matches_sd2(raw, self.master, self.da, self.fc, 60, 11):
             return False
         if self.native is not None:
             try:

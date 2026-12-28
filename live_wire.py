@@ -181,7 +181,7 @@ class _DiagnosticLink:
             if latest is not None and monotonic() >= latest:
                 raise _Deadline()
 
-    def _exchange(self, request, *, diagnostic=False, latest=None, expected=None):
+    def _exchange(self, request, *, diagnostic=False, latest=None, expected=None, short_ack=False):
         if self._contended or self._serial.in_waiting:
             self._activity("Unerwarteter Empfang vor dem Senden.")
         try:
@@ -224,6 +224,18 @@ class _DiagnosticLink:
             # FDL-Auswertung weiterer Verkehr eingetroffen sein.
             if self._serial.in_waiting:
                 self._activity("Unerwarteter Empfang nach dem Antwortfenster.")
+            if short_ack:
+                if not data:
+                    return None
+                # Eine als SC ausgegebene Antwort muss tatsächlich genau
+                # ein E5 sein. Ein Widerspruch sperrt weitere Telegramme.
+                sd = frame.sd
+                if data != b"\xe5" and sd != 0xE5:
+                    return None  # Zugeordnete Antwort, aber keine Kurzquittung.
+                if (data != b"\xe5" or type(sd) is not int or sd != 0xE5
+                        or frame.fc is not None or frame.da is not None or frame.sa is not None
+                        or frame.du is not None or frame.dae != b"" or frame.sae != b""):
+                    self._activity(f"S{address}: Widersprüchliche Kurzquittung.")
             return frame
         except (Exception, KeyboardInterrupt, SystemExit):
             # Hinter einem unlesbaren Anfang kann ein Masterrahmen stehen.

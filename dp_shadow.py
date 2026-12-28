@@ -9,8 +9,8 @@ import sys
 from time import monotonic_ns
 from typing import NamedTuple
 
-from dp_diagnosis import MixedDiagnosticLink, RustDiagnosis, UNBOUND, WATCHDOG
-from dp_profile import MAX_BYTES, ProfileScan, check
+from dp_diagnosis import MixedDiagnosticLink, RustDiagnosis, UNBOUND, WATCHDOG, matches_sd2
+from dp_profile import Layout, MAX_BYTES, ProfileScan, check
 from live_wire import _pinned_port, _REPLY, _Stop, WireError
 from project_versions import read_regular_file
 from runner_shadow import ShadowTrace
@@ -23,6 +23,51 @@ _SYNC_NS = 4_000_000_000
 _FRESH_NS = 300_000_000
 _RUN_NS = 10_000_000_000
 _END_NS = 600_000_000
+
+
+class _SetupRequest(NamedTuple):
+    """Gebundener Dienst und Stationsplan vor dem Aufruf des Codecs."""
+
+    da: int
+    master: int
+    fc: int
+    dsap: int
+    layout: Layout
+    native: object
+
+    purpose = "Einrichtungsanforderung"
+
+    @property
+    def service(self):
+        return "Set_Prm" if self.dsap == 61 else "Chk_Cfg"
+
+    @property
+    def sizes(self):
+        return (23,) if self.dsap == 61 else (13,)
+
+    def accepts(self, raw):
+        if (type(self.dsap) is not int or self.dsap not in (61, 62)
+                or not matches_sd2(raw, self.master, self.da, self.fc, self.dsap, self.sizes[0])):
+            return False
+        ident = self.layout.ident
+        if type(ident) is not int or ident not in (0x0017, 0x0015):
+            return False
+        if self.dsap == 61:
+            # LOCK wie in pyprofibus 1.13, nur WD zusätzlich. Keine Gruppe,
+            # fünf Nullparameter, insbesondere keine andere Watchdog-Basis.
+            if (raw[9:13] != b"\x88\x64\x01\x1e" or int.from_bytes(raw[13:15], "big") != ident
+                    or raw[15:21] != bytes(6)):
+                return False
+        elif tuple(raw[9:11]) != self.layout.config:
+            return False
+        if self.native is not None:
+            try:
+                valid = self.native(raw, self.master, self.da, self.fc, self.dsap, ident)
+            except Exception as exc:
+                raise WireError(f"S{self.da}: Rust-Prüfung für {self.service} fehlgeschlagen.") from exc
+            if valid is not True:
+                raise WireError(f"S{self.da}: {self.service} nicht durch Rust bestätigt.")
+        return True
 
 
 class _ZeroDX(NamedTuple):
@@ -71,6 +116,7 @@ class _ShadowLink(MixedDiagnosticLink):
 
     _standard_only = True
     zero_check = None
+    setup_check = None
 
     def __init__(self, port, scan, events=None, progress=None):
         super().__init__(port, scan.plan)
@@ -106,25 +152,31 @@ class _ShadowLink(MixedDiagnosticLink):
         elif d.phase() != UNBOUND:
             raise WireError(f"S{a}: bereits gebunden oder unklarer Ausgangszustand.")
 
-    def _ack(self, request):
-        frame = self._exchange(request)
-        if frame is None or frame.sd != self._fdl.FdlTelegram.SC:
-            raise WireError(f"S{request.da}: Kurzquittung fehlt.")
-        self._accepted(request)
+    def _ack(self, request, expected):
+        frame = self._exchange(request, expected=expected, short_ack=True)
+        if frame is None:
+            raise WireError(f"S{expected.da}: Kurzquittung fehlt.")
+        self._accepted(expected)
 
     def _configure(self, address, layout):
+        if type(address) is not int or (address, layout) not in self._plan.stations:
+            raise WireError("Einrichtungsziel nicht im Prüfplan.")
         dp = self._dp
+        expected = _SetupRequest(address, self._plan.master, self._fc.get(address, 0x6D),
+                                 61, layout, self.setup_check)
         prm = dp.DpTelegram_SetPrm_Req(address, self._master)
         prm.identNumber = layout.ident
         prm.stationStatus |= prm.STA_WD
         prm.wdFact1, prm.wdFact2, prm.minTSDR = 100, 1, 30
         prm.addUserPrmData(bytes(5))
-        self._ack(prm)
+        self._ack(prm, expected)
         self._guard()
+        expected = _SetupRequest(address, self._plan.master, self._fc.get(address, 0x6D),
+                                 62, layout, self.setup_check)
         cfg = dp.DpTelegram_ChkCfg_Req(address, self._master)
         for value in layout.config:
             cfg.addCfgDataElement(dp.DpCfgDataElement(value))
-        self._ack(cfg)
+        self._ack(cfg, expected)
 
     def _round(self):
         replies = {}
@@ -169,8 +221,14 @@ class _ShadowLink(MixedDiagnosticLink):
 
     def _write_guard(self, latest):
         super()._write_guard(latest)
-        # Auch die letzte Flag-Abfrage gehört ins Zeitbudget. Nach der
-        # Uhr nur noch die Generation lesen, kein weiterer Callback.
+        # Empfang während der Zeit-/Abbruchprüfung und die Dauer der
+        # RX-Abfrage mitprüfen. Kein atomarer Übergang zum Schreibaufruf.
+        self._guard()
+        if self._contended or self._serial.in_waiting:
+            self._activity("Unerwarteter Empfang während der Sendevorbereitung.")
+        self._check_stop()
+        # Auch eine verzögerte letzte Abbruchabfrage darf die Frist
+        # nicht verlängern. Danach nur noch die Generation lesen.
         if self._now() >= self._deadline:
             raise WireError("Zeitgrenze des Prüflaufs erreicht.")
         if not self._ending and self._scan.stop_generation != self._generation:
@@ -289,7 +347,7 @@ class _ShadowLink(MixedDiagnosticLink):
                                address=closing_only, error=exc)
                     raise
                 if configuring is not None:
-                    failure = WireError("Parametrierung begonnen, Bereitschaft und Nulltransfer nicht bestätigt: "
+                    failure = WireError("Einrichtung fehlgeschlagen, Bereitschaft und Nulltransfer nicht bestätigt: "
                                         f"{reason(exc)}")
                     self._mark("Parametrierung", address=configuring, error=failure)
                     raise failure from exc
@@ -315,7 +373,8 @@ class _ShadowLink(MixedDiagnosticLink):
             return trace
 
 
-def _run(port, scan, rounds, *, events=None, service=False, diagnosis=None, fdl=None, zero=None, diag_request=None):
+def _run(port, scan, rounds, *, events=None, service=False, diagnosis=None, fdl=None,
+         zero=None, diag_request=None, setup=None):
     stopped = False
 
     def stop(signum, frame):
@@ -336,6 +395,7 @@ def _run(port, scan, rounds, *, events=None, service=False, diagnosis=None, fdl=
             link.fdl_check = fdl
             link.diag_request_check = diag_request
             link.zero_check = zero
+            link.setup_check = setup
             link._open_cancel = cancel
             with link:
                 return link.run(rounds, cancel)
@@ -375,6 +435,8 @@ def main(argv=None):
     parser.add_argument("--rust-fdl", action="store_true", help="FDL-Antworten zusätzlich mit Rust prüfen")
     parser.add_argument("--rust-diag-request", action="store_true",
                         help="Serialisierte Slave_Diag-Anfragen zusätzlich mit Rust prüfen")
+    parser.add_argument("--rust-setup", action="store_true",
+                        help="Set_Prm und Chk_Cfg vor der Übergabe zusätzlich mit Rust prüfen")
     parser.add_argument("--rust-zero-dx", action="store_true",
                         help="Serialisierte Data_Exchange-Nullanforderungen zusätzlich mit Rust prüfen")
     args = parser.parse_args(argv)
@@ -400,6 +462,11 @@ def main(argv=None):
             from rust_fdl import RustDiagRequest
             diag_request = RustDiagRequest()
             print("Rust-Prüfung der Diagnoseanforderungen geladen.")
+        setup = None
+        if args.rust_setup:
+            from rust_fdl import RustSetup
+            setup = RustSetup()
+            print("Rust-Prüfung für Set_Prm und Chk_Cfg geladen.")
         zero = None
         if args.rust_zero_dx:
             from rust_fdl import RustZeroDX
@@ -456,7 +523,7 @@ def main(argv=None):
         events = ShadowEvents(digest, job.installation if job else None, target_digest=target_digest)
         try:
             trace = _run(port, scan, rounds, events=events, service=args.service,
-                         diagnosis=diagnosis, fdl=fdl, zero=zero, diag_request=diag_request)
+                         diagnosis=diagnosis, fdl=fdl, zero=zero, diag_request=diag_request, setup=setup)
         except (Exception, KeyboardInterrupt, SystemExit) as exc:
             events.failed(exc)
             print(events.report(), file=sys.stderr)

@@ -386,6 +386,62 @@ Python-Scan **433,86 → 554,18**, erzwungener Rust-Scan
 Speicherdoppel mit synthetischen Rohbytes und vorgegebenen Decoderfeldern;
 keine Messung von pyprofibus, serieller Übertragung, Pi oder Echtzeit.
 
+## Einrichtung im Mischprofil
+
+`dp_shadow._SetupRequest` bindet vor der Telegrammerzeugung den
+[Einrichtungsauftrag](PROFIBUS.md#parametrierung-und-konfiguration-vor-dem-schreiben-prüfen)
+an die Planstation, das erwartete Steuerfeld und den Dienst.
+`dp_diagnosis.matches_sd2` prüft die Hülle einschließlich Adressbits,
+Längen, FCS und Ende auch für Diagnoseanfragen. `Set_Prm` hat 23 Bytes
+(LE 17, DSAP 61), `Chk_Cfg` 13 Bytes (LE 7, DSAP 62); SSAP jeweils 62.
+Die Python-Prüfung vergleicht Parameter bzw. Konfigurationsbytes mit
+den Vorgaben des Plans. Der Status `0x88` folgt aus dem bereits von
+pyprofibus gesetzten `STA_LOCK` und dem von SENTINEL ergänzten `STA_WD`.
+Das frühere Speicherdoppel startete abweichend mit 0 statt `0x80`;
+der Geräteauftrag wurde nicht geändert.
+
+Mit `--rust-setup` prüft `fdl_setup.rs` den unveränderlichen Puffer
+zusätzlich per Slice-Muster. `sentinel_fdl_setup_v1` erhält Zeiger, Länge,
+Master, Station, FC, DSAP und Identnummer. Rust ordnet die beiden
+Konfigurationen selbst der Identnummer zu. Nur 1 bedeutet Übereinstimmung.
+Kein gespeicherter Zeiger, keine Ersatzbytes und keine E/A in Rust.
+Bisherige Optionen funktionieren mit der Vorgängerbibliothek weiter.
+
+Erst nach der Rohprüfung der Kurzquittung wird das Steuerfeld anhand des
+gespeicherten Auftrags fortgeschaltet. Der Mischlauf prüft Empfang,
+Abbruch und Zeit vor der Schreibübergabe erneut. Das verkleinert die
+Zeitfenster, macht die Prüfungen und den Schreibaufruf aber nicht atomar.
+Ein bereits begonnener Systemaufruf ist nicht rückrufbar.
+
+Quelltextreferenz pyprofibus 1.13: [Status und Vorgaben](https://github.com/mbuesch/pyprofibus/blob/pyprofibus-1.13/pyprofibus/dp.py#L394-L461),
+[Parameterbytes](https://github.com/mbuesch/pyprofibus/blob/pyprofibus-1.13/pyprofibus/dp.py#L505-L518),
+[Konfigurationsbytes](https://github.com/mbuesch/pyprofibus/blob/pyprofibus-1.13/pyprofibus/dp.py#L558-L625),
+[Kurzquittung](https://github.com/mbuesch/pyprofibus/blob/pyprofibus-1.13/pyprofibus/fdl.py#L404-L408)
+und [ACK-Objekt](https://github.com/mbuesch/pyprofibus/blob/pyprofibus-1.13/pyprofibus/fdl.py#L461-L466).
+Kein Test mit installiertem Treiber.
+
+Nach lokalem Bau: `python3 -B -m unittest test_fdl_setup test_fdl_zero test_fdl_diag_request`
+und `taskset -c 3 python3 -B bench_rust_fdl.py`. Linux x86-64, Python
+3.14.10, rustc 1.100.1, `-O -C codegen-units=1`. Median aus acht
+rotierenden Blöcken à 128 Läufen, zweite Hälfte umgekehrt. Vollständiger
+Speicherlauf mit drei synthetischen Stationen, zwei Rechenrunden und
+STOP. Abstände, Werte und alle 33 übergebenen Puffer (neun Diagnosen,
+sechs Einrichtungsaufträge und 18 Null-DX) verglichen. µs je Lauf nach
+Wahl der optionalen Rust-Rahmenprüfungen:
+
+| Scan | keine | nur Einrichtung | Empfang + Diagnoseanfrage + Null-DX | alle vier |
+|---|---:|---:|---:|---:|
+| Python | 660,68 | 660,61 | 849,88 | 861,87 |
+| Rust erzwungen | 664,76 | 669,00 | 857,30 | 865,97 |
+
+Separater Vergleich gegen `65a3051` mit identischem Speicherbus und
+ohne optionale Rahmenprüfungen, acht Blöcke à 128 mit wechselnder
+Reihenfolge: Python **629,87 → 654,90** µs, Rust erzwungen
+**643,22 → 661,76** µs. Die Pflichtprüfungen kosten Zeit. Die einzelne
+Rust-Gegenprüfung lag beim Python-Scan nahezu gleichauf, beim Rust-Scan
+war sie langsamer. Kein Beschleunigungsnachweis. Die Änderungen liegen
+außerhalb von `Runtime.scan()`. Keine Pi-, Bus- oder Echtzeitmessung.
+
 ## Diagnoseanforderungen
 
 `dp_diagnosis.MixedDiagnosticLink` bindet die Anforderung vor dem Aufruf
@@ -419,7 +475,8 @@ Quelltextreferenz pyprofibus 1.13: [Dienstnummern](https://github.com/mbuesch/py
 [Rahmenauswahl](https://github.com/mbuesch/pyprofibus/blob/pyprofibus-1.13/pyprofibus/dp.py#L113-L134),
 [Serialisierung](https://github.com/mbuesch/pyprofibus/blob/pyprofibus-1.13/pyprofibus/fdl.py#L293-L328).
 
-Nach lokalem Bau: `python3 -B -m unittest test_fdl_diag_request test_fdl_zero`
+Messstand `65a3051` vor der Einrichtungsprüfung. Nach lokalem Bau:
+`python3 -B -m unittest test_fdl_diag_request test_fdl_zero`
 und `taskset -c 3 python3 -B bench_rust_fdl.py`. Linux x86-64, Python
 3.14.10, rustc 1.100.1, `-O -C codegen-units=1`. Median aus acht
 rotierenden Blöcken zu je 128 vollständigen Speicherläufen, zweite Hälfte

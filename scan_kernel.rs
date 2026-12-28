@@ -4,6 +4,7 @@
 mod dp_diagnosis;
 mod fdl_diag_request;
 mod fdl_reply;
+mod fdl_setup;
 mod fdl_zero;
 mod kop_codec;
 mod modbus_codec;

@@ -22,21 +22,48 @@ from test_dp_profile import encode
 
 
 class Bus(Medium):
-    """Speicherbus: DX-Anfragen als SD1/SD2, übrige Rahmen als künstliche Platzhalter."""
+    """SD1/SD2-Anfragen am Speicherbus, künstliche Antworten und Codec-API."""
 
     def __init__(self):
         super().__init__()
         self.configured = set()
         self.requests = []
         self.dx_frames = []
+        self.setup_frames = []
         self.before_write = self.before_reply = lambda request: None
         self.dx = 0
         self.watchdog = True
         self.closed = False
         self.fail_ack = self.short = self.foreign = self.lost = False
 
+    @staticmethod
+    def setup_bytes(req):
+        if req.kind == "prm":
+            body = bytes((61, 62, req.stationStatus, req.wdFact1, req.wdFact2, req.minTSDR))
+            body += req.identNumber.to_bytes(2, "big") + bytes((req.groupIdent,)) + req.params
+        else:
+            body = bytes((62, 62, *req.cfg))
+        body = bytes((128 | req.da, 128 | req.master, req.fc)) + body
+        return bytearray([104, len(body), len(body), 104]) + body + bytes((sum(body) % 256, 22))
+
+    def capture_setup(self, raw, req):
+        self.setup_frames.append(raw)
+        fields = bytes((128 + req.da, 128 + req.master, req.fc))
+        ident = self.ident[req.da]
+        if req.kind == "prm":
+            data = b"\x3d\x3e\x88\x64\x01\x1e" + ident.to_bytes(2, "big") + bytes(6)
+            header = b"\x68\x11\x11\x68"
+        else:
+            data = b"\x3e\x3e" + (b"\x21\x11" if ident == 23 else b"\x00\x13")
+            header = b"\x68\x07\x07\x68"
+        expected = header + fields + data + bytes((sum(fields + data) % 256, 22))
+        if type(raw) is not bytes or raw != expected:
+            raise AssertionError("Ungültige Einrichtungsbytes am Speichertreiber.")
+
     def request(self, kind, a, master, du=None):
-        data = SimpleNamespace(da=a, master=master, kind=kind, du=du, stationStatus=0, STA_WD=8, cfg=[])
+        # pyprofibus 1.13 setzt STA_LOCK bereits im Set_Prm-Konstruktor.
+        data = SimpleNamespace(da=a, master=master, kind=kind, du=du, stationStatus=128,
+                               STA_WD=8, groupIdent=0, cfg=[])
         data.addCfgDataElement = data.cfg.append
         data.addUserPrmData = lambda raw: setattr(data, "params", raw)
 
@@ -50,13 +77,15 @@ class Bus(Medium):
                 size = len(body)
                 header = bytes((104, size, size, 104)) if du else bytes((16,))
                 return bytearray(header + body + bytes((sum(body) % 256, 22)))
-            return bytes((a, master, data.fc))
+            return self.setup_bytes(data)
 
         data.toFdlTelegram = lambda: SimpleNamespace(getRawData=raw)
         return data
 
     def write(self, raw):
         req = self.pending
+        if req.kind in ("prm", "cfg"):
+            self.capture_setup(raw, req)
         if req.kind == "diag" and self.capture_diag(raw) != (req.da, req.master):
             raise AssertionError("Falsches Diagnoseziel am Speichertreiber.")
         if req.kind == "dx":
@@ -92,11 +121,11 @@ class Bus(Medium):
         else:
             if self.fail_ack:
                 return len(raw)
-            frame.fc, frame.sd = None, 229
+            frame = SimpleNamespace(da=None, sa=None, fc=None, sd=229, dae=b"", sae=b"", du=None)
             if req.kind == "cfg":
                 self.configured.add(a)
         self.frame = frame
-        self.rx = bytes(8)
+        self.rx = b"\xe5" if frame.sd == 229 else bytes(8)
         return len(raw)
 
     def read(self, n):
@@ -111,6 +140,7 @@ class Bus(Medium):
     def bind(self, link):
         super().bind(link)
         link._fdl.FdlTelegram.SC = 229
+        link._fdl.FdlTelegram.getSizeFromRaw = lambda raw: 1 if raw[0] == 229 else 8
         link._fdl.FdlTelegram.fromRawData = lambda raw: self.frame
         link._dp.DpTelegram_SlaveDiag_Req = lambda a, m: self.request("diag", a, m)
 
@@ -184,7 +214,7 @@ class ShadowTests(unittest.TestCase):
         for req in self.bus.requests:
             if req.kind == "prm":
                 self.assertEqual((req.identNumber, req.stationStatus, req.wdFact1, req.wdFact2,
-                                  req.minTSDR, req.params), (self.bus.ident[req.da], 8, 100, 1, 30, bytes(5)))
+                                  req.minTSDR, req.params), (self.bus.ident[req.da], 0x88, 100, 1, 30, bytes(5)))
             if req.kind == "cfg":
                 self.assertEqual(req.cfg, [0, 19] if req.da == 3 else [33, 17])
         self.assertEqual([r.da for r in self.bus.requests if r.kind == "dx"], [1, 2, 3]*6)
@@ -726,7 +756,7 @@ class ShadowTests(unittest.TestCase):
             def size(raw):
                 if fault == "size" and raw.startswith(b"b"):
                     raise ValueError("Format")
-                return 8
+                return 1 if raw == b"\xe5" else 8
 
             def decode(raw):
                 if raw == b"b"*8:
