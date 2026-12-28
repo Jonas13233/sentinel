@@ -14,8 +14,9 @@ from runner_service import canonical_json
 from runtime import ScanError
 
 
-_RECEIPT = re.compile(r"SENTINEL-MISCHLAUF 1 (?P<run>[0-9a-f]{16}) (?P<stand>-|[0-9a-f]{32}) "
-                      r"(?P<rounds>[1-9][0-9]{0,2}) (?P<file>[0-9a-f]{64}) (?P<target>[0-9a-f]{64})")
+_RECEIPT = re.compile(r"SENTINEL-MISCHLAUF (?P<version>[12]) (?P<run>[0-9a-f]{16}) (?P<stand>-|[0-9a-f]{32}) "
+                      r"(?P<rounds>[1-9][0-9]{0,2}) (?P<file>[0-9a-f]{64}) (?P<target>[0-9a-f]{64})"
+                      r"(?: (?P<checksum>[0-9a-f]{64}))?")
 _HEAD = re.compile(r"#([1-9][0-9]{0,2}) \+(0|[1-9][0-9]{0,3})\.([0-9]{6}) ms")
 _ROW = re.compile(r"S(0|[1-9][0-9]{0,2}) IW=(0|[1-9][0-9]{0,9}) "
                   r"(?:berechnet=(0|[1-9][0-9]{0,4})|keine Ausgänge)")
@@ -39,6 +40,13 @@ class Result(NamedTuple):
             lines.append("Erste Abweichung: " + self.first)
         lines.append("Nur Rechenwerte · keine Echtheitsprüfung, keine physische Rückmeldung.")
         return "\n".join(lines)
+
+
+class _CheckedResult(Result):
+    __slots__ = ()
+
+    def report(self):
+        return "Rundenprüfsumme V2 stimmt · kein Abschlussnachweis, keine Herkunftsbestätigung.\n" + super().report()
 
 
 def _sample(line, stations, number, previous):
@@ -67,14 +75,22 @@ def _sample(line, stations, number, previous):
     return ns, replies, recorded
 
 
-def _history(history, *, package=False):
+def _history(history, *, package=False, require_checksum=False):
     if type(history) is not bytes or not 0 < len(history) <= MAX_BYTES:
         raise ValueError("Verlauf mit 1 Byte bis 64 KiB erforderlich.")
     lines = history.decode("utf-8").replace("\r\n", "\n").removesuffix("\n").split("\n")
-    receipt = _RECEIPT.fullmatch(lines.pop())
+    last = lines.pop()
+    receipt = _RECEIPT.fullmatch(last)
     binding = lines.pop(0) if package and lines else None
     if not receipt or not 1 <= len(lines) <= 256 or len(lines) != int(receipt["rounds"]):
         raise ValueError("1 bis 256 Runden und passende Vergleichszeile erforderlich.")
+    if receipt["version"] == "2":
+        prefix = last.rpartition(" ")[0]
+        digest = sha256("\n".join([prefix, *lines]).encode("utf-8")).hexdigest()
+        if digest != receipt["checksum"]:
+            raise ValueError("Rundenprüfsumme fehlt oder stimmt nicht. Gesamten Verlauf erneut kopieren.")
+    elif receipt["checksum"] or require_checksum:
+        raise ValueError("Laufzeile V2 mit Rundenprüfsumme erforderlich.")
     return lines, receipt, binding
 
 
@@ -106,12 +122,13 @@ def _compare(raw, receipt, samples, calculate):
                     first = (f"Runde {number} · S{address} · Bericht {value} · "
                              f"nachgerechnet {expected} · {bits}")
     same = sha256(raw).hexdigest() == receipt["file"]
-    return Result(receipt["run"], same, len(samples), words, differences, first)
+    result = _CheckedResult if receipt["checksum"] else Result
+    return result(receipt["run"], same, len(samples), words, differences, first)
 
 
-def replay(raw, history):
+def replay(raw, history, *, require_checksum=False):
     """Erst vollständig prüfen, danach immer alle Rechenwörter vergleichen."""
-    lines, receipt, _ = _history(history)
+    lines, receipt, _ = _history(history, require_checksum=require_checksum)
     scan = ProfileScan(raw)
     try:
         target = canonical_json(parse_project_json(raw.decode("utf-8")))
@@ -188,18 +205,19 @@ def _graph_scans(job, language, receipt, samples):
         else:
             line += f" · Eingang {values}"
         lines.append(line)
-    lines.append("Kopierte Daten · kein Live-Stand, keine Freigabe. Die Zeilen binden keine Messwerte.")
+    note = " Prüfsumme ist kein Echtheitsbeleg." if receipt["checksum"] else " Die Zeilen binden keine Messwerte."
+    lines.append("Kopierte Daten · kein Live-Stand, keine Freigabe." + note)
     return summary, "\n".join(lines)
 
 
-def replay_graph(language, files, history, *, rust_backend=None):
+def replay_graph(language, files, history, *, rust_backend=None, require_checksum=False):
     """Nur konsistente Paket- und Laufkopien zulassen; keine Herkunftsaussage."""
     from profile_map import _verified
 
     if language not in ("KOP", "FUP"):
         raise ValueError("KOP oder FUP für das Grafikpaket erforderlich.")
     project, channels, raw = files
-    lines, receipt, binding = _history(history, package=True)
+    lines, receipt, binding = _history(history, package=True, require_checksum=require_checksum)
     hashes = [sha256(data).hexdigest() for data in files]
     prefix = f"SENTINEL-GRAFIKPAKET 1 {language} {receipt['stand']} " + " ".join(hashes)
     if (receipt["stand"] == "-" or binding != prefix + " " + sha256(prefix.encode("ascii")).hexdigest()
@@ -228,6 +246,8 @@ def main(argv=None):
         mode.add_argument(f"--{language.lower()}-paket", dest="language", action="store_const", const=language,
                           help=f"{language}-Ordner mit Projekt, Kanaldatei und exportiertem Mischprofil")
     parser.add_argument("--rust-scan", action="store_true", help="Kernwahl für Grafikpaket zusätzlich mit Rust")
+    parser.add_argument("--runden-pruefsumme", action="store_true",
+                        help="Nur Laufzeilen V2 mit passender Rundenprüfsumme akzeptieren")
     parser.add_argument("profil", help="Mischprofil als JSON oder gewählter Paketordner")
     parser.add_argument("verlauf", help="#1 bis SENTINEL-MISCHLAUF; bei Grafikpaketen davor SENTINEL-GRAFIKPAKET")
     args = parser.parse_args(argv)
@@ -242,10 +262,12 @@ def main(argv=None):
             if args.rust_scan:
                 from rust_scan import RustScan
                 backend = RustScan()
-            result, signals = replay_graph(args.language, files, history, rust_backend=backend)
+            result, signals = replay_graph(args.language, files, history, rust_backend=backend,
+                                           require_checksum=args.runden_pruefsumme)
             report = result.report() + "\n" + signals
         else:
-            result = replay(read_regular_file(args.profil, MAX_BYTES), history)
+            result = replay(read_regular_file(args.profil, MAX_BYTES), history,
+                            require_checksum=args.runden_pruefsumme)
             report = result.report()
     except OSError:
         print("Nachrechnung abgelehnt: Datei nicht lesbar.", file=sys.stderr)

@@ -35,12 +35,27 @@
     return text.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n");
   }
 
+  async function checkedRows(lines, doc, receipt, last, subtle) {
+    // Die Laufzeile wurde bereits formal und gegen das Ziel geprüft.
+    // Nur vollständige Kopien können auch die Rundenprüfsumme bestätigen.
+    if (receipt.checksum) {
+      const prefix = last.slice(0, last.lastIndexOf(" "));
+      const data = new TextEncoder().encode([prefix, ...lines].join("\n"));
+      const digest = new Uint8Array(await subtle.digest("SHA-256", data));
+      const hex = Array.from(digest, b => b.toString(16).padStart(2, "0")).join("");
+      if (hex !== receipt.checksum)
+        throw Error("Rundenprüfsumme stimmt nicht. Gesamten Verlauf erneut kopieren.");
+    }
+    return parseRows(lines, doc, receipt.rounds);
+  }
+
   async function decode(text, doc, subtle, compare) {
     const lines = splitHistory(text);
     if (lines.length < 2 || lines.length > 257) throw Error("1 bis 256 Runden und Vergleichszeile erforderlich.");
-    const receipt = await compare(lines.pop(), doc, subtle);
+    const last = lines.pop();
+    const receipt = await compare(last, doc, subtle);
     if (!receipt.samePlan) throw Error("Plan oder ST weichen vom Entwurf ab.");
-    return { receipt, ...parseRows(lines, doc, receipt.rounds) };
+    return { receipt, ...await checkedRows(lines, doc, receipt, last, subtle) };
   }
 
   const ms = ns => (ns / 1e6).toFixed(6).replace(/\.?0+$/, "").replace(".", ",");
@@ -172,7 +187,9 @@
         draw();
         status.textContent = "Lauf-ID der Kopie: " + receipt.run + " · " + samples.length +
           (samples.length === 1 ? " Runde" : " Runden") +
-          ". Die Runden sind nicht an diese ID gebunden. " + history.notice;
+          (receipt.checksum ? ". Rundenprüfsumme V2 stimmt · kein Abschlussnachweis. "
+            : ". Die Runden sind nicht an diese ID gebunden. ") +
+          history.notice;
         view.hidden = false;
       } catch (error) {
         if (id !== generation) return;
@@ -186,7 +203,7 @@
     return reset;
   }
 
-  const api = Object.freeze({ decode, mount, mountView, splitHistory, parseRows });
+  const api = Object.freeze({ decode, mount, mountView, splitHistory, parseRows, checkedRows });
   if (typeof module === "object" && module.exports) module.exports = api;
   else window.SentinelProfileHistory = api;
 })();

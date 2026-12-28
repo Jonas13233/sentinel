@@ -160,10 +160,11 @@
     const {result, raw, targetHash} = await readBundle(lines.shift(), proof, subtle, profile);
     if (!result.sameProject || !result.sameMap || !result.sameTarget)
       throw Error("Dateien weichen von der Paketzeile ab. Die drei Dateien oben vergleichen.");
-    const {doc, receipt} = recordedExport(raw, bus, lines.pop(), targetHash);
+    const last = lines.pop();
+    const {doc, receipt} = recordedExport(raw, bus, last, targetHash);
     if (receipt.installation !== result.installation) throw Error("RAM-IDs in Paket- und Laufzeile weichen ab.");
     if (planKey(doc) !== planKey(plan)) throw Error("Stationsplan im ST-Export weicht ab.");
-    const historyRows = history.parseRows(lines, doc, receipt.rounds);
+    const historyRows = await history.checkedRows(lines, doc, receipt, last, subtle);
     const signals = symbols.map(symbol => {
       const link = links.find(row => row.symbol === symbol.name);
       const station = doc.stations.findIndex(row => row.address === link.address);

@@ -1,6 +1,7 @@
 """Kurzes lokales Ereignisprotokoll eines bestätigten Mischprofil-Versuchs."""
 
 from datetime import datetime, timezone
+from hashlib import sha256
 from os import urandom
 from time import time_ns
 
@@ -80,13 +81,25 @@ class ShadowEvents:
         self.mark("Versuch fehlgeschlagen · Zustand vor Ort prüfen",
                   error=None if already_reported else error)
 
-    def comparison_line(self, rounds, target_digest=None):
+    def comparison_line(self, rounds, target_digest=None, *, report=None):
         if target_digest is None:
             target_digest = self._target_digest
         if not target_digest or (self._target_digest is not None and self._target_digest != target_digest):
             raise ValueError("Plan-Hash fehlt oder passt nicht zum Versuch.")
-        return (f"SENTINEL-MISCHLAUF 1 {self._id} {self._installation or '-'} "
-                f"{rounds} {self._digest} {target_digest}")
+        version = 1 if report is None else 2
+        prefix = (f"SENTINEL-MISCHLAUF {version} {self._id} {self._installation or '-'} "
+                  f"{rounds} {self._digest} {target_digest}")
+        if report is None:
+            return prefix
+        # Dieselben fertig formatierten Runden wie im Abschlussbericht.
+        # Nicht nochmals aus Zeiten und Wörtern rekonstruieren.
+        _, start, rest = report.partition("\n#")
+        rows = ("#" + rest).split("\n")
+        if (not start or not 1 <= rounds <= 256 or len(rows) != rounds
+                or any(not row.startswith(f"#{n} ") for n, row in enumerate(rows, 1))):
+            raise ValueError("Keine vollständige Rundenfolge für die Prüfsumme.")
+        digest = sha256("\n".join([prefix, *rows]).encode("utf-8")).hexdigest()
+        return f"{prefix} {digest}"
 
     def report(self):
         lines = [f"Prüfprotokoll · {self.identity} · Datei SHA-256: {self._digest}"]

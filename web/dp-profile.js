@@ -63,19 +63,22 @@
 
   function receiptFields(text) {
     const invalid = () => { throw Error("Vollständige Vergleichszeile eines Mischprofil-Prüflaufs erforderlich."); };
-    if (typeof text !== "string" || text.length > 220) invalid();
-    const match = /^SENTINEL-MISCHLAUF 1 ([0-9a-f]{16}) (-|[0-9a-f]{32}) ([1-9]\d{0,2}) ([0-9a-f]{64}) ([0-9a-f]{64})(?:\r?\n)?$/.exec(text);
-    if (!match || Number(match[3]) > 256) invalid();
-    const [, run, installation, rounds, source, target] = match;
-    return {run, installation, rounds: Number(rounds), source, target};
+    if (typeof text !== "string" || text.length > 285) invalid();
+    const match = /^SENTINEL-MISCHLAUF ([12]) ([0-9a-f]{16}) (-|[0-9a-f]{32}) ([1-9]\d{0,2}) ([0-9a-f]{64}) ([0-9a-f]{64})(?: ([0-9a-f]{64}))?(?:\r?\n)?$/.exec(text);
+    if (!match) invalid();
+    const [, version, run, installation, rounds, source, target, checksum] = match;
+    if (Number(rounds) > 256 || (version === "2") !== Boolean(checksum)) invalid();
+    const receipt = {run, installation, rounds: Number(rounds), source, target};
+    if (checksum) receipt.checksum = checksum;
+    return receipt;
   }
 
   async function compareReceipt(text, doc, subtle) {
-    const {run, installation, rounds, source, target} = receiptFields(text);
+    const {source, target, ...receipt} = receiptFields(text);
     const result = await compareHashes(doc, source, target, subtle);
     if (result.samePlan && doc.stations.length > 3)
       throw Error("Vollständige Vergleichszeile eines Mischprofil-Prüflaufs erforderlich.");
-    return { run, installation, rounds, ...result };
+    return { ...receipt, ...result };
   }
 
   function canonicalProfile(doc) {
@@ -644,7 +647,8 @@
           : service ? "Kopie aus dem Nullprüfbetrieb · kein Online-Status und kein Abschlussnachweis\nLauf " +
             result.run + " · " + stand + " · damals " + result.scans + "/" + result.rounds + " Scans"
           : "Historischer Vergleich · kein Online-Status\nLauf " + result.run +
-            " · " + stand + " · Rechenrunden: " + result.rounds;
+            " · " + stand + " · Rechenrunden: " + result.rounds +
+            (result.checksum ? "\nRundenprüfsumme nur mit vollständigem Verlauf prüfbar." : "");
         comparison.textContent = title +
           "\nPlan und ST: " + (result.samePlan ? "gleich" : "abweichend") +
           "\nAktueller Download gegenüber " + (stopped ? "übernommener Datei" : "Laufdatei") +

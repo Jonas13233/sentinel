@@ -4269,6 +4269,32 @@ test("Grafikverlauf: beide Originaldateien, Quellsymbole, Zeiten und Spuren ohne
   assert.deepEqual([requests,files],[[],[]]);
 });
 
+test("Grafikverlauf V2: Laufzeile und jede Runde prüfen, Paketzeile getrennt behandeln", async () => {
+  for (const record of graphicRecords) {
+    const panel = await fupMappingPanel();
+    const {p,show} = await openGraphicHistory(panel, record);
+    const [header,...rows] = record.text.trimEnd().split("\n");
+    const prefix = rows.pop().replace("MISCHLAUF 1","MISCHLAUF 2");
+    const receipt = prefix+" "+graphDigest([prefix,...rows].join("\n"));
+    const text = [header,...rows,receipt].join("\r\n");
+    await show(text);
+    assert.ok(!p("view").hidden,p("status").textContent);
+    assert.match(p("status").textContent,/Rundenprüfsumme V2 stimmt · kein Abschlussnachweis/);
+    for (const changed of [text.replace("+90.", "+91."),text.replace("berechnet=32768","berechnet=1"),
+      text.replace(receipt.split(" ")[2],"f".repeat(16))]) {
+      await show(changed);
+      assert.match(p("status").textContent,/Rundenprüfsumme stimmt nicht/);
+      assert.ok(p("view").hidden);
+      assert.equal(p("chart").children.length,0);
+      assert.equal(p("sequences").textContent,"");
+    }
+    await show(text.replace(header,header.slice(0,-1)+(header.endsWith("f") ? "0":"f")));
+    assert.match(p("status").textContent,/Prüfsumme/);
+    assert.ok(p("view").hidden);
+    assert.equal(panel.requests.length,0);
+  }
+});
+
 test("Grafikverlauf: zu einer anderen Lauf-ID kopierte Runden bleiben fremde Stichproben", async () => {
   const panel = await fupMappingPanel();
   const record = graphicRecords[0];

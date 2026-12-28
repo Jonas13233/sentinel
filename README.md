@@ -661,6 +661,10 @@ Die letzte Zeile eines erfolgreichen Prüflaufs lässt sich im Mischprofil-Edito
 Mit den zugehörigen Runden ab #1 zeigt die [lokale Nachschau](PROFIBUS.md#signalverlauf-im-mischprofil)
 zwei Signalspuren und die Startabstände. Zum Ausprobieren ohne Bus gibt
 es einen [synthetischen Verlauf](examples/mischprofil.verlauf.txt).
+Die optionale [Rundenprüfsumme V2](PROFIBUS.md#rundenprüfsumme-für-vollständige-kopien)
+erkennt versehentlich vermischte Kopien vor Anzeige und Nachrechnung.
+[Beispiel mit Prüfsumme](examples/mischprofil.verlauf-v2.txt) · kein
+Echtheits- oder Abschlussnachweis.
 Mit `profile_replay.py` lassen sich alle Ausgangswörter
 [lokal nachrechnen](PROFIBUS.md#historische-rechenwerte-lokal-nachrechnen).
 Für vollständige KOP- und FUP-Pakete zeigt die

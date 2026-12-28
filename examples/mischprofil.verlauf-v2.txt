@@ -1,0 +1,6 @@
+#1 +0.000000 ms · S5 IW=0 berechnet=0 · S6 IW=0 berechnet=0 · S7 IW=0 keine Ausgänge
+#2 +40.000000 ms · S5 IW=0 berechnet=0 · S6 IW=1 berechnet=1 · S7 IW=1 keine Ausgänge
+#3 +90.000000 ms · S5 IW=0 berechnet=32768 · S6 IW=1 berechnet=1 · S7 IW=2147483649 keine Ausgänge
+#4 +150.000000 ms · S5 IW=0 berechnet=0 · S6 IW=0 berechnet=0 · S7 IW=2147483648 keine Ausgänge
+#5 +200.000000 ms · S5 IW=0 berechnet=0 · S6 IW=0 berechnet=0 · S7 IW=0 keine Ausgänge
+SENTINEL-MISCHLAUF 2 0000000000000001 - 5 0c3a8db0b43e7d1b428a93f29401ae7271db08c00ec1237eced581ea82880e96 e2e9c6338f4690b3e4f608103e91a7ea300dffb071bfcc9290e5f1dcd598706f 4ff0368436c9cda2e49e0b41619ed4da727d139667bbfb122233d5ec83d808ae

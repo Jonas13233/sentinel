@@ -436,6 +436,8 @@ def main(argv=None):
                         help="Begrenzter Vordergrunddienst mit stand/stop während des bestätigten Nullversuchs")
     parser.add_argument("--port", type=Path, action="append")
     parser.add_argument("--rounds", type=int, action="append")
+    parser.add_argument("--runden-pruefsumme", action="store_true",
+                        help="Laufzeile V2 mit Prüfsumme über alle ausgegebenen Rechenrunden")
     parser.add_argument("--rust-scan", action="store_true")
     parser.add_argument("--rust-diagnosis", action="store_true", help="Standarddiagnose zusätzlich mit Rust prüfen")
     parser.add_argument("--rust-fdl", action="store_true", help="FDL-Antworten zusätzlich mit Rust prüfen")
@@ -545,12 +547,13 @@ def main(argv=None):
         def finish(trace):
             # Erst nach Adapterschluss, noch unter der Wiederanlaufsperre.
             events.mark("Versuch beendet · Rechenrunden:", number=trace.count)
-            receipt = events.comparison_line(rounds)
+            report = trace.report()
+            receipt = events.comparison_line(rounds, report=report if args.runden_pruefsumme else None)
             lines = [events.report(),
                      "STOP · zwei Abschlussrunden mit Nullanforderungen beantwortet. Keine physische AUS-Bestätigung."]
             if job is not None:
                 lines.append(f"Geprüfter RAM-Stand: {job.installation} · Datei SHA-256: {digest}")
-            lines.append(trace.report())
+            lines.append(report)
             try:
                 output("\n".join(lines))
             except Exception:

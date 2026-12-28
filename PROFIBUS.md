@@ -1807,7 +1807,7 @@ Doppelfehler, Teilbereitschaft und eine rückwärts springende Wanduhr.
 ### Entwurf mit abgeschlossenem Lauf vergleichen
 
 Nur nach erfolgreichem Abschluss und vollständiger Rundenzahl gibt
-`dp_shadow.py` als letzte Zeile aus:
+`dp_shadow.py` standardmäßig als letzte Zeile aus:
 
 ```text
 SENTINEL-MISCHLAUF 1 LAUF STAND RUNDEN DATEIHASH PLANHASH
@@ -1836,6 +1836,54 @@ Prüfbytes und Messwerte sind nicht enthalten. Die Zeile ist **nicht
 authentifiziert**. Ein Gleichstand besagt nichts über den heutigen
 Dienststand, die Anlage, die Aktualität des Laufs oder eine Freigabe.
 Der Vergleich ersetzt weder die ST-Prüfung noch den Startdialog.
+
+### Rundenprüfsumme für vollständige Kopien
+
+Bei V1 kann eine passende Laufzeile unter falschen Runden stehen. Auch
+eine erfolgreiche ST-Nachrechnung erkennt das nicht zuverlässig: Die
+fremden Eingänge und Rechenwerte können zusammenpassen. Für eine
+zusätzliche Kopierprüfung unterstützt `dp_shadow.py` die Option
+`--runden-pruefsumme`. Sie ändert bei einem **separat freigegebenen**
+Prüflauf nur das Belegformat. Ohne Port erfolgt weiterhin kein Buszugriff.
+V1 bleibt für bestehende Werkzeuge die Voreinstellung.
+
+```text
+SENTINEL-MISCHLAUF 2 LAUF STAND RUNDEN DATEIHASH PLANHASH RUNDENHASH
+```
+
+**Offline ausprobieren:** Im Mischprofil-Editor **Beispiel laden** und
+[die vollständige V2-Kopie](examples/mischprofil.verlauf-v2.txt)
+unter **Signalverlauf eines abgeschlossenen Prüflaufs** einfügen.
+**Verlauf lokal auswerten** zeigt „Rundenprüfsumme V2 stimmt“. In der
+Kopie `+90.000000` durch `+91.000000` ersetzen und nochmals auswerten.
+Erwartet: „Rundenprüfsumme stimmt nicht“, keine Kurve. Die Laufzeile
+allein genügt nur zum Vergleich von Datei und Plan, nicht der Runden.
+
+```sh
+python3 -B profile_replay.py --runden-pruefsumme examples/mischprofil.shadow.json examples/mischprofil.verlauf-v2.txt
+```
+
+Erwartet: fünf Runden, zehn Wörter, null Abweichungen. Bei der
+**Nachrechnung** verlangt die Option V2 und lehnt V1 ab. Ohne Option
+bleibt V1 lesbar. V2 wird **immer** geprüft, auch bei KOP und FUP.
+Bei fehlender oder falscher V2-Summe: Exit 1 ohne Teilvergleich.
+Die grafische Paketzeile wird wie bisher getrennt geprüft.
+
+**Format:** SHA-256 als 64 kleine Hexziffern über UTF-8 der V2-Laufzeile
+bis einschließlich PLANHASH, dann LF und alle Originalzeilen ab `#1` in
+Reihenfolge, jeweils getrennt durch ein LF, kein abschließendes LF.
+Die Kopie selbst darf LF oder CRLF und einen letzten Zeilenumbruch haben.
+Die Ausgabe verwendet den einmal formatierten Bericht nach Adapterschluss.
+Erst nach bestätigter Sperrfreigabe wird die Laufzeile geschrieben.
+
+**Keine Echtheits- oder Abschlussbestätigung.** Wer Daten ändert, kann die
+Summe neu bilden. Nur Kopien von Versuchen mit bestätigtem Prozessende
+und Exit 0 verwenden. Selbst wenn nur der letzte Zeilenumbruch oder der
+Flush fehlschlägt, kann eine rechnerisch passende Zeile sichtbar sein.
+Bei Fehler nach Entfernen des Sperreintrags kann die Sperre bereits
+fehlen. Vor Ort prüfen, nicht automatisch erneut starten.
+
+Tests ohne Bus: `python3 -B -m unittest test_round_checksum test_profile_replay test_graph_replay`.
 
 ## Signalverlauf im Mischprofil
 
@@ -1871,7 +1919,7 @@ Runden in Planreihenfolge und die passenden Wortbreiten. Relative Zeiten
 müssen bei 0 starten, monoton sein, unter 10 s bleiben und benachbarte
 Starts weniger als 300 ms auseinanderliegen. Fehler ergeben keine
 Teilkurve. Änderungen am Entwurf oder Text verwerfen die Anzeige.
-Die Vergleichszeile bindet **nicht die Messwerte**: Auch bei passendem
+Die V1-Vergleichszeile bindet **nicht die Messwerte**: Auch bei passendem
 Plan können die Zeilen verändert oder aus einem anderen Lauf kopiert
 worden sein. Der Browser führt den ST-Text nicht nochmals aus.
 
@@ -1993,8 +2041,9 @@ vor Übernahme. Optional nach [lokalem Rust-Bau](RUST.md#bauen-und-prüfen)
 `--rust-scan` ergänzen. Die Ausgabe nennt für Grafik und Ziel getrennt
 den tatsächlich gewählten Kern.
 
-**Grenze:** Die beiden Kennzeilen binden keine Messwerte. Gleiche
-Dateihashes und RAM-IDs bestätigen weder die Herkunft der Kopie noch
+**Grenze:** Die Grafikpaketzeile und die V1-Laufzeile binden keine
+Messwerte. V2 ergänzt eine [Kopierprüfung](#rundenprüfsumme-für-vollständige-kopien).
+Gleiche Dateihashes und RAM-IDs bestätigen weder die Herkunft der Kopie noch
 einen aktuellen RAM-Stand. Eine Folge von Rechenwerten ist weder ein
 gesendetes Ausgangsbild noch eine physische Rückmeldung.
 
@@ -2042,9 +2091,10 @@ enthält nur zugeordnete Signale. Beispiel: Nach der Änderung von 32768
 auf 1 in KOP-Runde 2 zeigt sie für Lampe **000100**. Nur die CLI prüft
 die Übersetzung und meldet auch das falsche, unbelegte Q0.
 
-Die Lauf-ID steht in der kopierten Schlusszeile. **Keine Kennzeile bindet
-die Messwerte an diese ID.** Selbst ausgetauschte Runden können formal
-passen. Die Stufen verbinden Stichproben, Zwischenwerte sind unbekannt.
+Die Lauf-ID steht in der kopierten Schlusszeile. **Bei V1 können selbst
+ausgetauschte Runden formal passen.** Bei V2 wird die Rundenprüfsumme
+auch hier vor der Anzeige geprüft. Sie authentifiziert die Werte nicht.
+Die Stufen verbinden Stichproben, Zwischenwerte sind unbekannt.
 Kein Beleg für Echtbetrieb, gesendete Ausgänge oder physische Rückmeldung.
 
 ## Ablauf

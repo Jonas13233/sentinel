@@ -307,6 +307,13 @@ DOM und SVG für höchstens 256 Runden. Das bleibt in JavaScript: Es
 wird nur je ein Bit aus den kopierten Wörtern ausgewählt, nicht ein
 zweiter Compiler oder ein weiterer Laufzeitkern im Browser betrieben.
 
+Die [Rundenprüfsumme V2](PROFIBUS.md#rundenprüfsumme-für-vollständige-kopien)
+entsteht erst nach Adapterschluss über den formatierten Bericht, nie im
+Scan oder an der Schreibgrenze. Python nutzt `hashlib.sha256`, der Browser
+WebCrypto. Eine eigene Rust-Implementierung oder neue FFI würde diese
+Standardfunktionen duplizieren. Die Eingangsdekodierung und die Auswahl
+der optionalen Rust-Kerne für die Nachrechnung bleiben unverändert.
+
 Nach dem lokalen Bau:
 
 ```sh

@@ -351,6 +351,78 @@ const sha = text => createHash("sha256").update(text).digest("hex");
 
 const decodePast = (raw, draft = doc) => history.decode(raw, draft, webcrypto.subtle, profile.compareReceipt);
 
+const boundPast = fs.readFileSync(__dirname + "/examples/mischprofil.verlauf-v2.txt", "utf8");
+
+test("Verlauf V2: alle Runden und Laufdaten, LF und CRLF, 1 bis 256 Runden", async () => {
+  const bind = text => {
+    const rows = text.trimEnd().split("\n"), prefix = rows.pop().replace("MISCHLAUF 1", "MISCHLAUF 2");
+    return rows.concat(prefix + " " + sha([prefix, ...rows].join("\n"))).join("\n");
+  };
+  assert.equal(bind(past), boundPast.trimEnd());
+  const rows = past.trimEnd().split("\n");
+  for (const n of [1, 256]) {
+    const record = Array.from({length:n}, (_, i) => rows[0].replace("#1", "#" + (i+1)))
+      .concat(rows.at(-1).replace(" - 5 ", " - " + n + " ")).join("\n");
+    const result = await decodePast(bind(record));
+    assert.equal(result.samples.length, n);
+    assert.ok(result.receipt.checksum);
+  }
+  assert.deepEqual((await decodePast(boundPast.replaceAll("\n","\r\n"))).samples, (await decodePast(past)).samples);
+  const bad = boundPast.trimEnd();
+  for (const text of [bad.replace("+90.", "+91."), bad.replace("2147483649","1").replace("berechnet=32768","berechnet=0"),
+    bad.replace("0000000000000001",run), bad.replace(" - ", " "+stand+" "), bad.replace(original, "b".repeat(64)),
+    bad.replace("S7 IW=0","S7 IW=9"), bad.replace("berechnet=0","berechnet=1"), bad.slice(0,-1)+"0"]) {
+    await assert.rejects(decodePast(text), /Rundenprüfsumme/);
+  }
+  for (const text of [bad.slice(0,-65),bad.slice(0,-1),bad.replace("MISCHLAUF 2","MISCHLAUF 1"),bad+" "]) {
+    await assert.rejects(decodePast(text),/Vergleichszeile/);
+  }
+  const boundary = " ".repeat(65536 - Buffer.byteLength(bad)) + bad;
+  await assert.rejects(decodePast(boundary), /Rundenprüfsumme/);
+  await assert.rejects(decodePast(boundary + "\n"), /64 KiB/);
+  await assert.rejects(decodePast(bind(past.replace("#5", "#4"))),/widersprüchliche/);
+});
+
+test("Verlauf V2: Zeile allein ist kein Rundenvergleich, falsche Kopie entfernt Kurven", async () => {
+  const f = fixture();
+  f.win.crypto = {subtle: {digest: async (_, data) => Buffer.from(sha(data), "hex")}};
+  f.sample();
+  f.edit(f.get("receipt"), boundPast.trimEnd().split("\n").at(-1));
+  f.click("compare");
+  await flush();
+  assert.match(f.get("comparison").textContent, /nur mit vollständigem Verlauf prüfbar/);
+  const paste = async text => {
+    f.edit(f.get("past-text"),text);
+    f.click("past-load");
+    await flush();
+  };
+  await paste(boundPast);
+  assert.match(f.get("past-status").textContent,/Rundenprüfsumme V2 stimmt · kein Abschlussnachweis/);
+  assert.ok(!f.get("past-view").hidden);
+  await paste(boundPast.replace("+200.", "+201."));
+  assert.match(f.get("past-status").textContent,/Rundenprüfsumme stimmt nicht/);
+  assert.ok(f.get("past-view").hidden);
+  assert.equal(f.get("past-chart").children.length, 0);
+  assert.equal(f.calls.length, 0);
+});
+
+test("Verlauf V2: späte Rundenprüfung nach Eingabewechsel verworfen", async () => {
+  const f = fixture();
+  let resolve;
+  f.win.crypto = {subtle:{digest:async (_,data) => new TextDecoder().decode(data).startsWith("SENTINEL-MISCHLAUF")
+    ? new Promise(done => {resolve = () => done(Buffer.from(sha(data),"hex"));}) : Buffer.from(sha(data),"hex")}};
+  f.sample();
+  f.edit(f.get("past-text"),boundPast);
+  f.click("past-load");
+  await flush();
+  f.edit(f.get("past-text"),"Neu");
+  resolve();
+  await flush();
+  assert.ok(f.get("past-view").hidden);
+  assert.doesNotMatch(f.get("past-status").textContent,/V2 stimmt/);
+  assert.ok(!f.get("past-load").disabled);
+});
+
 test("Verlauf: nur vollständige, geordnete und zum Plan passende Kopie, Nanosekunden und I31", async () => {
   const parsed = await decodePast(past.trimEnd().replaceAll("\n", "\r\n") + "\r\n");
   assert.deepEqual(parsed.deltas, [40000000, 50000000, 60000000, 50000000]);
