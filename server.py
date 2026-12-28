@@ -9,6 +9,7 @@ import re
 from secrets import token_hex
 import signal
 import stat
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -86,6 +87,8 @@ ASSETS = {
 
 _ALARM_ACK_PATH = "/api/alarms/ack"
 _RECIPE_PATH = "/api/recipe"
+_SHADOW_PATH = "/api/shadow-status"
+_SHADOW_UNAVAILABLE = b'{"error": "Kein frischer Zwischenstand."}'
 _MAX_JSON_BYTES = 1024 * 1024
 _HEX_ID = re.compile(r"[0-9a-f]{32}")
 _UTF8_JSON = re.compile(r'[ \t]*application/json(?:[ \t]*;[ \t]*charset[ \t]*=[ \t]*'
@@ -671,6 +674,9 @@ def _kop_json(parts, encoder, epoch, extras):
 class Handler(BaseHTTPRequestHandler):
     def log_request(self, code="-", size="-"):
         # Frequent status reads from open tabs should not fill the Pi's journal.
+        if getattr(self, "path", "").partition("?")[0] == _SHADOW_PATH:
+            # Auch bei Fehlern keine URL-Parameter der Standabfrage protokollieren.
+            return
         if code == 200 and getattr(self, "_run_reply", None) is not None:
             return
         if code == 200 and self.command == "GET" and self.path in ("/api/state", "/api/hardware"):
@@ -686,6 +692,8 @@ class Handler(BaseHTTPRequestHandler):
                 # den Erfolg einer bereits durchgeführten Änderung ableiten.
                 if getattr(self, "_state_poll", None) is not None:
                     body = _STATE_ERROR
+                elif getattr(self, "_shadow_poll", None) is not None:
+                    body = _SHADOW_UNAVAILABLE
                 elif code == 200 and getattr(self, "path", None) in ("/api/events", "/api/hmi/state"):
                     body = b'{"error": "Anzeige nicht darstellbar."}'
                 else:
@@ -705,6 +713,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def _response_problem(self, code):
         """Nach dem Headeraufbau, vor dem ersten Schreiben: ggf. (Status, JSON-Bytes)."""
+        shadow = getattr(self, "_shadow_poll", None)
+        if code == 200 and shadow is not None and not self._shadow_current(*shadow):
+            return 503, _SHADOW_UNAVAILABLE
         poll = getattr(self, "_state_poll", None)
         reply = getattr(self, "_run_reply", None)
         if code == 200 and (poll is not None or reply is not None):
@@ -881,6 +892,52 @@ class Handler(BaseHTTPRequestHandler):
         if len(body) != size:
             raise ValueError(f"Unvollständige {label}.")
         return body
+
+    def _shadow_allowed(self):
+        host = self._single_header("Host")
+        port = self.server.server_port
+        return (self.server.server_address[0] == "127.0.0.1" and self.client_address[0] == "127.0.0.1"
+                and host in (f"127.0.0.1:{port}", f"localhost:{port}")
+                and self._single_header("Origin") == "http://" + host)
+
+    def _shadow_current(self, channel, plan, item):
+        server = self.server
+        if (not self._shadow_allowed() or server.done.is_set()
+                or getattr(server, "shadow_channel", None) is not channel):
+            return False
+        current = channel.sample()
+        return (current is not None and current[0] is item and getattr(server, "shadow_channel", None) is channel
+                and channel.matches(plan) and not server.done.is_set())
+
+    def _shadow_status(self):
+        channel = getattr(self.server, "shadow_channel", None)
+        if channel is None:
+            return self.send(404, {"error": "Unbekannter Pfad."})
+        if not self._shadow_allowed():
+            return self.send(403, {"error": "Lokaler Standvergleich nicht erlaubt."})
+        if self.path != _SHADOW_PATH or self.requestline.split()[1] != _SHADOW_PATH:
+            return self.send(400, {"error": "Standvergleich erwartet keine Pfadvarianten oder Parameter."})
+        try:
+            raw = self._read_utf8_json_body("Standvergleich", limit=128)
+            data = parse_project_json(raw.decode("utf-8"))
+            if (type(data) is not dict or set(data) != {"plan_sha256"}
+                    or type(data["plan_sha256"]) is not str or not re.fullmatch("[0-9a-f]{64}", data["plan_sha256"])):
+                raise ValueError
+        except (ValueError, OSError):
+            self.close_connection = True
+            return self.send(400, {"error": "Ungültige Standanfrage."})
+        plan = data["plan_sha256"]
+        if not channel.matches(plan):
+            return self.send(409, {"error": "Entwurf passt nicht zur lokalen Vergleichsdatei."})
+        sample = None if self.server.done.is_set() else channel.sample()
+        if sample is None:
+            return self.send(503, _EncodedJSON(_SHADOW_UNAVAILABLE))
+        item, result = sample
+        self._shadow_poll = channel, plan, item
+        try:
+            return self.send(200, result)
+        finally:
+            self._shadow_poll = None
 
     def _read_recipe(self):
         return _recipe_request(self._read_utf8_json_body("Rezeptanfrage"))
@@ -1244,6 +1301,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self.local():
             return
         path = self.path.partition("?")[0]
+        if path == _SHADOW_PATH:
+            return self._shadow_status()
         if path == _ALARM_ACK_PATH:
             return self._ack_alarm()
         if path == _RECIPE_PATH:
@@ -1509,9 +1568,11 @@ def main(argv=None):
         "Interoperabilität oder Zertifizierung. Beim Beenden wartet der Join höchstens "
         "0,5 s auf den OPC-UA-Worker, ohne vollständiges Aufräumen zu garantieren."
     ))
-    parser.add_argument("--bind", help="Konkrete Heimnetz-IP oder Loopback (Standard: 127.0.0.1)")
+    parser.add_argument("--bind", action="append", help="Konkrete Heimnetz-IP oder Loopback (Standard: 127.0.0.1)")
     parser.add_argument("--project", type=Path, default=ROOT.parent / "data/project.json")
     parser.add_argument("--hardware-status", type=Path, default=ROOT.parent / "data/hardware.json")
+    parser.add_argument("--local-shadow-status", action="append", nargs=2, metavar=("FD", "PROFIL"),
+                        help="Passiver Mischprofil-Vergleich aus anonymer Standpipe, nur mit --bind 127.0.0.1")
     parser.add_argument("--rust-scan", action="store_true",
                         help="Lokal gebauten Rust-Kern für größere BOOL-, KOP-, FUP-, Analog- und PID-Programme nutzen")
     parser.add_argument("--rust-trace", action="store_true",
@@ -1536,7 +1597,17 @@ def main(argv=None):
                         help="Lesendes OPC UA nur auf 127.0.0.1 (1024–65535; eigener Port)")
     parser.add_argument("--opcua-station", type=int, action="append", metavar="ADRESSE",
                         help="Stationsadresse separat für OPC UA freigeben (0–125 außer 2; wiederholbar)")
+    argv = list(sys.argv[1:] if argv is None else argv)
     args = parser.parse_args(argv)
+    shadow_options = args.local_shadow_status
+    if shadow_options is not None:
+        if (len(shadow_options) != 1 or "--local-shadow-status" not in argv or args.bind != ["127.0.0.1"]
+                or not any(arg in ("--bind", "--bind=127.0.0.1") for arg in argv)):
+            parser.error("--local-shadow-status genau einmal und nur mit explizitem --bind 127.0.0.1.")
+        descriptor, reference = shadow_options[0]
+        if not re.fullmatch("[1-9][0-9]{0,9}", descriptor) or not 3 <= int(descriptor) <= 0x7fffffff:
+            parser.error("Eigener Stand-Lesedeskriptor ab 3 erforderlich.")
+    args.bind = args.bind[-1] if args.bind else None  # Sonst wie bisher: letzte Angabe zählt.
     if args.local_recipes and args.bind != "127.0.0.1":
         parser.error("--local-recipes erfordert ein explizites --bind 127.0.0.1.")
     bind = "127.0.0.1" if args.bind is None else args.bind
@@ -1643,13 +1714,23 @@ def main(argv=None):
         stopping = True
 
     previous = {}
+    channel = None
     try:
+        if shadow_options is not None:
+            try:
+                from shadow_status import EngineeringChannel
+                channel = EngineeringChannel(int(descriptor), Path(reference), lambda: stopping)
+            except (ImportError, OSError, ValueError, RecursionError):
+                parser.exit(1, "SENTINEL Simulator: Standpipe oder lokales Vergleichsprofil ungültig.\n")
         for sig in (signal.SIGTERM, signal.SIGINT):
             previous[sig] = signal.signal(sig, request_stop)
         with Simulator(bind=bind, project=args.project, hardware_status=args.hardware_status,
                        local_alarms=args.local_alarms, local_recipes=args.local_recipes,
                        rust_backend=rust_backend, trace_encoder=trace_encoder,
                        kop_encoder=kop_encoder) as server:
+            if channel is not None:
+                server.shadow_channel = channel
+                print("Passiver Mischprofil-Standvergleich lokal freigeschaltet.", flush=True)
             print(f"SENTINEL Simulator: http://{server.server_address[0]}:{server.server_port}", flush=True)
             if rust_backend is not None:
                 print("Rust-Kern geladen · automatische Auswahl für BOOL, KOP, FUP, Analog und PID.", flush=True)
@@ -1712,8 +1793,12 @@ def main(argv=None):
     except (RetainError, _CycleTimeout) as exc:
         parser.exit(1, f"SENTINEL Simulator: {exc}\n")
     finally:
-        for sig, handler in previous.items():
-            signal.signal(sig, handler)
+        try:
+            if channel is not None:
+                channel.close()
+        finally:
+            for sig, handler in previous.items():
+                signal.signal(sig, handler)
 
 
 if __name__ == "__main__":

@@ -1984,6 +1984,91 @@ verwenden. Der Leser erkennt keine absichtliche Fälschung.
   seine Sperre, den Abschlussbericht und seinen Exitcode prüfen. Auch ein
   abgebrochener Versuch kann zuvor einen passenden Stand geliefert haben.
 
+### Passiver Standvergleich in der Engineering-API
+
+Der Engineering-Simulator kann **anstelle** von `shadow_status.py` der
+einzige Leser des [Standkanals](#lokaler-standkanal-ohne-prozesswerte)
+sein. Standardmäßig gibt es keinen Zugriff. Keine Weiterleitung an
+Live- oder HMI-Dienst. Die API vergleicht nur, sie überträgt kein
+Projekt und kann den Nullversuch weder starten noch stoppen.
+
+**Voraussetzungen für einen gesondert freigegebenen lokalen Aufbau:**
+
+1. Vor dem Start eine feste, vertrauenswürdige Mischprofildatei als
+   Offline-Referenz wählen. Das ist **nicht** das Simulatorprojekt
+   `--project` und nicht die V1-Statusdatei `--hardware-status`.
+2. Dem Engineering-Prozess das eigene, nichtblockierende Leseende der
+   anonymen Linux-Pipe mit Nummer R ≥ 3 vererben (`pass_fds=(r,)`),
+   **nicht** als stdin. Nur dort zusätzlich die Optionen
+   `--bind 127.0.0.1 --local-shadow-status R PROFIL` jeweils einmal
+   angeben. Das Schreibende gehört nur dem separat bestätigten Dienst.
+   Keine parallele Auswertung durch den CLI-Leser. Die API öffnet
+   keinen zusätzlichen Port und richtet keinen Schreiber ein.
+3. Der Server prüft Pipe und Referenz vor dem HTTP-Start. Er lädt die
+   Datei nur einmal und behält ihre Prüfsummen. Eine spätere Änderung
+   am Dateipfad hat keine Wirkung. Bei Kanalende gibt es keine
+   automatische Neubindung. Für einen neuen Versuch neue Pipe und
+   neue, ausdrücklich gewählte Referenz verwenden.
+
+**Anfrage:** `POST /api/shadow-status` ohne Parameter. Der Planhash
+steht im JSON-Body, nicht in der URL. Nur lokale Gegenstelle und Bindung
+`127.0.0.1`, genau ein lokaler Host mit Port und passender HTTP-Origin,
+UTF-8 `application/json` mit eindeutiger Länge bis 128 Bytes. Der einzige
+Schlüssel `plan_sha256` bindet die Abfrage an den kanonischen Plan samt
+ST der **Offline-Referenz**, nicht an den unbekannten Stand im Dienst.
+Beispiel für `examples/mischprofil.shadow.json`:
+
+```json
+{"plan_sha256":"e2e9c6338f4690b3e4f608103e91a7ea300dffb071bfcc9290e5f1dcd598706f"}
+```
+
+**Antwort 200**, beispielsweise mit künstlicher Lauf-ID:
+
+```json
+{"run":"0000000000000000","phase":"NULL","scans":2,"rounds":4,"age_ns":12000000,"same_file":false,"same_plan":true}
+```
+
+- `same_file` vergleicht die **ursprünglichen Dateibytes im Dienst**
+  mit der beim Serverstart gelesenen Datei, **nicht** mit einer neuen
+  Browser-Serialisierung. `same_plan` vergleicht Master, geordnete
+  Stationen und unveränderten ST-Text. Im Beispiel ist die Darstellung
+  verschieden, der Inhalt dieses Plans gleich.
+- `run` kennzeichnet nur den Versuch. Kein RAM-Auswahlcode, keine
+  Hashes, Pfade, E/A-Wörter, ST-Texte oder Startberechtigungen in der
+  Antwort. `NULL` ist die Phase des Zwischenstands, kein RUN- oder
+  AUS-Nachweis. `scans` ist immer kleiner als `rounds`.
+- `age_ns` ist das Alter seit Scanstart bei der ersten Serverprüfung.
+  Vor der ersten HTTP-Ausgabe prüft der Server **dieselbe** Meldung
+  erneut, auch nach dem Headeraufbau. Kein Leser-Lock während der
+  HTTP-Ausgabe. Für eine Anzeige mindestens die gesamte Anfragedauer
+  und die seither vergangene Zeit dazurechnen; ab 300 ms, bei falscher
+  Zuordnung, ungültiger Uhr oder ausgebliebener Antwort verwerfen.
+- 400: ungültige Anfrage. 403: lokaler Zugriff nicht bestätigt.
+  404: nicht eingeschaltet oder falscher Pfad. 409: der angefragte
+  Entwurf passt nicht zur **Offline-Referenz**; keine Auskunft über
+  den Dienst. 503: kein bestätigter Zwischenstand, etwa bei belegtem
+  Leser, Datenwechsel während der Antwort, Zeitablauf oder Pipe-Ende.
+  Bei Fehlern keine frühere Übereinstimmung weiter anzeigen.
+
+**Grenzen:** Nur auf einem vertrauenswürdigen lokalen System verwenden.
+Host, Origin und bekannter Planhash sind keine Benutzeranmeldung.
+Lokale Programme können Anfragen nachbilden und Planvermutungen prüfen.
+Keine Portweiterleitung oder Freigabe über einen Proxy. Zwischen dem
+Lesen von `stop` im Dienst und dem Schließen des Schreibendes kann noch
+eine Momentaufnahme eintreffen. Auch die letzte Prüfung und der Beginn
+der HTTP-Ausgabe sind nicht atomar. Ein Simulator-STOP ist kein STOP
+des getrennten Dienstes. Dessen Abschluss und Sperre separat prüfen.
+
+**Offline prüfen** ohne Listener oder Geräte:
+
+```sh
+python3 -B -m unittest -v test_shadow_status_api test_shadow_status test_shadow_service
+```
+
+`test_shadow_status_api.py` verwendet anonyme Pipes, Speicherbus und
+HTTP-Handler mit Bytepuffern. Der optionale native Paketfall benötigt
+die lokal gebaute Bibliothek. Kein Nachweis einer realen HTTP-Verbindung.
+
 ### Kopierten Dienststand lokal vergleichen
 
 Ohne Bus und ohne Dienst ausprobieren:

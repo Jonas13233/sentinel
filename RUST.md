@@ -48,6 +48,15 @@ Adapterzugriff, keine Änderung an Scan oder ABI und kein Geschwindigkeitsanspru
 `test_shadow_status.py` prüft auch den Fall eines nativ ausgeführten
 Mischpakets bei lokal gebautem Kern.
 
+Beim [Engineering-Vergleich](PROFIBUS.md#passiver-standvergleich-in-der-engineering-api)
+teilt sich der HTTP-Dienst genau einen Python-Leser. Die Kanalsperre
+schützt den nichtblockierenden Pipe-Abruf und das gemerkte Ergebnis,
+nicht die Ausgabe an den Browser. Die erneute Prüfung im Python-Handler
+nach der Headerbildung muss dieselbe Meldung erkennen und das Kanalende
+berücksichtigen. Ein zweiter Leser in Rust könnte Meldungen verbrauchen,
+ohne den letzten HTTP-Übergabepunkt kontrollieren zu können. Keine
+Änderung am Scanpfad oder an der Rust-ABI.
+
 Die [Sperre des Mischprofillaufs](PROFIBUS.md#wiederanlaufsperre-für-mischprofile)
 bleibt auch während der Abschlussausgabe gesetzt. Erst nach Adapterschluss
 prüft `console_output.py` Schreibmenge und Pufferleerung der lokalen

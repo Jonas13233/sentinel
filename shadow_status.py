@@ -9,6 +9,7 @@ import re
 import select
 import stat
 import sys
+from threading import Lock
 from time import monotonic_ns
 from typing import NamedTuple
 
@@ -187,7 +188,9 @@ class Observer:
                 raise ValueError("Standmeldung aus der Zukunft.")
             if self._ready(0):
                 return None
-            return item if now < item.start + _FRESH_NS else None
+            # Auch während der letzten Pipe-Abfrage kann die Altersgrenze
+            # verstreichen. Die Startzeit nie erneuern.
+            return item if self._now() < item.start + _FRESH_NS else None
         except (ValueError, OSError):
             self.ended = True
             raise
@@ -198,6 +201,59 @@ class Observer:
         return (f"Momentaufnahme · Lauf {item.run} · RAM-Stand {item.installation} · {_PHASE} · "
                 f"{item.scans}/{item.rounds} Scans · Datei {source} · Plan und ST {target}"
                 " · kein Betriebs- oder AUS-Nachweis")
+
+
+class EngineeringChannel:
+    """Ein Pipe-Leser für alle lokalen Anfragen. Keine Sperre des Simulators."""
+
+    def __init__(self, fd, path, stopping):
+        if type(fd) is not int or not 3 <= fd <= 0x7fffffff:
+            raise ValueError("Separates Leseende ab 3 erforderlich.")
+        info = _pipe(fd, os.O_RDONLY)
+        if any(os.path.samestat(info, os.fstat(other)) for other in (0, 1, 2)):
+            raise ValueError("Standkanal darf keine Standardleitung mitbenutzen.")
+        self._lock = Lock()
+        self._stopping = stopping
+        self._fd = fd
+        try:
+            os.set_inheritable(fd, False)
+            self._reader = Observer(fd, read_regular_file(path, MAX_BYTES))
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self):
+        with self._lock:
+            fd, self._fd = self._fd, None
+            if fd is not None:
+                os.close(fd)
+
+    def matches(self, plan):
+        return self._reader.target == plan
+
+    def sample(self):
+        # Auch die Schlussprüfung darf nicht hinter einem zweiten Abruf warten.
+        if not self._lock.acquire(blocking=False):
+            return None
+        try:
+            if self._fd is None or self._stopping():
+                return None
+            reader = self._reader
+            item = reader.current()
+            if item is None:
+                return None
+            # Zeit derselben Prüfung, nach der abschließenden HUP-Abfrage.
+            age = reader._seen - item.start
+            if self._stopping():
+                return None
+            return item, dict(run=item.run, phase="NULL", scans=item.scans, rounds=item.rounds,
+                              age_ns=age, same_file=item.source == reader.source,
+                              same_plan=item.target == reader.target)
+        except (ValueError, OSError):
+            self._reader.ended = True
+            return None
+        finally:
+            self._lock.release()
 
 
 def main(argv=None):
