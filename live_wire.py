@@ -149,7 +149,7 @@ class _DiagnosticLink:
         fdl = self._fdl.FdlTelegram
         frames = []
         while raw:
-            size = fdl.getSizeFromRaw(raw)
+            size = fdl.getSizeFromRaw(bytes(raw))
             if not 0 < size <= len(raw):
                 raise WireError(f"S{address}: Antwort verstümmelt oder mehrdeutig.")
             part, raw = raw[:size], raw[size:]
@@ -157,6 +157,8 @@ class _DiagnosticLink:
                 frame = fdl.fromRawData(part)
             except self._fdl.FdlError as exc:
                 raise WireError(f"S{address}: Ungültiger FDL-Rahmen.") from exc
+            if frame.sd != fdl.SD4 and frame.fc is not None and type(frame.fc) is not int:
+                raise WireError(f"S{address}: Ungültiges FDL-Steuerfeld.")
             if frame.sd == fdl.SD4 or (frame.fc is not None and
                     (frame.fc & (fdl.FC_REQ | fdl.FC_STYPE_MASK)
                      or (frame.da, frame.sa) != (self._master, address))):
@@ -219,13 +221,20 @@ class _DiagnosticLink:
             chunk = self._serial.read(min(256, max(1, self._serial.in_waiting)))
             if chunk:
                 data.extend(chunk)
+                # read() kann noch innerhalb des Fensters beginnen und
+                # erst an oder nach seiner Grenze Bytes zurückgeben.
+                received = monotonic()
+                if not received < end:
+                    self._activity("Empfang nach Ablauf des Antwortfensters.")
                 if len(data) > 256:
                     self._activity("Zu viel Empfang für eine einzelne Antwort.")
-                size = fdl.getSizeFromRaw(data)
+                # Der Größenleser darf den Empfang vor einer unabhängigen
+                # Rohprüfung weder ändern noch die Fehlerspur leeren.
+                size = fdl.getSizeFromRaw(bytes(data))
                 if diagnostic and data[0] == fdl.SD2 and (len(data) < 3 or size > len(data)):
                     end = hard_end
                 else:
-                    end = min(hard_end, monotonic() + _GUARD)
+                    end = min(hard_end, received + _GUARD)
         return self._frames(data, address) if data else None
 
     def _accepted(self, request):

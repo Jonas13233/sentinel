@@ -333,6 +333,58 @@ Das ist ein künstlicher Blockierfall, **keine normale STOP-Latenz**.
 Keine Messung von HTTP, Scans, Pi oder Bus; andere Lock-Nutzer, GIL und
 Betriebssystem können STOP weiterhin verzögern.
 
+## FDL-Antworten
+
+`--rust-fdl` ist standardmäßig aus. Nur [Mischprofil und Typabgleich](PROFIBUS.md#fdl-antworten-im-mischprofil-gegenprüfen)
+können die Gegenprüfung wählen, nicht der Live-Schützprüfstand oder der
+feste DPM1-Runner. Ohne das neue Symbol bleibt der bisherige Betrieb
+möglich; bei ausdrücklicher Auswahl scheitert das Laden vor dem Start.
+
+- `fdl_reply.rs`: `sentinel_fdl_reply_v1` erhält den Zeiger auf genau
+  einen Empfangspuffer, dessen explizite Länge (1–255 Bytes), Master-
+  und Stationsadresse. Kein Speicher bleibt gebunden. Rückgabe 0 bei
+  Ablehnung, sonst ein `u32` mit SD, FC und beiden Erweiterungslängen
+  (DAE, SAE) vom höchstwertigen zum niedrigstwertigen Byte.
+- Nur einzelne Kurzquittung SC oder SD1/SD2/SD3; keine Token, zusätzlichen
+  Rahmen oder abgeschnittenen Daten. Für adressierte Antworten prüft
+  Rust unabhängig Länge, Begrenzungszeichen, FCS (Bytesumme modulo 256),
+  Adressen, Slave-Antwort und Ende jeder Adresserweiterung. Der
+  Prüfpfad fordert das obere FC-Halbbyte null und verwirft bei SD1
+  Erweiterungsbits ohne Erweiterungsdaten. Ob der Antworttyp und die
+  Nutzdaten zum angeforderten DP-Dienst passen, wird weiterhin separat
+  geprüft.
+- `dp_diagnosis.MixedDiagnosticLink` gibt dem bestehenden Decoder eine
+  Arbeitskopie. `rust_fdl.py` vergleicht die nach Rust-Feldgrenzen
+  aufgeteilten Empfangsbytes und die Steuerfelder mit der unveränderlichen
+  Decoderkopie. Nur diese geprüfte Kopie geht weiter. Der Python-Transport
+  prüft danach ausstehenden Empfang, STOP und Fristen am jeweiligen
+  Zugriffspunkt. Die FDL-Prüfung läuft nicht in `Runtime.scan()`.
+
+Formatreferenz: pyprofibus 1.13, [Rahmenkennungen und Adressen](https://github.com/mbuesch/pyprofibus/blob/pyprofibus-1.13/pyprofibus/fdl.py#L145-L167),
+[Längen](https://github.com/mbuesch/pyprofibus/blob/pyprofibus-1.13/pyprofibus/fdl.py#L230-L246),
+[FCS und Rahmenfelder](https://github.com/mbuesch/pyprofibus/blob/pyprofibus-1.13/pyprofibus/fdl.py#L293-L414),
+[Slave-Diagnose](https://github.com/mbuesch/pyprofibus/blob/pyprofibus-1.13/pyprofibus/dp.py#L330-L345).
+Quelltextvergleich, kein Test mit installiertem Treiber.
+
+Nach dem Bau ohne Netz oder Geräte:
+
+```sh
+python3 -B -m unittest -v test_rust_fdl test_dp_identify test_dp_shadow test_wire_stop
+taskset -c 3 python3 -B bench_rust_fdl.py
+```
+
+Lokaler Vergleich (Linux x86-64, Python 3.14.10, rustc 1.100.1,
+`-O -C codegen-units=1`): drei synthetische Stationen, zwei Rechenrunden.
+Jeweils vollständiger Aufruf von `_ShadowLink.run` mit kontrollierter
+Buszeit, 33 Antworten inklusive sechs Kurzquittungen und 18 DX, Scan,
+Aufzeichnung und STOP. Gleiche Anfragen, Zeitabstände und Rechenwerte
+geprüft. Median aus acht rotierenden Blöcken zu je 128 Läufen,
+zweite Hälfte in umgekehrter Reihenfolge. µs pro Lauf **ohne → mit**
+FDL-Gegenprüfung: Python-Scan **433,86 → 554,18**, erzwungener Rust-Scan
+**426,17 → 571,15**. Die Zusatzprüfung kostet in beiden Fällen Zeit.
+Speicherdoppel mit synthetischen Rohbytes und vorgegebenen Decoderfeldern;
+keine Messung von pyprofibus, serieller Übertragung, Pi oder Echtzeit.
+
 ## DP-Standarddiagnose
 
 `dp_identify.py` und `dp_shadow.py` können unabhängig von `--rust-scan`

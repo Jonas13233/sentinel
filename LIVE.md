@@ -351,6 +351,8 @@ Für die Abschaltprüfung sind drei Fälle zu unterscheiden:
 3. **Bus nicht eindeutig exklusiv:** Unerwartete Bytes vor dem Schreiben
    oder nach dem Antwortfenster, ein fremder Master oder ein nicht eindeutig
    dekodierbarer FDL-Puffer sperren weitere Telegramme dieser Verbindung.
+   Maßgeblich ist die Rückkehr des Leseaufrufs mit Daten. Kommen die letzten
+   Bytes erst an oder nach der Frist zurück, ist die Antwort nicht bestätigt.
    Das gilt auch für Abschaltnullen. Selbst ein einzelner defekter Rahmen
    kann weiteren Verkehr verdecken. Eine spätere Empfangspause klärt das
    nicht. **Ein vorheriges EIN kann noch wirken. Unabhängig physisch

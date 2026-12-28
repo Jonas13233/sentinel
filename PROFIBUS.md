@@ -335,6 +335,43 @@ zweimal die passende Identnummer hatte. Er bestätigt keine Betriebsbereitschaft
   gespeicherten Zeilen nur die sechs wiedergegebenen Standardbytes,
   nicht den FDL-Rahmen oder erweiterte Blöcke.
 
+### FDL-Antworten im Mischprofil gegenprüfen
+
+Die optionale [Rust-FDL-Prüfung](RUST.md#fdl-antworten) vergleicht den
+empfangenen Rahmen mit den Feldern des FDL-Decoders, **bevor** der
+Typabgleich oder Nullversuch sie verwendet. Das ist eine andere Prüfung
+als `--rust-diagnosis`: Diese vergleicht die sechs Standardbytes mit der
+DP-Diagnose. Beide Optionen sind unabhängig voneinander und von
+`--rust-scan`. Sie ersetzen keine Freigabe und schalten keinen Adapter ein.
+
+Nach dem lokalen Bau die Verfügbarkeit ohne Port prüfen:
+
+```sh
+python3 -B dp_identify.py examples/mischprofil.shadow.json --rust-fdl
+python3 -B dp_shadow.py examples/mischprofil.shadow.json --rust-fdl
+```
+
+Erwartet: **Rust-FDL-Prüfung geladen** und **Nur Plananzeige**. Dabei
+wird keine Antwort empfangen. Die historische `--replay`-Zeile enthält
+keinen FDL-Rahmen und lässt sich nicht mit `--rust-fdl` kombinieren.
+
+Bei einem separat freigegebenen Versuch gilt die Option auch für die
+Kurzquittungen, die Vorrunden und den Abschluss des Mischprofils. Eine
+Kurzquittung hat weiterhin **keine Adresse**. Übereinstimmung beweist
+weder die Herkunft einer Antwort noch ihre Aktualität. Ein Widerspruch
+oder Ausfall der gewählten Prüfung beendet den Versuch ohne Erfolgsbeleg.
+Auf dieser Verbindung folgt dann **kein weiteres Telegramm**, auch
+kein Abschluss-Nulltransfer. Vor Ort unabhängig abschalten und prüfen.
+Ein formal eindeutiger, aber für die Station zu kurzer DX-Datenbereich
+bleibt dagegen ein Fehler des Datenaustauschs: Soweit der Bus eindeutig
+bleibt, werden die vorgesehenen Abschlussrunden weiterhin versucht.
+
+Die gemeinsame Empfangsprüfung von Typabgleich, Mischprofil und Live
+berücksichtigt auch die Rückkehr aus dem Leseaufruf. Empfangene Bytes
+müssen **vor** Ende des jeweiligen Fensters vorliegen. Ein verspäteter
+Rest kann nicht nachträglich eine gültige Antwort vervollständigen.
+Das gilt auch ohne Rust. Ein leerer Leseaufruf ist kein Fremdverkehr.
+
 ### Prüfung der Standardbytes im Mischprofil
 
 `dp_identify.py` und `dp_shadow.py` sichern vor dem DP-Decoder die ersten

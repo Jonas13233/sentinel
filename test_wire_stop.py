@@ -190,6 +190,22 @@ class WireReceiveTests(unittest.TestCase):
                 self.assertEqual(medium.outputs[medium.trip_index:], [1] if ambiguous else [1, 0, 0])
                 self.assertEqual("AUS über S3.I1 verifiziert" in message, not ambiguous)
 
+    def test_read_returns_bytes_after_reply_window_on_first_on(self):
+        medium = FakeSerial("inside write")
+        wire = FakeCodecWire(medium)
+        read = medium.read
+
+        def delayed(size):
+            if medium.active_request and medium.rx:
+                medium.advance(.050)  # Mit dem Lesen 60 ms statt weniger als 55 ms.
+            return read(size)
+
+        medium.read = delayed
+        message = self.run_fault(medium, wire, "AUS nicht eindeutig")
+        self.assertTrue(wire._contended)
+        self.assertEqual(medium.outputs[medium.trip_index:], [1])
+        self.assertNotIn("AUS über S3.I1 verifiziert", message)
+
     def test_receive_during_last_feedback_decode_disallows_off_confirmation(self):
         medium = FakeSerial("inside write")
         wire = FakeCodecWire(medium)

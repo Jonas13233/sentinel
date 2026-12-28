@@ -262,7 +262,7 @@ class _ShadowLink(MixedDiagnosticLink):
             return trace
 
 
-def _run(port, scan, rounds, *, events=None, service=False, diagnosis=None):
+def _run(port, scan, rounds, *, events=None, service=False, diagnosis=None, fdl=None):
     stopped = False
 
     def stop(signum, frame):
@@ -280,6 +280,7 @@ def _run(port, scan, rounds, *, events=None, service=False, diagnosis=None):
                 raise _Stop()
             link = _ShadowLink(pinned, scan, events, progress)
             link.diagnosis_check = diagnosis
+            link.fdl_check = fdl
             link._open_cancel = cancel
             with link:
                 return link.run(rounds, cancel)
@@ -316,6 +317,7 @@ def main(argv=None):
     parser.add_argument("--rounds", type=int, action="append")
     parser.add_argument("--rust-scan", action="store_true")
     parser.add_argument("--rust-diagnosis", action="store_true", help="Standarddiagnose zusätzlich mit Rust prüfen")
+    parser.add_argument("--rust-fdl", action="store_true", help="FDL-Antworten zusätzlich mit Rust prüfen")
     args = parser.parse_args(argv)
     active = args.port is not None or args.rounds is not None
     if args.service and not (args.console and active):
@@ -329,6 +331,11 @@ def main(argv=None):
         port, rounds = args.port[0], args.rounds[0]
     job = None
     try:
+        fdl = None
+        if args.rust_fdl:
+            from rust_fdl import RustFDL
+            fdl = RustFDL()
+            print("Rust-FDL-Prüfung geladen.")
         diagnosis = RustDiagnosis() if args.rust_diagnosis else None
         if diagnosis is not None:
             print("Rust-Gegenprüfung der Standarddiagnose gewählt.")
@@ -379,7 +386,7 @@ def main(argv=None):
             raise ValueError("Keine Bestätigung. Kein Adapter geöffnet.")
         events = ShadowEvents(digest, job.installation if job else None, target_digest=target_digest)
         try:
-            trace = _run(port, scan, rounds, events=events, service=args.service, diagnosis=diagnosis)
+            trace = _run(port, scan, rounds, events=events, service=args.service, diagnosis=diagnosis, fdl=fdl)
         except (Exception, KeyboardInterrupt, SystemExit) as exc:
             events.failed(exc)
             print(events.report(), file=sys.stderr)

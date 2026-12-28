@@ -1,6 +1,6 @@
 """Mischprofil: Standardbytes gegen den DP-Decoder und optional Rust prüfen."""
 
-from typing import NamedTuple
+from typing import NamedTuple, Optional
 
 from live_wire import _DiagnosticLink, WireError
 
@@ -67,11 +67,50 @@ class RustDiagnosis:
         return (result >> 8, result & 255) if result else None
 
 
+class _Reply(NamedTuple):
+    sd: int
+    da: Optional[int]
+    sa: Optional[int]
+    fc: Optional[int]
+    dae: bytes
+    sae: bytes
+    du: Optional[bytes]
+
+
+def _octets(data):
+    if type(data) not in (bytes, bytearray) or len(data) > 246:
+        raise ValueError("Ungültiges FDL-Datenfeld.")
+    return bytes(data)
+
+
 class MixedDiagnosticLink(_DiagnosticLink):
     """Nur für Typabgleich und Mischprofil-Nullversuch, nicht den Live-Prüfstand."""
 
     _standard_only = False
     diagnosis_check = None
+    fdl_check = None
+
+    def _frames(self, raw, address):
+        check = self.fdl_check
+        if check is None:
+            return super()._frames(raw, address)
+        # Dem bisherigen Decoder nur eine Arbeitskopie geben. Das Original
+        # bleibt auch für die Empfangssperre in _exchange unangetastet.
+        image = bytes(raw)
+        try:
+            decoded = super()._frames(bytearray(image), address)
+            # Nur die tatsächlich gegengeprüften Felder an DP weitergeben,
+            # keine veränderlichen Puffer des Decoders.
+            frame = _Reply(decoded.sd, decoded.da, decoded.sa, decoded.fc, _octets(decoded.dae),
+                           _octets(decoded.sae), None if decoded.du is None else _octets(decoded.du))
+            matches = check(image, self._master, address, frame)
+        except WireError:
+            raise
+        except Exception as exc:
+            raise WireError(f"S{address}: Rust-FDL-Prüfung fehlgeschlagen.") from exc
+        if matches is not True:
+            raise WireError(f"S{address}: FDL-Empfang nicht durch Rust bestätigt.")
+        return frame
 
     def _decode_diag(self, address, f):
         # Die FDL-Nutzdaten sichern, bevor der DP-Decoder den Rahmen erhält.

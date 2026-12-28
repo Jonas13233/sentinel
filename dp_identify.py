@@ -130,7 +130,7 @@ def _report(raw, rows, *, historical=False):
         print(_comparison_line(raw, rows))
 
 
-def _probe(port, plan, *, check=None):
+def _probe(port, plan, *, check=None, fdl=None):
     stopped = False
 
     def stop(signum, frame):
@@ -151,6 +151,7 @@ def _probe(port, plan, *, check=None):
                 raise _Stop()
             link = _ProfileLink(pinned, plan)
             link.diagnosis_check = check
+            link.fdl_check = fdl
             link._open_cancel = cancelled
             with link:
                 rows = link.identify(cancelled)
@@ -169,9 +170,17 @@ def main(argv=None):
     mode.add_argument("--port", type=Path, action="append", help="Aktive Diagnose nach Bestätigung am Terminal")
     mode.add_argument("--replay", type=Path, action="append", help="Historische Vergleichszeile offline prüfen")
     parser.add_argument("--rust-diagnosis", action="store_true", help="Standarddiagnose zusätzlich mit Rust prüfen")
+    parser.add_argument("--rust-fdl", action="store_true", help="FDL-Antworten zusätzlich mit Rust prüfen")
     args = parser.parse_args(argv)
+    if args.rust_fdl and args.replay is not None:
+        parser.error("--replay enthält keine FDL-Rahmen für --rust-fdl.")
     try:
         raw = read_regular_file(args.profile, MAX_BYTES)
+        fdl = None
+        if args.rust_fdl:
+            from rust_fdl import RustFDL
+            fdl = RustFDL()
+            print("Rust-FDL-Prüfung geladen.")
         check = RustDiagnosis() if args.rust_diagnosis else None
         if check is not None:
             print("Rust-Gegenprüfung der Standarddiagnose gewählt.")
@@ -205,7 +214,7 @@ def main(argv=None):
         if input(f"Zum Bestätigen exakt eingeben: {confirmation}\n") != confirmation:
             print("Abgebrochen. Kein Adapter geöffnet.", file=sys.stderr)
             return 1
-        rows = _probe(port, plan, check=check)
+        rows = _probe(port, plan, check=check, fdl=fdl)
     except (KeyboardInterrupt, EOFError, _Stop):
         print("Diagnose abgebrochen, kein vollständiger Befund.", file=sys.stderr)
         return 1

@@ -1,0 +1,49 @@
+"""Optionale FDL-Gegenprüfung vor der DP-Auswertung, ohne eigenen Transport."""
+
+import ctypes
+
+
+def _equal(field, expected):
+    return type(field) in (bytes, bytearray) and field == expected
+
+
+class RustFDL:
+    def __init__(self):
+        from rust_scan import LIBRARY
+
+        try:
+            self._lib = ctypes.CDLL(str(LIBRARY))
+            self._execute = self._lib.sentinel_fdl_reply_v1
+            self._execute.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.c_uint32]
+            self._execute.restype = ctypes.c_uint32
+        except (OSError, AttributeError) as exc:
+            raise ValueError("Rust-FDL-Prüfung nicht verfügbar. libsentinel_scan.so neu bauen.") from exc
+
+    def __call__(self, raw, master, station, frame):
+        """Rust bestimmt die Feldgrenzen direkt aus dem unveränderten Empfang."""
+        if (type(raw) is not bytes or not 1 <= len(raw) <= 255
+                or type(master) is not int or not 0 <= master <= 125
+                or type(station) is not int or not 0 <= station <= 125 or station == master):
+            return False
+        # Explizite Länge auch bei Nullbytes. Kein Zeiger bleibt im Kern.
+        result = self._execute(raw, len(raw), master, station)
+        if type(result) is not int or not 0 < result <= 0xffffffff:
+            return False
+        sd, fc, dae, sae = result.to_bytes(4, "big")
+        if type(frame.sd) is not int or frame.sd != sd or sd != raw[0]:
+            return False
+        if sd == 0xe5:
+            return (raw == b"\xe5" and not (fc or dae or sae)
+                    and frame.da is frame.sa is frame.fc is frame.du is None
+                    and _equal(frame.dae, b"") and _equal(frame.sae, b""))
+        if (type(frame.da) is not int or frame.da != master or type(frame.sa) is not int or frame.sa != station
+                or type(frame.fc) is not int or frame.fc != fc):
+            return False
+        start = 7 if sd == 0x68 else 4
+        end = start + dae + sae
+        if (end > len(raw) - 2 or not _equal(frame.dae, raw[start:start + dae])
+                or not _equal(frame.sae, raw[start + dae:end])):
+            return False
+        if sd == 0x10:
+            return frame.du is None and len(raw) == 6
+        return sd in (0x68, 0xa2) and _equal(frame.du, raw[end:-2])

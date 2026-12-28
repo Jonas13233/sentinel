@@ -546,7 +546,9 @@ lokal mit dem Entwurf vergleichen. Das synthetische Beispiel zeigt eine
 falsche Bauart, einen Timeout und einen Statusfehler trotz passender Typnummer.
 Ohne Browser lässt sich [dieselbe Zeile am Terminal prüfen](PROFIBUS.md#gespeicherten-typabgleich-am-terminal-prüfen):
 `python3 -B dp_identify.py examples/mischprofil.shadow.json --replay examples/mischprofil.typabgleich.txt`
-(offline, erwarteter Exitcode 1). Eine zusätzliche Rust-Gegenprüfung ist optional.
+(offline, erwarteter Exitcode 1). Die Standardbytes lassen sich mit
+`--rust-diagnosis` gegenprüfen. Die separate [FDL-Gegenprüfung](PROFIBUS.md#fdl-antworten-im-mischprofil-gegenprüfen)
+mit `--rust-fdl` benötigt vollständige Empfangsrahmen, keine kopierte Ergebniszeile.
 
 `python3 -B dp_shadow.py examples/mischprofil.shadow.json` zeigt offline
 den Plan, den Datei-Hash und das Rechenergebnis für Eingänge null.
