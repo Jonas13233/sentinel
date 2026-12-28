@@ -186,7 +186,7 @@ class ShadowTests(unittest.TestCase):
                 calls.append(out.getvalue())
                 return code
 
-            with (patch.object(Path, "is_char_device", return_value=True),
+            with (patch.object(dp, "_pinned_port", nullcontext),
                   patch.object(dp, "_LOCK_ROOT", Path(tmp)),
                   patch.object(dp, "open_bus", return_value=nullcontext(self.bus)) as opening,
                   patch.object(dp, "run", drive), patch.object(dp.signal, "signal"),

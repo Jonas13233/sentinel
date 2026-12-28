@@ -1,6 +1,6 @@
 """Abschluss des festen Runners mit kontrollierter Uhr; weder Port noch Dienst."""
 
-from contextlib import contextmanager, redirect_stdout, redirect_stderr
+from contextlib import contextmanager, nullcontext, redirect_stdout, redirect_stderr
 from io import StringIO
 import json
 from pathlib import Path
@@ -222,8 +222,8 @@ class Shutdown(unittest.TestCase):
     def test_interrupted_stop_still_blocks_data_and_attempts_zero(self):
         switch = self.core.set_mode
 
-        def interrupted(mode):
-            switch(mode)
+        def interrupted(mode, **kwargs):
+            switch(mode, **kwargs)
             if mode == "STOP":
                 raise KeyboardInterrupt
 
@@ -297,7 +297,7 @@ class Terminal(unittest.TestCase):
                     handlers[sig] = handler
                     return previous
 
-                with (patch.object(Path, "is_char_device", return_value=True),
+                with (patch.object(dp, "_pinned_port", nullcontext),
                       patch.object(dp, "_LOCK_ROOT", Path(tmp)),
                       patch.object(dp, "open_bus", opening), patch.object(dp, "run", drive),
                       patch.object(dp, "time", side_effect=lambda: 104.0 if closed else 100.0),

@@ -231,6 +231,30 @@ STOP und prüfen am Speicherbus unter anderem `0 → 65535 → 32769 → 0` als
 berechnete Wörter bei durchgehend null gesendeten Sollwörtern. Die Rust-Variante
 benötigt den [lokal gebauten Scankern](RUST.md).
 
+## Exportiertes Ziel offline prüfen
+
+Nach dem Export des Beispiels aus `examples/et200l-runner.map.json` in
+derselben Shell den Wert **Runner-Ziel SHA-256** aus dem zuvor geprüften
+RAM-Stand verwenden. Nicht aus der jetzt vorliegenden Datei ableiten:
+Sonst würde auch ein versehentlich ausgetauschtes Ziel zu sich selbst passen.
+
+```sh
+python3 -B dp_runner.py "$ziel/runner-v1.json" --check-target \
+  --expected-target-sha256 9a9288d6dd0c5066263d31e063b1c6f1d7b687e9b0a66da09f278c4c1d7ea29c
+```
+
+Erwartet: **V1-Ziel stimmt überein**, STOP, Stationen **5, 9**, derselbe
+Hash und Exitcode 0. Für die Gegenprobe nur die erste Ziffer des
+vorgegebenen Werts von `9` auf `8` ändern: **V1-Ziel weicht ... ab**,
+Exitcode 2. Beide Aufrufe lassen die Datei und eine etwaige Startsperre
+unverändert. Kein Port, kein Scan, keine Statusmeldung.
+
+Anders als `sha256sum` prüft der Runner das [geladene Ziel](PROFIBUS.md#geladenes-v1-ziel):
+JSON-Einrückung und Zeilenendungen im ST dürfen sich unterscheiden.
+Die Prüfung gilt nur für diesen Aufruf. Sie überträgt keinen Stand und
+gibt keinen späteren Start frei. Für einen separat freigegebenen Buslauf
+den [Sollwert erneut vorgeben](PROFIBUS.md#v1-ziel-vor-dem-start-prüfen).
+
 ## Zieltext offline prüfen
 
 Für den **gespeicherten** Entwurfsstand im Projektordner:

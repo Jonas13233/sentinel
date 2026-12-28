@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
+from threading import RLock
 from time import monotonic_ns, perf_counter
 from types import MappingProxyType
 
@@ -1117,6 +1118,7 @@ class Runtime:
         self.set_program(f"S{first}.Q0 := S{first}.I0;")
 
     def _init_state(self, clock_ns):
+        self._mode_change = RLock()
         self._mode = "STOP"
         self._stop_generation = 0
         self._clock_ns = clock_ns
@@ -1496,9 +1498,18 @@ class Runtime:
         self._scan_error = "Zyklusüberwachung: Simulatortakt ausgefallen."
         self._scan_error_code = "TIME"
 
-    def set_mode(self, mode):
+    def set_mode(self, mode, *, expected_stop_generation=None):
         if not isinstance(mode, str) or mode not in ("RUN", "STOP"):
             raise ValueError("Modus muss RUN oder STOP sein")
+        # Nur die Moduswechsel gegeneinander schützen. Scans, Projekt und
+        # Prozessabbild bleiben unter der externen Synchronisation des Aufrufers.
+        with self._mode_change:
+            if (mode == "RUN" and expected_stop_generation is not None
+                    and expected_stop_generation != self._stop_generation):
+                raise ValueError("Runtime-STOP vor dem RUN-Wechsel erkannt.")
+            self._change_mode(mode)
+
+    def _change_mode(self, mode):
         self._mode = mode
         if mode == "STOP":
             self._stop_generation += 1

@@ -1,6 +1,6 @@
 """Fester Runner: lokale V1-Datei, kontrollierte Uhr und ausschließlich Speicherdoppel."""
 
-from contextlib import contextmanager, redirect_stdout, redirect_stderr
+from contextlib import contextmanager, nullcontext, redirect_stdout, redirect_stderr
 from io import StringIO
 import json
 from pathlib import Path
@@ -54,7 +54,7 @@ class Harness(unittest.TestCase):
             return run(*args, clock=bus.clock, pause=bus.pause, **kwargs)
 
         with (TemporaryDirectory() as root, patch.object(dp, "_LOCK_ROOT", Path(root)),
-              patch.object(signal, "signal", install), patch.object(Path, "is_char_device", return_value=True),
+              patch.object(signal, "signal", install), patch.object(dp, "_pinned_port", nullcontext),
               patch.object(dp, "open_bus", dp.open_bus if driver else opening), patch.object(dp, "run", drive),
               redirect_stdout(out), redirect_stderr(err)):
             try:

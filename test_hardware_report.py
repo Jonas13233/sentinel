@@ -145,7 +145,7 @@ class HardwareReportTests(unittest.TestCase):
                 raise OSError("Öffnungsfehler")
             return nullcontext(bus)
 
-        with (patch.object(Path, "is_char_device", return_value=True),
+        with (patch.object(dp_runner, "_pinned_port", nullcontext),
               patch.object(dp_runner, "_LOCK_ROOT", directory),
               patch.object(dp_runner, "open_bus", side_effect=opening) as opened,
               patch.object(dp_runner, "run", drive), patch.object(dp_runner, "atomic_status", publish),
@@ -337,10 +337,10 @@ class HardwareReportTests(unittest.TestCase):
         switch = runtime.set_mode
         stamps, status = [], []
 
-        def delayed_run(mode):
+        def delayed_run(mode, **kwargs):
             if mode == "RUN":
                 bus.now += 0.02
-            switch(mode)
+            switch(mode, **kwargs)
 
         def pause(_):
             bus.now += 0.06 if len(bus.calls) == 1 else 0.01

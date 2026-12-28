@@ -338,9 +338,9 @@ class RunnerTest(unittest.TestCase):
                 def setup(runtime):
                     set_mode = runtime.set_mode
 
-                    def record_mode(mode):
+                    def record_mode(mode, **kwargs):
                         mode_changes.append(mode)
-                        set_mode(mode)
+                        set_mode(mode, **kwargs)
 
                     runtime.set_mode = record_mode
                     if when == "before-run":
@@ -538,8 +538,7 @@ class RunnerTest(unittest.TestCase):
 
     def test_cli_validation_does_not_open_port(self):
         port = self.path.with_name("fake-serial-port")
-        with (patch.object(Path, "is_char_device", autospec=True,
-                           side_effect=lambda path: path == port),
+        with (patch.object(dp, "_pinned_port", side_effect=AssertionError("Portauflösung")),
               patch.object(dp, "open_bus") as open_bus,
               contextlib.redirect_stderr(io.StringIO())):
             for args in (["--duration", "nan"], ["--duration", "inf"], ["--duration", "0"],
@@ -554,8 +553,7 @@ class RunnerTest(unittest.TestCase):
         project = {**PROJECT, "addresses": [5], "program": VAR_PROGRAM}
         self.path.write_text(json.dumps(project), encoding="utf-8")
         port = self.path.with_name("fake-serial-port")
-        with (patch.object(Path, "is_char_device", autospec=True,
-                           side_effect=lambda path: path == port),
+        with (patch.object(dp, "_pinned_port", side_effect=AssertionError("Portauflösung")),
               patch.object(dp, "open_bus") as open_bus):
             for args in ([], ["--enable-outputs"]):
                 with self.subTest(args=args), contextlib.redirect_stderr(io.StringIO()) as stderr:

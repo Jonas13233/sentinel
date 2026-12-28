@@ -617,7 +617,10 @@ Sie übernimmt die gespeicherte Zuordnung erst nach erneuter Prüfung und
 Einmalbestätigung. Originaldatei und übersetztes Runner-Ziel lassen sich
 getrennt vergleichen. Mit `exportieren STAND ORDNER` lässt sich das erneut
 geprüfte [V1-Ziel als neue Datei ablegen](KANALZUORDNUNG.md#v1-datei-aus-dem-ram-exportieren).
-Kein Netzwerkdienst, kein Bus, keine Gerätefreigabe.
+Den Export mit `dp_runner.py DATEI --check-target --expected-target-sha256 HASH`
+[offline prüfen](KANALZUORDNUNG.md#exportiertes-ziel-offline-prüfen).
+Der Sollwert kommt aus der STOP-Konsole. Kein Bus, keine Gerätefreigabe.
+Ein separat freigegebener Buslauf kann [denselben Sollwert vor dem Öffnen prüfen](PROFIBUS.md#v1-ziel-vor-dem-start-prüfen).
 
 ## Virtuelle E/A-Zuordnung (Lernstation)
 

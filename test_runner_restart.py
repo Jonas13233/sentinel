@@ -1,6 +1,6 @@
 """Fester Runner: Startsperre im temporären Verzeichnis, nur Speicherbus."""
 
-from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from contextlib import contextmanager, nullcontext, redirect_stderr, redirect_stdout
 from io import StringIO
 import json
 import os
@@ -68,7 +68,7 @@ class FixedRestart(unittest.TestCase):
             return run(*args, clock=bus.clock, pause=bus.pause, **kwargs)
 
         with (patch.object(dp, "_LOCK_ROOT", self.root),
-              patch.object(Path, "is_char_device", return_value=True),
+              patch.object(dp, "_pinned_port", nullcontext),
               patch.object(dp, "open_bus", opening), patch.object(dp, "run", drive),
               patch.object(signal, "signal", install), redirect_stderr(StringIO()) as err,
               redirect_stdout(output or StringIO()) as out):
@@ -123,7 +123,7 @@ import contextlib, os, sys
 import dp_runner as dp
 from test_dp_runner import FakeBus
 dp._LOCK_ROOT = Path(sys.argv[1])
-Path.is_char_device = lambda _: True
+dp._pinned_port = contextlib.nullcontext
 bus = FakeBus((5,))
 old = dp.run
 stage = sys.argv[3]

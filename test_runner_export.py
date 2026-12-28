@@ -273,7 +273,8 @@ class ExportRoundTrip(unittest.TestCase):
         path = folder / "status.json"
         with patch.object(dp, "time", return_value=1024), patch("hardware_report.time.time", return_value=1024):
             code, message = dp.run(bus, core, addresses, 0.14, shadow=trace,
-                                   clock=bus.clock, pause=bus.pause, publish=dp._status_writer(path, core))
+                                   clock=bus.clock, pause=bus.pause,
+                                   publish=dp._status_writer(lambda row: dp.atomic_status(path, row), core))
             status = read_hardware_report(path)
         self.assertEqual((code, core.mode), (0, "STOP"), message)
         self.assertEqual([rows[1][2] for _, rows in trace.samples], [0, 65535, 32769, 0])

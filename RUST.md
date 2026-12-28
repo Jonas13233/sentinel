@@ -511,6 +511,31 @@ Der [V1-Export](KANALZUORDNUNG.md#v1-datei-aus-dem-ram-exportieren) in
 in `project_versions._export_new`. Eine zweite Parser- oder Dateischnittstelle
 im Rust-Kern ist dafür nicht nötig. Beide Scanpfade lesen dasselbe V1-Ziel.
 
+Dieselbe Bindung prüft auch den [optionalen Sollwert](PROFIBUS.md#v1-ziel-vor-dem-start-prüfen).
+Laden, Port- und Statuspfad, Abbruchprüfung und der an die STOP-Generation
+gebundene RUN-Wechsel bleiben im Python-Aufrufer: Sie müssen schon vor
+dem ersten Scan und auch im Nullbetrieb ohne ST greifen. Die Sperre in
+`Runtime.set_mode()` schützt nur Moduswechsel gegeneinander. Sie ersetzt
+nicht die externe Synchronisation von Programm und Prozessabbild.
+
+Vergleich mit `185b550`, lokal x86-64, CPU 3, zehn Blöcke in wechselnder
+Reihenfolge. Median in µs pro Runde. Eingaben aus `bench_rust_runner.scenario`;
+je Block 2048 vollständige `Runtime.scan()` mit Wortübergabe und separat
+256 Runden `dp_runner.run()` mit `_MemoryBus`, Aufzeichnung, Status in
+einer Liste und STOP. Beide Läufe bilden einmal den Zielhash, nur neu
+mit Sollwertvergleich und gebundenem Ziel. Ohne Datei- oder Portzugriff.
+
+| Stationen / Zuweisungen | Kern | Scan alt → neu | Speicherlauf alt → neu |
+| --- | --- | ---: | ---: |
+| 1 / 1 | Python | 2,71 → 2,69 | 9,80 → 10,16 |
+| 2 / 32 | Python | 25,52 → 25,69 | 36,80 → 37,67 |
+| 2 / 32 | Rust | 4,51 → 4,51 | 15,37 → 15,84 |
+| 16 / 256 | Python | 184,85 → 185,71 | 268,22 → 272,33 |
+| 16 / 256 | Rust | 11,20 → 11,14 | 92,60 → 96,11 |
+
+Der Scan selbst ist unverändert. Der gebundene Speicherlauf war hier
+durchweg langsamer. Keine Aussage zu Pi, Buslaufzeit oder Echtzeit.
+
 ## DP-Eingangsabbild und BOOL in einem Aufruf
 
 Im [Mischprofil](PROFIBUS.md#32-eingänge-offline-nachrechnen) prüft

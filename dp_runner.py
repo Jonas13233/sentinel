@@ -13,11 +13,14 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import signal
 import sys
 from tempfile import NamedTemporaryFile
 from time import monotonic, sleep, time
+from typing import NamedTuple
 
+from live_wire import _pinned_port
 from project_store import build_runtime, canonical_json
 from restart_lock import restart_lock
 from runner_shadow import ScanTiming, ShadowTrace
@@ -347,27 +350,79 @@ def open_bus(port, addresses, *, stop_requested=lambda: False):
         phy.close()
 
 
-def _status_writer(path, runtime):
+class _Target(NamedTuple):
+    """Eine Bindung für Vorprüfung, Busöffnung und optionale Meldungen."""
+
+    addresses: tuple
+    program: str
+    plan: tuple
+    digest: str
+
+    @classmethod
+    def capture(cls, runtime):
+        addresses = runtime.addresses
+        program = runtime.program_text
+        plan = runtime.stateless_assignments()
+        raw = canonical_json(dict(version=1, addresses=addresses, program=program))
+        return cls(addresses, program, plan, hashlib.sha256(raw).hexdigest())
+
+    def matches(self, runtime):
+        return (runtime.program_text is self.program and runtime.addresses == self.addresses
+                and not runtime.uses_locals and runtime.stateless_assignments() is self.plan)
+
+    def check_start(self, runtime, addresses):
+        if (not self.matches(runtime) or addresses != self.addresses
+                or runtime.mode != "STOP" or runtime.stop_generation != 0):
+            raise RunnerError("Geprüftes Runner-Ziel oder STOP-Zustand vor Laufbeginn geändert.")
+
+
+def _status_writer(save, runtime, target=None):
     """Nur für das geladene V1-CLI-Ziel, nicht für beliebige Simulatorprojekte."""
-    program = runtime.program_text
-    addresses = runtime.addresses
-    plan = runtime.stateless_assignments()
-    target = canonical_json(dict(version=1, addresses=addresses, program=program))
-    digest = hashlib.sha256(target).hexdigest()
+    if target is None:
+        target = _Target.capture(runtime)
 
     def publish(status, *, final=False):
-        if (runtime.program_text is not program or runtime.addresses != addresses or
-                runtime.uses_locals or runtime.stateless_assignments() is not plan or
-                tuple(row["address"] for row in status["stations"]) != addresses):
+        if (not target.matches(runtime) or
+                tuple(row["address"] for row in status["stations"]) != target.addresses):
             reason = "Geladenes Runner-Ziel passt nicht zur Statusmeldung."
             if final:
                 # Die alte laufende Meldung durch den inaktiven Abschluss
                 # ohne Zielbeleg ersetzen. Keine erneute Busfreigabe.
-                atomic_status(path, dict(status, message=f"{status['message']} {reason}"))
+                save(dict(status, message=f"{status['message']} {reason}"))
             raise RunnerError(reason)
-        atomic_status(path, dict(status, target_sha256=digest))
+        save(dict(status, target_sha256=target.digest))
 
     return publish
+
+
+def _check_status_path(path, project):
+    if (path.suffix != ".json" or path.is_symlink() or path.resolve() == project.resolve()
+            or (path.exists() and (not path.is_file() or path.samefile(project)))):
+        raise ValueError("--status-file muss eine separate lokale .json-Datei sein.")
+
+
+@contextmanager
+def _status_destination(path, project, parent):
+    """Alle temporären Dateien und Ersetzungen im selben geprüften Ordner."""
+    fd = os.open(path.parent, os.O_DIRECTORY | os.O_PATH | os.O_CLOEXEC)
+    try:
+        anchored = Path(f"/proc/self/fd/{fd}") / path.name
+
+        def check_parent():
+            if not os.path.samestat(parent, path.parent.stat()):
+                raise RunnerError("Ordner der Statusdatei geändert.")
+
+        def save(data):
+            check_parent()
+            atomic_status(anchored, data)
+            check_parent()
+
+        if not os.path.samestat(parent, os.fstat(fd)):
+            raise RunnerError("Ordner der Statusdatei geändert.")
+        _check_status_path(anchored, project)
+        yield save
+    finally:
+        os.close(fd)
 
 
 def atomic_status(path, status):
@@ -497,7 +552,7 @@ def _shutdown(bus, runtime, zeros, clock, pause):
 
 
 def run(bus, runtime, addresses, duration, *, enable_outputs=False, publish=None, publish_final=None, shadow=None,
-        stop_requested=lambda: False, clock=monotonic, pause=sleep):
+        stop_requested=lambda: False, clock=monotonic, pause=sleep, expected_target=None):
     """Ein Lauf ohne Wiederfreigabe. Nach discard_pending liefert poll nur bestätigte Nulltransfers."""
     # Die initiale Runtime steht ohne STOP-Kommando in STOP. Ein ausdrücklicher
     # STOP (auch STOP -> RUN zwischen Prüfungen) verhindert die Freigabe.
@@ -537,6 +592,9 @@ def run(bus, runtime, addresses, duration, *, enable_outputs=False, publish=None
             raise RunnerError(_VAR_UNSUPPORTED)
         if native and shadow is None:
             raise RunnerError("Rust-Scankern nur im Prüfbetrieb mit Nullausgängen erlaubt.")
+        # Auch zwei unterschiedliche Texte können denselben leeren Plan haben.
+        if expected_target is not None and runtime.program_text is not expected_target.program:
+            raise RunnerError("Geprüfter V1-Zieltext während des Laufs geändert.")
         if native != runtime.native_scan_bound or plan is not runtime.stateless_assignments():
             raise RunnerError("Programm oder Kernwahl während des Laufs geändert.")
         if evaluate and (startup_stop or
@@ -563,6 +621,10 @@ def run(bus, runtime, addresses, duration, *, enable_outputs=False, publish=None
     failure = None
     interrupted = False
     try:
+        # Bei einer Änderung während der Öffnung bleibt der reguläre
+        # STOP-/Nullabschluss Pflicht. Danach schützt active_time den Plan.
+        if expected_target is not None:
+            expected_target.check_start(runtime, addresses)
         started = next_status = clock()
         deadline = started + duration
         sync_deadline = min(deadline, started + SYNC_SECONDS)
@@ -596,7 +658,7 @@ def run(bus, runtime, addresses, duration, *, enable_outputs=False, publish=None
                     ready or all(now < last_seen[a] + INPUT_TIMEOUT for a in addresses)):
                 if evaluate and not ready:
                     active_time()
-                    runtime.set_mode("RUN")
+                    runtime.set_mode("RUN", expected_stop_generation=stop_generation)
                 elif not evaluate and runtime.mode != "STOP":
                     runtime.set_mode("STOP")
                 # Pollzeit bleibt beim Eingang. Der Scan beginnt erst nach
@@ -653,11 +715,32 @@ def run(bus, runtime, addresses, duration, *, enable_outputs=False, publish=None
     return code, message
 
 
+def _load_expected(path, expected):
+    from project_versions import read_regular_file
+
+    if len(expected) != 1 or not re.fullmatch("[0-9a-f]{64}", expected[0]):
+        raise ValueError("--expected-target-sha256 genau einmal mit 64 kleinen Hexadezimalzeichen angeben.")
+    # Einmal von einem regulären, festgehaltenen Endpunkt laden. Kein
+    # erneutes Öffnen des Projektnamens zwischen Vergleich und Ausführung.
+    addresses, runtime = decode_project(read_regular_file(path, MAX_PROJECT_BYTES))
+    target = _Target.capture(runtime)
+    if target.digest != expected[0]:
+        raise ValueError("V1-Ziel weicht von der erwarteten Prüfsumme ab. Kein Adapter geöffnet.")
+    target.check_start(runtime, addresses)
+    return addresses, runtime, target
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("project", type=Path, help="Lokales Projekt-JSON (Version 1)")
-    parser.add_argument("--port", required=True, help="Expliziter absoluter serieller Gerätepfad")
-    parser.add_argument("--duration", type=float, default=5.0, metavar="SEKUNDEN",
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument("--port", action="append", metavar="PFAD",
+                        help="Expliziter absoluter serieller Gerätepfad (aktiver Bus)")
+    action.add_argument("--check-target", action="store_true",
+                        help="Nur V1-Ziel mit --expected-target-sha256 vergleichen, ohne Bus")
+    parser.add_argument("--expected-target-sha256", action="append", metavar="HASH",
+                        help="Erwartete Zielprüfsumme aus der STOP-Konsole oder der V1-Vorschau")
+    parser.add_argument("--duration", type=float, metavar="SEKUNDEN",
                         help="Laufzeit inkl. Synchronisation: 1–60 s (Standard 5 s)")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--enable-outputs", action="store_true", help="Echte Sollausgänge freigeben")
@@ -667,28 +750,38 @@ def main(argv=None):
                         help="Nur mit --shadow: lokalen Rust-Kern für größere V1-Programme verwenden")
     parser.add_argument("--status-file", type=Path, help="Optionale lokale JSON-Statusdatei")
     args = parser.parse_args(argv)
+    if args.port and len(args.port) != 1:
+        parser.error("--port darf nur einmal angegeben werden.")
+    if args.check_target and (not args.expected_target_sha256 or args.status_file is not None
+                              or args.duration is not None or args.enable_outputs or args.shadow or args.rust_scan):
+        parser.error("--check-target erfordert --expected-target-sha256 und erlaubt keine Betriebsoptionen.")
     if args.rust_scan and not args.shadow:
         parser.error("--rust-scan ist nur mit --shadow und ohne Ausgangsfreigabe erlaubt.")
     try:
+        if args.duration is None:
+            args.duration = 5.0
         if not math.isfinite(args.duration) or not 1 <= args.duration <= 60:
             raise ValueError("--duration muss zwischen 1 und 60 Sekunden liegen.")
-        port = Path(args.port)
-        if not port.is_absolute() or not port.is_char_device():
+        expected = None
+        if args.expected_target_sha256:
+            addresses, runtime, expected = _load_expected(args.project, args.expected_target_sha256)
+            if args.check_target:
+                print("V1-Ziel stimmt überein. STOP · kein Adapter geöffnet, keine Gerätefreigabe.\n"
+                      f"DP-Stationen: {', '.join(map(str, addresses))}\n"
+                      f"Runner-Ziel SHA-256: {expected.digest}", flush=True)
+                return 0
+        port = Path(args.port[0])
+        if not port.is_absolute():
             raise ValueError("--port muss ein absoluter Pfad zu einem Zeichengerät sein.")
-        addresses, runtime = load_project(args.project)
+        if expected is None:
+            addresses, runtime = load_project(args.project)
         if args.enable_outputs and len(addresses) > 1:
             raise ValueError("Reale Mehrstationen-Ausgänge bleiben ohne Busvalidierung gesperrt.")
         status_path = args.status_file
-        publish = None
         if status_path is not None:
-            if (status_path.suffix != ".json" or not status_path.parent.is_dir() or
-                    status_path.is_symlink() or status_path.resolve() == args.project.resolve() or
-                    (status_path.exists() and
-                     (not status_path.is_file() or status_path.samefile(args.project)))):
-                raise ValueError("--status-file muss eine separate lokale .json-Datei sein.")
-
-            publish = _status_writer(status_path, runtime)
-    except (OSError, ValueError, RecursionError) as exc:
+            status_parent = status_path.parent.stat()
+            _check_status_path(status_path, args.project)
+    except (OSError, ValueError, RecursionError, RunnerError) as exc:
         parser.error(str(exc))
 
     shadow = ShadowTrace() if args.shadow else None
@@ -701,37 +794,51 @@ def main(argv=None):
     def stop_requested():
         return stopped
 
+    def opening_stop():
+        if expected is not None and not stopped:
+            expected.check_start(runtime, addresses)
+        return stopped
+
     message = None
     final_status = {}
     code = 1
 
-    def attempt(arm):
+    def attempt(arm, paths):
         nonlocal code, message
         selection = None
+        publish = None
         with ExitStack() as handlers:
             for sig in (signal.SIGINT, signal.SIGTERM):
                 previous = signal.signal(sig, request_stop)
                 handlers.callback(signal.signal, sig, previous)
+            if status_path is not None:
+                save = paths.enter_context(_status_destination(status_path, args.project, status_parent))
+                publish = _status_writer(save, runtime, expected)
             if args.rust_scan:
                 from rust_scan import RustScan
                 native = runtime.enable_rust_scan(RustScan(), verify_dp_words=True)
                 selection = "Rust" if native else "Python (unterhalb der Rust-Schwelle)"
-            if stopped:
+            if opening_stop():
+                raise RunnerError("Abbruchsignal vor Busöffnung.")
+            # Nur O_PATH, kein serielles Öffnen. Auch beim Konfigurieren
+            # folgt der Treiber nicht erneut dem veränderlichen Portnamen.
+            pinned = paths.enter_context(_pinned_port(str(port)))
+            if opening_stop():
                 raise RunnerError("Abbruchsignal vor Busöffnung.")
             arm()
-            if status_path is not None:
-                # Erst nach exklusivem Erwerb: Ein abgewiesener Parallelstart
-                # darf die Meldung des laufenden Prozesses nicht überschreiben.
-                atomic_status(status_path, dict(timestamp=time(), active=False, stations=[],
-                                                message="Neuer Startversuch · Buslauf nicht bestätigt."))
-            if stopped:
-                raise RunnerError("Abbruchsignal vor Busöffnung. DP-Runner bleibt gesperrt.")
             try:
-                with open_bus(str(port), addresses, stop_requested=stop_requested) as bus:
+                if status_path is not None:
+                    # Erst nach exklusivem Erwerb: Ein abgewiesener Parallelstart
+                    # darf die Meldung des laufenden Prozesses nicht überschreiben.
+                    save(dict(timestamp=time(), active=False, stations=[],
+                              message="Neuer Startversuch · Buslauf nicht bestätigt."))
+                if opening_stop():
+                    raise RunnerError("Abbruchsignal vor Busöffnung.")
+                with open_bus(pinned, addresses, stop_requested=opening_stop) as bus:
                     code, message = run(bus, runtime, addresses, args.duration,
                                         enable_outputs=args.enable_outputs, publish=publish,
                                         publish_final=final_status.update if publish is not None else None,
-                                        shadow=shadow, stop_requested=stop_requested)
+                                        shadow=shadow, stop_requested=stop_requested, expected_target=expected)
             except _FAILURES as exc:
                 code = 1
                 if message is None:
@@ -765,8 +872,8 @@ def main(argv=None):
         # run() meldet auch Fehler ohne Ausnahme. Nur Exitcode 0 nach dem
         # vollständigen Versuch darf den eigenen Eintrag wieder entfernen.
         with restart_lock(_LOCK_ROOT, _LOCK_NAME, "DP-Runner", RunnerError,
-                          release_if=lambda: code == 0) as arm:
-            attempt(arm)
+                          release_if=lambda: code == 0) as arm, ExitStack() as paths:
+            attempt(arm, paths)
     except _FAILURES as exc:
         code = 1
         if message is None:

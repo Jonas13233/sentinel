@@ -18,7 +18,8 @@ bleiben aktiv. Siehe [LIVE.md](LIVE.md).
 Für die Prüfung einer Kanaldatei **ohne Busöffnung** dienen z. B. die
 [lokale Zielvorschau](KANALZUORDNUNG.md#zieltext-offline-prüfen) und die
 [Projektkonsole in STOP](KANALZUORDNUNG.md#lokalen-ram-stand-vergleichen).
-Der Aufruf von `dp_runner.py` ist kein Offline-Prüfbefehl: Auch Nullbetrieb
+Eine exportierte V1-Datei lässt sich mit [`--check-target`](#v1-ziel-vor-dem-start-prüfen)
+offline prüfen. **Mit `--port` ist der Aufruf aktiv:** Auch Nullbetrieb
 kann am realen Bus aktive Ausgänge abschalten.
 
 ## Voraussetzungen
@@ -34,7 +35,7 @@ kann am realen Bus aktive Ausgänge abschalten.
   bestätigten seriellen Adapter. Auf dem bisherigen Prüfstand ist die Umgebung
   unter `/home/a/ET200L-PROFIBUS/.venv` installiert. Keine zwei Masterprozesse
   gleichzeitig auf denselben Adapter starten.
-- Für alle Betriebsarten des festen Runners ist der
+- Für alle Busläufe des festen Runners ist der
   [geschützte Sperrordner](#wiederanlaufsperre-des-festen-runners)
   erforderlich. Die Offline-Vorschau und die STOP-Konsole benötigen ihn nicht.
 
@@ -1142,6 +1143,46 @@ Offline: `python3 -B -m unittest -v test_runner_restart test_runner_shutdown tes
 Temporäre Ordner, Kindprozesse, kontrollierte Zeit und Speicherbus;
 kein Nachweis für Stromausfall, die Pi-Installation oder elektrische Wirkung.
 
+### V1-Ziel vor dem Start prüfen
+
+Die [reine Offline-Prüfung](KANALZUORDNUNG.md#exportiertes-ziel-offline-prüfen)
+verwendet `--check-target --expected-target-sha256 HASH` **statt** `--port`.
+Sie lädt und prüft das Projekt in STOP und beendet sich. Keine Laufzeit-,
+Status- oder Betriebsoptionen, kein Treiber und keine Startsperre.
+
+Für einen **gesondert freigegebenen Buslauf** kann zur bisherigen
+`--port`-Angabe zusätzlich `--expected-target-sha256 HASH` angegeben werden.
+Das ist kein Offline-Aufruf. Den Sollwert aus dem unabhängig geprüften
+Stand übernehmen: **Runner-Ziel SHA-256**, nicht Zuordnungsdatei, RAM-ID
+oder Übernahmecode. Der Wert bestätigt weder die Herkunft noch den
+richtigen Adapter, die Verdrahtung oder die Erlaubnis zum Schalten.
+
+- Genau ein Sollwert, 64 Zeichen aus `0–9` und `a–f`. Mit Sollwert
+  muss das Projekt eine reguläre Datei ohne abschließenden Symlink sein
+  (höchstens 64 KiB). Die CLI prüft das [geladene V1-Ziel](#geladenes-v1-ziel),
+  auch ohne Statusdatei. Bei ungültigem Projekt, ungültigem Sollwert
+  oder Abweichung: Exitcode 2, keine Portauflösung, keine neue Sperre
+  oder Statusmeldung. Eine alte Meldung kann noch sichtbar sein.
+- Bei Übereinstimmung bleibt der gewählte Modus unverändert. Ohne
+  weitere Option bleibt es beim Nullbetrieb. Alle bisherigen Sperren
+  gelten. Der Runner verwendet das einmal geladene Programm, nicht eine
+  später ausgetauschte Datei. Eine Änderung des gebundenen RAM-Ziels
+  oder ein STOP während der Vorbereitung verhindert den regulären Start.
+  Nach Erwerb der Sperre führt ein Fehler zum gesperrten Abschluss.
+- Für alle Busaufrufe den absoluten Portpfad genau einmal angeben.
+  Unter Linux wird der Endpunkt mit `O_PATH` festgehalten und als
+  Zeichengerät geprüft. Erst unter der Wiederanlaufsperre erhält der
+  Treiber den Pfad über `/proc/self/fd`, auch beim erneuten Öffnen zur
+  Konfiguration. Der Statusordner wird ebenfalls über einen offenen
+  Ordnerdeskriptor festgehalten. Ein erkannter Ordnerwechsel ist ein
+  Fehler. Vertrauenswürdiges procfs und stabile, geschützte Verzeichnisse
+  vorausgesetzt. Keine Absicherung gegen Änderungen vor der Auflösung
+  oder Garantie für die physische Geräteidentität.
+
+Offline-Nachweis: `python3 -B -m unittest test_runner_target` mit
+temporären Dateien, kontrollierter Uhr und Speicherbus. Für den
+optionalen Rust-Test den [Scankern](RUST.md) vorher lokal bauen.
+
 ### Geprüfte Kopie am freigegebenen Prüfstand starten
 
 1. Stationsliste und Programm zunächst in der Web-IDE simulieren. STOP, speichern,
@@ -1325,8 +1366,9 @@ Die Tests brauchen weder einen Adapter noch einen laufenden Server.
 
 Eine passende V1-Datei kann die [separate STOP-Konsole exportieren](KANALZUORDNUNG.md#v1-datei-aus-dem-ram-exportieren).
 Die DP-CLI liest bei explizitem Aufruf die dann vorliegende Datei, nicht
-den Konsolen-RAM. Sie kennt die dort angezeigte Prüfsumme nicht. Ein
-gültiges Format allein belegt nicht, dass die Datei unverändert ist.
+den Konsolen-RAM. Ohne [ausdrückliche Vorgabe](#v1-ziel-vor-dem-start-prüfen)
+kennt sie die dort angezeigte Prüfsumme nicht. Ein gültiges Format allein
+belegt nicht, dass die Datei unverändert ist.
 
 - Die CLI lädt ausschließlich Projekt-JSON **Version 1** (`version`,
   `addresses`, `program`), keine V2-Symbolprojekte und keine Dateien des
