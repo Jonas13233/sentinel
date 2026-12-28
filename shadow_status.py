@@ -228,6 +228,10 @@ class EngineeringChannel:
             if fd is not None:
                 os.close(fd)
 
+    @property
+    def reference(self):
+        return self._reader.source, self._reader.target
+
     def matches(self, plan):
         return self._reader.target == plan
 

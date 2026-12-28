@@ -378,8 +378,10 @@ class _ShadowLink(MixedDiagnosticLink):
 
 
 def _run(port, scan, rounds, *, events=None, service=False, diagnosis=None, fdl=None,
-         zero=None, diag_request=None, setup=None, terminal=None, finish=None, status_fd=None):
-    if service != (terminal is not None) or (status_fd is not None and not service):
+         zero=None, diag_request=None, setup=None, terminal=None, finish=None, status_fd=None,
+         engineering=None):
+    if (service != (terminal is not None) or (status_fd is not None and not service)
+            or (engineering is not None and (not service or status_fd is not None))):
         raise WireError("Bedienterminal passt nicht zum Dienstmodus.")
     stopped = False
 
@@ -415,12 +417,15 @@ def _run(port, scan, rounds, *, events=None, service=False, diagnosis=None, fdl=
             if service:
                 from shadow_service import supervise
                 publisher = None
-                if status_fd is not None:
+                if engineering is not None:
+                    publisher = engineering.publisher(events.service_binding, rounds)
+                elif status_fd is not None:
                     from shadow_status import Publisher
                     publisher = Publisher(status_fd, events.service_binding, rounds)
                 try:
+                    check_view = None if engineering is None else lambda: engineering.check_reader(publisher.fd)
                     trace = supervise(exchange, lambda: stopped, terminal, events.service_identity, rounds,
-                                      publisher=publisher)
+                                      publisher=publisher, before_release=check_view)
                 finally:
                     if publisher is not None:
                         publisher.close()
@@ -446,8 +451,11 @@ def main(argv=None):
     source.add_argument("--console", action="store_true", help="Mischprofil explizit in den RAM übernehmen")
     parser.add_argument("--service", action="store_true",
                         help="Begrenzter Vordergrunddienst mit stand/stop während des bestätigten Nullversuchs")
-    parser.add_argument("--stand-fd", type=int, action="append",
+    status = parser.add_mutually_exclusive_group()
+    status.add_argument("--stand-fd", type=int, action="append",
                         help="Nur im Dienst: Zwischenstände ohne E/A an eine eigene nichtblockierende Pipe")
+    status.add_argument("--local-engineering", type=Path, action="append", metavar="PROFIL",
+                        help="Nur im Dienst: lokalen HTTP-Lesezugang mit fester Vergleichsdatei öffnen")
     parser.add_argument("--port", type=Path, action="append")
     parser.add_argument("--rounds", type=int, action="append")
     parser.add_argument("--runden-pruefsumme", action="store_true",
@@ -467,6 +475,8 @@ def main(argv=None):
                                      or not 3 <= args.stand_fd[0] <= 0x7fffffff):
         parser.error("--stand-fd nur einmal im Dienst, mit eigenem Schreibende ab 3.")
     status_fd = args.stand_fd[0] if args.stand_fd else None
+    if args.local_engineering and (not args.service or len(args.local_engineering) != 1):
+        parser.error("--local-engineering nur einmal im Dienst mit einer Referenzdatei.")
     if args.service and not (args.console and active):
         parser.error("--service erfordert --console, --port und --rounds.")
     if active:
@@ -476,7 +486,7 @@ def main(argv=None):
         if sys.stdin is None or sys.stdout is None or not sys.stdin.isatty() or not sys.stdout.isatty():
             parser.error("Interaktive Terminalbestätigung erforderlich.")
         port, rounds = args.port[0], args.rounds[0]
-    job = None
+    job = engineering = None
     writer = sys.stdout
 
     def output(text):
@@ -558,6 +568,18 @@ def main(argv=None):
             if status_fd is not None:
                 output(f"Standkanal FD {status_fd} · nur Zwischenstände und Prüfsummen, keine E/A.")
                 key += f" STAND-FD-{status_fd}"
+            if args.local_engineering:
+                from shadow_engineering import LocalEngineering
+                engineering = LocalEngineering()
+                try:
+                    web_port, source_hash, plan_hash = engineering.start(args.local_engineering[0])
+                except (OSError, ValueError):
+                    raise ValueError("Lokale Standansicht nicht bereit. Referenz und Start prüfen. "
+                                     "Kein Adapter geöffnet.") from None
+                output(f"Standansicht · nur lesen: http://127.0.0.1:{web_port}/#dp-profile")
+                output(f"Serverreferenz Datei SHA-256: {source_hash} · Plan und ST SHA-256: {plan_hash}")
+                output("Nur für diesen Versuch. Kein Bedienweg zum Dienst. Abfrage im Browser separat starten.")
+                key += f" ENGINEERING-{web_port}-{source_hash[:12]}"
         key += " " + secrets.token_hex(8)
         confirmed = (terminal.confirm(key) if args.service
                      else input(f"Zum einmaligen Start exakt eingeben: {key}\n") == key)
@@ -567,6 +589,8 @@ def main(argv=None):
 
         def finish(trace):
             # Erst nach Adapterschluss, noch unter der Wiederanlaufsperre.
+            if engineering is not None:
+                engineering.close()
             events.mark("Versuch beendet · Rechenrunden:", number=trace.count)
             report = trace.report()
             receipt = events.comparison_line(rounds, report=report if args.runden_pruefsumme else None)
@@ -584,7 +608,7 @@ def main(argv=None):
         try:
             receipt = _run(port, scan, rounds, events=events, service=args.service, terminal=terminal,
                            diagnosis=diagnosis, fdl=fdl, zero=zero, diag_request=diag_request, setup=setup,
-                           finish=finish, status_fd=status_fd)
+                           finish=finish, status_fd=status_fd, engineering=engineering)
         except (Exception, KeyboardInterrupt, SystemExit) as exc:
             events.failed(exc)
             print(events.report(), file=sys.stderr)
@@ -604,6 +628,16 @@ def main(argv=None):
     except (ImportError, OSError, ValueError, WireError, ScanError) as exc:
         print(f"Prüflauf fehlgeschlagen: {exc}", file=sys.stderr)
         return 1
+    finally:
+        if engineering is not None:
+            try:
+                try:
+                    engineering.close()
+                except KeyboardInterrupt:
+                    # Nur noch den eigenen Leser einsammeln, niemals den Versuch wiederholen.
+                    engineering.close()
+            except (OSError, ValueError, WireError, KeyboardInterrupt):
+                print("Ende der lokalen Standansicht nicht bestätigt. Vor Ort prüfen.", file=sys.stderr)
 
 
 if __name__ == "__main__":

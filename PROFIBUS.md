@@ -1984,6 +1984,83 @@ verwenden. Der Leser erkennt keine absichtliche Fälschung.
   seine Sperre, den Abschlussbericht und seinen Exitcode prüfen. Auch ein
   abgebrochener Versuch kann zuvor einen passenden Stand geliefert haben.
 
+### Lokale Standansicht direkt mit dem Dienst koppeln
+
+**Standardmäßig aus.** Nur für ein separat freigegebenes lokales
+HTTP- und Bus-Setup mit eigenem Bedienterminal. Kein Aufruf zum
+Ausprobieren am Gerät. Es gelten alle Voraussetzungen des
+[begrenzten Vordergrunddienstes](#begrenzter-vordergrunddienst-für-mischprofile)
+einschließlich unabhängiger Abschaltung. Auch Nullanforderungen sind
+aktiver Busverkehr und können Ausgänge abschalten.
+
+1. Zum freigegebenen Dienstaufruf von `dp_shadow.py` mit `--console`,
+   `--service`, `--port` und `--rounds` **einmal** die Option
+   `--local-engineering PROFIL` ergänzen. PROFIL ist der Pfad zur
+   vertrauenswürdigen Mischprofil-Referenz (reguläre Datei, höchstens
+   64 KiB). Nicht mit `--stand-fd` kombinieren. Kein weiterer Leser,
+   kein separat zu startender Simulator und kein zweiter Master.
+2. RAM-Stand wie bisher prüfen und übernehmen. Erst die Auswahl
+   `nulllauf ID` startet die Leseansicht, **vor** der abschließenden
+   Busbestätigung. Sie verwendet einen freien lokalen TCP-Port und
+   liest die Referenz **einmal**. Der Dienst zeigt die Adresse
+   `http://127.0.0.1:PORT/#dp-profile` sowie beide Referenzprüfsummen.
+   Originaldatei und Plan/ST mit den beabsichtigten Ständen abgleichen.
+   Eine Abweichung der Referenz verhindert den Versuch nicht automatisch:
+   Der Dienst verwendet ausschließlich den ausgewählten RAM-Stand.
+   Bei Unklarheit **nicht bestätigen**.
+3. Die angezeigte Adresse im Browser **auf demselben Rechner** öffnen,
+   das gewünschte Profil im Mischprofil-Editor laden und
+   [Stand abfragen](#dienststand-im-mischprofil-editor-abfragen).
+   Die Seite benutzt die gewohnte Engineering-Oberfläche. Der sichtbare
+   Simulator ist ein **separates STOP-Beispiel** ohne Projektdatei,
+   RETAIN oder Hardwarebericht. Serveraktionen außer dem Standvergleich
+   sind hier gesperrt, auch wenn Schaltflächen sichtbar sind. Der Browser
+   lädt oder installiert nichts im Dienst. Kein Fernzugriff, kein Proxy,
+   keine Weiterleitung. Lokale Anwendungen sind nicht authentifiziert.
+4. Nur nach eigener Startfreigabe den vollständigen Terminaldialog
+   bestätigen. Hinter `DIENST` steht zusätzlich
+   `ENGINEERING-PORT-DATEIKÜRZEL` mit der Portnummer und den ersten
+   zwölf Hexzeichen der Referenz-Prüfsumme. Die alte Bestätigung reicht
+   nicht. Das Zeitfenster der Browserabfrage beträgt 15 Sekunden; bei
+   Bedarf ausdrücklich neu abfragen. **Abfrage beenden** und Schließen
+   des Tabs stoppen den Versuch nicht. Während des Versuchs bleibt
+   `stop` mit Enter am ursprünglichen Terminal maßgeblich.
+5. Die Leseansicht endet mit dem Schreibende der Pipe, auch ohne Browser.
+   Bei Abbruch oder Verbindungsverlust keine alte Anzeige verwerten.
+   Abschlussbericht, Sperrzustand und Exit 0 des Dienstes separat prüfen.
+   Keine automatischen Wiederholungen und keine automatische Entsperrung.
+
+**Prozessgrenzen:** Vertrauenswürdige Linux-Installation mit echtem
+procfs, stabilen Deskriptoren und normaler Kindprozessverwaltung
+(`SIGCHLD` auf Standard, kein anderer Aufsammler). Die Leseansicht
+läuft in einer eigenen Sitzung ohne Bedienterminal. Sie bekommt nur das
+Leseende der Standpipe; eine getrennte Leitung meldet einmalig Port und
+Prüfsummen zurück. Der Dienst verlangt die Bereitschaft vor Ablauf
+von fünf Sekunden. Eine fehlende Meldung, ein erkannter Leserausfall
+vor Freigabe oder eine falsche Bestätigung verhindern das Öffnen
+des Adapters. Prozessstart und Systemaufrufe selbst
+haben keine harte Laufzeitgarantie. Letzte Kontrolle und Freigabe sind
+nicht atomar. Nach der Freigabe wartet der Busarbeiter nie auf HTTP
+oder Kindprozess. Bei voller Pipe kann die Anzeige vorzeitig enden.
+
+Erst nach Adapterschluss wartet der Dienst vor dem Erfolgsbericht bis
+zu zwei Sekunden auf das Ende der Ansicht. Bei Zeitüberschreitung wird
+nur das eigene Anzeigekind beendet und sein Ende erneut geprüft. Ein
+Fehler dabei, ein von null abweichender Exit oder eine notwendige
+Zwangsbeendigung verhindert den Erfolgsbeleg; eine gesetzte Sperre
+bleibt bestehen. Bei ungeklärtem Prozessende vor Ort prüfen.
+
+**Ohne Netzwerk und Bus prüfen:**
+
+```sh
+python3 -B -m unittest -v test_shadow_engineering test_shadow_status_api test_shadow_status test_shadow_service
+```
+
+Die Tests verwenden Prozessdoppel, einen isolierten Kindprozess mit
+Simulator-Doppel, anonyme Pipes, HTTP im Speicher und einen Speicherbus.
+Kein echter Listener und kein Beleg für Gerätebetrieb oder Erreichbarkeit.
+Native Testfälle benötigen die [lokale Bibliothek](RUST.md#bauen-und-prüfen).
+
 ### Passiver Standvergleich in der Engineering-API
 
 Der Engineering-Simulator kann **anstelle** von `shadow_status.py` der

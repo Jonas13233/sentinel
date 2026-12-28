@@ -724,6 +724,11 @@ Keine Prozesswerte oder Befehle; das Beispiel läuft ohne Geräte.
 Alternativ kann die [lokale Engineering-API](PROFIBUS.md#passiver-standvergleich-in-der-engineering-api)
 als einziger Leser eine fest gewählte Datei mit dem Dienst vergleichen.
 Nur mit ausdrücklicher Freischaltung, kein automatischer Start.
+Für einen separat freigegebenen Aufbau kann der Vordergrunddienst mit
+[`--local-engineering PROFIL`](PROFIBUS.md#lokale-standansicht-direkt-mit-dem-dienst-koppeln)
+die Pipe und eine kurzlebige lokale HTTP-Leseansicht selbst einrichten.
+Keine Dienstbefehle im Browser. Das Terminal behält die Startbestätigung
+und den Abbruch; die normale Engineering-Instanz ist nicht beteiligt.
 Im [Mischprofil-Editor](PROFIBUS.md#dienststand-im-mischprofil-editor-abfragen)
 unter **Dienststand · Nur lesen** mit **Stand abfragen** für bis zu
 15 Sekunden vergleichen. **Abfrage beenden** schließt nur die Anzeige.

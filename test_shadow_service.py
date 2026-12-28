@@ -196,7 +196,7 @@ class ServiceTests(unittest.TestCase):
                 raise AssertionError("Kein Bedienbefehl am Testhaltepunkt.")
 
     def invoke(self, *, args=ARGS, answer=None, command=b"stand\n", package=False,
-               package_command=None, late_report=False, copy_stand=False, revision=None):
+               package_command=None, late_report=False, copy_stand=False, revision=None, engineering=None):
         output, error = StringIO(), StringIO()
         if revision is not None:
             prepare = f"{package_command or 'v2-revision-pruefen'} {revision}"
@@ -210,6 +210,9 @@ class ServiceTests(unittest.TestCase):
         rounds = args[-1]
         digest = sha256(self.path.read_bytes() if package else encode()).hexdigest()
         channel = f" STAND-FD-{args[args.index('--stand-fd') + 1]}" if "--stand-fd" in args else ""
+        if engineering is not None:
+            port, reference = engineering
+            channel = f" ENGINEERING-{port}-{reference[:12]}"
         key = f"NULLRUN M0 S1 S2 S3 {rounds} {digest[:12]} {STAND} DIENST{channel} {NONCE}"
         release = self.release
 

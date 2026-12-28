@@ -57,6 +57,16 @@ berücksichtigen. Ein zweiter Leser in Rust könnte Meldungen verbrauchen,
 ohne den letzten HTTP-Übergabepunkt kontrollieren zu können. Keine
 Änderung am Scanpfad oder an der Rust-ABI.
 
+Die [direkte Kopplung](PROFIBUS.md#lokale-standansicht-direkt-mit-dem-dienst-koppeln)
+in `shadow_engineering.py` startet den vorhandenen Python-HTTP-Handler in
+einem getrennten Prozess. Deskriptorübergabe, Bestätigung und Aufräumen
+gehören zur Lebensdauer des Python-Vordergrunddienstes. Kein zweiter
+Terminal- oder Pipe-Leser und kein Kindprozessaufruf im Scan. Ein neuer
+Rust-Prozessmanager würde eine zusätzliche Übergabe von Deskriptoren
+und Startfreigaben benötigen, ohne eine atomare Freigabe zu schaffen.
+`test_shadow_engineering.py` prüft die Kopplung auch mit nativem
+Mischprofil-Scan. Keine Leistungsaussage oder neue ABI.
+
 Die [Standabfrage im Editor](PROFIBUS.md#dienststand-im-mischprofil-editor-abfragen)
 nutzt die vorhandene WebCrypto-Kanonisierung, den strikten JSON-Leser
 und die Browser-Ereignisse für Entwurfswechsel, Zeitprüfung und Abbruch.

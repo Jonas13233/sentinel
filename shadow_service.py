@@ -123,7 +123,7 @@ class Terminal:
             raise WireError("Statusausgabe unvollständig. STOP angefordert.")
 
 
-def supervise(exchange, cancelled, terminal, identity, rounds, *, publisher=None):
+def supervise(exchange, cancelled, terminal, identity, rounds, *, publisher=None, before_release=None):
     """Der Arbeiter besitzt den Adapter bis nach Abschluss und Schließen."""
     progress = Progress()
     release = Event()
@@ -153,6 +153,8 @@ def supervise(exchange, cancelled, terminal, identity, rounds, *, publisher=None
         # Erst nach erfolgreichem Threadstart und erneuter Terminalprüfung
         # darf der Arbeiter den Adapterpfad auflösen.
         thread.start()
+        if before_release is not None:
+            before_release()
         check_start()
         release.set()
         while thread.is_alive() and not cancelled():
