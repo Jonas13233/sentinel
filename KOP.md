@@ -1,4 +1,4 @@
-# Kontaktplan (KOP) · Nur Simulator
+# Kontaktplan (KOP) · Simulator und Offline-Vergleich
 
 Projektversion 3 (V3) ist das erste ausführbare KOP-Profil von SENTINEL. Es ist eine begrenzte, zustandslose Kontaktlogik, kein vollständiger IEC‑61131‑3-Kontaktplan. Jedes Netzwerk hat rechts genau eine Endspule für einen simulierten Ausgang. Die Abschnitte des Netzwerks liegen in Reihe (UND), die Zweige innerhalb eines Abschnitts parallel (ODER), die Kontakte eines Zweigs wieder in Reihe (UND). Ein Schließer leitet bei Eingang 1, ein Öffner bei Eingang 0. Die Spule schreibt das Ergebnis des Netzwerks in jedem RUN-Scan neu; nicht belegte Sollausgänge bleiben 0.
 
@@ -45,9 +45,19 @@ Im **E/A-Monitor** an **Station 5** vor RUN die vier Eingänge auf 0 setzen. **R
 
 **Entwurf als JSON exportieren** lädt `sentinel-projekt.json` herunter. Bei KOP enthält die Datei den aktuellen Entwurf als V3, nicht E/A-Werte oder Betriebsmodus. Ein Export ist kein Nachweis einer erfolgreichen Prüfung. **JSON als Entwurf importieren** liest die Datei und ersetzt nach einer gegebenenfalls nötigen Bestätigung nur den Browserentwurf. Ein KOP-Projekt importieren oder per Import ersetzen ist nur in **STOP** möglich. Die Importprüfung ist nicht die vollständige serverseitige Prüfung: anschließend **KOP prüfen**, in **STOP** speichern und erst bei Bedarf RUN starten. **Serverstand laden** holt bei einem Konflikt den gespeicherten Stand in den Editor; vorher bei Bedarf den eigenen Entwurf exportieren. Import, Profilwechsel und Laden des Serverstands verwerfen offene Operandeingaben nur nach ausdrücklicher Bestätigung. Wer eine Eingabe behalten will, übernimmt sie vorher.
 
-V1 (ST ohne Symbole) und V2 (ST mit Symbolen) bleiben unverändert. [V4 (FUP)](FUP.md) und [V5 (SFC)](SFC.md) sind eigene Grafikprofile. V3 wird ausschließlich aus dem strukturierten Graphen ausgeführt: `program` ist immer der leere String; es gibt keinen parallel gespeicherten oder erzeugten ST-Quelltext und keine automatische Umwandlung. **Zu ST wechseln** verwirft nach Bestätigung nur den Kontaktplan des Entwurfs und öffnet einen leeren ST-Entwurf. Erst das Speichern des vollständigen Projekts in STOP wechselt das Serverprojekt. Dasselbe gilt in Gegenrichtung und beim Import eines anderen Profils. Stationsadressen, Symbole und Logik werden dabei gemeinsam übernommen, nie einzeln oder teilweise. Wer den alten Plan behalten will, exportiert ihn vor dem Wechsel.
+V1 (ST ohne Symbole) und V2 (ST mit Symbolen) bleiben unverändert. [V4 (FUP)](FUP.md) und [V5 (SFC)](SFC.md) sind eigene Grafikprofile. V3 wird ausschließlich aus dem strukturierten Graphen ausgeführt: `program` ist immer der leere String; im V3-Projekt gibt es keinen parallelen ST-Quelltext und keine automatische Umwandlung. **Zu ST wechseln** verwirft nach Bestätigung nur den Kontaktplan des Entwurfs und öffnet einen leeren ST-Entwurf. Erst das Speichern des vollständigen Projekts in STOP wechselt das Serverprojekt. Dasselbe gilt in Gegenrichtung und beim Import eines anderen Profils. Stationsadressen, Symbole und Logik werden dabei gemeinsam übernommen, nie einzeln oder teilweise. Wer den alten Plan behalten will, exportiert ihn vor dem Wechsel.
 
 KOP läuft nur in diesem Simulatorprofil. Keine Kopplung an DP-CLI, PROFIBUS-Geräte oder Hardware-Prüfstand (auch keine Prüfstandsvorschau), keine ST-Bibliothek, kein **Grafischer Logik-Assistent** und keine **Virtuelle E/A-Zuordnung** für ST. KOP unterstützt keine lokalen Werte, Remanenz, Timer, Zähler, Bausteine oder Ausgänge als Kontakte. RUN und STOP hier sind keine Hardwarebefehle; nicht am Live-Prüfstand ausprobieren.
+
+## Getrennter Offline-Vergleich mit dem Mischprofil
+
+`python3 -B profile_map.py --kop examples/kontaktplan.json examples/kontaktplan.kanaele.json`
+prüft am Terminal alle 16 Eingangsbilder des Beispiels. Nur die Kombinationen
+3, 5 und 7 ergeben eine aktive Lampe. Dafür ist eine eigene, ausdrücklich
+geprüfte [Zuordnung zum Mischprofil](PROFIBUS.md#kontaktplan-als-mischprofil-prüfen)
+nötig. Der dort erzeugte ST-Text gehört zu einem **anderen Ziel**, nicht zum
+V3-Projekt. Die private KOP-Auswertung bleibt eine Simulation. Der Vergleich
+ändert weder den Editor noch den Betriebsmodus eines laufenden Dienstes.
 
 ## Dateiformat und Fehlergrenzen
 

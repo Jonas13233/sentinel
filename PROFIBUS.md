@@ -593,6 +593,90 @@ Vorschau und zum ausgewählten Bild und zeigt die Ausgangssymbole an.
 Ein übereinstimmendes Bild belegt weder alle Kombinationen noch die
 Verdrahtung. Das Simulatorprojekt und der RAM-Stand bleiben unverändert.
 
+## Kontaktplan als Mischprofil prüfen
+
+Mit `--kop` liest **nur die lokale Übersetzung** ein V3-Projekt statt
+V2-ST. Der Kontaktplan bleibt unverändert. Ziel ist ein separates
+Einzelprofil mit neu kompiliertem, zustandslosem ST, kein KOP-Programm
+für den Bus. Es wird nichts installiert oder gesendet.
+
+1. [Kontaktplan](examples/kontaktplan.json) und [Kanaldatei](examples/kontaktplan.kanaele.json)
+   vergleichen. Das Beispiel verwendet Master 0 und die synthetischen
+   Stationen S5, S6 und S7, keine ermittelten Geräte. Vorprüfung ohne Port:
+
+   ```sh
+   python3 -B profile_map.py --kop examples/kontaktplan.json examples/kontaktplan.kanaele.json
+   ```
+
+   | Maskenbit | Symbol | KOP-Quelle | Ziel |
+   |---|---|---|---|
+   | 0 | Start | S5.I0 | S7.I31 |
+   | 1 | Freigabe | S5.I1 | S5.I0 |
+   | 2 | Hand | S5.I2 | S7.I16 |
+   | 3 | Sperre | S5.I3 | S6.I15 |
+   | – | Lampe | S5.Q0 | S6.Q15 |
+
+   Erwartet: **16 von 16 Eingangsbildern gleich**. Die Lampe ist nur
+   bei den Masken 3, 5 und 7 EIN. Der Öffner unterbricht beide Zweige.
+   Zieltext: `S6.Q15 := S7.I31 AND (S5.I0 OR S7.I16) AND NOT S6.I15;`
+   Bei Eingängen null bleiben beide Ausgangswörter null. Eine Warnung
+   bei einem anderen Plan bedeutet, dass bereits das Nullbild EIN ergibt.
+   Optional nach [lokalem Rust-Bau](RUST.md#bauen-und-prüfen)
+   `--rust-scan` ergänzen. Das kleine Beispiel bleibt auf beiden Seiten
+   bei Python. Die [gewählten Kerne](RUST.md#kop-und-mischprofil-vergleichen)
+   stehen im Bericht.
+
+2. Nur nach Prüfung von Projekt, Stationen, Kanalbelegung, Zieltext
+   und Nullbild exportieren. Dazu **PRÜFSUMME** durch die vollständige
+   **Prüfsumme für Export** der Vorschau ersetzen. Es gelten dieselben
+   [Datei- und Ordnerbedingungen wie bei V2](#symbolisches-st-als-mischprofil-exportieren).
+
+   ```sh
+   ziel=$(mktemp -d)
+   python3 -B profile_map.py --kop examples/kontaktplan.json examples/kontaktplan.kanaele.json \
+       --export "$ziel" PRÜFSUMME
+   ```
+
+   Der Export prüft beide Dateien und **alle** Kombinationen erneut.
+   Die Prüfsumme bindet die drei Dateiinhalte, nicht die Kernwahl oder
+   eine Person. Bei Änderung der Bytes erneut vorprüfen. Die neue Datei
+   `mischprofil.shadow.json` enthält nur den Zielplan und das Ziel-ST.
+   Sie ersetzt keine bestehende Datei. Quelle und Kanaldatei separat
+   aufbewahren. Webvorschau, Paketkonsole und Paketarchiv für V2 nehmen
+   keine V3-Quelle an.
+
+3. Nur die exportierte Datei mit vorgegebenen **künstlichen** Eingängen
+   nachrechnen, im selben Terminal:
+
+   ```sh
+   python3 -B dp_profile.py S5:0100 S6:0000 S7:00000080 < "$ziel/mischprofil.shadow.json"
+   python3 -B dp_profile.py S5:0100 S6:0080 S7:00000080 < "$ziel/mischprofil.shadow.json"
+   ```
+
+   Die Bytes stehen in Empfangsreihenfolge. Maske 3 ergibt für S6
+   **32768**, Maske 11 mit Sperre **0**. S5 berechnet jeweils 0, S7
+   hat keine Ausgänge. Das ist keine physische Rückmeldung.
+
+**Eigene Pläne:** Das Format der [V2-Kanaldatei](#symbolisches-st-als-mischprofil-exportieren)
+bleibt gleich. `project_sha256` muss zu den exakten V3-Dateibytes passen
+(z. B. lokal mit `sha256sum` prüfen). Ein neu exportierter Browserentwurf
+kann andere Leerzeichen als die Beispieldatei haben. Für jeden benutzten
+Eingang und jede Spule muss es ein Symbol und genau einen expliziten
+Link geben, auch bei direkten Adressen. Mehrere Kontakte am gleichen
+Eingang zählen einmal. Unbenutzte Symbole dürfen bleiben, unbenutzte
+Links nicht. Keine automatische Übernahme gleich nummerierter Kanäle.
+
+Der Abgleich ist auf zwölf verschiedene benutzte Eingänge begrenzt.
+Bei mehr Eingängen wird abgebrochen, nicht stichprobenartig geprüft.
+Die Maskenbits folgen der aufsteigenden Quellstation und Bitnummer.
+Bis vier Eingänge zeigt der Bericht jede Maske, sonst die Anzahl der
+EIN-Bilder pro Spule. Unbelegte Eingänge sind immer null. Eine aus den
+KOP-Zweigen berechnete Wahrheitstabelle gibt die erwarteten Spulenwerte
+vor, auch wenn beide Scans in Rust laufen. Geprüft werden die Eingänge
+und die vollständigen Sollwörter, kein Stromfluss im Ziel-ST und keine
+reale Verdrahtung. Beide privaten Kerne gehen
+nach dem Vergleich in STOP. Fehler oder Abweichungen verhindern den Export.
+
 ## Symbolisches ST als Mischprofil exportieren
 
 Nur Offline-Übersetzung. Anders als beim [festen Runner](KANALZUORDNUNG.md)

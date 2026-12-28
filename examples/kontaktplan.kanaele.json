@@ -1,0 +1,18 @@
+{
+  "format": "sentinel-profile-map",
+  "version": 1,
+  "project_sha256": "9f19e1f20cb611fbc51e9f93201e80184c389d30fdf94e0553988c8bf23b84ec",
+  "master": 0,
+  "stations": [
+    {"address": 5, "ident": 23},
+    {"address": 6, "ident": 23},
+    {"address": 7, "ident": 21}
+  ],
+  "links": [
+    {"symbol": "Start", "address": 7, "port": "I", "bit": 31},
+    {"symbol": "Freigabe", "address": 5, "port": "I", "bit": 0},
+    {"symbol": "Hand", "address": 7, "port": "I", "bit": 16},
+    {"symbol": "Sperre", "address": 6, "port": "I", "bit": 15},
+    {"symbol": "Lampe", "address": 6, "port": "Q", "bit": 15}
+  ]
+}

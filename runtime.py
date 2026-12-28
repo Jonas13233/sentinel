@@ -1448,6 +1448,12 @@ class Runtime:
         self._native_scan = None if evaluate is None else (instructions, initial, evaluate)
         return evaluate is not None
 
+    def kop_plan(self):
+        """Unveränderliche Netzwerke für den Offline-Vergleich, keine Prozesswerte."""
+        if self._mode != "STOP" or self._graph is None or self._graph[0] != "KOP":
+            raise ValidationError("KOP-Projekt Version 3 in STOP erforderlich.", "graph")
+        return self._instructions
+
     def stateless_assignments(self):
         """Unveränderliche BOOL-Zuweisungen für den Offline-Übersetzungsvergleich."""
         if self.uses_locals:

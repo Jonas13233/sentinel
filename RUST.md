@@ -188,6 +188,65 @@ vollem Ring; sechs Blöcke zu 4.096 Folgen) wurde durch den unveränderlichen
 Stand teurer: rund 1,7 → 3,2 µs. Kein Nachweis einer STOP-Frist, eines
 Pi-Zyklustakts oder von Echtzeitverhalten.
 
+## KOP und Mischprofil vergleichen
+
+Bei der [expliziten V3-Übersetzung](PROFIBUS.md#kontaktplan-als-mischprofil-prüfen)
+bleiben Prüfung der Dateien, Kanalauflösung und Erzeugung des Zieltexts
+in Python. Sie verwenden den bestehenden KOP-Compiler und ST-Parser im
+STOP. Die Übersetzung setzt Kontakte in Reihe mit UND, parallele Zweige
+mit ODER und aufeinanderfolgende Abschnitte mit UND zusammen. Die
+Quellprüfung führt weiterhin den ursprünglichen Graphen aus, nicht die
+umgeformte Logik. Der Zielkern dekodiert die zugeordneten Stationsbytes.
+Für die bis zu 4096 Scanpaare stehen die vorhandenen Rust-Kerne für
+Stromfluss und Mischprofil zur Verfügung. Keine neue ABI, kein Treiber.
+
+Beide Rust-Pfade nutzen denselben BOOL-Auswerter. Ihre Übereinstimmung
+allein reicht deshalb nicht. Vor den Scans berechnet `_coil_tables` in
+Python direkt aus den aufgelösten KOP-Netzwerken eine Wahrheitstabelle
+pro Spule: ein Bit je Eingangsmaske, unabhängig von Postfix, Zielparser
+und nativem Auswerter. Der Vergleich prüft beide Sollabbilder gegen
+diese Tabellen. Im Fehlertest mit absichtlich auf XOR geänderter
+ODER-Codierung in beiden Rust-Pfaden scheitert der Export bei Maske 3.
+Der KOP-Quellcompiler und die vom Nutzer gewählte Kanalzuordnung bleiben
+gemeinsame Voraussetzungen, keine Aussage über deren physische Richtigkeit.
+
+Nach lokalem Bau:
+
+```sh
+python3 -B profile_map.py --kop --rust-scan examples/kontaktplan.json examples/kontaktplan.kanaele.json
+python3 -B -m unittest test_kop_profile
+taskset -c 3 python3 -B bench_kop_profile.py
+```
+
+Ohne `--rust-scan` lädt der Vergleich keine Bibliothek. Mit der Option
+muss sie vorhanden sein; die automatische Auswahl gilt für beide Kerne
+getrennt. Bei einem Ausführungsfehler keine Wiederholung in Python.
+Die zusätzliche Nullbildanzeige der Vorschau läuft wie bei V2 in Python.
+
+Linux x86-64, Python 3.14.10, rustc 1.100.1, `-O -C codegen-units=1`.
+Median aus sechs Blöcken mit wechselnder Reihenfolge. Je Feld
+**Python / automatische Auswahl / Rust erzwungen**. Jeweils dieselben
+Eingänge und Zeitpunkte, vorab alle Masken und E/A-Ergebnisse verglichen.
+Mindestens 512 ganze Aufrufe je Block für `Runtime.scan()` (KOP) und
+`ProfileScan.evaluate()` (Ziel, einschließlich Byteübergabe, Scan und
+Eingangskopie). Die Vorschau misst separat `preview_kop()` ab den
+Dateibytes einschließlich Übersetzung, Bindung, Vergleich und Bericht,
+ohne Bibliotheksladen, Dateizugriff oder Terminalausgabe.
+
+| Plan | Masken | KOP µs | Ziel µs | Vorschau ms |
+|---|---:|---:|---:|---:|
+| Beispiel | 16 | 2,265 / 2,243 / 3,052 | 3,949 / 3,929 / 4,586 | 0,507 / 0,513 / 0,606 |
+| 12 Eingänge | 4096 | 2,702 / 2,724 / 3,273 | 6,175 / 6,153 / 4,707 | 75,349 / 72,313 / 73,211 |
+| 64 Kontakte | 256 | 6,109 / 4,354 / 4,140 | 16,888 / 5,257 / 4,972 | 8,782 / 5,494 / 5,576 |
+| 1024 Kontakte | 256 | 67,457 / 19,774 / 19,176 | 220,623 / 10,434 / 10,190 | 84,619 / 19,650 / 19,278 |
+
+Die Automatik verwendet für die ersten zwei Zeilen Python, danach
+Rust auf beiden Seiten. Beim Beispiel war erzwungenes Rust in allen
+drei Messungen langsamer. Bei zwölf Eingängen wurde der Zielscan damit
+schneller, der KOP-Scan langsamer. Der kleine Unterschied der gesamten
+Vorschau liegt hier innerhalb der Streuung der beiden Python-Varianten.
+Keine Messung am Pi, am Bus oder unter Echtzeitbedingungen.
+
 ## KOP-Stromfluss als JSON
 
 Nach dem lokalen Bau ist `python3 server.py --rust-kop-flow` die optionale

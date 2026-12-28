@@ -82,7 +82,7 @@ def _bindings(entries, symbols, resolve):
     for entry in _list(entries, 0, 256, "Bindungen"):
         address, port, bit, symbol = resolve(entry)
         if not isinstance(symbol, str) or symbol not in by_name:
-            raise ValueError("Symbol fehlt im ST-Entwurf oder ist anders geschrieben.")
+            raise ValueError("Symbol fehlt im Projekt oder ist anders geschrieben.")
         source = by_name[symbol]
         if port != source[1]:
             raise ValueError(f"Falsche Richtung für {symbol}.")

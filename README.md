@@ -246,6 +246,10 @@ Nachbau **Neuer Kontaktplan** wählen und Kontakte aus der **Kontaktpalette** au
 **+** ziehen oder Kontaktart und **+** nacheinander anklicken. V1 und V2 bleiben
 ST-Projekte; KOP läuft nur im Simulator, nicht auf dem Prüfstand oder in der
 DP-CLI. Siehe [KOP: Nachbau, Signalfolge, Austauschformat und Fehlergrenzen](KOP.md).
+Separat lässt sich ein [Kontaktplan als Mischprofil prüfen](PROFIBUS.md#kontaktplan-als-mischprofil-prüfen):
+Mit einer expliziten Kanaldatei vergleicht `profile_map.py --kop` alle
+Eingangsbilder von bis zu zwölf Eingängen mit einem eigenen ST-Ziel.
+Kein automatischer Export und keine Gerätefreigabe.
 
 ## Funktionsplan (FUP) ausprobieren
 
