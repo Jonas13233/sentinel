@@ -178,16 +178,17 @@
     return { ...result, stations };
   }
 
+  async function hash(raw, subtle) {
+    const digest = new Uint8Array(await subtle.digest("SHA-256", bytes(raw)));
+    if (digest.length !== 32) throw Error("Lokaler Vergleich fehlgeschlagen.");
+    return Array.from(digest, b => b.toString(16).padStart(2, "0")).join("");
+  }
+
   async function compareHashes(doc, source, target, subtle) {
     if (!subtle?.digest) throw Error("Kein lokales SHA-256 verfügbar. Vergleich benötigt einen sicheren Browserkontext.");
     const profile = encode(doc);
     const canonical = canonicalProfile(doc);
-    const hash = async raw => {
-      const digest = new Uint8Array(await subtle.digest("SHA-256", bytes(raw)));
-      if (digest.length !== 32) throw Error("Lokaler Vergleich fehlgeschlagen.");
-      return Array.from(digest, b => b.toString(16).padStart(2, "0")).join("");
-    };
-    const [download, plan] = await Promise.all([hash(profile), hash(canonical)]);
+    const [download, plan] = await Promise.all([hash(profile, subtle), hash(canonical, subtle)]);
     if (download === source && plan !== target) throw Error("Widersprüchliche Vergleichszeile.");
     return { sameBytes: download === source, samePlan: plan === target };
   }
@@ -243,6 +244,159 @@
     return groups.join(", ") || "keine";
   }
 
+  // Der Dienst meldet nur Zwischenstände. Den Bezug zum Entwurf bis zur
+  // Anzeige prüfen; weder eine neue Abfrage noch dieselbe Runde erneuert sie.
+  function watchPanel(get, browser, document, read, bus) {
+    const button = get("watch-toggle"), state = get("watch-state"), view = get("watch-result");
+    const info = get("watch-info"), plan = get("watch-plan"), file = get("watch-file");
+    const expired = "Stand nicht mehr frisch. Abfrage beendet.";
+    const rejected = "Zwischenstand nicht bestätigt. Abfrage beendet.";
+    let active = null;
+
+    function say(text, error = false) {
+      state.dataset.error = String(error);
+      state.textContent = text;
+    }
+    function end(text, error = true) {
+      const job = active;
+      active = null;
+      view.hidden = true;
+      info.textContent = plan.textContent = file.textContent = "";
+      button.textContent = "Stand abfragen";
+      say(text, error);
+      if (job) {
+        browser.clearTimeout(job.expiry);
+        browser.clearTimeout(job.next);
+        job.controller.abort();
+      }
+    }
+    function time(job) {
+      const now = browser.performance.now(), wall = browser.Date.now();
+      if (!Number.isFinite(now) || now < 0 || !Number.isSafeInteger(wall) || wall < 0
+          || now < job.now || wall < job.wall) throw Error("Zeitbasis ungültig.");
+      // Erst relativ zum Start rechnen: Beim Unix-Zeitstempel gingen
+      // Restfristen von wenigen Nanosekunden durch Rundung verloren.
+      job.origin ??= [now, wall];
+      job.now = now;
+      job.wall = wall;
+      return [now - job.origin[0], wall - job.origin[1]];
+    }
+    function remaining(until, [now, wall]) {
+      return Math.min(until[0] - now, until[1] - wall);
+    }
+    function guard(job) {
+      if (job !== active) return false;
+      if (document.hidden || job.profile !== read()) {
+        end("Entwurf oder Ansicht geändert. Abfrage beendet.");
+        return false;
+      }
+      const stamp = time(job);
+      const left = Math.min(remaining(job.limit, stamp), remaining(job.request, stamp),
+        remaining(job.valid, stamp));
+      if (left <= 0) {
+        end(remaining(job.limit, stamp) <= 0 ? "Abfrage nach 15 Sekunden beendet." : expired);
+        return false;
+      }
+      browser.clearTimeout(job.expiry);
+      job.expiry = browser.setTimeout(() => {
+        try { guard(job); }
+        catch { if (job === active) end(rejected); }
+      }, Math.ceil(left));
+      return true;
+    }
+    function accept(job, data, start) {
+      if (!keys(data, ["run", "phase", "scans", "rounds", "age_ns", "same_file", "same_plan"])
+          || typeof data.run !== "string" || !/^[0-9a-f]{16}$/.test(data.run) || data.phase !== "NULL"
+          || !Number.isInteger(data.scans) || !Number.isInteger(data.rounds)
+          || data.scans < 1 || data.scans >= data.rounds || data.rounds > 256
+          || !Number.isInteger(data.age_ns) || data.age_ns < 0 || data.age_ns >= 300000000
+          || typeof data.same_file !== "boolean" || typeof data.same_plan !== "boolean"
+          || (data.same_file && !data.same_plan)) throw Error();
+      const last = job.last;
+      if (last && (last.run !== data.run || last.rounds !== data.rounds || last.scans > data.scans
+          || last.same_file !== data.same_file || last.same_plan !== data.same_plan
+          || (last.scans === data.scans && last.age_ns > data.age_ns))) throw Error();
+      const ttl = 300 - data.age_ns / 1e6;
+      job.valid = start.map((t, i) => last?.scans === data.scans
+        ? Math.min(job.valid[i], t + ttl) : t + ttl);
+      job.last = data;
+      if (!guard(job)) return;
+      if (!last) say("Momentaufnahme aus dem Nullprüfbetrieb · Abfrage läuft.");
+      info.textContent = "Lauf " + data.run + " · " + data.scans + " von " + data.rounds + " Scans";
+      plan.dataset.equal = String(data.same_plan);
+      plan.textContent = "Plan und ST: " + (data.same_plan ? "gleich" : "abweichend") + " · Dienst ↔ Entwurf";
+      file.dataset.equal = String(data.same_file);
+      file.textContent = "Dateibytes: " + (data.same_file ? "gleich" : "abweichend") + " · Dienst ↔ Serverreferenz";
+      view.hidden = false;
+    }
+    async function poll(job) {
+      try {
+        if (!guard(job)) return;
+        const start = time(job);
+        job.request = start.map(t => t + 300);
+        if (!guard(job)) return;
+        const response = await browser.fetch("/api/shadow-status", {
+          method: "POST", mode: "same-origin", cache: "no-store", redirect: "error",
+          headers: {"Content-Type": "application/json"}, body: job.body, signal: job.controller.signal,
+        });
+        if (!guard(job)) return;
+        if (response.status === 503 && !job.last) {
+          await response.arrayBuffer();
+          if (!guard(job)) return;
+          if (!job.waiting) say("Warte auf einen frischen Zwischenstand …");
+          job.waiting = true;
+        } else if (response.status === 200 && response.ok) {
+          const raw = new Uint8Array(await response.arrayBuffer());
+          const data = bus.readStrictJson(raw, {maxBytes: 512, maxDepth: 2, integerSyntax: true});
+          if (!guard(job)) return;
+          accept(job, data, start);
+        } else {
+          return end(response.status === 409 ? "Entwurf passt nicht zur Serverreferenz. Abfrage beendet."
+            : response.status === 404 ? "Standkanal nicht freigeschaltet."
+            : response.status === 403 ? "Lokale Abfrage nicht erlaubt." : rejected);
+        }
+        job.request = job.limit;
+        if (guard(job)) job.next = browser.setTimeout(() => poll(job), 100);
+      } catch {
+        if (job === active) end(rejected);
+      }
+    }
+    button.addEventListener("click", async () => {
+      if (active) return end("Abfrage beendet.", false);
+      const location = browser.location;
+      if (location?.protocol !== "http:" || !["127.0.0.1", "localhost"].includes(location.hostname)
+          || !browser.crypto?.subtle) return end("Nur im lokalen Engineering mit SHA-256 verfügbar.");
+      let job;
+      try {
+        const profile = read();
+        job = {profile, controller: new browser.AbortController(), now: 0, wall: 0};
+        job.limit = job.request = job.valid = time(job).map(t => t + 15000);
+        active = job;
+        button.textContent = "Abfrage beenden";
+        say("Prüfe Plan und ST …");
+        if (!guard(job)) return;
+        const digest = await hash(canonicalProfile(JSON.parse(profile)), browser.crypto.subtle);
+        if (job !== active) return;
+        job.body = JSON.stringify({plan_sha256: digest});
+        await poll(job);
+      } catch {
+        if (!job || job === active) end("Entwurf oder Prüfsumme nicht verfügbar.");
+      }
+    });
+    function leave() {
+      if (active) end("Ansicht oder Verbindung verlassen. Abfrage beendet.");
+    }
+    browser.addEventListener("pagehide", leave);
+    browser.addEventListener("beforeunload", leave);
+    browser.addEventListener("offline", leave);
+    document.addEventListener?.("visibilitychange", () => { if (document.hidden) leave(); });
+    return disabled => {
+      if (active) end("Abfrage beendet.", false);
+      else say("Keine Abfrage aktiv.");
+      button.disabled = disabled;
+    };
+  }
+
   function mount(root, bus, browser) {
     if (!bus?.readStrictJson) return;
     const document = root.ownerDocument;
@@ -266,6 +420,10 @@
     const listeners = new Set();
     let importing = false;
     const resetHistory = browser.SentinelProfileHistory?.mount(root, browser, snapshot, compareReceipt);
+    const resetWatch = watchPanel(get, browser, document, () => {
+      if (importing || confirming) throw Error();
+      return encode(draft());
+    }, bus);
 
     function clearComparison() {
       comparisonId++;
@@ -282,6 +440,7 @@
     function clear(loading = false, change) {
       generation++;
       importing = loading;
+      resetWatch(loading || !rows.length);
       for (const listener of listeners) listener(change);
       resetHistory?.();
       clearComparison();
@@ -299,6 +458,8 @@
     }
     function confirm(message) {
       if (confirming) return false;
+      // Modale Dialoge können die Frist-Timer des Dokuments anhalten.
+      resetWatch(importing || !rows.length);
       const before = generation;
       confirming = true;
       try { return browser.confirm(message) && generation === before; }
@@ -694,6 +855,7 @@
       } finally {
         if (start === generation && importing) {
           importing = false;
+          resetWatch(!rows.length);
           // Auch nach abgelehntem oder fehlerhaftem Import ist der alte Plan wieder verfügbar.
           for (const listener of listeners) listener();
         }

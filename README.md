@@ -724,6 +724,11 @@ Keine Prozesswerte oder Befehle; das Beispiel läuft ohne Geräte.
 Alternativ kann die [lokale Engineering-API](PROFIBUS.md#passiver-standvergleich-in-der-engineering-api)
 als einziger Leser eine fest gewählte Datei mit dem Dienst vergleichen.
 Nur mit ausdrücklicher Freischaltung, kein automatischer Start.
+Im [Mischprofil-Editor](PROFIBUS.md#dienststand-im-mischprofil-editor-abfragen)
+unter **Dienststand · Nur lesen** mit **Stand abfragen** für bis zu
+15 Sekunden vergleichen. **Abfrage beenden** schließt nur die Anzeige.
+Plan und ST beziehen sich auf den Entwurf, die Dateibytes auf die beim
+Serverstart geladene Referenz. Kein Nachweis für RUN, STOP oder AUS.
 Eine [kopierte Momentaufnahme des Dienstes](PROFIBUS.md#kopierten-dienststand-lokal-vergleichen)
 lässt sich lokal mit dem Entwurf vergleichen, auch mit einem Beispiel ohne Bus.
 Die letzte Zeile eines erfolgreichen Prüflaufs lässt sich im Mischprofil-Editor

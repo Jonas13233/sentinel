@@ -57,6 +57,14 @@ berücksichtigen. Ein zweiter Leser in Rust könnte Meldungen verbrauchen,
 ohne den letzten HTTP-Übergabepunkt kontrollieren zu können. Keine
 Änderung am Scanpfad oder an der Rust-ABI.
 
+Die [Standabfrage im Editor](PROFIBUS.md#dienststand-im-mischprofil-editor-abfragen)
+nutzt die vorhandene WebCrypto-Kanonisierung, den strikten JSON-Leser
+und die Browser-Ereignisse für Entwurfswechsel, Zeitprüfung und Abbruch.
+Ein zusätzlicher Rust-/Wasm-Kern könnte weder die sichtbare Fassung des
+DOM noch die Ausführung der Browser-Timer sicherstellen. Kein zweiter
+Profilcompiler, keine Prozesswerte oder Scanarbeit im Browser.
+`dp-profile.test.cjs` prüft auch überholte Antworten und die Altersgrenze.
+
 Die [Sperre des Mischprofillaufs](PROFIBUS.md#wiederanlaufsperre-für-mischprofile)
 bleibt auch während der Abschlussausgabe gesetzt. Erst nach Adapterschluss
 prüft `console_output.py` Schreibmenge und Pufferleerung der lokalen

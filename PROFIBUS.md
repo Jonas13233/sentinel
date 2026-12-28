@@ -2069,6 +2069,53 @@ python3 -B -m unittest -v test_shadow_status_api test_shadow_status test_shadow_
 HTTP-Handler mit Bytepuffern. Der optionale native Paketfall benötigt
 die lokal gebaute Bibliothek. Kein Nachweis einer realen HTTP-Verbindung.
 
+### Dienststand im Mischprofil-Editor abfragen
+
+1. Im **lokalen** Engineering unter `http://127.0.0.1:PORT` oder
+   `http://localhost:PORT` **ET 200L · Mischprofil** öffnen. Dafür
+   muss die [Engineering-API](#passiver-standvergleich-in-der-engineering-api)
+   mit eigener Referenzdatei und Pipe ausdrücklich eingerichtet sein.
+   Ohne diese Option bleibt die Abfrage ohne Ergebnis.
+2. **Profil öffnen** oder den direkten Mischprofil-Entwurf bearbeiten.
+   Master, **Reihenfolge** der Stationen, Typen und ST-Text prüfen.
+   Auch Kommentare und Zeilenenden zählen. Der Editor wandelt CRLF
+   beim Öffnen in LF um. Die manuell eingegebenen Prüfbytes, die
+   Symbolzuordnung und das Simulatorprogramm gehören nicht zum Vergleich.
+3. Unter **Dienststand · Nur lesen** auf **Stand abfragen** klicken.
+   Nur der SHA-256-Wert des kanonischen Plans einschließlich ST geht
+   an den Engineering-Server. Passt er nicht zur Serverreferenz (409),
+   ist **keine** Aussage zum Dienst möglich. Vor der ersten Meldung
+   wartet die Anzeige bei 503 auf einen frischen Zwischenstand.
+4. **Lauf** und Scan-Zähler kennzeichnen eine einzelne Momentaufnahme
+   des Nullprüfbetriebs. **Plan und ST** vergleicht den Dienst mit dem
+   bestätigten Entwurf. **Dateibytes** vergleicht die im Dienst geladene
+   Originaldatei mit der **beim Serverstart gelesenen Referenz**, nicht
+   mit dem Download aus dem Browser. Anders eingerücktes JSON kann also
+   bei gleichem Plan und ST abweichende Dateibytes ergeben.
+5. Mit **Abfrage beenden** nur den Vergleich schließen. Er endet
+   spätestens nach 15 Sekunden Browserzeit. Kein automatischer Neustart,
+   kein Projekttransfer, keine E/A-Werte und kein Befehl an den Dienst.
+   Kurze Versuche können ganz ohne sichtbare Meldung bleiben.
+
+Der Browser fragt frühestens 100 ms nach der letzten Antwort erneut an.
+Er addiert zum gemeldeten Alter die gesamte Zeit seit Anfragebeginn
+(einschließlich JSON-Prüfung und Darstellung), gemessen mit monotoner
+Uhr und Wanduhr. Ab 300 ms gilt der Stand nicht mehr. Dieselbe Runde
+verlängert die Frist nicht. Bei ungültiger Antwort, Zeitfehler, neuem
+Lauf, Entwurfsänderung, verborgenem Tab oder Fehler nach der ersten
+Meldung wird das Ergebnis verworfen. Auch die Bestätigungsdialoge des
+Mischprofil-Entwurfs beenden die Abfrage.
+
+**Kein Betriebsnachweis:** Das Schließen der Pipe kann erst bei der
+nächsten Serverprüfung auffallen. Bereits übergebene Antworten lassen
+sich nicht zurückrufen. Bei blockiertem Browser können Timer und
+Neuzeichnen verspätet sein. Die Anzeige beweist weder einen aktuellen
+Betriebszustand noch einen erfolgreichen Abschluss oder sicheres AUS.
+Für den Abschluss Bericht, Sperrzustand und Prozessende separat prüfen.
+
+Offline-Tests der Oberfläche mit Node 22 ohne Listener:
+`node --test --test-name-pattern='Dienstabfrage:' dp-profile.test.cjs`.
+
 ### Kopierten Dienststand lokal vergleichen
 
 Ohne Bus und ohne Dienst ausprobieren:

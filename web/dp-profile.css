@@ -42,6 +42,27 @@
   height: 8rem;
   background: linear-gradient(#eef5fb 50%, #faf2fc 50%);
 }
+.simulator #mp-watch {
+  min-width: 0;
+  display: grid;
+  gap: .55rem;
+  padding: .8rem;
+  border: 1px solid #647c93;
+  border-radius: .4rem;
+  background: #f3f7fb;
+  color: #162f47;
+}
+.simulator #mp-watch :is(h3, p) { margin: 0; line-height: 1.45; }
+.simulator #mp-watch-toggle { justify-self: start; border-color: #647c93; }
+.simulator #mp-watch-result { display: grid; min-width: 0; gap: .4rem; }
+.simulator #mp-watch-result p { padding: .45rem .6rem; background: white; }
+.simulator #mp-watch-result [data-equal] { border-left: .3rem solid #177164; }
+.simulator #mp-watch-result [data-equal="false"], .simulator #mp-watch-state[data-error="true"] {
+  color: #84243a;
+  border-color: #a42b43;
+  background: #fff3f4;
+  font-weight: bold;
+}
 .simulator #dp-profile .past-feedback {
   padding: .65rem;
   background: #f3f7fb;

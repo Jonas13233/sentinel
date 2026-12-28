@@ -865,6 +865,21 @@ S5.Q0 := M.Aktiv;</code></pre>
         <div class="actions"><button type="button" id="mp-check" disabled>Beispielrunde am Simulatorserver prüfen</button></div>
         <p id="mp-status" role="status" aria-atomic="true" tabindex="-1">Mischprofil-Editor nicht verfügbar.</p>
         <div id="mp-result" hidden></div>
+        <section id="mp-watch" aria-labelledby="mp-watch-title">
+          <h3 id="mp-watch-title">Dienststand · Nur lesen</h3>
+          <p id="mp-watch-hint">Bis zu 15 Sekunden lang den Prüflauf mit diesem Entwurf vergleichen.
+            Nur die Prüfsumme von Plan und ST geht an den lokalen Engineering-Server.
+            Der Standkanal muss dort freigeschaltet sein.</p>
+          <button type="button" id="mp-watch-toggle" aria-describedby="mp-watch-hint" disabled>Stand abfragen</button>
+          <p id="mp-watch-state" role="status" aria-atomic="true">Keine Abfrage aktiv.</p>
+          <div id="mp-watch-result" hidden>
+            <p id="mp-watch-info"></p>
+            <p id="mp-watch-plan"></p>
+            <p id="mp-watch-file"></p>
+          </div>
+          <p class="hint">Nur Momentaufnahmen. Die Abfrage startet und stoppt keinen Dienst.
+            Kein Nachweis für RUN, STOP oder sichere Ausgänge.</p>
+        </section>
         <h3>Entwurf mit Typabgleich, RAM-Stand oder Prüflauf vergleichen</h3>
         <p class="hint" id="mp-history-hint">Nur lokal: Eine Zeile einfügen – SENTINEL-MISCHDIAG
           aus dem Typabgleich, SENTINEL-MISCHSTAND aus „stand“ der STOP-Konsole,

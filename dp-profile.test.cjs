@@ -61,9 +61,293 @@ function fixture() {
     assert.equal(ns, "http://www.w3.org/2000/svg");
     return document.createElement(tag);
   };
+  document.events = new EventTarget();
+  document.addEventListener = document.events.addEventListener.bind(document.events);
   const draft = profile.mount(document.getElementById("dp-profile"), bus, win);
   return { document, get, win, click, calls, files, dialogs, edit, rows, load, sample, draft };
 }
+
+function watchFixture(f = fixture()) {
+  let now = 0, wall = 1000000, seq = 0;
+  const times = new Map(), values = {
+    run:"abcdef0123456789", phase:"NULL", scans:1, rounds:4, age_ns:0, same_file:true, same_plan:true,
+  };
+  Object.assign(f.win, {
+    location:{protocol:"http:", hostname:"127.0.0.1"}, AbortController,
+    performance:{now:()=>now}, Date:{now:()=>wall},
+    crypto:{subtle:{digest:async (kind, data) => {
+      assert.equal(kind, "SHA-256");
+      return createHash("sha256").update(data).digest();
+    }}},
+    setTimeout(cb, delay) {
+      times.set(++seq, {cb, due:now+delay});
+      return seq;
+    },
+    clearTimeout(id) { times.delete(id); },
+    fetch(url, options) {
+      return new Promise((resolve, reject) => {
+        f.calls.push({url, options, fail:reject, respond:resolve,
+          answer:(row, status=200) => resolve({status, ok:status===200,
+            arrayBuffer:async () => new TextEncoder().encode(JSON.stringify(await row)).buffer})});
+      });
+    },
+  });
+  const button = f.get("watch-toggle"), view = f.get("watch-result"), state = f.get("watch-state");
+  f.sample();
+  const advance = async (delta, elapsed=delta) => {
+    now += delta;
+    wall += elapsed;
+    for (const [id, {cb,due}] of [...times]) {
+      if (due <= now && times.delete(id)) cb();
+    }
+    await flush();
+  };
+  return {...f, view, state, button, advance, times, values,
+    async start() { button.click(); await flush(); },
+    async answer(change={}, status=200, call=f.calls.at(-1)) {
+      call.answer({...values,...change}, status);
+      await flush();
+    },
+    jump(delta, elapsed=delta) { now += delta; wall += elapsed; },
+    empty() {
+      assert.equal(view.hidden, true, view.textContent);
+      assert.equal(view.textContent.trim(), "");
+      assert.equal(times.size, 0);
+      assert.equal(button.textContent, "Stand abfragen");
+    },
+  };
+}
+
+test("Dienstabfrage: explizit, nur Planhash, getrennte Ergebnisse und manuell beenden", async () => {
+  const f = fixture();
+  const button = f.get("watch-toggle");
+  assert.ok(button, "Standabfrage fehlt");
+  assert.equal(button.disabled, true);
+  const w = watchFixture(f);
+  assert.equal(button.disabled, false);
+  assert.equal(f.calls.length, 0);
+  await w.start();
+  const {url, options} = f.calls[0];
+  assert.equal(url, "/api/shadow-status");
+  assert.deepEqual(JSON.parse(options.body), {
+    plan_sha256:"e2e9c6338f4690b3e4f608103e91a7ea300dffb071bfcc9290e5f1dcd598706f",
+  });
+  assert.equal(options.method, "POST");
+  assert.equal(options.mode, "same-origin");
+  assert.equal(options.redirect, "error");
+  assert.equal(options.cache, "no-store");
+  assert.deepEqual(options.headers, {"Content-Type":"application/json"});
+  await w.answer({same_file:false});
+  assert.equal(w.view.hidden, false);
+  assert.match(w.view.textContent, /Plan und ST: gleich/);
+  assert.match(w.view.textContent, /Dateibytes: abweichend/);
+  assert.match(w.view.textContent, /1 von 4/);
+  assert.match(button.textContent, /beenden/);
+  button.click();
+  w.empty();
+  await w.advance(1000);
+  assert.equal(f.calls.length, 1);
+  assert.deepEqual(f.draft.get(), doc);
+});
+
+test("Dienstabfrage: vor Dialog und beim Seitenwechsel Ergebnis verwerfen", async () => {
+  for (const action of ["remove","pagehide","offline","beforeunload","visibilitychange"]) {
+    const w = watchFixture();
+    await w.start();
+    await w.answer();
+    assert.equal(w.view.hidden, false);
+    if (action === "remove") {
+      let hidden;
+      w.win.confirm = () => { hidden = w.view.hidden; w.jump(310); return false; };
+      w.rows()[0].remove.click();
+      assert.equal(hidden, true, "vor dem Öffnen des Dialogs");
+      assert.deepEqual(w.draft.get(),doc);
+    } else if (action === "visibilitychange") {
+      w.document.hidden = true;
+      w.document.events.dispatchEvent(new Event(action));
+    } else w.win.dispatchEvent(new Event(action));
+    w.empty();
+  }
+});
+
+test("Dienstabfrage: 300 ms mit Anfragedauer, Alter und Wanduhr strikt", async () => {
+  for (const [mono, wall, age, allowed] of [[0,0,299999999,true], [31,31,268999999,true],
+    [31,31,269000000,false], [0,300,0,false], [300,0,0,false], [-1,0,0,false],
+    [0,-1,0,false], [NaN,0,0,false], [0,Infinity,0,false], [0,0,300000000,false]]) {
+    const w = watchFixture();
+    await w.start();
+    w.jump(mono, wall);
+    await w.answer({age_ns:age});
+    assert.equal(!w.view.hidden, allowed, JSON.stringify([mono, wall, age]));
+    if (allowed) await w.advance(1);
+    w.empty();
+  }
+});
+
+test("Dienstabfrage: ein laufender Abruf, alte Runde verlängert die Anzeige nicht", async () => {
+  const w = watchFixture();
+  await w.start();
+  await w.answer({age_ns:50000000});
+  await w.advance(100);
+  assert.equal(w.calls.length, 2);
+  await w.answer({age_ns:60000000});
+  await w.advance(100);
+  assert.equal(w.calls.length, 3);
+  await w.advance(49);
+  assert.equal(w.view.hidden,false);
+  await w.advance(1);
+  w.empty();
+  assert.ok(w.calls[2].options.signal.aborted);
+  await w.answer({scans:2});
+  w.empty();
+  const hung = watchFixture();
+  await hung.start();
+  await hung.advance(299);
+  assert.equal(hung.calls.length,1);
+  await hung.advance(1);
+  hung.empty();
+});
+
+test("Dienstabfrage: neue Runde ersetzt alte Frist, Fehler beendet sofort", async () => {
+  for (const error of [403,404,409,503,500,"offline","json"]) {
+    const w = watchFixture();
+    await w.start();
+    await w.answer({age_ns:150000000});
+    await w.advance(100);
+    await w.answer({scans:3,age_ns:20000000});
+    await w.advance(80);
+    assert.match(w.view.textContent,/3 von 4/);
+    await w.advance(20);
+    assert.equal(w.calls.length,3);
+    if (error === "offline") w.calls[2].fail(Error("intern"));
+    else if (error === "json") w.calls[2].answer(Promise.reject(Error("intern")));
+    else await w.answer({error:"intern"},error);
+    await flush();
+    w.empty();
+    assert.doesNotMatch(w.state.textContent,/intern/);
+    if (error === 409) assert.match(w.state.textContent,/Serverreferenz/);
+    if (error === 404) assert.match(w.state.textContent,/nicht freigeschaltet/);
+  }
+});
+
+test("Dienstabfrage: nur vor erster Meldung auf 503 warten, nach 15 s Schluss", async () => {
+  const w = watchFixture();
+  await w.start();
+  for (let i=0; i<150; i++) {
+    await w.answer({},503);
+    assert.equal(w.view.hidden,true);
+    await w.advance(100);
+  }
+  assert.equal(w.calls.length,150);
+  w.empty();
+  assert.match(w.state.textContent,/15 Sekunden/);
+  const a = watchFixture();
+  await a.start();
+  await a.answer({},503);
+  await a.advance(100);
+  await a.answer({scans:255,rounds:256,same_file:false,same_plan:false});
+  assert.match(a.view.textContent,/255 von 256/);
+  assert.equal(a.get("watch-plan").dataset.equal,"false");
+  assert.equal(a.get("watch-file").dataset.equal,"false");
+  await a.advance(100);
+  await a.answer({},503);
+  a.empty();
+});
+
+test("Dienstabfrage: falsche Felder, Rücksprung und fremder Lauf", async () => {
+  for (const change of [{run:"d".repeat(16)},{run:"Z".repeat(16)},{phase:"RUN"},{extra:1},
+    {rounds:3},{rounds:257},{scans:1},{scans:2.5},{scans:4},{age_ns:-1},{age_ns:0.1},
+    {age_ns:1},{same_plan:false},{same_file:1},{same_file:false},{same_file:false,same_plan:false}]) {
+    const w = watchFixture();
+    await w.start();
+    await w.answer({scans:2,age_ns:10});
+    await w.advance(100);
+    await w.answer({scans:2,age_ns:1000,...change});
+    w.empty();
+  }
+});
+
+test("Dienstabfrage: Quellenwechsel während Digest, Antwort und JSON; kein Wiederaufleben", async () => {
+  for (const phase of ["digest","request","json","idle","silent","file","cancel"]) {
+    const w = watchFixture();
+    let release;
+    const late = new Promise(resolve=>{ release=resolve; });
+    const crypto = w.win.crypto;
+    if (phase==="digest") w.win.crypto = {subtle:{digest:()=>late}};
+    await w.start();
+    w.win.crypto = crypto;
+    if (phase==="json") { w.calls[0].answer(late); await flush(); }
+    if (phase==="idle") await w.answer();
+    if (phase==="file") {
+      w.load({size:1,arrayBuffer:()=>late});
+      assert.equal(w.button.disabled,true);
+    } else if (phase==="cancel") w.button.click();
+    else if (phase==="silent") w.get("program").value += " ";
+    else w.edit(w.get("program"),doc.program+" ");
+    if (phase==="request" || phase==="cancel") {
+      w.edit(w.get("program"),doc.program);
+      await w.start();
+      await w.answer({run:"b".repeat(16)});
+      await w.answer({},200,w.calls[0]);
+      assert.match(w.view.textContent,/b{16}/);
+      w.button.click();
+    }
+    if (phase==="silent") await w.answer();
+    release(phase==="json"?w.values:new Uint8Array(32));
+    await flush();
+    w.empty();
+    if (phase==="digest") assert.equal(w.calls.length,0);
+    if (phase==="file") assert.equal(w.button.disabled,false);
+  }
+});
+
+test("Dienstabfrage: keine Anfrage an LAN, ungeschützten Kontext oder bei ungültigem Entwurf", async () => {
+  for (const fault of ["lan","file","master","crypto","clock"]) {
+    const w = watchFixture();
+    if(fault==="lan") w.win.location.hostname="192.0.2.1";
+    if(fault==="file") w.win.location.protocol="file:";
+    if(fault==="master") w.edit(w.get("master"),"5");
+    if(fault==="crypto") delete w.win.crypto;
+    if(fault==="clock") w.jump(NaN,1);
+    await w.start();
+    w.empty();
+    assert.equal(w.calls.length,0);
+  }
+});
+
+test("Dienstabfrage: Originalantwort streng lesen und Frist nach dem Zeichnen prüfen", async () => {
+  const cases = ["duplicate","float","oversize","bad","truncated","slow","paint","wall"];
+  for (const kind of cases) {
+    const w=watchFixture();
+    if (kind==="wall") w.jump(0,1700000000000);
+    await w.start();
+    const row=JSON.stringify({...w.values,age_ns:kind==="wall"?299999999:0});
+    const raw={
+      duplicate:row.replace("{",'{"scans":3,'),
+      float:row.replace('"scans":1','"scans":1.00000000000000001'),
+      oversize:row+" ".repeat(512),
+      bad:"[]",
+      truncated:row.slice(0,-1),
+    }[kind] ?? row;
+    if (kind==="paint") {
+      let hidden=true;
+      Object.defineProperty(w.view, "hidden", {get:()=>hidden,set(v){hidden=v;if(!v)w.jump(300);}});
+    }
+    const response=new Response(raw);
+    if (kind==="slow") {
+      const read=response.arrayBuffer.bind(response);
+      response.arrayBuffer=async()=>{const result=await read();w.jump(300);return result;};
+    }
+    w.calls[0].respond(response);
+    await flush();
+    if (kind==="wall") {
+      assert.equal(w.view.hidden, false, "unterhalb der Altersgrenze bei heutiger Wanduhr");
+      await w.advance(1);
+    }
+    assert.equal(w.view.hidden,true,kind);
+    w.empty();
+  }
+});
 
 function chooseLink(f) {
   f.sample();
