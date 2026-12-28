@@ -394,6 +394,17 @@ V2-Paket. Eine zusätzliche Rust-ABI würde Parser und Dateiregeln
 duplizieren, ohne zyklische Arbeit zu verlagern. Die optionale native
 Signalbildprüfung bleibt im getrennten Konsolenablauf.
 
+Die [einzelne V2-Revision](PROFIBUS.md#eine-v2-paketrevision-direkt-in-stop-übernehmen)
+nutzt denselben Python-Containerprüfer `project_versions._decode_revision`
+wie das Archiv und dieselbe V2-Vorschau wie die Ordnerübernahme.
+Dateilesung, SHA-256, Neuübersetzung, Nullbild und Einmalcode gehören zur
+STOP-Konsole, nicht in den zyklischen Pfad. Eine zweite Rust-ABI würde
+die Containerprüfung duplizieren. Für die spätere Probe und den separat
+bestätigten Nullversuch bleibt `--rust-scan` unabhängig davon verfügbar.
+`test_profile_revision.RevisionService` prüft auch den nativen Kern und
+die native Eingangsdekodierung am Speicherbus. Keine Änderung der Scanzeit
+behauptet.
+
 ## FUP und Mischprofil vergleichen
 
 Die grafische Zuordnung nutzt in JavaScript den V4-Leser und die Pinprüfung

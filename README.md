@@ -620,7 +620,11 @@ Keine automatische Übertragung oder Aktivierung.
 Für eine gemeinsame Übernahme von V2-Projekt, Kanaldatei und exportiertem
 Zielprofil [ein Paket prüfen](PROFIBUS.md#v2-paket-in-der-stop-konsole):
 `paket-pruefen ORDNER`, nach Abgleich `uebernehmen CODE`, dann
-`paket-vergleichen ORDNER`. Der Einzeldateiweg vergleicht keine Quellen.
+`paket-vergleichen ORDNER`. Ein einzelnes Zielprofil enthält keine Quellen.
+Für eine [vollständige V2-Revision](PROFIBUS.md#eine-v2-paketrevision-direkt-in-stop-übernehmen)
+genügt die lokale `NNNN.sentinel-rev`: `v2-revision-pruefen PFAD`,
+nach Abgleich `uebernehmen CODE`, `stand`, dann
+`v2-revision-vergleichen ID PFAD`. Kein Entpacken oder automatischer Start.
 Die [32-Bit-Probe](PROFIBUS.md#32-eingänge-offline-nachrechnen) zeigt die
 Bytefolge und die berechneten Wörter mit und ohne Rust-Dekodierung.
 Nur bei einem V2-Paket liefert `stand` die Zeile `SENTINEL-MISCHPAKET`.

@@ -175,6 +175,13 @@ für das Objekt `source` aus Dateinamen und Originaltexten als kompaktes UTF-8-J
 mit sortierten Schlüsseln. Er ist weder die Export- noch die Zeilenprüfsumme.
 Container: `sentinel-dp-package-revision`, Version 1, höchstens 512 KiB.
 
+Für die [direkte RAM-Übernahme in STOP](PROFIBUS.md#eine-v2-paketrevision-direkt-in-stop-übernehmen)
+reicht eine einzelne solche Datei mit unverändertem Namen, etwa
+`0001.sentinel-rev`. `v2-revision-pruefen PFAD` prüft die gewählte Datei
+und zusätzlich die Konsolenvorschau mit Nullbild. Es ersetzt weder die
+Prüfung des ganzen Archivs noch die ausdrückliche Bestätigung. Das
+Versionswerkzeug selbst installiert und startet weiterhin nichts.
+
 Bei jeder geprüften Revision übersetzt SENTINEL das symbolische V2-Projekt
 mit der gebundenen Kanaldatei erneut und prüft das kompilierte Ergebnis.
 Schon ein zusätzlicher Zeilenumbruch **im Ziel** verhindert die Übernahme

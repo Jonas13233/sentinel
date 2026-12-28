@@ -13,6 +13,7 @@ import subprocess
 import sys
 import unicodedata
 from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, NamedTuple, Optional
@@ -431,37 +432,67 @@ def _filename(number):
 def _read_revision(directory, number, kind):
     try:
         raw = read_regular_file(_filename(number), kind.limit, directory=directory)
-        try:
-            record = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_object,
-                                parse_int=_small_int, parse_float=_invalid_number,
-                                parse_constant=_invalid_number)
-        except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
-            raise _Error("Ungültiges UTF-8-JSON im Container.") from None
-        if (type(record) is not dict or record.keys() != _FIELDS or record["format"] != kind.format
-                or type(record["version"]) is not int or record["version"] != 1
-                or type(record["number"]) is not int or record["number"] != number):
-            raise _Error("Ungültiges Containerformat, falsche Version oder Nummer.")
-        _utc(record["created_utc"])
-        _label(record["label"])
-        for field in ("checksum", "sha256"):
-            if not isinstance(record[field], str) or not _HEX.fullmatch(record[field]):
-                raise _Error("Ungültige Prüfsumme im Container.")
-        if not kind.files and not isinstance(record["source"], str):
-            raise _Error("Quellprojekt im Container muss UTF-8-Text sein.")
-        try:
-            source = (_bundle_bytes(record["source"], kind) if kind.files
-                      else record["source"].encode("utf-8"))
-        except UnicodeEncodeError:
-            raise _Error("Ungültiger Unicode-Text im Container.") from None
-        checksum = record.pop("checksum")
-        if _sha(_canonical(record)) != checksum:
-            raise _Error("Container-Prüfsumme stimmt nicht.")
-        if _sha(source) != record["sha256"]:
-            raise _Error("SHA-256 des Quellprojekts stimmt nicht.")
-        return record, source, kind.validate(source)
+        return _decode_revision(raw, number, kind)
     except (OSError, _Error) as exc:
         detail = _io_hint(exc) if isinstance(exc, OSError) else str(exc)
         raise _Error(f"Revision {number:04d}: {detail}") from None
+
+
+def _decode_revision(raw, number, kind):
+    try:
+        record = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_object,
+                            parse_int=_small_int, parse_float=_invalid_number,
+                            parse_constant=_invalid_number)
+    except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
+        raise _Error("Ungültiges UTF-8-JSON im Container.") from None
+    if (type(record) is not dict or record.keys() != _FIELDS or record["format"] != kind.format
+            or type(record["version"]) is not int or record["version"] != 1
+            or type(record["number"]) is not int or record["number"] != number):
+        raise _Error("Ungültiges Containerformat, falsche Version oder Nummer.")
+    _utc(record["created_utc"])
+    _label(record["label"])
+    for field in ("checksum", "sha256"):
+        if not isinstance(record[field], str) or not _HEX.fullmatch(record[field]):
+            raise _Error("Ungültige Prüfsumme im Container.")
+    if not kind.files and not isinstance(record["source"], str):
+        raise _Error("Quellprojekt im Container muss UTF-8-Text sein.")
+    try:
+        source = (_bundle_bytes(record["source"], kind) if kind.files
+                  else record["source"].encode("utf-8"))
+    except UnicodeEncodeError:
+        raise _Error("Ungültiger Unicode-Text im Container.") from None
+    checksum = record.pop("checksum")
+    if _sha(_canonical(record)) != checksum:
+        raise _Error("Container-Prüfsumme stimmt nicht.")
+    if _sha(source) != record["sha256"]:
+        raise _Error("SHA-256 des Quellprojekts stimmt nicht.")
+    return record, source, kind.validate(source)
+
+
+@dataclass(frozen=True, repr=False)
+class PackageRevision:
+    """Einzelne V2-Transportdatei. Erst unpack() prüft Inhalt und Paket."""
+
+    number: int
+    raw: bytes
+
+    @classmethod
+    def read(cls, path):
+        path = Path(path)
+        match = _REV_NAME.fullmatch(path.name)
+        if not match or not 1 <= int(match[1]) <= _MAX_REVISIONS:
+            raise _Error("V2-Paketdatei 0001.sentinel-rev bis 0256.sentinel-rev erforderlich.")
+        with _directory(path.parent) as directory:
+            raw = read_regular_file(path.name, _PACKAGE.limit, directory=directory)
+        return cls(int(match[1]), raw)
+
+    def unpack(self):
+        if (type(self.number) is not int or not 1 <= self.number <= _MAX_REVISIONS
+                or type(self.raw) is not bytes or not 0 < len(self.raw) <= _PACKAGE.limit):
+            raise _Error("Ungültige V2-Paketrevision.")
+        record, _, _ = _decode_revision(self.raw, self.number, _PACKAGE)
+        files = tuple(record["source"][name].encode("utf-8") for name in _PACKAGE.files)
+        return record["sha256"], files
 
 
 def _archive_metadata(directory, kind):

@@ -1284,6 +1284,65 @@ Programme können trotz `--rust-scan` den Python-Kern verwenden. Übersetzung,
 Dateiprüfung und Übernahme teilen sich bewusst den bestehenden Python-Prüfweg
 außerhalb des Zyklus. Es gibt keinen zweiten, abweichenden Paketparser.
 
+### Eine V2-Paketrevision direkt in STOP übernehmen
+
+Wenn das [V2-Mischpaket bereits archiviert ist](PROJEKTVERSIONEN.md#v2-mischpaket-gemeinsam-sichern),
+genügt **eine lokale Datei**. Kein Entpacken, kein `restore`, kein
+Server. Beispiel: Aus dem dort angezeigten Arbeitsordner die Datei
+`archiv/0001.sentinel-rev` verwenden. Den ursprünglichen Dateinamen
+beibehalten. Die Konsole sucht weder Nachbarrevisionen noch die neueste
+Version und prüft nicht das übrige Archiv.
+
+`python3 -B dp_shadow.py --console` ohne Port starten. Die folgenden
+Zeilen **einzeln** eingeben. `PFAD` durch den vollständigen Dateipfad
+ersetzen (auch bei Leerzeichen ohne Anführungszeichen), `CODE` und `ID`
+erst nach dem jeweiligen Abgleich übernehmen:
+
+```text
+v2-revision-pruefen PFAD
+uebernehmen CODE
+stand
+v2-revision-vergleichen ID PFAD
+probe ID S5:0000 S6:0000 S7:00000000
+probe ID S5:0000 S6:0000 S7:00000080
+probe ID S5:0000 S6:0000 S7:00000000
+ende
+```
+
+- **Vor der Bestätigung:** Nummer und „Mischpaket SHA-256“ gegen
+  `project_versions.py --mischpaket check ARCHIV 1` am Ursprung prüfen.
+  „Revisionsdatei SHA-256“ gilt dagegen für die komplette Datei einschließlich
+  Metadaten und Leerzeichen. Quelltext, Kanäle, übersetztes ST, Nullbild
+  und Exportprüfsumme wie beim [Ordner](#v2-paket-in-der-stop-konsole)
+  abgleichen. Nur dann den Einmalcode als nächsten Befehl verwenden.
+  `stop` verwirft das Angebot. Der Code ist keine Startfreigabe.
+- **Bei der Übernahme:** Die Konsole liest den Container erneut, prüft
+  beide Prüfsummen und die drei eingebetteten Dateien, übersetzt neu,
+  verlangt den bytegleichen Export und prüft das Nullbild. Sie vergleicht
+  das Ergebnis mit dem Angebot und liest nach der Übersetzung nochmals
+  die Revisionsbytes. Bei Lesefehler, erkannter Änderung oder falschem Code
+  bleibt der alte RAM-Stand erhalten. Die Konsole schreibt keine Dateien.
+- **Nach der Übernahme:** `stand` liefert die neue RAM-ID. Beim Vergleich
+  mit derselben Datei müssen Projekt, Kanaldatei, Profil, Plan und ST
+  sowie Revisionsbytes jeweils **gleich** sein. Eine anders formatierte
+  Revisionsdatei kann trotz identischer Inhalte abweichen. Nach einer
+  Ordnerübernahme sind die Revisionsbytes nicht vergleichbar. Die
+  [V2-Paketzeile](#v2-paket-im-browser-vergleichen) vergleicht weiterhin
+  nur die drei Inhalte. Die Proben ergeben im Beispiel S6 **0 → 32768 → 0**.
+  Sie benötigen die Datei nicht mehr. `ende` verwirft den RAM-Stand.
+
+Nur `0001.sentinel-rev` bis `0256.sentinel-rev`, passend zur internen
+Nummer, Format `sentinel-dp-package-revision` V1 bis 512 KiB, je Inhalt
+bis 64 KiB. Keine Einzelprofile, Grafik- oder Bedienrevisionen. Linux
+mit vertrauenswürdigem procfs, stabiler privater Pfad, keine symbolischen
+Links für Datei oder direkten Elternordner. Während der Prüfung nicht
+bearbeiten: Letzte Lesung und RAM-Wechsel sind nicht atomar. Prüfsummen
+belegen weder Herkunft noch Aktualität. Keine Netzwerkübertragung, kein
+automatischer Start, kein Gerätezugriff.
+
+Offline-Prüfung: `python3 -B -m unittest test_profile_revision test_package_versions test_profile_package test_shadow_service`
+(nativer Speicherbusfall mit [lokalem Rust-Bau](RUST.md)).
+
 ### V2-Paket im Browser vergleichen
 
 Ein identisches Zielprogramm reicht nicht als Beleg für identische Quellen.
