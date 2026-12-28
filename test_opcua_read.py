@@ -571,6 +571,88 @@ class OpcUaReaderTest(unittest.TestCase):
                     if "start" in ops:
                         self.assertNotIn("write", ops[ops.index("start") + 1:])
 
+    def test_adapter_close_during_value_construction_prevents_write(self):
+        for status in StatusCodes:
+            with self.subTest(status=status):
+                sample = None if status is StatusCodes.BadNoCommunication else ((5, 1, 1),)
+                scenario = Scenario(self, [(sample, True)])
+                reader = scenario.reader(self.module)
+
+                def build(**kwargs):
+                    value = DataValue(**kwargs)
+                    if value.StatusCode.value is status:
+                        reader.close()
+                    return value
+
+                with patch.object(UA, "DataValue", build):
+                    run_immediately(reader._serve(scenario.make_server, UA, scenario.sleep))
+                self.assertEqual(scenario.events[-1], ("stop",))
+                self.assertFalse(any(event[0] == "write" and event[2].StatusCode.value is status
+                                     for event in scenario.events))
+                self.assertEqual(scenario.frames, [])
+                self.assertEqual(self.notice.getvalue(), "")
+
+    def test_guard_after_value_construction_and_failed_invalidation(self):
+        for fail in (False, True):
+            with self.subTest(fail=fail):
+                valid = True
+
+                def build(**kwargs):
+                    nonlocal valid
+                    value = DataValue(**kwargs)
+                    if value == good(9):
+                        valid = False
+                    return value
+
+                def on_write(op):
+                    if op == "write" and scenario.events[-1][2] == BAD and fail:
+                        raise SdkFailure("synthetic invalidation failure")
+
+                scenario = Scenario(self, [(((5, 4, 9), (6, 8, 11)), lambda: valid)], hook=on_write)
+                with patch.object(UA, "DataValue", build):
+                    self.drive(scenario)
+                writes = [event[1:] for event in scenario.events if event[0] == "write"
+                          and event[2].StatusCode.value is StatusCodes.Good]
+                self.assertEqual(writes, [("S5.IW", good(4))])
+                self.assertEqual(scenario.server.resource_releases, 1)
+                self.assertEqual(scenario.next_round, 1)
+                if fail:
+                    self.assertIn("wegen eines Fehlers beendet", self.notice.getvalue())
+                    self.assertEqual(scenario.frames, [])
+                    self.assertEqual(scenario.events[-2:], [("write", "S5.IW", BAD), ("stop",)])
+                else:
+                    self.assertEqual(scenario.frames, [dict.fromkeys(scenario.names, BAD)])
+
+    def test_full_batch_last_await_retires_all_250_nodes(self):
+        stations = frozenset(range(126)) - {2}
+        words = tuple((address, address, 65535) for address in stations)
+        written = []
+        checks = 0
+
+        def recheck():
+            nonlocal checks
+            checks += 1
+            return len(written) < 250
+
+        scenario = Scenario(self, [(words, recheck)], stations=stations)
+        record = scenario.record
+
+        def compact(operation, *details):
+            # Keep the ordinary event budget; only collect the actual publication.
+            if operation == "write" and scenario.server.started:
+                written.append(details)
+            elif operation not in ("write", "create", "read_only"):
+                record(operation, *details)
+
+        scenario.record = compact
+        self.drive(scenario)
+        self.assertEqual((checks, len(written)), (251, 500))
+        self.assertEqual(written[0], ("S0.IW", good(0)))
+        self.assertEqual(written[249], ("S125.QW", good(65535)))
+        self.assertEqual(scenario.frames, [dict.fromkeys(scenario.names, BAD)])
+        self.assertCountEqual(written[250:], scenario.frames[0].items())
+        self.assertEqual(self.notice.getvalue(), "")
+
     def test_cleanup_after_init_partial_configuration_and_start_failure(self):
         for stage in ("init", "read_only", "start"):
             with self.subTest(stage=stage):

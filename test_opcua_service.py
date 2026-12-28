@@ -364,6 +364,126 @@ class OpcUaServiceTest(unittest.TestCase):
         self.main(BIND + OPCUA + MQTT)
         self.assert_closed(opcua=True, mqtt=True)
 
+    def test_suspended_node_retires_entire_round_and_fresh_copy_recovers(self):
+        def exercise(sim):
+            for change in ("stop", "restart", "replace", "fault", "stable", "close"):
+                for position in range(1, 5):
+                    with self.subTest(change=change, position=position):
+                        self._suspend_update(sim, change, position)
+
+        self.on_request = exercise
+        self.main(OPCUA + ["--opcua-station", "6"])
+        self.assert_closed(opcua=True)
+
+    def _suspend_update(self, sim, change, position):
+        from opcua_read import OpcUaReader
+        from test_opcua_read import BAD, NodeDouble, Scenario, UA, good
+
+        original = sim.runtime = self.project_store.build_runtime(PROJECT)
+        original.set_input(5, 0, True)
+        if change != "replace":
+            original.set_mode("RUN")
+            original._outputs[5] = 1
+            original._outputs[6] = 65535
+        # The real CLI supplied the callbacks. Advance the SDK coroutine
+        # manually through a single suspension, without running an event loop.
+        scenario = Scenario(self, [None, None], stations=self.stations)
+        calls, errors = [], []
+
+        def snapshot():
+            scenario.next_round += 1
+            self.assertLessEqual(scenario.next_round, 2)
+            return self.snapshot()
+
+        class Pause:
+            def __await__(self):
+                yield "in flight"
+
+        store = NodeDouble.write_data_value
+
+        async def write(node, value):
+            self.assertFalse(sim.lock.locked())
+            if node.server.started:
+                calls.append((node.name, value))
+                if len(calls) == position:
+                    await Pause()
+            await store(node, value)
+
+        reader = OpcUaReader(self.port, self.stations, snapshot, current=self.current,
+                             stopping=lambda: scenario.stopped or self.stopping(), report=errors.append)
+        task = reader._serve(scenario.make_server, UA, scenario.sleep)
+        try:
+            with patch.object(NodeDouble, "write_data_value", write):
+                self.assertEqual(task.send(None), "in flight")
+                self.assertEqual(len(calls), position)
+                self.assertTrue(all(value.Value is not None for _, value in calls))
+                if change == "replace":
+                    self.replace_project([5, 8])
+                    self.assertIsNot(sim.runtime, original)
+                    self.assertEqual(sim.runtime.stop_generation, original.stop_generation)
+                elif change == "close":
+                    reader.close()
+                else:
+                    with sim.lock:
+                        if change == "fault":
+                            original.watchdog_stop()
+                        elif change == "stable":
+                            original.set_input(5, 0, False)
+                        else:
+                            original.set_mode("STOP")
+                            if change == "restart":
+                                original.set_mode("RUN")
+                with self.assertRaises(StopIteration):
+                    task.send(None)
+        finally:
+            task.close()
+            reader.close()
+        self.assertEqual(errors, [])
+        self.assertEqual(scenario.server.resource_releases, 1)
+        if change == "close":
+            self.assertEqual((len(calls), scenario.next_round, scenario.frames), (position, 1, []))
+            return
+        first, second = scenario.frames
+        if change == "stable":
+            self.assertEqual(first, {"S5.IW": good(1), "S5.QW": good(1),
+                                     "S6.IW": good(0), "S6.QW": good(65535)})
+            self.assertEqual(second, {**first, "S5.IW": good(0)})
+            self.assertEqual(len(calls), 8)
+        else:
+            self.assertEqual(first, dict.fromkeys(scenario.names, BAD))
+            self.assertCountEqual(calls[position:-4], first.items())
+            self.assertEqual(second, {"S5.IW": good(1), "S5.QW": good(0),
+                                      "S6.IW": BAD if change == "replace" else good(0),
+                                      "S6.QW": BAD if change == "replace" else good(0)})
+        self.assertEqual(scenario.next_round, 2)
+
+    def test_batch_guard_never_waits_or_rebinds_after_failed_check(self):
+        def exercise(sim):
+            lock = sim.lock
+            with patch.object(sim, "lock", NonblockingLock(lock, self.forbid)):
+                self.snapshot()
+                recheck = self.current()
+                self.assertTrue(recheck())
+                self.assertFalse(self.current())
+                with lock:
+                    self.assertFalse(recheck())
+                self.assertFalse(recheck())
+                self.snapshot()
+                before_stop = self.current()
+                sim.runtime.set_mode("STOP")
+                self.snapshot()
+                fresh = self.current()
+                self.assertFalse(before_stop())
+                self.assertTrue(fresh())
+                sim._ready.clear()
+                self.assertFalse(fresh())
+                sim._ready.set()
+                self.assertFalse(fresh())
+
+        self.on_request = exercise
+        self.main(OPCUA)
+        self.assert_closed(opcua=True)
+
     def test_busy_rejects_without_waiting_and_drops_the_pending_probe(self):
         def exercise(sim):
             lock = sim.lock

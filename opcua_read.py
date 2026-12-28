@@ -50,9 +50,9 @@ def _bad(ua, code):
 class OpcUaReader:
     """A one-shot daemon worker with a fixed, independent station allowlist.
 
-    The nonblocking current() callback consumes the sampled Runtime identity
-    just before the write phase. Node writes and external reads are not atomic;
-    replacement or stop can race with writes already beginning or in flight.
+    current() consumes the sample once. The simulator returns False or a
+    nonblocking guard to check before each node and after the last write.
+    External reads and SDK calls already in flight cannot be recalled.
     """
 
     def __init__(self, port, stations, snapshot, *, current, stopping,
@@ -145,6 +145,41 @@ class OpcUaReader:
         finally:
             self._stop.set()
 
+    async def _publish(self, ua, nodes, words):
+        # The simulator supplies a guard bound to this single publication.
+        # A plain boolean is the original one-shot callback contract.
+        guard = self._current() if words is not None else False
+        if callable(guard) or guard is True:
+            for address, index, node in nodes:
+                if self._is_stopping():
+                    return
+                pair = words.get(address)
+                write = node.write_data_value
+                if pair is None:
+                    value = _bad(ua, ua.StatusCodes.BadNoCommunication)
+                else:
+                    value = ua.DataValue(Value=ua.Variant(pair[index], ua.VariantType.UInt16),
+                                         StatusCode=ua.StatusCode(ua.StatusCodes.Good))
+                if guard is not True and guard() is not True:
+                    break
+                if self._is_stopping():
+                    return
+                await write(value)
+            else:
+                # The last await can itself span a STOP or replacement.
+                if self._is_stopping() or guard is True or guard() is True:
+                    return
+
+        # Also invalidate earlier Good writes. Never resample mid-round.
+        for _, _, node in nodes:
+            if self._is_stopping():
+                return
+            write = node.write_data_value
+            value = _bad(ua, ua.StatusCodes.BadNoCommunication)
+            if self._is_stopping():
+                return
+            await write(value)
+
     async def _serve(self, Server, ua, sleep):
         """Run one SDK instance through the internal SDK/test-double seam."""
         server = None
@@ -185,7 +220,11 @@ class OpcUaReader:
                     await node.set_read_only()
                     if self._is_stopping():
                         return
-                    await node.write_data_value(_bad(ua, ua.StatusCodes.BadWaitingForInitialData))
+                    write = node.write_data_value
+                    waiting = _bad(ua, ua.StatusCodes.BadWaitingForInitialData)
+                    if self._is_stopping():
+                        return
+                    await write(waiting)
                     nodes.append((address, index, node))
 
             if self._is_stopping():
@@ -196,18 +235,7 @@ class OpcUaReader:
                 words = _sample(self._snapshot(), self._stations)
                 if self._is_stopping():
                     return
-                if words is None or not self._current():
-                    words = {}
-                for address, index, node in nodes:
-                    if self._is_stopping():
-                        return
-                    pair = words.get(address)
-                    if pair is None:
-                        value = _bad(ua, ua.StatusCodes.BadNoCommunication)
-                    else:
-                        value = ua.DataValue(Value=ua.Variant(pair[index], ua.VariantType.UInt16),
-                                             StatusCode=ua.StatusCode(ua.StatusCodes.Good))
-                    await node.write_data_value(value)
+                await self._publish(ua, nodes, words)
                 if self._is_stopping():
                     return
                 await sleep(_INTERVAL)

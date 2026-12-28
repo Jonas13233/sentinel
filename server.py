@@ -1183,7 +1183,7 @@ def _close_modbus_reader(reader):
             _report_modbus("Adapter konnte nicht sauber beendet werden.")
 
 
-def _station_callbacks(server, stopping, copy_words):
+def _station_callbacks(server, stopping, copy_words, *, batch=False):
     """Bind each one-shot sample to its Runtime, mode and STOP generation."""
     sample = None
 
@@ -1208,12 +1208,9 @@ def _station_callbacks(server, stopping, copy_words):
         finally:
             lock.release()
 
-    def current():
-        nonlocal sample
-        # Consume the identity even on contention; this sample is never retried.
-        stamp, sample = sample, None
+    def matches(stamp):
         lock = server.lock
-        if stamp is None or not lock.acquire(blocking=False):
+        if not lock.acquire(blocking=False):
             return False
         try:
             runtime, mode, generation = stamp
@@ -1221,6 +1218,26 @@ def _station_callbacks(server, stopping, copy_words):
                     and runtime.mode == mode and runtime.stop_generation == generation)
         finally:
             lock.release()
+
+    def current():
+        nonlocal sample
+        # Consume the identity even on contention; this sample is never retried.
+        stamp, sample = sample, None
+        if stamp is None or not matches(stamp):
+            return False
+        if not batch:
+            return True
+
+        # A batch spans several SDK calls. Bind the guard to *this* copy,
+        # not to a later snapshot from the same adapter.
+        def recheck():
+            nonlocal stamp
+            if stamp is None or not matches(stamp):
+                stamp = None
+                return False
+            return True
+
+        return recheck
 
     return snapshot, current
 
@@ -1252,7 +1269,7 @@ def _opcua_callbacks(server, stations, stopping):
                 selected.append(row)
         return tuple(selected)
 
-    return _station_callbacks(server, stopping, copy_words)
+    return _station_callbacks(server, stopping, copy_words, batch=True)
 
 
 def _report_mqtt(message):

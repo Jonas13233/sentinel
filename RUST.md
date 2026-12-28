@@ -74,6 +74,14 @@ bleibt die letzte Freigabe für beide Codecs beim Python-Worker. Nur dort
 liegen die aktuelle Runtime-Identität, die Simulatorsperre, der STOP-Zähler
 und das verbleibende Zeitbudget unmittelbar vor der Übergabe vor. Diese
 Prüfung gehört nicht zur nativen Telegrammbildung oder zum SPS-Scan.
+
+Die [OPC-UA-Einzelprüfungen](OPCUA.md#aufwand-der-einzelprüfungen)
+bleiben ebenfalls in Python: Vor jedem asynchronen SDK-Schreibaufruf
+muss der Worker die aktuelle Simulatorbindung unter der Python-Sperre
+abgleichen. Eine einmalige native Prüfung der Zahlenwerte würde STOP
+zwischen zwei SDK-Aufrufen nicht erkennen. Ein Rust-Transport oder
+Interoperabilität mit dem echten SDK ist damit nicht nachgewiesen.
+
 Getestet unter Linux mit rustc 1.100.1 (Edition 2021) und lokalem Linker, ohne Cargo-Download.
 
     rustc --edition=2021 -D warnings -O --crate-type cdylib scan_kernel.rs -o libsentinel_scan.so

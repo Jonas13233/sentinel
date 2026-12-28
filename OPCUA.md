@@ -17,16 +17,50 @@ Die Variablen liegen direkt unter `Objects`. Der Namespace-URI lautet `urn:senti
 | Knoten für Station 5 | Datentyp | Bedeutung |
 | --- | --- | --- |
 | `S5.IW` | `UInt16` | Aktuell gehaltenes simuliertes Eingangsabbild |
-| `S5.QW` | `UInt16` | Simuliertes Sollausgangsabbild; in STOP `0`, sofern der Status `Good` ist |
+| `S5.QW` | `UInt16` | Simuliertes Sollausgangsabbild; bei einer gültigen STOP-Probe `0` |
 
 Pro Freigabe gibt es genau diese beiden Stationsvariablen mit der jeweiligen Adressnummer. `AccessLevel` und `UserAccessLevel` sind lesend; es gibt keine SENTINEL-Schreib-, Auftrags- oder Methodenknoten für Clients und keine Admin-Rolle für Clients.
 
-Vor dem Serverstart werden die Knoten mit `BadWaitingForInitialData` ohne gültigen Wert initialisiert. Der Worker aktualisiert sie ungefähr alle 250 ms, unabhängig vom Simulator-Scan-Takt. Jede Runde verwendet eine einzige konsistente Kopie aus der aktuellen Runtime, beschränkt auf die statisch freigegebenen und im aktuellen Projekt vorhandenen Stationen. Eine Zugehörigkeitsprüfung kurz vor der Veröffentlichung verwirft eine inzwischen überholte Kopie. Separate externe Lesezugriffe sind **nicht atomar** und können unterschiedliche Runden sehen.
+Vor dem Serverstart werden die Knoten mit `BadWaitingForInitialData` ohne gültigen Wert initialisiert. Der Worker aktualisiert sie ungefähr alle 250 ms, unabhängig vom Simulator-Scan-Takt. Jede Runde verwendet eine einzige konsistente Kopie aus der aktuellen Runtime, beschränkt auf die statisch freigegebenen und im aktuellen Projekt vorhandenen Stationen. Separate externe Lesezugriffe sind **nicht atomar** und können unterschiedliche Runden sehen.
 
 - Fehlt eine freigegebene Station im Projekt, zeigen ihre beiden Knoten `BadNoCommunication` ohne gültigen Wert. Die Knoten bleiben bestehen.
-- Ist der Runtime-Lock belegt oder wechseln zwischen Kopie und Zugehörigkeitsprüfung das Projekt, die Betriebsart oder der STOP-Zähler, ist für die Runde keine gültige Probe verfügbar: alle freigegebenen Knoten zeigen `BadNoCommunication`. Auch ein STOP mit sofortigem RUN verwirft die alte Probe. Ein Wechsel nach dieser letzten Prüfung kann eine bereits begonnene Veröffentlichung nicht zurücknehmen.
+- Bei einer [während der Aktualisierung überholten Kopie](#stop-während-einer-aktualisierung) erhalten auch schon aktualisierte Knoten einen schlechten Status.
 - Ungültige oder inkonsistente Proben machen ebenfalls alle Knoten der Runde ungültig. Eine gültige Probe enthält vollständige Tupel `(Adresse, Eingänge, Ausgänge)` für die enthaltenen Stationen: nur `int` (keine `bool` oder `float`), keine doppelten oder fremden Adressen und beide Wörter zwischen 0 und 65535.
 - Ein schlechter Status enthält keinen Altwert und keine erfundene Null. Den Status auswerten, nicht einen vom Client eventuell angezeigten Ersatzwert. Bei wieder gültiger Quelle geht der Status auf `Good` zurück.
+
+### STOP während einer Aktualisierung
+
+Der Simulator prüft die Kopie vor jeder einzelnen Übergabe an das SDK
+und nach dem letzten Schreibaufruf. Passen Runtime, Betriebsart oder
+STOP-Zähler nicht mehr, beginnt er keine weiteren `Good`-Ausgaben aus
+dieser Kopie. Auch ein sofortiges RUN nach STOP macht die alten Werte
+nicht wieder gültig. Ist die Simulatorsperre belegt oder die Runtime
+nicht bereit, verwirft der Adapter die Runde ebenfalls. Er wartet nicht
+auf die Sperre und hält sie nicht während eines SDK-Aufrufs.
+
+**Beispiel mit Station 5:**
+
+1. In RUN enthält die Kopie `IW = 1` und `QW = 1`.
+2. Während der Übergabe von `S5.IW` erfolgt STOP. Das bereits begonnene
+   Schreiben kann noch abgeschlossen werden. Früher folgte danach auch
+   `S5.QW = 1` mit Status `Good`. Jetzt entfällt diese Übergabe.
+3. Der Adapter setzt **alle** freigegebenen Knoten der Runde auf
+   `BadNoCommunication` ohne Wert, auch bereits aktualisierte Knoten.
+   Das gilt ebenso bei einem erkannten Wechsel während der letzten
+   Übergabe. Es gibt keine zweite Momentaufnahme innerhalb derselben Runde.
+4. Eine neue gültige Kopie in STOP ergibt `IW = 1` und `QW = 0`,
+   beide mit Status `Good`.
+
+**Grenzen:** Prüfung und Übergabe sind nicht atomar. Clients können
+vorübergehend einzelne alte oder schon aktualisierte Werte sehen.
+Auch das Ungültigsetzen erfolgt nacheinander und setzt einen weiterlaufenden
+Adapter und ein funktionierendes SDK voraus. Beim Beenden des Adapters
+beginnt nach erkanntem Stopp keine weitere Veröffentlichung. Bei einem
+SDK-Fehler endet der Worker mit einem Aufräumversuch. In beiden Fällen
+ist die vollständige Statusänderung nicht zugesichert. Ein neuer Scan
+oder eine Eingangsänderung im selben RUN kann die Kopie überholen.
+`Good` kennzeichnet die jeweilige Momentaufnahme, nicht den aktuellen
+Betriebszustand oder einen nachweislich laufenden SPS-Takt.
 
 ## Manuelle Bedienfolge (nicht erprobt)
 
@@ -42,6 +76,38 @@ Loopback ist keine Benutzeranmeldung oder Rollenprüfung: Andere lokale Prozesse
 ## Offline-Prüfung und SDK-Quellen
 
 Gezielt ausführen: `python3 -B -m unittest test_opcua_read test_opcua_service`. Die Tests prüfen Knoten, Status-/Snapshot-Verhalten und Simulator-Einbindung mit In-Memory-Doubles, ohne echtes SDK, Sockets, Listener oder Eventloop. Die SDK-Doubles prüfen nur die Aufrufregeln des Adapters. Sie weisen weder eine tatsächliche Verweigerung von Client-Schreibzugriffen noch die Normalisierung auf eine OPC-UA-`Null`-Variante bei schlechtem Status durch das echte SDK noch den Betrieb oder das Herunterfahren eines echten Listeners nach. Das ersetzt keine Interoperabilitätsprüfung. Der vollständige Projekt-Testlauf ist dafür kein Ersatz als Offline-Prüfung: Er kann echte lokale Listener starten.
+
+Zusatzprüfung ohne SDK: `test_opcua_service.py` unterbricht einen
+Schreibaufruf an jeder der vier Positionen von zwei Stationen. Es prüft
+STOP, STOP/RUN, Fehler-STOP, Projektwechsel, eine normale Eingangsänderung
+und das Beenden des Adapters. `test_opcua_read.py` prüft unter anderem die
+letzte Übergabe bei 250 Knoten und einen Fehler beim Ungültigsetzen.
+
+### Aufwand der Einzelprüfungen
+
+`MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B bench_opcua_read.py` misst
+mit den lokalen SDK-Doppeln die Dauer einer vollständigen stabilen
+Veröffentlichungsrunde. Eine Aufwärmrunde, dann acht Blöcke zu je 128
+Runden mit gleicher Stationsbelegung und konstantem Abbild. Enthalten
+sind die Kopie, die Prüfungen, die Erzeugung der SDK-Werte und die
+Schreibaufrufe einschließlich der Prüfungen im Doppel. Keine Wartezeit,
+kein Serverstart, kein SPS-Scan und kein Transport im Messfenster.
+Anzahl und Endwerte werden je Block außerhalb des Zeitfensters geprüft.
+
+Vergleich in zwei separaten Kopien, einmal mit `server.py` und
+`opcua_read.py` aus `c4ad29e`, einmal mit der neuen Fassung, sonst
+gleiche Dateien. Lokale Mediane in µs, Python 3.14.10, x86-64, CPU 3:
+
+| Stationen | Knoten | Vorher | Mit Einzelprüfungen |
+|---:|---:|---:|---:|
+| 1 | 2 | 5,71 | 7,03 |
+| 16 | 32 | 63,83 | 78,47 |
+| 125 | 250 | 487,07 | 601,52 |
+
+Die zusätzliche Kontrolle ist in allen drei Fällen langsamer. Das ist
+keine Messung von asyncua, Netzwerk, Raspberry Pi oder Echtzeitverhalten.
+
+### SDK-Quellen
 
 Referenzen zur festgelegten SDK-Version (Quellbelege, kein Ausführungsnachweis):
 

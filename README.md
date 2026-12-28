@@ -95,7 +95,9 @@ bei Python ab 3.9 und Standardbibliothek. Das anonyme, unverschlüsselte
 Loopback-Leselabor bietet je freigegebener Station ein simuliertes
 Eingangswort (`IW`) und Sollausgangswort (`QW`), keine physische Rückmeldung
 und keinen Zugriff auf Live, PROFIBUS-DP oder Hardware.
-Siehe [Startoptionen, Knoten, Status und Bedienfolge](OPCUA.md).
+Bei [STOP oder Projektwechsel während der Ausgabe](OPCUA.md#stop-während-einer-aktualisierung)
+verwirft der Adapter die überholte Runde. Bereits laufende SDK-Aufrufe
+lassen sich nicht zurücknehmen. Siehe [Startoptionen, Knoten und Bedienfolge](OPCUA.md).
 Die gezielte Offline-Prüfung mit In-Memory-Doubles lautet
 `python3 -B -m unittest test_opcua_read test_opcua_service`. Echte
 SDK-Ausführung und Interoperabilität sind nicht nachgewiesen.
