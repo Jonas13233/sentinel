@@ -336,6 +336,17 @@ WebCrypto. Eine eigene Rust-Implementierung oder neue FFI würde diese
 Standardfunktionen duplizieren. Die Eingangsdekodierung und die Auswahl
 der optionalen Rust-Kerne für die Nachrechnung bleiben unverändert.
 
+Der [historische Rückmeldevergleich](PROFIBUS.md#rückmeldeeingang-mit-der-nullvorgabe-vergleichen)
+in `profile_replay.py` liest pro Runde ein Bit aus den kopierten
+Eingangsbytes sowie je ein Bit aus Bericht und Nachrechnung. Die
+Nullvorgabe bleibt von allen drei Werten unabhängig. Diese Auswahl
+und Berichtsbildung über höchstens 256 Runden bleiben in Python,
+außerhalb von `Runtime.scan()`. Eine zusätzliche ABI würde bereits
+vorliegende Wörter erneut übertragen. `test_replay_feedback` vergleicht
+für große KOP-/FUP-Pakete je 256 Runden mit Python- und Rust-Kernen
+und prüft den Abbruch ohne Wiederholung. Keine Änderung der Scanzeit
+behauptet.
+
 Nach dem lokalen Bau:
 
 ```sh

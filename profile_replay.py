@@ -4,9 +4,9 @@ import argparse
 from hashlib import sha256
 import re
 import sys
-from typing import NamedTuple
+from typing import NamedTuple, Optional
 
-from console_output import write_line
+from console_output import check_output, write_line
 from dp_profile import MAX_BYTES, ProfileScan
 from project_store import parse_project_json
 from project_versions import read_regular_file
@@ -47,6 +47,70 @@ class _CheckedResult(Result):
 
     def report(self):
         return "Rundenprüfsumme V2 stimmt · kein Abschlussnachweis, keine Herkunftsbestätigung.\n" + super().report()
+
+
+class _Channels(NamedTuple):
+    output: str
+    contact: str
+    q: tuple
+    i: tuple
+    used: bool
+
+
+def _channels(scan, pair):
+    if pair is None:
+        return None
+    if type(pair) is not tuple or len(pair) != 2:
+        raise ValueError("Genau einen Ausgang und einen Rückmeldeeingang angeben.")
+    stations = dict(scan.plan.stations)
+
+    def channel(name, port):
+        pattern = r"S(0|[1-9][0-9]{0,2})\.([IQ])(0|[1-9][0-9]?)"
+        match = re.fullmatch(pattern, name) if type(name) is str else None
+        if not match or match[2] != port:
+            raise ValueError("Zielkanäle in der Reihenfolge S5.Q15 S7.I31 angeben.")
+        address, bit = int(match[1]), int(match[3])
+        layout = stations.get(address)
+        if not layout or bit >= 8 * (layout.input_bytes if port == "I" else layout.output_bytes):
+            raise ValueError(f"{name} nicht im Stationsprofil vorhanden.")
+        return address, 1 << bit
+
+    q = channel(pair[0], "Q")
+    i = channel(pair[1], "I")
+    assignments = scan.assignments()
+    if not any((address, mask) == q for address, mask, _ in assignments):
+        raise ValueError(f"{pair[0]} wird vom Zielprogramm nicht beschrieben.")
+    used = any(i in steps for _, _, steps in assignments)
+    return _Channels(*pair, q, i, used)
+
+
+class FeedbackResult(NamedTuple):
+    summary: Result
+    channels: _Channels
+    calculated: str
+    logged: str
+    inputs: str
+    first_ns: Optional[int]
+
+    def report(self):
+        channel = self.channels
+        high = self.inputs.count("1")
+        lines = [
+            self.summary.report(),
+            "Historischer Rückmeldevergleich · Zielkanäle · je eine Ziffer ab Runde 1",
+            f"{channel.output} Nullvorgabe im Prüfbetrieb: " + "0" * len(self.inputs),
+            f"{channel.output} ST nachgerechnet: {self.calculated} · Bericht: {self.logged}",
+            f"{channel.contact} Eingang laut Kopie (1 = aktiv): {self.inputs}",
+            f"Abweichung von Null: {high} von {len(self.inputs)} Runden",
+        ]
+        if high:
+            ns = self.first_ns
+            lines.append(f"Erster aktiver Eingang: Runde {self.inputs.index('1') + 1} · "
+                         f"Rundenstart +{ns // 1000000}.{ns % 1000000:06} ms")
+        if channel.used:
+            lines.append(f"Hinweis: Das Zielprogramm liest auch {channel.contact}.")
+        lines.append("Kein Live-Wert, kein Sende-, Verdrahtungs- oder AUS-Nachweis.")
+        return "\n".join(lines)
 
 
 def _sample(line, stations, number, previous):
@@ -105,13 +169,27 @@ def _samples(lines, plan):
     return samples
 
 
-def _compare(raw, receipt, samples, calculate):
+def _compare(raw, receipt, samples, calculate, channels):
+    if channels:
+        output, q_mask = channels.q
+        contact, i_mask = channels.i
+        calculated, logged, inputs = [], [], []
+        first_ns = None
     words = differences = 0
     first = ""
     for number, (ns, replies, recorded) in enumerate(samples, 1):
+        if channels:
+            # Nur die kopierten Eingangsbytes, niemals die Rechenwerte als Rückmeldung.
+            active = bool(int.from_bytes(replies[contact], "little") & i_mask)
+            inputs.append("1" if active else "0")
+            if active and first_ns is None:
+                first_ns = ns
         computed = calculate(replies, now_ns=ns)
         if computed.keys() != recorded.keys():
             raise ScanError("Ausgangsbild passt nicht zum Plan.")
+        if channels:
+            calculated.append("1" if computed[output] & q_mask else "0")
+            logged.append("1" if recorded[output] & q_mask else "0")
         for address, value in recorded.items():
             words += 1
             expected = computed[address]
@@ -123,20 +201,26 @@ def _compare(raw, receipt, samples, calculate):
                              f"nachgerechnet {expected} · {bits}")
     same = sha256(raw).hexdigest() == receipt["file"]
     result = _CheckedResult if receipt["checksum"] else Result
-    return result(receipt["run"], same, len(samples), words, differences, first)
+    summary = result(receipt["run"], same, len(samples), words, differences, first)
+    if channels:
+        return FeedbackResult(summary, channels, "".join(calculated), "".join(logged), "".join(inputs), first_ns)
+    return summary
 
 
-def replay(raw, history, *, require_checksum=False):
-    """Erst vollständig prüfen, danach immer alle Rechenwörter vergleichen."""
-    lines, receipt, _ = _history(history, require_checksum=require_checksum)
+def replay(raw, history, *, require_checksum=False, feedback=None):
+    """Alle Rechenwörter vergleichen; optional FeedbackResult für ein (Q, I)-Paar."""
+    lines, receipt, _ = _history(history, require_checksum=require_checksum or feedback is not None)
     scan = ProfileScan(raw)
     try:
         target = canonical_json(parse_project_json(raw.decode("utf-8")))
         if sha256(target).hexdigest() != receipt["target"]:
             raise ValueError("Plan oder ST passen nicht zur Vergleichszeile.")
-        return _compare(raw, receipt, _samples(lines, scan.plan), scan.evaluate)
+        result = _compare(raw, receipt, _samples(lines, scan.plan), scan.evaluate, _channels(scan, feedback))
     finally:
         scan.stop()
+    if scan.mode != "STOP":
+        raise ScanError("STOP nach ST-Nachrechnung nicht bestätigt.")
+    return result
 
 
 def _bit(words, key):
@@ -144,7 +228,7 @@ def _bit(words, key):
     return bool(words[address] & mask)
 
 
-def _graph_scans(job, language, receipt, samples):
+def _graph_scans(job, language, receipt, samples, channels):
     from profile_map import _fup_tables, _kop_tables, _same_words
     from runner_preview import _name
 
@@ -186,7 +270,7 @@ def _graph_scans(job, language, receipt, samples):
         return result
 
     source.set_mode("RUN", expected_stop_generation=generation)
-    summary = _compare(job.raw, receipt, samples, calculate)
+    summary = _compare(job.raw, receipt, samples, calculate, channels)
     lines = [
         f"{language}-Paket · RAM-ID der Kopie: {receipt['stand']}",
         f"Nachrechnung: {language} {'Rust' if source.native_scan_bound else 'Python'} · "
@@ -210,14 +294,14 @@ def _graph_scans(job, language, receipt, samples):
     return summary, "\n".join(lines)
 
 
-def replay_graph(language, files, history, *, rust_backend=None, require_checksum=False):
+def replay_graph(language, files, history, *, rust_backend=None, require_checksum=False, feedback=None):
     """Nur konsistente Paket- und Laufkopien zulassen; keine Herkunftsaussage."""
     from profile_map import _verified
 
     if language not in ("KOP", "FUP"):
         raise ValueError("KOP oder FUP für das Grafikpaket erforderlich.")
     project, channels, raw = files
-    lines, receipt, binding = _history(history, package=True, require_checksum=require_checksum)
+    lines, receipt, binding = _history(history, package=True, require_checksum=require_checksum or feedback is not None)
     hashes = [sha256(data).hexdigest() for data in files]
     prefix = f"SENTINEL-GRAFIKPAKET 1 {language} {receipt['stand']} " + " ".join(hashes)
     if (receipt["stand"] == "-" or binding != prefix + " " + sha256(prefix.encode("ascii")).hexdigest()
@@ -227,7 +311,8 @@ def replay_graph(language, files, history, *, rust_backend=None, require_checksu
     try:
         if job.raw != raw:
             raise ValueError("Zielprofil ist kein bytegleicher Export des Grafikpakets.")
-        result = _graph_scans(job, language, receipt, _samples(lines, job.scan.plan))
+        result = _graph_scans(job, language, receipt, _samples(lines, job.scan.plan),
+                              _channels(job.scan, feedback))
     finally:
         try:
             job.runtime.set_mode("STOP")
@@ -239,7 +324,21 @@ def replay_graph(language, files, history, *, rust_backend=None, require_checksu
     return result
 
 
+def _failure(message):
+    try:
+        if sys.stderr is not None:
+            print(message, file=sys.stderr, flush=True)
+    except (OSError, ValueError):
+        pass
+    return 1
+
+
 def main(argv=None):
+    output = sys.stdout
+    try:
+        check_output(output)
+    except OSError:
+        return _failure("Nachrechnung abgelehnt: Standardausgabe nicht verfügbar.")
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     mode = parser.add_mutually_exclusive_group()
     for language in ("KOP", "FUP"):
@@ -248,9 +347,14 @@ def main(argv=None):
     parser.add_argument("--rust-scan", action="store_true", help="Kernwahl für Grafikpaket zusätzlich mit Rust")
     parser.add_argument("--runden-pruefsumme", action="store_true",
                         help="Nur Laufzeilen V2 mit passender Rundenprüfsumme akzeptieren")
+    parser.add_argument("--rueckmeldung", nargs=2, action="append", metavar=("AUSGANG", "EINGANG"),
+                        help="V2-Verlauf: Eingang (1 = aktiv) mit Nullvorgabe vergleichen, z. B. S5.Q15 S7.I30")
     parser.add_argument("profil", help="Mischprofil als JSON oder gewählter Paketordner")
     parser.add_argument("verlauf", help="#1 bis SENTINEL-MISCHLAUF; bei Grafikpaketen davor SENTINEL-GRAFIKPAKET")
     args = parser.parse_args(argv)
+    if args.rueckmeldung and len(args.rueckmeldung) != 1:
+        parser.error("--rueckmeldung nur einmal angeben.")
+    feedback = tuple(args.rueckmeldung[0]) if args.rueckmeldung else None
     if args.rust_scan and not args.language:
         parser.error("--rust-scan erfordert --kop-paket oder --fup-paket.")
     try:
@@ -263,23 +367,26 @@ def main(argv=None):
                 from rust_scan import RustScan
                 backend = RustScan()
             result, signals = replay_graph(args.language, files, history, rust_backend=backend,
-                                           require_checksum=args.runden_pruefsumme)
+                                           require_checksum=args.runden_pruefsumme, feedback=feedback)
             report = result.report() + "\n" + signals
         else:
             result = replay(read_regular_file(args.profil, MAX_BYTES), history,
-                            require_checksum=args.runden_pruefsumme)
+                            require_checksum=args.runden_pruefsumme, feedback=feedback)
             report = result.report()
     except OSError:
-        print("Nachrechnung abgelehnt: Datei nicht lesbar.", file=sys.stderr)
-        return 1
+        return _failure("Nachrechnung abgelehnt: Datei nicht lesbar.")
     except (ValueError, ScanError) as exc:
-        print(f"Nachrechnung abgelehnt: {exc}", file=sys.stderr)
-        return 1
+        return _failure(f"Nachrechnung abgelehnt: {exc}")
     try:
-        write_line(sys.stdout, report)
+        if sys.stdout is not output:
+            raise OSError("Standardausgabe gewechselt.")
+        write_line(output, report)
     except (OSError, ValueError):
-        print("Nachrechnung nicht vollständig ausgegeben. Bericht verwerfen.", file=sys.stderr)
-        return 1
+        return _failure("Nachrechnung nicht vollständig ausgegeben. Bericht verwerfen.")
+    if isinstance(result, FeedbackResult):
+        if result.summary.differences:
+            return 3
+        return 4 if "1" in result.inputs else 0
     return 3 if result.differences else 0
 
 

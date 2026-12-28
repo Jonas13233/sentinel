@@ -2071,6 +2071,66 @@ Nachrechnung bestehen. Geprüft wird die Konsistenz mit der heutigen
 Python-Auswertung, nicht die Herkunft der Daten, ein tatsächlicher
 Busbefehl oder die Stellung eines Kontakts.
 
+### Rückmeldeeingang mit der Nullvorgabe vergleichen
+
+Im Mischprofil-Prüfbetrieb ist die Vorgabe für alle Ausgänge **Null**.
+Das Programm kann trotzdem EIN berechnen. Für die historische Prüfung
+genau einen beschriebenen Zielausgang und einen Eingang ausdrücklich
+angeben. Der Eingang gilt bei **1 als aktiv**. Keine automatische
+Zuordnung, keine Invertierung. Nur für diese Signalbedeutung verwenden.
+
+Beispiel mit [synthetischer Rückmeldung](examples/mischprofil.rueckmeldung.txt):
+S5.Q15 ist der gewählte Ausgang, S7.I30 spielt den Kontakt. Das ST liest
+dieses Eingangsbit nicht. Das Beispiel enthält absichtlich eine Abweichung:
+
+```sh
+python3 -B profile_replay.py --rueckmeldung S5.Q15 S7.I30 examples/mischprofil.shadow.json examples/mischprofil.rueckmeldung.txt
+```
+
+| Runde | 1 | 2 | 3 | 4 | 5 |
+|---|---:|---:|---:|---:|---:|
+| Rundenstart in ms | 0 | 40 | 90 | 150 | 200 |
+| S5.Q15 Nullvorgabe | 0 | 0 | 0 | 0 | 0 |
+| S5.Q15 nachgerechnet und protokolliert | 0 | 0 | 1 | 0 | 0 |
+| S7.I30 Eingang laut Kopie | 0 | 1 | 0 | 1 | 0 |
+
+Alle zehn Rechenwörter stimmen, aber der Eingang ist in **2 von 5**
+Runden aktiv. Erste Abweichung: Runde 2, Rundenstart +40.000000 ms.
+Erwarteter Exitcode **4**. Das berechnete EIN in Runde 3 zählt **nicht**
+als Schaltbefehl. Gegenprobe: gleiches Programm, dasselbe berechnete EIN,
+aber der ausgewählte Eingang bleibt immer 0 (Exitcode **0**):
+
+```sh
+python3 -B profile_replay.py --rueckmeldung S5.Q15 S7.I30 examples/mischprofil.shadow.json examples/mischprofil.verlauf-v2.txt
+```
+
+* Die Option verlangt einen [Verlauf mit Rundenprüfsumme V2](#rundenprüfsumme-für-vollständige-kopien).
+  Die bisherigen Aufrufe ohne Rückmeldevergleich akzeptieren weiterhin V1.
+  Bei einer eigenen Aufzeichnung nur den vollständigen Bericht eines
+  bestätigten Prüflaufs verwenden. Dessen Abschluss und Exitcode 0 sind
+  **getrennt** vom Ergebnis der Nachrechnung zu prüfen.
+* Auch mit `--kop-paket` oder `--fup-paket` möglich: die
+  [Paketzeile vor Runde 1](#signalfolgen-eines-grafikpakets-nachrechnen)
+  mitkopieren und die Kanäle im **Zielprofil** angeben, nicht die
+  Simulatoradressen. Der Eingang kann auch außerhalb der Grafik liegen.
+  Liest das Zielprogramm das gewählte I-Bit, weist die Ausgabe darauf hin.
+  Das ist kein Beleg für einen unabhängigen Kontakt.
+* Exitcode **3** hat Vorrang vor 4: Mindestens ein protokolliertes
+  Ausgangswort weicht von der Nachrechnung ab. Den Eingangsvergleich
+  getrennt lesen. Bei 1 oder 2 keinen Bericht verwenden. Ein Ausgabefehler
+  kann bereits sichtbaren Text hinterlassen. Fehlende Runden oder
+  unzulässige Zeitabstände werden abgelehnt, nicht als 0 ergänzt.
+
+Die Nullvorgabe folgt aus der Betriebsart, nicht aus einer Messung am Bus.
+Verglichen werden einzelne Stichproben ohne Nachlaufzeit. Der Rundenstart
+ist weder der Zeitpunkt des Kontaktwechsels noch eine gemeinsame Abtastzeit
+aller Stationen. Eine 1 ist ein Prüfhinweis, keine Fehlerursache. Durchgehend
+0 beweist weder korrekte Verdrahtung noch sicheres Abschalten. Keine
+Live-Überwachung, keine Schaltfreigabe und kein Ersatz für die
+Rückmeldeüberwachung des Prüfstands.
+
+Offline-Tests: `python3 -B -m unittest test_replay_feedback test_profile_replay test_graph_replay test_round_checksum`.
+
 ### Signalfolgen eines Grafikpakets nachrechnen
 
 Welche Eingänge des Kontakt- oder Funktionsplans waren in jeder Runde

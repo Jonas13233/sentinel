@@ -728,6 +728,10 @@ erkennt versehentlich vermischte Kopien vor Anzeige und Nachrechnung.
 Echtheits- oder Abschlussnachweis.
 Mit `profile_replay.py` lassen sich alle Ausgangswörter
 [lokal nachrechnen](PROFIBUS.md#historische-rechenwerte-lokal-nachrechnen).
+Für einen V2-Verlauf vergleicht [`--rueckmeldung S5.Q15 S7.I30`](PROFIBUS.md#rückmeldeeingang-mit-der-nullvorgabe-vergleichen)
+den ausdrücklich gewählten Eingang mit der Nullvorgabe. Im
+[Beispiel](examples/mischprofil.rueckmeldung.txt) stimmen alle Rechenwerte,
+aber der Eingang ist zweimal aktiv. Das ist kein Nachweis eines Busbefehls.
 Für vollständige KOP- und FUP-Pakete zeigt die
 [Nachrechnung mit Quellsymbolen](PROFIBUS.md#signalfolgen-eines-grafikpakets-nachrechnen)
 die Eingangsfolge je Symbol und stellt Grafik, ST und Bericht gegenüber.
