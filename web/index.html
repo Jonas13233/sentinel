@@ -724,6 +724,7 @@ S5.Q0 := M.Aktiv;</code></pre>
             <div id="pm-kop" hidden>
               <strong id="pm-kop-state"></strong>
               <p id="pm-kop-inputs"></p>
+              <p>Für die beiden Vergleiche unten alle verwendeten Symbole verbinden (höchstens 12 Eingänge).</p>
               <div id="pm-kop-next" hidden>
                 <p>Kanaldatei herunterladen. Am Terminal beide Dateinamen anpassen und alle Eingangsbilder prüfen:</p>
                 <pre id="pm-command"></pre>
@@ -746,6 +747,21 @@ S5.Q0 := M.Aktiv;</code></pre>
             </label>
             <button type="button" id="pm-graph-check" disabled>Kopie lokal vergleichen</button>
             <p id="pm-graph-status" role="status" aria-atomic="true" tabindex="-1"></p>
+          </section>
+          <section id="pm-bundle" hidden aria-labelledby="pm-bundle-title">
+            <strong id="pm-bundle-title">Grafikpaket mit RAM-Kopie vergleichen</strong>
+            <p>In der STOP-Konsole nach der Paketübernahme <code>stand</code> eingeben.
+              Nur die Zeile SENTINEL-GRAFIKPAKET kopieren. Sie kann veraltet sein und ist nicht authentifiziert.</p>
+            <p>Verglichen werden das geöffnete Projekt, die aktuelle Kanalzuordnung und der gewählte
+              ST-Export <code>mischprofil.shadow.json</code>. Keine ST-Prüfung oder Übernahme.</p>
+            <button type="button" id="pm-bundle-open" aria-describedby="pm-bundle-name">ST-Export wählen</button>
+            <input id="pm-bundle-file" type="file" accept=".json,application/json" hidden>
+            <p id="pm-bundle-name" role="status"></p>
+            <label>Kopierte Grafikpaketzeile
+              <textarea id="pm-bundle-line" rows="3" spellcheck="false" autocomplete="off"></textarea>
+            </label>
+            <button type="button" id="pm-bundle-check" disabled>Alle drei Dateien vergleichen</button>
+            <p id="pm-bundle-status" role="status" aria-atomic="true" tabindex="-1"></p>
           </section>
           <div id="pm-review" hidden>
             <strong>Geprüfter Zieltext · keine Übernahme</strong>

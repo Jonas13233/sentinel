@@ -4197,6 +4197,154 @@ function graphLine({language="FUP", id="a".repeat(32), project=fupMapExample, ma
   return text+" "+graphDigest(text);
 }
 
+function bundleLine({language="FUP", id="a".repeat(32), project=fupMapExample,
+                     mapping=fupMapChannels, target="Export"} = {}) {
+  const values = [project,mapping,target].map(graphDigest);
+  const body = ["SENTINEL-GRAFIKPAKET","1",language,id,...values].join(" ");
+  return body+" "+graphDigest(body);
+}
+
+test("Grafikpaket: drei Bytevergleiche, defekte und fremde Kopien, kein ST-Parser", async () => {
+  const {compareGraphPackage, compareGraph, comparePackage} = require("./web/profile-map.js");
+  const {subtle} = require("node:crypto").webcrypto;
+  const proof = {language:"FUP",projectHash:graphDigest(fupMapExample),mapping:fupMapChannels};
+  const line = bundleLine(), file = new Blob(["Export"]);
+  const check = (text, selected = file) => compareGraphPackage(text,proof,subtle,selected);
+  const equal = {installation:"a".repeat(32),language:"FUP",sameProject:true,sameMap:true,sameTarget:true};
+  for (const suffix of ["","\n","\r\n"]) assert.deepEqual(await check(line+suffix),equal);
+  assert.deepEqual(await check(line,new Blob(["Export\n"])),{...equal,sameTarget:false});
+  assert.deepEqual(await check(bundleLine({mapping:fupMapChannels+" "})),{...equal,sameMap:false});
+  assert.deepEqual(await check(bundleLine({project:"alt",mapping:"alt"})),
+    {...equal,sameProject:false,sameMap:false});
+  const large = Buffer.alloc(65536,0xff);
+  assert.deepEqual(await check(bundleLine({target:large}),new Blob([large])),equal);
+  for (const bad of [null, graphLine(), line+" ", "\n"+line, line+"\n\n", line+"\r", line.repeat(2),
+    line.replace(" 1 "," 2 "), line.replace("FUP","ST"), bundleLine({id:"A".repeat(32)}),
+    bundleLine({id:"b".repeat(31)}), line.slice(0,-1), line.replace("GRAFIKPAKET","MISCHPAKET")])
+    await assert.rejects(check(bad),/vollständige SENTINEL-GRAFIKPAKET/);
+  await assert.rejects(check(line.replace(graphDigest("Export"),graphDigest("anders"))),/Prüfsumme/);
+  await assert.rejects(check(bundleLine({language:"KOP"})),/Grafiksprache/);
+  await assert.rejects(check(bundleLine({project:"alt"})),/Projektbindung/);
+  await assert.rejects(compareGraph(line,proof,subtle),/GRAFIKZIEL/);
+  await assert.rejects(comparePackage(line,proof,subtle),/MISCHPAKET/);
+  await assert.rejects(compareGraphPackage(line,proof,null,file),/SHA-256 fehlt/);
+  await assert.rejects(check(line,new Blob()),/64 KiB/);
+  await assert.rejects(check(line,{size:65537,arrayBuffer:()=>assert.fail()}),/64 KiB/);
+  await assert.rejects(check(line,{size:2,arrayBuffer:()=>Buffer.of(1)}),/unvollständig/);
+  await assert.rejects(check(line,{size:1,arrayBuffer:()=>{throw Error("intern");}}),/nicht lesbar/);
+});
+
+function bundlePaste(field, text) {
+  field("bundle-line").value=text;
+  field("bundle-line").dispatchEvent(new Event("input"));
+}
+
+test("Grafikpaket: beide Sprachen, ST-Datei ausdrücklich wählen, Zielvergleich bleibt separat", async () => {
+  const panel = await fupMappingPanel();
+  const {field, document, pick, requests, dialogs, files} = panel;
+  const button = field("bundle-check"), result = field("bundle-status");
+  for (const [language,project,mapping] of [["KOP",kopMapExample,kopMapChannels],["FUP",fupMapExample,fupMapChannels]]) {
+    await pick("source-"+language.toLowerCase(),project);
+    assert.ok(field("bundle").hidden && button.disabled);
+    await pick("file",mapping);
+    const line=bundleLine({language,project,mapping});
+    const count=dialogs.length;
+    bundlePaste(field,line);
+    assert.ok(!field("bundle").hidden && button.disabled && !result.textContent);
+    await pick("bundle-file","Export");
+    assert.ok(!button.disabled);
+    button.click();
+    await flush();
+    assert.equal(document.activeElement,result);
+    assert.match(result.textContent,/Alle drei Dateihashes stimmen überein/);
+    assert.ok(result.textContent.includes(language+"-Projekt: gleich\nKanaldatei: gleich\nZielprofil: gleich"));
+    assert.match(result.textContent,/Keine Live-Abfrage/);
+    assert.equal(result.dataset.error,"false");
+    assert.equal(field("graph-line").value,"");
+    field("bundle-open").click();
+    assert.ok(button.disabled && !result.textContent && !field("bundle-file").files.length);
+    assert.equal(field("bundle-name").textContent,"Kein ST-Export gewählt.");
+    assert.equal(field("bundle-line").value,line);
+    await pick("bundle-file","Export ");
+    assert.equal(result.textContent,"");
+    button.click();
+    await flush();
+    assert.match(result.textContent,/Zielprofil: abweichend/);
+    assert.equal(result.dataset.error,"true");
+    bundlePaste(field,graphLine({language,project,mapping}));
+    assert.equal(result.textContent,"");
+    button.click();
+    await flush();
+    assert.match(result.textContent,/vollständige SENTINEL-GRAFIKPAKET/);
+    assert.doesNotMatch(result.textContent,/RAM-ID|gleich/);
+    field("bundle-file").value="";
+    field("bundle-file").dispatchEvent(new Event("change"));
+    assert.ok(button.disabled && !result.textContent);
+    assert.equal(dialogs.length,count);
+    assert.deepEqual([requests,files],[[],[]]);
+  }
+  await pick("source-fup",fupInputs(13));
+  assert.ok(field("bundle").hidden && button.disabled);
+});
+
+test("Grafikpaket: bei Datei-, Plan-, Zuordnungs- und Zeilenwechsel kein spätes Ergebnis", async () => {
+  const {field,pick,plan,notify,browser,requests} = await fupMappingPanel();
+  const button=field("bundle-check"), result=field("bundle-status");
+  await pick("source-fup",fupMapExample);
+  const start = async () => {
+    await pick("file",fupMapChannels);
+    bundlePaste(field,bundleLine());
+    let finish;
+    await pick("bundle-file",{size:6,arrayBuffer:()=>new Promise(resolve=>{finish=()=>resolve(Buffer.from("Export"));})});
+    button.click();
+    await flush();
+    assert.ok(finish && button.disabled);
+    return finish;
+  };
+  for (const change of ["file","plan","links","line","project"]) {
+    const finish=await start();
+    if (change==="file") {
+      await pick("bundle-file","anders");
+      button.click();
+      await flush();
+      assert.match(result.textContent,/Zielprofil: abweichend/);
+    } else if (change==="plan") {
+      plan.stations.reverse();
+      notify();
+      assert.ok(field("bundle").hidden);
+      plan.stations.reverse();
+      notify();
+    } else if (change==="links") field("links").querySelector("button").click();
+    else if (change==="line") bundlePaste(field,"neu");
+    else await pick("source-fup",fupMapExample);
+    const expected=result.textContent;
+    finish();
+    await flush();
+    assert.equal(result.textContent,expected);
+    if (change!=="file") assert.equal(result.textContent,"");
+    if (change!=="line" && change!=="file") {
+      assert.equal(field("bundle-line").value,"");
+      assert.equal(field("bundle-file").files.length,0);
+      assert.ok(button.disabled);
+    }
+  }
+  await pick("file",fupMapChannels);
+  bundlePaste(field,bundleLine());
+  await pick("bundle-file","Export");
+  const hash=browser.crypto.subtle.digest;
+  let finish;
+  browser.crypto.subtle.digest=(algo,data)=>data.length!==6 ? hash(algo,data)
+    : new Promise(resolve=>{finish=()=>resolve(hash(algo,data));});
+  button.click();
+  await flush();
+  assert.ok(finish && button.disabled);
+  await pick("bundle-file","Export\n");
+  finish();
+  await flush();
+  assert.ok(!button.disabled && !result.textContent);
+  assert.deepEqual(requests,[]);
+});
+
 test("Grafikziel: genaue Dateibytes und Sprache, Zeilenformat, Prüfsumme und Widersprüche", async () => {
   const {compareGraph} = require("./web/profile-map.js");
   const {subtle} = require("node:crypto").webcrypto;

@@ -1161,6 +1161,54 @@ authentifiziert Absender oder Bediener.
 Offline-Prüfung: `python3 -B -m unittest test_graph_package test_graph_comparison test_profile_package test_shadow_service`.
 Für die optionalen nativen Fälle vorher die [Bibliothek bauen](RUST.md).
 
+### Grafikpaket im Engineering vergleichen
+
+**Welcher Vergleich passt?** `SENTINEL-GRAFIKZIEL` vergleicht eine neue
+Übersetzung mit einem RAM-Ziel. Es kann dabei auch ein Einzelprofil
+vorliegen. Für die Frage, ob **alle drei Dateien** eines übernommenen
+KOP- oder FUP-Pakets übereinstimmen, die eigene Paketzeile verwenden:
+
+1. Nach der [Paketübernahme in STOP](#grafikpaket-in-der-stop-konsole)
+   `stand` eingeben. Bericht und RAM-ID prüfen. Nur die vollständige
+   Zeile **`SENTINEL-GRAFIKPAKET 1 …`** kopieren, nicht die darunter
+   stehende Zielzeile. Bei Ausgabefehlern keine Kopie verwenden.
+2. Im Engineering unter **ET 200L · Mischprofil** Master und Stationen
+   in der Reihenfolge des Kanalplans einstellen. Im Bereich **ST-, KOP-
+   und FUP-Symbole auf Mischprofilkanäle legen** das lokale Projekt mit
+   **KOP V3 öffnen** oder **FUP V4 öffnen** wählen, danach **Kanaldatei
+   öffnen**. Für ein wiederhergestelltes [Archivpaket](PROJEKTVERSIONEN.md#kop--und-fup-pakete-gemeinsam-sichern)
+   die drei Dateien aus demselben neuen Ordner verwenden.
+3. Bei vollständiger Zuordnung mit höchstens zwölf verwendeten Eingängen
+   erscheint unter dem Zielvergleich **Grafikpaket mit RAM-Kopie vergleichen**.
+   Mit **ST-Export wählen** die zu prüfende `mischprofil.shadow.json`
+   auswählen, die Zeile einfügen und **Alle drei Dateien vergleichen**.
+   Das direkte ST im Mischprofil-Editor wird weder verwendet noch ersetzt.
+4. Die angezeigte **RAM-ID der Kopie** mit dem Bericht abgleichen.
+   Beim unveränderten Beispiel sind Projekt, Kanaldatei und Zielprofil
+   jeweils **gleich**. Ein zusätzlicher Zeilenumbruch nur im ST-Export
+   ergibt **Zielprofil: abweichend**. Auch eine anders formatierte
+   Kanaldatei kann trotz gleichem Zielprofil abweichen. Nach Bearbeitung
+   der Zuordnung zählen die neuen Downloadbytes, sonst die eingelesenen
+   Originalbytes. Nach externen Dateiänderungen die Dateien neu auswählen.
+
+Format: `SENTINEL-GRAFIKPAKET 1 KOP|FUP ID PROJEKT KANAL ZIEL SUMME`.
+Die Konsole prüft das installierte Paket aus seinen RAM-Bytes erneut,
+einschließlich der Signalbilder. Die ID hat 32 kleine Hexzeichen. Es
+folgen drei SHA-256 der Originalbytes und der SHA-256 des vorangehenden
+ASCII-Texts ohne abschließendes Leerzeichen, jeweils 64 kleine Hexzeichen.
+Keine V2-Paketzeile, keine Export- oder Archivprüfsumme.
+
+Der Browser vergleicht lokal über WebCrypto. Er prüft die Zeile, die
+Sprache und die Dateihashes, nicht die Ausführbarkeit der gewählten
+Zieldatei. Unvollständige Zeilen, ungültige Prüfsummen oder dieselben
+Kanalbytes bei abweichendem Projekthash liefern kein Teilergebnis.
+Keine Serveranfrage für diesen Vergleich, keine Übernahme oder
+Startfreigabe. Die Kopie kann veraltet sein oder von Dritten erstellt
+werden. Sie belegt weder Herkunft noch aktuellen RAM- oder Anlagenzustand.
+
+Offline-Prüfung: `python3 -B -m unittest test_graph_package` und
+`node --test --test-name-pattern=Grafikpaket engineering-ui.test.cjs`.
+
 ### V2-Paket in der STOP-Konsole
 
 Damit die Konsole neben dem übersetzten Ziel auch den **Ursprung** kennt,

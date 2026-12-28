@@ -123,10 +123,18 @@ class _PackageJob:
     def comparison_line(self):
         if self.package.language != "V2":
             raise ValueError("Nur V2-Pakete haben eine V2-Paketzeile.")
+        return self._line("SENTINEL-MISCHPAKET 1")
+
+    def graph_package_line(self):
+        if self.package.language not in ("KOP", "FUP"):
+            raise ValueError("Grafikpaket erforderlich.")
+        return self._line(f"SENTINEL-GRAFIKPAKET 1 {self.package.language}")
+
+    def _line(self, prefix):
         self.verify()
         p = self.package
         hashes = " ".join(sha256(raw).hexdigest() for raw in (p.project, p.channels, p.profile))
-        line = f"SENTINEL-MISCHPAKET 1 {self.installation} {hashes}"
+        line = f"{prefix} {self.installation} {hashes}"
         return f"{line} {sha256(line.encode('ascii')).hexdigest()}"
 
 
@@ -225,7 +233,7 @@ def _package_comparison(job, project, channels, profile, target, language):
             "Nur Zielvergleich, kein Quellenvergleich.\n" + comparison)
 
 
-def _status(job, *, details=False):
+def _status(job, *, details=False, copies=None):
     if not job:
         return "STOP · Kein Mischprofil im RAM."
     source, target = sha256(job.source).hexdigest(), sha256(job.target).hexdigest()
@@ -235,16 +243,22 @@ def _status(job, *, details=False):
         label = "V2-Paket" if job.package.language == "V2" else job.package.language + "-RAM-Paket"
         text += f"\n{label} · Prüfsumme für Export: {job.package.review}"
     if details:
+        stand = f"SENTINEL-MISCHSTAND 1 {job.installation} {source} {target}"
         if isinstance(job, _PackageJob):
             text += "\nÜbernommene Vorschau:\n" + job.package.report
             if job.package.language == "V2":
                 text += "\nKopierzeile für den V2-Paketvergleich:\n" + job.comparison_line()
             else:
-                job.verify()
+                copy = ("Kopierzeile für den Grafikpaketvergleich · kein Live-Stand:\n" +
+                        job.graph_package_line() + "\n\nNächste Zeile: nur Zielprofil, kein Quellenvergleich.\n" + stand)
+                if copies is not None:
+                    copies.append(copy)
+                    return text
+                return text + "\n" + copy
             text += f"\nKopierzeile nur für Zielprofil, kein Vergleich von {job.package.language}-Projekt und Kanaldatei."
         else:
             text += "\n" + _describe({"target": json.loads(job.target), "preview": check(job.source, [])})
-        text += f"\nSENTINEL-MISCHSTAND 1 {job.installation} {source} {target}"
+        text += "\n" + stand
     return text
 
 
@@ -309,7 +323,7 @@ def _command(station, line, rust_backend=None, *, copies=None):
     if command in ("kop-vergleichen", "fup-vergleichen"):
         message, copy = _compare_graph(station, command, arg, rust_backend)
         if copies is not None:
-            copies.append(copy)
+            copies.append("Kopierzeile für das Engineering · kein Live-Stand:\n" + copy)
         return message
     station.stop()
     language = _PACKAGE_COMMANDS.get(command)
@@ -348,9 +362,12 @@ def _command(station, line, rust_backend=None, *, copies=None):
         return _status(job) + "\n" + check(job.source, inputs, rust_backend=rust_backend)
     if line in ("stand", "stop"):
         job = station.installed
-        result = _status(job, details=line == "stand")
+        pending = [] if copies is not None else None
+        result = _status(job, details=line == "stand", copies=pending)
         if station.installed is not job:
             raise ValueError("RAM-Stand während der Prüfung ersetzt. Erneut abgleichen.")
+        if copies is not None:
+            copies.extend(pending)
         return result
     raise ValueError("Unbekannter Befehl oder fehlendes Argument.")
 
@@ -389,4 +406,4 @@ def select_profile(reader, writer, *, allow_shadow=False, rust_backend=None):
         _write(writer, message)
         # Erst nach vollständigem Schreiben und Flush des Berichts.
         for copy in copies:
-            _write(writer, "Kopierzeile für das Engineering · kein Live-Stand:\n" + copy)
+            _write(writer, copy)

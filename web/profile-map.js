@@ -17,9 +17,12 @@
   function read(raw, file) {
     return bus.readStrictJson(raw, {maxBytes, maxDepth: 3, subject: file, file, sizeMessage, integerSyntax: true});
   }
-  async function hash(text, subtle) {
+  function hash(text, subtle) {
+    return hashBytes(bytes(text), subtle);
+  }
+  async function hashBytes(raw, subtle) {
     if (!subtle?.digest) throw Error("SHA-256 fehlt. Einen sicheren Browserkontext verwenden.");
-    const digest = new Uint8Array(await subtle.digest("SHA-256", bytes(text)));
+    const digest = new Uint8Array(await subtle.digest("SHA-256", raw));
     if (digest.length !== 32) throw Error("SHA-256 konnte nicht berechnet werden.");
     return Array.from(digest, n => n.toString(16).padStart(2, "0")).join("");
   }
@@ -108,17 +111,45 @@
     return {installation, sameProject, sameMap, sameTarget: target === proof.targetHash};
   }
 
-  async function compareGraph(text, proof, subtle) {
-    const fields = typeof text === "string" && text.length <= 480
+  async function graphFields(text, proof, subtle, expected) {
+    const bundle = expected === "SENTINEL-GRAFIKPAKET";
+    const fields = typeof text === "string" && text.length <= (bundle ? 340 : 480)
       ? text.replace(/\r?\n$/, "").split(" ") : [];
-    const [tag, version, language, installation, project, mapping, generated, profile, target, checksum] = fields;
-    if (fields.length !== 10 || tag !== "SENTINEL-GRAFIKZIEL" || version !== "1" ||
+    const [tag, version, language, installation] = fields;
+    if (fields.length !== (bundle ? 8 : 10) || tag !== expected || version !== "1" ||
         !["KOP", "FUP"].includes(language) || !/^[0-9a-f]{32}$/.test(installation) ||
         !fields.slice(4).every(value => /^[0-9a-f]{64}$/.test(value)))
-      throw Error("Genau eine vollständige SENTINEL-GRAFIKZIEL-Zeile erforderlich.");
-    if (checksum !== await hash(fields.slice(0, -1).join(" "), subtle))
-      throw Error("Prüfsumme der Grafikzeile stimmt nicht. Zeile erneut kopieren.");
+      throw Error("Genau eine vollständige " + expected + "-Zeile erforderlich.");
+    const checksum = fields.pop();
+    if (checksum !== await hash(fields.join(" "), subtle)) {
+      const label = bundle ? "Grafikpaketzeile" : "Grafikzeile";
+      throw Error("Prüfsumme der " + label + " stimmt nicht. Zeile erneut kopieren.");
+    }
     if (language !== proof.language) throw Error("Die Kopie gehört nicht zur gewählten Grafiksprache.");
+    return fields.slice(3);
+  }
+
+  async function compareGraphPackage(text, proof, subtle, file) {
+    const [installation, project, mapping, target] =
+      await graphFields(text, proof, subtle, "SENTINEL-GRAFIKPAKET");
+    const mapHash = await hash(proof.mapping, subtle);
+    if (mapping === mapHash && project !== proof.projectHash)
+      throw Error("Grafikpaketzeile widerspricht der Projektbindung der Kanaldatei.");
+
+    // Nie den ST-Entwurf aus dem Mischprofil-Editor einsetzen oder das Ziel neu formatieren.
+    if (!file?.size || file.size > maxBytes) throw Error("ST-Export mit 1 Byte bis 64 KiB wählen.");
+    let raw;
+    try { raw = new Uint8Array(await file.arrayBuffer()); }
+    catch { throw Error("ST-Export nicht lesbar. Datei erneut wählen."); }
+    if (raw.byteLength !== file.size) throw Error("ST-Export unvollständig gelesen.");
+    const targetHash = await hashBytes(raw, subtle);
+    return {installation, language: proof.language, sameProject: project === proof.projectHash,
+      sameMap: mapping === mapHash, sameTarget: target === targetHash};
+  }
+
+  async function compareGraph(text, proof, subtle) {
+    const [installation, project, mapping, generated, profile, target] =
+      await graphFields(text, proof, subtle, "SENTINEL-GRAFIKZIEL");
     if (project !== proof.projectHash) throw Error("Die Kopie gehört zu anderen Projektbytes. Projektdatei prüfen.");
     if (mapping !== await hash(proof.mapping, subtle))
       throw Error("Kanaldatei weicht von der Kopie ab. Auch Leerzeichen und Reihenfolge zählen.");
@@ -137,15 +168,16 @@
     return [text.join("\n"), !sameTarget];
   }
 
-  function packageMessage({installation, sameProject, sameMap, sameTarget}) {
+  function packageMessage({installation, sameProject, sameMap, sameTarget, language = "V2"}) {
     const equal = sameProject && sameMap && sameTarget;
     const label = same => same ? "gleich" : "abweichend";
     return [[equal ? "Alle drei Dateihashes stimmen überein." : "Paket weicht ab.",
-      "V2-Projekt: " + label(sameProject), "Kanaldatei: " + label(sameMap),
-      "Zielprofil: " + label(sameTarget), "RAM-ID der Kopie: " + installation].join("\n"), !equal];
+      language + "-Projekt: " + label(sameProject), "Kanaldatei: " + label(sameMap),
+      "Zielprofil: " + label(sameTarget), "RAM-ID der Kopie: " + installation].join("\n") +
+      (language === "V2" ? "" : "\nKeine Live-Abfrage oder Freigabe."), !equal];
   }
 
-  function copyPanel(get, browser, current, prefix, compare, describe) {
+  function copyPanel(get, browser, current, prefix, compare, describe, file = null) {
     const line = get(prefix + "-line"), button = get(prefix + "-check"), status = get(prefix + "-status");
     let proof, revision = 0;
     function say(message, error = false) {
@@ -154,19 +186,29 @@
     }
     function invalidate() {
       revision++;
-      button.disabled = !proof || !line.value;
+      button.disabled = !proof || !line.value || (file !== null && !file.files?.[0]);
+      if (file) get(prefix + "-name").textContent = file.files?.[0]?.name || "Kein ST-Export gewählt.";
       say("");
     }
     line.addEventListener("input", invalidate);
+    if (file) {
+      file.addEventListener("change", invalidate);
+      get(prefix + "-open").addEventListener("click", () => {
+        if (!proof || !current()) return;
+        file.value = "";
+        invalidate();
+        file.click();
+      });
+    }
     button.addEventListener("click", async () => {
       if (!proof || button.disabled || !current()) return;
-      const start = ++revision, text = line.value;
-      const valid = () => revision === start && line.value === text && current();
+      const start = ++revision, text = line.value, selected = file?.files?.[0];
+      const valid = () => revision === start && line.value === text && file?.files?.[0] === selected && current();
       button.disabled = true;
-      say(prefix === "package" ? "Paketzeile wird geprüft …" : "Grafikzeile wird geprüft …");
+      say(prefix === "graph" ? "Grafikzeile wird geprüft …" : "Paketzeile wird geprüft …");
       status.focus();
       try {
-        const result = await compare(text, proof, browser.crypto?.subtle);
+        const result = await compare(text, proof, browser.crypto?.subtle, selected);
         if (valid()) say(...describe(result));
       } catch (error) {
         if (valid()) say(error.message || "Vergleich fehlgeschlagen.", true);
@@ -180,6 +222,7 @@
     return {
       reset(next) {
         proof = next;
+        if (file) file.value = "";
         line.value = "";
         invalidate();
       },
@@ -325,6 +368,8 @@
     const probe = probePanel(get, el, browser, available);
     const packageCopy = copyPanel(get, browser, available, "package", comparePackage, packageMessage);
     const graphCopy = copyPanel(get, browser, available, "graph", compareGraph, graphMessage);
+    const bundleCopy = copyPanel(get, browser, available, "bundle", compareGraphPackage, packageMessage,
+      get("bundle-file"));
     const draftOnly = () => src?.graphic === fup && src.inputs.length > 12;
     const graphReady = () => !!src?.graphic && links.length === src.symbols.length && !draftOnly();
     function bindGraph(active) {
@@ -333,7 +378,10 @@
       get("graph-command").textContent = ready
         ? src.graphic.language.toLowerCase() + "-vergleichen ID ORDNER · " +
           (src.graphic === kop ? "kontaktplan.json" : "funktionsplan.json") + " und " + src.graphic.file : "";
-      graphCopy.reset(ready ? {language: src.graphic.language, projectHash: src.digest, mapping: text} : null);
+      get("bundle").hidden = !ready;
+      const proof = ready ? {language: src.graphic.language, projectHash: src.digest, mapping: text} : null;
+      graphCopy.reset(proof);
+      bundleCopy.reset(proof);
     }
     function clear(keepReview = false) {
       generation++;
@@ -589,7 +637,7 @@
     });
   }
 
-  if (common) module.exports = {source, kopSource, mapping, verify, comparePackage, compareGraph, mount};
+  if (common) module.exports = {source, kopSource, mapping, verify, comparePackage, compareGraphPackage, compareGraph, mount};
   else {
     const root = document.getElementById("mp-map");
     if (root) mount(root, window.SentinelMixedDraft, window);

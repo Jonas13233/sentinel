@@ -281,6 +281,14 @@ Austausch des einzigen RAM-Standes bleiben bei der Python-Konsole;
 sie sind keine zyklischen Aufgaben. Kein zusätzliches natives Dateiformat
 und keine Änderung von `Runtime.scan()`.
 
+Für den [Grafikpaketvergleich](PROFIBUS.md#grafikpaket-im-engineering-vergleichen)
+bildet die STOP-Konsole nach derselben RAM-Prüfung die Prüfsummen der
+drei Dateien. JavaScript vergleicht sie im Browser per WebCrypto, beim
+gewählten ST-Export direkt über die Dateibytes. Die Dateiauswahl und
+der einmalige Vergleich nutzen die Browser-APIs außerhalb des Scanpfads.
+Dafür ist keine weitere Rust-Schnittstelle nötig. Der Browser übersetzt
+das Projekt nicht.
+
 Die [Archivprüfung](PROJEKTVERSIONEN.md#kop--und-fup-pakete-gemeinsam-sichern)
 verwendet `profile_map.graph_export_bytes` und den gemeinsamen statischen
 Übersetzer für KOP und FUP in STOP. Sie prüft Projektbindung, Kanalplan

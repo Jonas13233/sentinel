@@ -602,6 +602,9 @@ Für die [gemeinsame RAM-Übernahme von Grafik, Kanaldatei und ST-Export](PROFIB
 `kop-paket-pruefen ORDNER` oder `fup-paket-pruefen ORDNER` verwenden.
 Erst nach Prüfung `uebernehmen CODE`, dann `stand` und
 `kop-paket-vergleichen ORDNER` bzw. `fup-paket-vergleichen ORDNER`.
+Mit der Zeile `SENTINEL-GRAFIKPAKET` aus `stand` lassen sich
+[alle drei Dateien im Engineering mit der RAM-Kopie vergleichen](PROFIBUS.md#grafikpaket-im-engineering-vergleichen).
+Die Kopie ist keine Live-Abfrage und bestätigt keine Herkunft.
 Keine automatische Übertragung oder Aktivierung.
 
 Für eine gemeinsame Übernahme von V2-Projekt, Kanaldatei und exportiertem

@@ -86,12 +86,68 @@ class GraphPackages(unittest.TestCase):
                 self.assertIn(p.report, status)
                 digest = sha256(p.profile).hexdigest()
                 self.assertEqual([x for x in status.splitlines() if x.startswith("SENTINEL-")],
-                                 [f"SENTINEL-MISCHSTAND 1 {job.installation} {digest} {digest}"])
+                                 [job.graph_package_line(),
+                                  f"SENTINEL-MISCHSTAND 1 {job.installation} {digest} {digest}"])
                 for word, value in (("00000000", 0), ("00000080", 32768), ("00000000", 0)):
                     response = _command(self.station, f"probe {job.installation} S5:0100 S6:0000 S7:{word}")
                     self.assertIn(f"S6 · 0x0017 · E/A 2/2 Byte · Eingang=00 00 · berechnet={value}", response)
                 self.assertIs(self.station.select(job.installation), job)
         self.assertIsNone(ProfileStation().installed)
+
+    def test_graph_package_copy_only_after_accepted_stand_and_complete_report(self):
+        for language, graph, preview, _ in CASES:
+            paths = write(self.folder, graph, preview)
+            script = (f"{language}-paket-pruefen {self.folder}\nuebernehmen {CODE}\n"
+                      f"stop\nprobe {JOB} S5:0000 S6:0000 S7:00000000\n"
+                      f"{language}-vergleichen {JOB} {self.folder}\nstand\n")
+            result = StringIO()
+            with patch("runner_service.secrets.token_hex", side_effect=[CODE, JOB]):
+                self.assertIsNone(select_profile(StringIO(script + "ende\n"), result))
+            text = result.getvalue()
+            hashes = " ".join(sha256(path.read_bytes()).hexdigest() for path in paths)
+            body = f"SENTINEL-GRAFIKPAKET 1 {language.upper()} {JOB} {hashes}"
+            copy = body + " " + sha256(body.encode("ascii")).hexdigest()
+            self.assertEqual(text.count("SENTINEL-GRAFIKPAKET"), 1)
+            self.assertIn("\n" + copy + "\n", text)
+            self.assertNotIn("SENTINEL-MISCHPAKET", text)
+            self.assertLess(text.index("SENTINEL-GRAFIKZIEL"), text.index("Übernommene Vorschau:"))
+            self.assertLess(text.index("Übernommene Vorschau:"), text.index(copy))
+            self.assertTrue(text.splitlines()[-1].startswith("SENTINEL-MISCHSTAND 1 " + JOB))
+
+            class Broken(StringIO):
+                def write(self, data):
+                    return super().write(data[:-1] if fault == "kurz" and copy in data else data)
+
+                def flush(self):
+                    if fault == "Bericht" and "Übernommene Vorschau:" in self.getvalue():
+                        raise OSError
+                    super().flush()
+
+            for fault in ("Bericht", "kurz"):
+                reader, writer = StringIO(script + f"nulllauf {JOB}\n"), Broken()
+                with patch("runner_service.secrets.token_hex", side_effect=[CODE, JOB]), self.assertRaises(OSError):
+                    select_profile(reader, writer, allow_shadow=True)
+                self.assertEqual(reader.read(), f"nulllauf {JOB}\n")
+                if fault == "Bericht":
+                    self.assertNotIn("SENTINEL-GRAFIKPAKET", writer.getvalue())
+
+    def test_no_graph_package_copy_on_rejected_stand(self):
+        write(self.folder, kop, profile_map.preview_kop)
+        job = self.install("kop")
+        copies = []
+
+        def exchange(*args, **kwargs):
+            self.station._installed = replace(job)
+            return profile_map.preview_kop(*args, **kwargs)
+
+        with patch("profile_console._preview", side_effect=lambda language, p, m, backend: exchange(p, m)), \
+                self.assertRaisesRegex(ValueError, "ersetzt"):
+            _command(self.station, "stand", copies=copies)
+        self.assertEqual(copies, [])
+        self.station._installed = replace(job, package=replace(job.package, profile=job.source + b" "))
+        with self.assertRaisesRegex(ValueError, "bytegleiche"):
+            _command(self.station, "stand", copies=copies)
+        self.assertEqual(copies, [])
 
     def test_rereads_all_three_files_and_consumes_offer_on_error(self):
         for language, graph, preview, _ in CASES:
