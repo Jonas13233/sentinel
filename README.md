@@ -1464,6 +1464,10 @@ Inbetriebnahme. Für die Beispiele hier den Hardware-Prüfstand nicht öffnen.
   Scanabbilder, STOP und Zeitfehler sowie DP-Runden, Fristen und den Nullpfad
   mit Testbussen, ohne HTTP-Server, echte Geräte oder Netzwerk. Der optionale
   DPM1-Fall in `test_dp_runner` wird ohne pyprofibus/pySerial übersprungen.
+- `python3 -B -m unittest test_runner_shutdown`: prüft den
+  [Abschluss des festen Runners](PROFIBUS.md#abschluss-des-festen-runners)
+  mit STOP vor der Nullphase, verspäteten Schreibversuchen und Antworten,
+  Uhr-, Transport- und Schließfehlern ohne Gerätezugriff.
 - `python3 -B -m unittest test_runner_shadow test_rust_runner`: prüft am Bus-Doppel den
   [Prüfbetrieb mit Nullausgängen](PROFIBUS.md#prüfbetrieb-mit-nullausgängen).
   Der [optionale Rust-Kern](RUST.md#fester-dp-runner-mit-nullausgängen)

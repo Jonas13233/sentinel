@@ -1229,15 +1229,46 @@ Runners noch den Watchdog oder eine unabhängige Abschaltung.
   Echtzeitgarantie für Buszugriffe oder die Gesamtdauer des Prozesses.
 - Bei Scanfehler, fehlender Synchronisation, zu alten Eingangsdaten nach
   der Synchronisation oder Busfehler bricht der Runner ohne Wiederfreigabe
-  ab. Auch bei regulärem Laufzeitende oder Abbruchsignal verwirft er
-  ausstehende Sendungen in der PHY-Warteschlange und versucht für ca.
-  600 ms Nulltransfers, ohne weitere Scans. Fehler oder fehlende
-  Nullbestätigungen werden als Fehlschlag gemeldet (Exitcode 1 für den
-  Lauf). Eine zugeordnete Busantwort bestätigt den Nulltransfer, nicht
-  die elektrische Abschaltung. Danach setzt der Runner die Runtime in
-  STOP. Der optionale Abschlussstatus enthält `active: false`,
-  Sollwerte null und die Abschlussmeldung, auch wenn der Nulltransfer
-  nicht bestätigt wurde.
+  ab. Auch bei regulärem Laufzeitende oder Abbruchsignal gilt der folgende
+  Abschluss. Es gibt keinen erneuten Start nach einer frischen Antwort.
+
+### Abschluss des festen Runners
+
+1. **STOP und Sollwörter null**, dann ausstehende Sendungen aus der
+   PHY-Warteschlange verwerfen. Ein Abbruchsignal während der Uhrabfrage
+   an der Schreibgrenze sperrt ebenfalls den Nichtnull-Schreibversuch.
+   Brauchen STOP und Queue zusammen 600 ms oder länger, ist der Lauf
+   fehlgeschlagen. Die Vorbereitung verkürzt aber nicht den Nullversuch.
+   Scheitert das Verwerfen, gibt es keinen Poll mit ungeklärter Warteschlange.
+2. **Nulltransfers für ca. 600 ms** ab erfolgreicher Bereinigung, keine
+   weiteren Scans oder Dateizugriffe. Der feste Runner prüft die monotone
+   Uhr vor jedem Poll, unmittelbar vor dem seriellen Schreiben und nach
+   dem Poll einschließlich Antwortprüfung. Nur eine Antwort **vor** der
+   Grenze zählt. Ein zu später Schreibversuch oder ein über die Frist
+   laufender Poll ist ein Fehler, auch nach einer früheren Bestätigung.
+   Bereits begonnene Aufrufe lassen sich damit nicht abbrechen. Die Frist
+   ist keine Obergrenze für die gesamte Abschaltung.
+3. **Fehler auswerten.** Ein Abbruchsignal verhindert die Nullversuche
+   nicht. Kann die Uhr während der Nulltransfers nicht mehr gelesen werden,
+   ist sie ungültig oder rückläufig, werden keine weiteren Versuche begonnen.
+   Bei ausbleibendem Fortschritt begrenzen zusätzlich 601 Polls mit je
+   1 ms angeforderter Pause die Schleife. Eine später uneindeutige Zuordnung
+   entwertet die Bestätigung der betroffenen Station. Ein früherer Fehler
+   bleibt neben Folgefehlern sichtbar. Auch bei bestätigtem Nulltransfer
+   gilt: **kein Nachweis für elektrische Abschaltung**.
+4. **Exitcode und Status prüfen.** Ein Fehler oder eine fehlende
+   Nullbestätigung führt zu Exitcode 1. Die optionale Abschlussmeldung
+   enthält `active: false`, keine online gemeldete Station und Sollwerte
+   null. Die CLI schreibt sie erst nach Verlassen des Buskontexts, damit
+   sie auch einen Schließfehler meldet. Der Zeitstempel bleibt der der
+   Aufnahme **vor** dem Schließen. Bei blockiertem Treiber oder Dateifehler
+   kann die letzte Meldung fehlen oder noch der vorherige Stand sichtbar
+   sein. Bei unklarem Ausgang unabhängig abschalten und vor Ort prüfen.
+
+Offline-Nachweis: `python3 -B -m unittest -v test_runner_shutdown`.
+Die Tests verwenden eine kontrollierte Uhr, Speichertransport und temporäre
+Statusdateien. Der Vergleich mit dem nativen Prüfbetrieb benötigt die
+[lokal gebaute Bibliothek](RUST.md#bauen-und-prüfen).
 
 ## Offline prüfen
 

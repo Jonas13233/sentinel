@@ -452,6 +452,19 @@ Bei nur einer Zuweisung kostet Rust mehr Zeit. Bei sechs ist es hier bereits
 schneller, obwohl die konservative Auswahl noch Python nutzt. Keine Aussage
 über Pi, PROFIBUS-Durchsatz, mögliche Stationszahlen am Bus oder Echtzeit.
 
+Die Tabelle beschreibt den Stand `f572b2e`. Die später ergänzten
+[Abschluss- und Uhrprüfungen](PROFIBUS.md#abschluss-des-festen-runners)
+bleiben in Python direkt an der Treibergrenze. Ein zusätzlicher
+Rust-Aufruf würde dieselben Abfragen vor dem Schreiben nicht ersetzen.
+Der Scan selbst ist unverändert. Die Prüfungen kosten Zeit: im separaten
+A/B-Vergleich des Speicherlaufs mit `dp_runner.py` aus `f572b2e` gegenüber
+der neuen Fassung stiegen die Medianwerte (µs/Runde) bei 2 Stationen und
+32 Zuweisungen mit Python von 22,60 auf 24,10 und mit Rust von 8,06 auf
+9,44. Bei 16/256 waren es 198,03 → 204,19 und 49,54 → 55,84. Dafür
+wurden auf derselben CPU mit den Szenarien und dem Speicherbus aus
+`bench_rust_runner.py` zehn Blöcke mit je 256 Scans in wechselnder
+Reihenfolge verglichen, einschließlich Nullphase, ohne Statusdatei.
+
 ## DP-Eingangsabbild und BOOL in einem Aufruf
 
 Im [Mischprofil](PROFIBUS.md#32-eingänge-offline-nachrechnen) prüft

@@ -97,6 +97,7 @@ class DPBus:
         self.pending_ack = None
         self.zero_sample = None
         self._before_live_send = None
+        self._before_zero_send = None
 
     @property
     def starting(self):
@@ -118,6 +119,8 @@ class DPBus:
             if self.closing or guard is None:
                 raise RunnerError(f"Station {dx_address}: Live-Telegramm gesperrt.")
             guard(dx_address, dx_payload)
+        if self.closing and self._before_zero_send is not None:
+            self._before_zero_send()
         try:
             written = write(frame)
             if check_length and written != len(frame):
@@ -350,7 +353,119 @@ def atomic_status(path, status):
             tmp.unlink(missing_ok=True)
 
 
-def run(bus, runtime, addresses, duration, *, enable_outputs=False, publish=None, shadow=None,
+_FAILURES = (Exception, KeyboardInterrupt, SystemExit)
+
+
+class _TimeError(RunnerError):
+    """Ohne gültige Uhr oder Restzeit darf kein weiterer Nullpoll beginnen."""
+
+
+class _Clock:
+    def __init__(self, read):
+        self.read = read
+        self.last = 0
+
+    def __call__(self):
+        try:
+            now = self.read()
+            valid = type(now) in (int, float) and math.isfinite(now) and now >= 0
+        except _FAILURES as exc:
+            raise _TimeError("Runner-Uhr nicht lesbar.") from exc
+        if not valid:
+            raise _TimeError("Ungültige Runner-Uhr.")
+        if now < self.last:
+            raise _TimeError("Rückläufige Runner-Uhr.")
+        self.last = now
+        return now
+
+
+def _reason(exc):
+    if isinstance(exc, SystemExit):
+        return "SystemExit"
+    try:
+        return str(exc) or type(exc).__name__
+    except _FAILURES:
+        return type(exc).__name__
+
+
+def _shutdown(bus, runtime, zeros, clock, pause):
+    """STOP vor dem Verwerfen der Queue, danach das volle Fenster für Nulltransfers."""
+    confirmed = set()
+    errors = []
+    end = None
+
+    def check_time():
+        if end is None or clock() >= end:
+            raise _TimeError("Zeitgrenze der Nullphase erreicht.")
+
+    try:
+        started = clock()
+    except _FAILURES as exc:
+        errors.append(exc)
+        started = None
+    try:
+        runtime.set_mode("STOP")
+    except _FAILURES as exc:
+        errors.append(exc)
+    if isinstance(bus, DPBus):
+        bus._before_zero_send = check_time
+    try:
+        # Auch ohne Uhr die alte Sendewarteschlange sperren und verwerfen.
+        bus.discard_pending()
+        ready = clock()
+        if started is not None and ready >= started + ZERO_SECONDS:
+            errors.append(_TimeError("Umstellung auf Nullbetrieb zu spät."))
+        # Langsame Vorbereitung ist kein Grund, den bisherigen Nullversuch
+        # zu verkürzen. Keine Erneuerung des Fensters nach dem ersten Poll.
+        end = ready + ZERO_SECONDS
+        check_time()
+        first_error = None
+        # Auch eine stehengebliebene Uhr darf den Abschluss nicht endlos
+        # verlängern. Jeder Poll fordert eine Pause von 1 ms an.
+        for _ in range(1 + math.ceil(ZERO_SECONDS / 0.001)):
+            if clock() >= end:
+                break
+            try:
+                sample = bus.poll(zeros)
+                if sample is not None:
+                    a, data = sample
+                    if (type(a) is not int or a not in zeros or
+                            not isinstance(data, (bytes, bytearray)) or len(data) != len(ZERO)):
+                        raise RunnerError(f"Station {a}: ungültige Antwort in der Nullphase.")
+            except _TimeError:
+                raise
+            except _FAILURES as exc:
+                # Weiter null versuchen, aber den ersten Fehler nicht
+                # durch eine spätere Antwort oder einen Folgefehler löschen.
+                if first_error is None:
+                    first_error = exc
+                    errors.append(exc)
+                sample = None
+            check_time()
+            if sample is not None:
+                confirmed.add(a)
+            pause(0.001)
+        else:
+            if clock() < end:
+                raise _TimeError("Kein ausreichender Fortschritt der Runner-Uhr.")
+    except _FAILURES as exc:
+        errors.append(exc)
+    finally:
+        end = None  # Keine weitere Schreibfreigabe nach Verlassen der Nullphase.
+    if isinstance(bus, DPBus):
+        # Auch nach einer zunächst eindeutigen Antwort kann ein späterer
+        # ausstehender Request die weitere Zuordnung unklar machen.
+        confirmed.difference_update(bus.ambiguous_dx)
+    if runtime.mode != "STOP":
+        errors.append(RunnerError("Runtime nach Nullphase nicht in STOP."))
+        try:
+            runtime.set_mode("STOP")
+        except _FAILURES as exc:
+            errors.append(exc)
+    return confirmed, errors
+
+
+def run(bus, runtime, addresses, duration, *, enable_outputs=False, publish=None, publish_final=None, shadow=None,
         stop_requested=lambda: False, clock=monotonic, pause=sleep):
     """Ein Lauf ohne Wiederfreigabe. Nach discard_pending liefert poll nur bestätigte Nulltransfers."""
     # Die initiale Runtime steht ohne STOP-Kommando in STOP. Ein ausdrücklicher
@@ -366,22 +481,24 @@ def run(bus, runtime, addresses, duration, *, enable_outputs=False, publish=None
     last_seen = {}
     round_inputs = {}
     ready = False
-    started = next_status = clock()
-    deadline = started + duration
-    sync_deadline = min(deadline, started + SYNC_SECONDS)
+    clock = _Clock(clock)
 
     def report(active, message, now, closed=False):
-        if publish is not None:
+        send = publish_final if closed and publish_final is not None else publish
+        if send is not None:
             # Busstatus ist keine Scanrunde: Er zeigt die jüngsten Einzelantworten.
-            publish({"timestamp": time(), "active": active, "message": message,
-                     "stations": [dict(address=a, inputs=latest_inputs[a], outputs=outputs[a],
-                                       online=not closed and a in last_seen and
-                                       now < last_seen[a] + INPUT_TIMEOUT) for a in addresses]})
+            send({"timestamp": time(), "active": active, "message": message,
+                  "stations": [dict(address=a, inputs=latest_inputs[a], outputs=outputs[a],
+                                    online=not closed and a in last_seen and
+                                    now < last_seen[a] + INPUT_TIMEOUT) for a in addresses]})
 
     def active_time(*, require_round=False):
         if stop_requested():
             raise _RunSignal
         now = clock()
+        # Auch ein Signal während der Zeitabfrage sperrt diesen Schreibversuch.
+        if stop_requested():
+            raise _RunSignal
         # Auch Aufrufer ohne CLI-Lader dürfen kein VAR-Programm betreiben.
         if runtime.uses_locals:
             raise RunnerError(_VAR_UNSUPPORTED)
@@ -410,7 +527,12 @@ def run(bus, runtime, addresses, duration, *, enable_outputs=False, publish=None
 
     code = 0
     message = "Laufzeit beendet."
+    failure = None
+    interrupted = False
     try:
+        started = next_status = clock()
+        deadline = started + duration
+        sync_deadline = min(deadline, started + SYNC_SECONDS)
         if shadow is not None:
             if enable_outputs or not isinstance(shadow, ShadowTrace):
                 raise RunnerError("Prüfbetrieb nur mit Aufzeichnung und ohne Ausgangsfreigabe.")
@@ -465,43 +587,31 @@ def run(bus, runtime, addresses, duration, *, enable_outputs=False, publish=None
     except _RunDeadline:
         pass
     except _RunSignal:
+        interrupted = True
         code, message = 1, "Abbruchsignal erhalten."
-    except (Exception, KeyboardInterrupt) as exc:
-        code, message = 1, f"Abbruch: {exc or type(exc).__name__}"
+    except _FAILURES as exc:
+        code, failure = 1, exc
     finally:
-        # Kein Scan und kein Dateizugriff vor bzw. während der Nullphase.
+        # Erst STOP und Nullanforderungen, dann Fehlertexte und Statusdatei.
         outputs = zeros
-        zero_error = None
-        confirmed = set()
-        try:
-            bus.discard_pending()
-            end = clock() + ZERO_SECONDS
-            while clock() < end:
-                try:
-                    sample = bus.poll(zeros)
-                    if sample is not None:
-                        a, data = sample
-                        if (type(a) is not int or a not in zeros or
-                                not isinstance(data, (bytes, bytearray)) or
-                                len(data) != len(ZERO)):
-                            raise RunnerError(f"Station {a}: ungültige Antwort in der Nullphase.")
-                        if clock() < end:
-                            confirmed.add(a)
-                except Exception as exc:
-                    zero_error = exc
-                pause(0.001)
-        except (Exception, KeyboardInterrupt) as exc:
-            zero_error = exc
-        if zero_error is not None:
-            code, message = 1, f"{message} Fehler in der Nullphase: {zero_error}"
-        if missing := zeros.keys() - confirmed:
-            code = 1
-            message += f" Nulltransfer nicht bestätigt: Station(en) {', '.join(map(str, sorted(missing)))}."
-        try:
-            runtime.set_mode("STOP")
-            report(False, message, clock(), closed=True)
-        except Exception as exc:
-            code, message = 1, f"{message} Abschlussfehler: {exc}"
+        confirmed, errors = _shutdown(bus, runtime, zeros, clock, pause)
+    if failure is not None:
+        message = f"Abbruch: {_reason(failure)}"
+    if errors:
+        code = 1
+        message += " Fehler in der Nullphase: " + "; ".join(map(_reason, errors))
+    if missing := zeros.keys() - confirmed:
+        code = 1
+        message += f" Nulltransfer nicht bestätigt: Station(en) {', '.join(map(str, sorted(missing)))}."
+    try:
+        if not interrupted and stop_requested():
+            code, message = 1, f"{message} Abbruchsignal erhalten."
+    except _FAILURES as exc:
+        code, message = 1, f"{message} Abbruchprüfung fehlgeschlagen: {_reason(exc)}"
+    try:
+        report(False, message, clock.last, closed=True)
+    except _FAILURES as exc:
+        code, message = 1, f"{message} Abschlussfehler: {_reason(exc)}"
     return code, message
 
 
@@ -554,9 +664,11 @@ def main(argv=None):
     def stop_requested():
         return stopped
 
+    selection = None
+    message = None
+    final_status = {}
     handlers = {sig: signal.signal(sig, request_stop) for sig in (signal.SIGINT, signal.SIGTERM)}
     try:
-        selection = None
         if args.rust_scan:
             from rust_scan import RustScan
             native = runtime.enable_rust_scan(RustScan(), verify_dp_words=True)
@@ -566,12 +678,27 @@ def main(argv=None):
         with open_bus(str(port), addresses, stop_requested=stop_requested) as bus:
             code, message = run(bus, runtime, addresses, args.duration,
                                 enable_outputs=args.enable_outputs, publish=publish,
+                                publish_final=final_status.update if publish is not None else None,
                                 shadow=shadow, stop_requested=stop_requested)
-    except Exception as exc:
-        code, message = 1, f"PROFIBUS-Fehler: {exc}"
+    except _FAILURES as exc:
+        code = 1
+        if message is None:
+            message = f"PROFIBUS-Fehler: {_reason(exc)}"
+        else:
+            message += f" Fehler beim Schließen des Adapters: {_reason(exc)}"
     finally:
         for sig, old_handler in handlers.items():
             signal.signal(sig, old_handler)
+    if stopped and code == 0:
+        code, message = 1, f"{message} Abbruchsignal erhalten."
+    if final_status:
+        # Erst nach Verlassen des Buskontexts veröffentlichen. Die Aufnahme
+        # vor dem Schließen darf dadurch keinen neueren Zeitstempel erhalten.
+        final_status["message"] = message
+        try:
+            publish(final_status)
+        except _FAILURES as exc:
+            code, message = 1, f"{message} Abschlussfehler: {_reason(exc)}"
     print(message, file=sys.stderr if code else sys.stdout)
     if selection is not None:
         print("Scankern für den Prüfbetrieb:", selection)
