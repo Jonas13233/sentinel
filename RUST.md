@@ -36,6 +36,18 @@ Die Prüfung des Terminalmodus und die Abfragen vor der Arbeiterfreigabe
 sind unabhängig von der Wahl des Scankerns und nicht Teil von
 `Runtime.scan()`. Keine weitere Eingabequelle in der Rust-Bibliothek.
 
+Der optionale [Standkanal](PROFIBUS.md#lokaler-standkanal-ohne-prozesswerte)
+bleibt beim selben Python-Bedienablauf: Er prüft die Identität des
+veröffentlichten Fortschrittstupels nach der Terminalabfrage und schreibt
+höchstens eine kurze Meldung ohne E/A nichtblockierend in eine anonyme
+Pipe. Die separate Leseseite verwendet denselben Profilprüfer und dieselbe
+Kanonisierung wie die STOP-Konsole. Eine zweite Rust-Auswertung des
+Profils oder ein eigener Hintergrundschreiber würde weder die Bindung an
+das aktuelle Tupel noch die Prozessgrenze atomar machen. Kein zusätzlicher
+Adapterzugriff, keine Änderung an Scan oder ABI und kein Geschwindigkeitsanspruch.
+`test_shadow_status.py` prüft auch den Fall eines nativ ausgeführten
+Mischpakets bei lokal gebautem Kern.
+
 Die [Sperre des Mischprofillaufs](PROFIBUS.md#wiederanlaufsperre-für-mischprofile)
 bleibt auch während der Abschlussausgabe gesetzt. Erst nach Adapterschluss
 prüft `console_output.py` Schreibmenge und Pufferleerung der lokalen

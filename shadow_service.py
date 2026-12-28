@@ -123,7 +123,7 @@ class Terminal:
             raise WireError("Statusausgabe unvollständig. STOP angefordert.")
 
 
-def supervise(exchange, cancelled, terminal, identity, rounds):
+def supervise(exchange, cancelled, terminal, identity, rounds, *, publisher=None):
     """Der Arbeiter besitzt den Adapter bis nach Abschluss und Schließen."""
     progress = Progress()
     release = Event()
@@ -158,6 +158,10 @@ def supervise(exchange, cancelled, terminal, identity, rounds):
         while thread.is_alive() and not cancelled():
             command = terminal.read(50)
             if command is None:
+                # Terminalbefehle haben Vorrang. Keine Pipe im Busarbeiter,
+                # keine zusätzliche Wartezeit und kein Rückkanal.
+                if publisher is not None:
+                    publisher.publish(progress, lambda: thread.is_alive() and not stop_requested())
                 continue
             if command != b"stand\n":
                 stopping = True
@@ -184,6 +188,8 @@ def supervise(exchange, cancelled, terminal, identity, rounds):
         if not release.is_set() or thread.is_alive():
             stopping = True
         release.set()
+        if publisher is not None:
+            publisher.close()
         if thread.ident is not None:
             thread.join()
     if control_error is not None:

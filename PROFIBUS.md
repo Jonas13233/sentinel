@@ -1862,6 +1862,128 @@ auf beide Zeilen als auch ein beim Start noch lesbares `stop` die
 Adapteröffnung. Kein Beleg, dass der frühere Fehler an einem echten
 Terminal auftrat.
 
+### Lokaler Standkanal ohne Prozesswerte
+
+Statt einzelne `stand`-Zeilen zu kopieren, kann ein **separater lokaler
+Leser** Zwischenstände automatisch mit einer Offline-Datei vergleichen.
+Nur für den begrenzten Vordergrunddienst, standardmäßig aus. Kein
+Netzwerkdienst, kein Browserzugang und kein zusätzlicher Befehlseingang.
+Der Leser kann weder ein Projekt übernehmen noch starten, quittieren
+oder stoppen. Das Terminal bleibt für die Bedienung erforderlich.
+
+**Ohne Bus ausprobieren** (Linux, Projektverzeichnis). Dieses Beispiel
+erzeugt drei **künstliche** Zwischenstände zum Beispielprofil und startet
+nur den Leser. Die IDs sind Platzhalter. Weder Dienst noch Adapter werden
+gestartet:
+
+```sh
+python3 -B - <<'PY'
+from hashlib import sha256
+import os, select, subprocess, sys
+from pathlib import Path
+from time import monotonic_ns
+from dp_profile import ProfileScan
+from project_store import canonical_json
+from shadow_service import Progress
+from shadow_status import Publisher
+
+path = Path("examples/mischprofil.shadow.json")
+raw = path.read_bytes()
+plan = canonical_json(ProfileScan(raw).document())
+identity = ("0"*16, "1"*32, sha256(raw).hexdigest(), sha256(plan).hexdigest())
+r, w = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
+publisher = Publisher(w, identity, 4)
+with subprocess.Popen([sys.executable, "-B", "shadow_status.py", str(path)],
+                      stdin=r, stdout=subprocess.PIPE, text=True) as reader:
+    os.close(r)
+    try:
+        progress = Progress()
+        for n in (1, 2, 3):
+            progress.scan(n, monotonic_ns())
+            publisher.publish(progress, lambda: True)
+            assert select.select([reader.stdout], [], [], 2)[0]
+            line = reader.stdout.readline().strip()
+            assert f"{n}/4 Scans · Datei gleich · Plan und ST gleich" in line, line
+            print(line)
+    finally:
+        publisher.close()
+    end, _ = reader.communicate(timeout=2)
+    assert reader.returncode == 0 and "kein aktueller Stand" in end
+    print(end.strip())
+PY
+```
+
+Erwartet: `1/4`, `2/4` und `3/4 Scans · Datei gleich · Plan und ST gleich`,
+zuletzt `Standkanal beendet · kein aktueller Stand bestätigt.` Der
+Leser muss rechtzeitig laufen: verpasst er das 300-ms-Fenster, ist eine
+fehlende Ausgabe richtig. Weitere Offline-Prüfungen:
+`python3 -B -m unittest -v test_shadow_status test_shadow_service`.
+Der optionale native Paketfall benötigt die [lokale Bibliothek](RUST.md#bauen-und-prüfen).
+
+**Anschluss für eine separat freigegebene Versuchsumgebung:**
+
+1. Vertrauenswürdige lokale Prozessverwaltung, echtes procfs, dieselbe
+   monotone Uhr, stabiler Deskriptorbestand. Mit
+   `os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)` eine neue anonyme Pipe anlegen.
+   Genau ein Leser und ein Schreiber. Keine weiteren Kopien offen halten,
+   keine Änderungen an den Flags, kein Austausch oder Wiederverwenden der
+   Deskriptoren. Ein offenes zweites Schreibende würde die Endeerkennung
+   verhindern. Keine Dateien, benannten FIFOs, Paket-Pipes oder Umleitungen
+   der Dienst-Standardein- und -ausgabe verwenden.
+2. Leseseite wie im Beispiel als stdin an
+   `python3 -B shadow_status.py PROFIL` geben. Eigenes Ausgabefenster,
+   keine Vermischung mit dem Bedienterminal. Der Leser prüft **einmal**
+   beim Start eine reguläre Mischprofildatei bis 64 KiB und übersetzt
+   das ST in STOP. Nur dieses Abbild gilt als Offline-Referenz. Keine
+   automatische Nachladung. Datei = SHA-256 der exakten Bytes, Plan und
+   ST = SHA-256 des kanonischen Scan-Dokuments mit Master, geordneter
+   Stationsliste und unverändertem ST. Andere JSON-Formatierung kann
+   deshalb nur den ersten Vergleich ändern.
+3. Nur dem separat bestätigten Dienst das Schreibende mit der Nummer
+   N ≥ 3 vererben (bei Python `pass_fds=(w,)`). Die Zusatzoption
+   `--stand-fd N` genau einmal verwenden. Nicht benötigte Pipe-Enden
+   beim Weiterreichen sofort schließen. Die Dienstbestätigung enthält
+   jetzt zusätzlich `STAND-FD-N` hinter `DIENST`. Eine Bestätigung ohne
+   diesen Zusatz passt nicht. Ein falsch eingerichteter Kanal wird vor
+   der Arbeiterfreigabe abgewiesen. Alle bisherigen Voraussetzungen,
+   Freigaben, Grenzen und die unabhängige Abschaltung bleiben Pflicht.
+
+**Was der Stand zeigt.** Die Bedienung sendet nur in einer Abfrage ohne
+Terminalbefehl und nur zwischen zwei Rechenrunden. Sie meldet höchstens
+einmal pro beobachtetem Zählerstand: Lauf-ID, RAM-Stand, beide Prüfsummen,
+Phase `NULL` (Nullprüfbetrieb), erledigte/geplante Scans, monotone
+Startzeit des letzten fertigen Scans und Zeitpunkt der Momentaufnahme
+in ns. Interne Kennung `SENTINEL-MISCHBLICK 1`. Keine E/A-Wörter, kein
+Quelltext, keine Dialogcodes. Prüfsummen und IDs nur lokal und geschützt
+verwenden. Der Leser erkennt keine absichtliche Fälschung.
+
+- **Keine Vollständigkeitsgarantie:** Eine oder eine sehr kurze Folge
+  von Runden kann ohne Zwischenstand enden. Nie ein Stand für die letzte
+  Runde. Die Bedienung verwendet höchstens einen nichtblockierenden
+  Schreibaufruf pro Meldung, kleiner als `PIPE_BUF`. Der Busarbeiter
+  greift nicht auf die Pipe zu. Bei Rückstau, Kurzschreiben oder Verlust
+  des Lesers endet nur dieser Kanal, kein Wiederöffnen. Das unterscheidet
+  ihn vom obligatorischen Bedienterminal und Abschlussbericht.
+- Der Leser verwirft bei geschlossenem Schreibende auch noch gepufferte
+  Daten. Nur die jüngste vollständige Meldung ist verwendbar, **weniger
+  als 300 ms seit Scanstart**, nicht seit Empfang. Rückläufige Zeit,
+  unplausible Folgen oder geänderte Identität beenden die Auswertung.
+  Bei einer Anzeigepause kann ein bereits ausgegebener Text stehen bleiben.
+  Die CLI protokolliert Momentaufnahmen, **keinen aktuellen Betriebsmodus**.
+  Beim Einbetten `Observer.current()` vor jeder Anzeige erneut abfragen;
+  bei `None`, Fehler oder Fristablauf die Anzeige verwerfen.
+- STOP und Fehler ziehen die Meldung zurück, sobald sie in der Bedienung
+  erkannt werden. Die Bedienung kann noch in der Terminalabfrage sein
+  (50 ms angefordert). Abfrage, letzte Zeit-/Zustandsprüfung, Übergabe
+  und Anzeige sind nicht atomar. Eine bereits begonnene Ausgabe ist nicht
+  widerrufbar. Ein passender Zwischenstand beweist weder laufenden Betrieb
+  noch erfolgreichen Abschluss, physische Rückmeldung oder AUS.
+- Exitcode **des Lesers**: 0 = mindestens eine passende Momentaufnahme,
+  3 = Datei oder Plan/ST abweichend, 1 = keine bestätigte Ausgabe oder
+  Fehler, 2 = Aufrufsyntax. **Unabhängig** davon immer den Dienst selbst,
+  seine Sperre, den Abschlussbericht und seinen Exitcode prüfen. Auch ein
+  abgebrochener Versuch kann zuvor einen passenden Stand geliefert haben.
+
 ### Kopierten Dienststand lokal vergleichen
 
 Ohne Bus und ohne Dienst ausprobieren:

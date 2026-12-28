@@ -718,6 +718,9 @@ prüft der Dienst auf ausstehende Eingaben.
 `stand` zeigt die Hashes des übernommenen Profils und bei frischer
 Momentaufnahme ab dem zweiten Scan die bisherigen Scan-Startabstände.
 Nur mit Testdoubles geprüft, keine Inbetriebnahmefreigabe.
+Optional vergleicht ein [lokaler Standkanal](PROFIBUS.md#lokaler-standkanal-ohne-prozesswerte)
+Zwischenstände ohne manuelles Kopieren mit einer Offline-Datei.
+Keine Prozesswerte oder Befehle; das Beispiel läuft ohne Geräte.
 Eine [kopierte Momentaufnahme des Dienstes](PROFIBUS.md#kopierten-dienststand-lokal-vergleichen)
 lässt sich lokal mit dem Entwurf vergleichen, auch mit einem Beispiel ohne Bus.
 Die letzte Zeile eines erfolgreichen Prüflaufs lässt sich im Mischprofil-Editor

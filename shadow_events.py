@@ -52,11 +52,16 @@ class ShadowEvents:
         return f"Lauf {self._id} · {stand}"
 
     @property
-    def service_identity(self):
+    def service_binding(self):
         if not self._installation or not self._target_digest:
             raise ValueError("Für den Dienst sind RAM-Stand und Plan-Hash erforderlich.")
-        return (f"{self.identity} · Datei SHA-256: {self._digest}"
-                f" · Plan und ST SHA-256: {self._target_digest}")
+        return self._id, self._installation, self._digest, self._target_digest
+
+    @property
+    def service_identity(self):
+        _, _, digest, target = self.service_binding
+        return (f"{self.identity} · Datei SHA-256: {digest}"
+                f" · Plan und ST SHA-256: {target}")
 
     def mark(self, phase, *, address=None, number=None, error=None, before_record=None):
         # Auch eine unbrauchbare Wanduhr darf die Abschaltung nicht verhindern.

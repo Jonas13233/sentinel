@@ -343,6 +343,9 @@ class _ShadowLink(MixedDiagnosticLink):
                         self._guard()
                 complete = True
             except (Exception, KeyboardInterrupt, SystemExit) as exc:
+                if self._progress is not None:
+                    # Vor der Fehleraufbereitung den letzten Scan zurückziehen.
+                    self._progress.phase("Abbruch · Abschluss ausstehend")
                 if closing_only is not None:
                     self._mark("Keine Lauffreigabe · Diagnose nur für Abschluss-Nulltransfer",
                                address=closing_only, error=exc)
@@ -375,8 +378,8 @@ class _ShadowLink(MixedDiagnosticLink):
 
 
 def _run(port, scan, rounds, *, events=None, service=False, diagnosis=None, fdl=None,
-         zero=None, diag_request=None, setup=None, terminal=None, finish=None):
-    if service != (terminal is not None):
+         zero=None, diag_request=None, setup=None, terminal=None, finish=None, status_fd=None):
+    if service != (terminal is not None) or (status_fd is not None and not service):
         raise WireError("Bedienterminal passt nicht zum Dienstmodus.")
     stopped = False
 
@@ -411,7 +414,16 @@ def _run(port, scan, rounds, *, events=None, service=False, diagnosis=None, fdl=
                 previous[sig] = signal.signal(sig, stop)
             if service:
                 from shadow_service import supervise
-                trace = supervise(exchange, lambda: stopped, terminal, events.service_identity, rounds)
+                publisher = None
+                if status_fd is not None:
+                    from shadow_status import Publisher
+                    publisher = Publisher(status_fd, events.service_binding, rounds)
+                try:
+                    trace = supervise(exchange, lambda: stopped, terminal, events.service_identity, rounds,
+                                      publisher=publisher)
+                finally:
+                    if publisher is not None:
+                        publisher.close()
             else:
                 trace = exchange(lambda: stopped)
         finally:
@@ -434,6 +446,8 @@ def main(argv=None):
     source.add_argument("--console", action="store_true", help="Mischprofil explizit in den RAM übernehmen")
     parser.add_argument("--service", action="store_true",
                         help="Begrenzter Vordergrunddienst mit stand/stop während des bestätigten Nullversuchs")
+    parser.add_argument("--stand-fd", type=int, action="append",
+                        help="Nur im Dienst: Zwischenstände ohne E/A an eine eigene nichtblockierende Pipe")
     parser.add_argument("--port", type=Path, action="append")
     parser.add_argument("--rounds", type=int, action="append")
     parser.add_argument("--runden-pruefsumme", action="store_true",
@@ -449,6 +463,10 @@ def main(argv=None):
                         help="Serialisierte Data_Exchange-Nullanforderungen zusätzlich mit Rust prüfen")
     args = parser.parse_args(argv)
     active = args.port is not None or args.rounds is not None
+    if args.stand_fd is not None and (not args.service or len(args.stand_fd) != 1
+                                     or not 3 <= args.stand_fd[0] <= 0x7fffffff):
+        parser.error("--stand-fd nur einmal im Dienst, mit eigenem Schreibende ab 3.")
+    status_fd = args.stand_fd[0] if args.stand_fd else None
     if args.service and not (args.console and active):
         parser.error("--service erfordert --console, --port und --rounds.")
     if active:
@@ -537,6 +555,9 @@ def main(argv=None):
             output("Vordergrunddienst · während des Versuchs: stand oder stop mit Enter. "
                    "Jede andere Eingabe bricht ab. Kein automatischer Wiederanlauf.")
             key += " DIENST"
+            if status_fd is not None:
+                output(f"Standkanal FD {status_fd} · nur Zwischenstände und Prüfsummen, keine E/A.")
+                key += f" STAND-FD-{status_fd}"
         key += " " + secrets.token_hex(8)
         confirmed = (terminal.confirm(key) if args.service
                      else input(f"Zum einmaligen Start exakt eingeben: {key}\n") == key)
@@ -563,7 +584,7 @@ def main(argv=None):
         try:
             receipt = _run(port, scan, rounds, events=events, service=args.service, terminal=terminal,
                            diagnosis=diagnosis, fdl=fdl, zero=zero, diag_request=diag_request, setup=setup,
-                           finish=finish)
+                           finish=finish, status_fd=status_fd)
         except (Exception, KeyboardInterrupt, SystemExit) as exc:
             events.failed(exc)
             print(events.report(), file=sys.stderr)

@@ -209,7 +209,8 @@ class ServiceTests(unittest.TestCase):
         script.isatty = output.isatty = lambda: True
         rounds = args[-1]
         digest = sha256(self.path.read_bytes() if package else encode()).hexdigest()
-        key = f"NULLRUN M0 S1 S2 S3 {rounds} {digest[:12]} {STAND} DIENST {NONCE}"
+        channel = f" STAND-FD-{args[args.index('--stand-fd') + 1]}" if "--stand-fd" in args else ""
+        key = f"NULLRUN M0 S1 S2 S3 {rounds} {digest[:12]} {STAND} DIENST{channel} {NONCE}"
         release = self.release
 
         class Worker(threading.Thread):
