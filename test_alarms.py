@@ -285,9 +285,12 @@ class AlarmIntegrationTest(unittest.TestCase):
              patch("server.json.dumps", side_effect=encode_unlocked):
             self.fault()
             self.assertEqual(tick.call_count, 1)
-            with patch.object(self.runtime, "state", wraps=self.runtime.state) as state:
+            capture = check_locked(self.runtime.capture_state)
+            with patch.object(self.runtime, "capture_state", side_effect=capture) as image, \
+                 patch.object(self.runtime, "state") as state:
                 initial = self.api(STATE)
-            state.assert_called_once_with()
+            image.assert_called_once_with()
+            state.assert_not_called()
             snapshot.assert_called_once_with()
             self.assertEqual(self.api(STATE), initial)
             self.alarm_clock.assert_called_once_with()

@@ -48,6 +48,34 @@ Die optionale `observation` steht auf oberster Ebene von `Runtime.state()` und d
 - **Runtime:** E/A-Abbild und Probe werden gemeinsam nach erfolgreichem RUN-Scan übernommen. `scan_seq` ist pro Runtime strikt positiv und steigt bei jedem erfolgreichen RUN-Scan; der Browser darf Scans überspringen. GET und `set_input` lösen keinen Scan aus und ändern das zuletzt übernommene Ergebnis nicht. Ausgegebene Proben sind unabhängige Kopien. Vor dem ersten erfolgreichen RUN-Scan für den Plan, nach STOP, Scanfehler oder Projektersatz fehlt `observation`. Ändert sich während der Auswertung die STOP-Generation, wird das Ergebnis verworfen, auch wenn der Modus inzwischen wieder RUN ist.
 - **Alter:** `age_ms` ist eine nichtnegative Ganzzahl in Millisekunden. `Runtime.state()` berechnet sie seit der Scanzeit mit derselben monotonen Nanosekunden-Zeitbasis (`monotonic_ns`, in Tests injizierbar über `clock_ns`) und rundet nach oben. Ein explizites `Runtime.scan(..., now_ns=...)` muss daher für das Probenalter dieselbe Zeitbasis wie `clock_ns` verwenden. Ist die Altersmessung nicht verfügbar, rückläufig oder fehlerhaft, fehlt die Probe, ohne Modus oder E/A-Zustand zu ändern. Für die Anzeige gibt es keinen zusätzlichen Uhrabruf im Scan.
 
+## Statusaufnahme und STOP
+
+`GET /api/state` ist eine Momentaufnahme. Der Simulator hält Projekt, aktuelles
+Eingangsbild, letzte übernommene Ergebnisse und Probenalter unter derselben
+Sperre fest. Die Projektion der Grafik, ST-Werte und Stationslisten sowie
+die JSON-Kodierung laufen danach **ohne** diese Sperre. Ein regulärer
+Folgetakt im selben Lauf mit gleichem Eingangswort darf die Antwort überholen.
+Dabei bleiben z. B. Schrittnummer, Spulen, Scan-Nummer und gegebenenfalls
+Alarmrevision beim aufgenommenen Stand. Der nächste GET sieht die Änderungen.
+Das Probenalter gilt bei der Aufnahme; der Browser zählt die ganze Abfragedauer dazu.
+
+Nach der Kodierung prüft der Server nochmals unter der Sperre. Bei Wechsel
+des Projekts (auch identischem Neuladen), STOP (auch mit sofortigem RUN),
+Moduswechsel, abweichendem Eingangsbild oder entwerteter Rezeptbestätigung
+folgt **409** statt der vorbereiteten Antwort. Ein Darstellungsfehler
+ergibt **503**. Beides liefert keine Prozesswerte oder Ereigniskennung.
+Der Browser verwirft die Bestätigung und wartet auf eine neue Abfrage.
+Anders als beim [historischen Trace](AUFZEICHNUNG.md) soll ein abgelöster
+Lauf nicht als aktueller Stand angezeigt werden.
+
+Die Prüfung und der anschließende Versand sind nicht atomar. Ein Wechsel
+nach der Prüfung kann eine bereits ausgehende Antwort überholen. Der
+Wortvergleich erkennt kein zwischenzeitliches Hin- und Zurückschalten.
+POST-Antworten, der getrennte HMI-Dienst und der Live-Prüfstand haben
+eigene Abläufe. Weder der Python-Interpreter noch andere Sperren oder
+der Netzwerkweg haben eine garantierte Reaktionszeit. Siehe
+[Messungen und Grenzen](RUST.md#statusabfrage-und-stop).
+
 ## Wann der Browser eine Probe zeigt
 
 - Nur ein frisches `GET /api/state` kann bestätigen: sichtbare Seite, erreichbarer Simulator, `RUN` mit `run_epoch` und ohne Scanfehler, exakt übereinstimmender Serverstand, bestätigter Basisstand und Entwurf. Kein Import, Schreibauftrag, offener Operand, ungespeicherte Änderung oder Projektkonflikt. Der Browser prüft Struktur und Konsistenz gegen den Graphen und das tatsächliche **Sollausgangsabbild** der Antwort, nicht gegen deren möglicherweise neuere Eingangswörter. Dargestellt werden nur die bestätigten Probenwerte.

@@ -73,6 +73,65 @@ Pflicht-Einstiegspunkt bricht der angeforderte Start vor dem Listener ab.
 Die Startmeldung bestätigt nur das Laden. Mit der Option verlangt jeder RUN
 den passenden Projektstand und die aktuelle RUN-Epoche. STOP bleibt unabhängig.
 
+## Statusabfrage und STOP
+
+Der Engineering-GET [`/api/state`](STROMFLUSS.md#statusaufnahme-und-stop)
+verwendet für Python- und Rust-Scans dieselbe Aufnahme. Rust liefert je
+nach Programm unter anderem flache Stromflusswerte oder ein unveränderliches
+Bausteinabbild. `Runtime.capture_state()` hält genau diese übernommenen
+Werte fest. Die Eingänge werden kopiert, weil `set_input` sie auch zwischen
+Scans ändern kann. Ausgabeabbild, lokale Zustände, Graph, Plan und
+Beobachtung werden intern nur ersetzt, nicht weiterbearbeitet. Das ist
+Voraussetzung für die Aufbereitung ohne Sperre.
+
+Die HTTP-Prüfungen und die gemeinsame Projektion bleiben hier in Python:
+Sie benötigen die Identität der laufenden Runtime, den vorhandenen Projekt-
+und Symbolplan sowie die lokalen Berechtigungen. Die komplette Antwort an
+einen zweiten Encoder zu übergeben würde die variablen ST-, Grafik- und
+Optionsstrukturen nochmals in ein ABI übersetzen. Anders als bei der
+[Zeitreihe](#signalaufzeichnung-als-json) gibt es dafür kein einzelnes
+festes Zeilenformat. Ein separater, begrenzter Encoder etwa für große
+KOP-Proben ist damit nicht ausgeschlossen. **Kein Rust-Geschwindigkeitsgewinn
+für die Statusaufbereitung behauptet.**
+
+Nach dem lokalen Bau wie oben, auf einem verfügbaren Kern (hier CPU 3):
+
+    python3 -B -m unittest -v test_state_poll
+    taskset -c 3 python3 -B bench_state_poll.py
+
+Lokales x86-64-Beispiel, µs pro Abfrage. Die Quelle bezeichnet den **zuvor**
+ausgeführten Scan (Rust zum Vergleich erzwungen), nicht den Encoder. Je
+Zeile derselbe Stand und bytegleiche Antworten, alte Sperrgrenzen nach
+`916b24c` gegen aktuelle Implementierung. Eine Station im ersten Fall, sonst
+125. Je acht Blöcke in wechselnder Reihenfolge, Median der Blockmittel aus
+2048 kleinen bzw. 128 größeren Abfragen. Gemessen ab Statuszweig einschließlich
+Epochenermittlung, Ereigniskennung, JSON-Bytes und neuer Schlussprüfung,
+ohne Alarm-/Rezeptoption, HTTP-Transport, Browser oder Scanzeit. Sperrdauer
+separat erfasst, neu **Summe** der beiden Abschnitte ohne Eintrittswartezeit.
+
+| Programm | Scanquelle | Sperre alt → neu | Gesamt alt → neu |
+|---|---|---:|---:|
+| ST, 1 Bit | Python | 1,77 → 3,08 | 5,64 → 7,69 |
+| ST, 1 Bit | Rust | 1,84 → 3,19 | 5,61 → 7,72 |
+| 256 BOOL | Python | 26,78 → 4,65 | 80,54 → 84,50 |
+| 256 BOOL | Rust | 26,70 → 4,64 | 79,84 → 84,20 |
+| 16 Gruppen FB/TON/SCALE/PID | Python | 37,61 → 5,37 | 98,29 → 103,75 |
+| 16 Gruppen FB/TON/SCALE/PID | Rust | 79,57 → 6,42 | 142,42 → 151,22 |
+| SFC, 32 Schritte | Python | 22,22 → 4,50 | 100,84 → 104,75 |
+| SFC, 32 Schritte | Rust | 22,97 → 4,66 | 101,73 → 104,89 |
+| FUP, 64 Blöcke | Python | 27,33 → 4,93 | 119,02 → 123,68 |
+| FUP, 64 Blöcke | Rust | 27,21 → 5,02 | 119,41 → 123,09 |
+| KOP, 1024 Kontakte | Python | 250,24 → 7,94 | 864,66 → 876,98 |
+| KOP, 1024 Kontakte | Rust | 274,48 → 7,94 | 883,71 → 893,43 |
+
+Die **Gesamtzeit stieg** in allen Fällen, beim kleinen ST auch die Sperrdauer.
+Der Gewinn bei großen Projekten liegt in der kürzeren Belegung der
+Simulatorsperre. Bei einer künstlichen Pause von 20 ms im KOP-Stromfluss
+dauerte die Sperrenübernahme einschließlich `set_mode("STOP")` im Median
+von neun Versuchen 21.082,24 → 5,08 µs. Alle Sollausgänge danach null;
+der unterbrochene GET lieferte früher 200, jetzt 409. Dies misst nicht
+die Dauer eines STOP-POSTs. Keine Messung am Pi oder Bus, keine Zeitgarantie.
+
 ## Signalaufzeichnung als JSON
 
 `--rust-trace` wählt nur den Encoder für die [V1-Zeitreihe](AUFZEICHNUNG.md#lese-api)

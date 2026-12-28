@@ -985,6 +985,97 @@ def compile_bench_program(source) -> _BenchProgram:
     return _BenchProgram(source, instructions)
 
 
+def _render_state(source, sample):
+    """Gemeinsame Ausgabe für den direkten Zugriff und die abgelöste GET-Probe."""
+    state = {
+        "mode": source._mode,
+        "cycle_ms": source._cycle_ms,
+        "program": source._program,
+        "stations": [
+            {"address": address, "inputs": source._inputs[address],
+             "outputs": source._outputs[address]}
+            for address in source._addresses
+        ],
+    }
+    if source._symbols or source._graph is not None:
+        state["symbols"] = [dict(name=name, address=address, port=port, bit=bit)
+                            for name, address, port, bit in source._symbols]
+    if source._graph is not None:
+        language, snapshot = source._graph
+        if language == "SFC":
+            active, executed = source._sfc_cursor
+            state["graph"] = sfc_state(snapshot)
+            state["sfc"] = {"active": active, "executed": executed}
+        else:
+            state["graph"] = fup_state(snapshot) if language == "FUP" else kop_state(snapshot)
+    if source._locals is not None:
+        visible = {}
+        for name, value in source._locals.items():
+            kind = source._block_types.get(name)
+            if kind is None:
+                visible[name] = value
+            elif kind in source._definitions:
+                for pin, slot in source._definitions[kind].outputs:
+                    visible[f"{name}.{pin}"] = value[slot]
+            elif kind == SCALE_U16:
+                visible[f"{name}.RAW"] = value.raw
+                visible[f"{name}.VALUE"] = value.value
+                visible[f"{name}.VALID"] = value.valid
+            elif kind == _PID_U16:
+                for attr in ("out", "error", "valid", "limit", "fault", "armed", "integral"):
+                    visible[f"{name}.{attr.upper()}"] = getattr(value, attr)
+            else:
+                visible[f"{name}.Q"] = value.q
+                if kind in ("TON", "TOF", "TP"):
+                    visible[f"{name}.ET"] = value.et
+                elif kind in ("CTU", "CTD"):
+                    visible[f"{name}.CV"] = value.cv
+        state["locals"] = visible
+    if source._scan_error is not None:
+        state["scan_error"] = source._scan_error
+    if sample is not None:
+        scan_seq, age, language, data = sample
+        observation = {"language": language, "scan_seq": scan_seq, "age_ms": age}
+        if language == "FUP":
+            observation["nodes"] = fup_observation(source._graph[1], data)
+        else:
+            observation["rungs"] = kop_observation(data, source._instructions)
+        state["observation"] = observation
+    return state
+
+
+@dataclass(frozen=True)
+class _StateImage:
+    # Die Runtime ersetzt die übernommenen Abbildungen bei jedem Scan/STOP.
+    # Nur die Eingänge werden auch direkt editiert; diese deshalb kopieren.
+    _mode: str
+    _cycle_ms: float
+    _program: str
+    _addresses: tuple
+    _inputs: Mapping
+    _outputs: Mapping
+    _symbols: tuple
+    _graph: tuple | None
+    _sfc_cursor: tuple | None
+    _locals: Mapping | None
+    _block_types: Mapping
+    _definitions: Mapping
+    _instructions: object
+    _scan_error: str | None
+    _sample: tuple | None
+    _generation: int
+
+    def render(self):
+        return _render_state(self, self._sample)
+
+    def matches(self, runtime):
+        """Unter derselben Sperre prüfen. Ein weiterer regulärer Takt ist zulässig."""
+        return (runtime.stop_generation == self._generation and runtime.mode == self._mode
+                and runtime._instructions is self._instructions and runtime._graph is self._graph
+                and runtime._program is self._program and runtime._symbols is self._symbols
+                and runtime._inputs == self._inputs and runtime.scan_error == self._scan_error)
+
+
 class Runtime:
     """Konfigurierbare Stationen mit je 16 Bits. Leere Programme schalten nichts.
 
@@ -1204,7 +1295,7 @@ class Runtime:
         age = self._scan_age_ms(seq, self._last_scan_ns)
         return None if age is None else {"scan_seq": seq, "age_ms": age}
 
-    def _observation_state(self):
+    def _observation_sample(self):
         sample = self._observation
         if sample is None or self._mode != "RUN" or self._scan_error is not None:
             return None
@@ -1212,65 +1303,21 @@ class Runtime:
         age = self._scan_age_ms(scan_seq, stamp)
         if age is None or self._observation is not sample:
             return None
-        observation = {"language": language, "scan_seq": scan_seq, "age_ms": age}
-        if language == "FUP":
-            observation["nodes"] = fup_observation(self._graph[1], data)
-        else:
-            observation["rungs"] = kop_observation(data, self._instructions)
-        return observation
+        return scan_seq, age, language, data
 
     def state(self):
         """Liefert eine vom Simulator unabhängige Momentaufnahme."""
-        observation = self._observation_state()
-        state = {
-            "mode": self._mode,
-            "cycle_ms": self._cycle_ms,
-            "program": self._program,
-            "stations": [
-                {"address": address, "inputs": self._inputs[address],
-                 "outputs": self._outputs[address]}
-                for address in self._addresses
-            ],
-        }
-        if self._symbols or self._graph is not None:
-            state["symbols"] = [dict(name=name, address=address, port=port, bit=bit)
-                                for name, address, port, bit in self._symbols]
-        if self._graph is not None:
-            language, snapshot = self._graph
-            if language == "SFC":
-                active, executed = self._sfc_cursor
-                state["graph"] = sfc_state(snapshot)
-                state["sfc"] = {"active": active, "executed": executed}
-            else:
-                state["graph"] = fup_state(snapshot) if language == "FUP" else kop_state(snapshot)
-        if self._locals is not None:
-            visible = {}
-            for name, value in self._locals.items():
-                kind = self._block_types.get(name)
-                if kind is None:
-                    visible[name] = value
-                elif kind in self._definitions:
-                    for pin, slot in self._definitions[kind].outputs:
-                        visible[f"{name}.{pin}"] = value[slot]
-                elif kind == SCALE_U16:
-                    visible[f"{name}.RAW"] = value.raw
-                    visible[f"{name}.VALUE"] = value.value
-                    visible[f"{name}.VALID"] = value.valid
-                elif kind == _PID_U16:
-                    for attr in ("out", "error", "valid", "limit", "fault", "armed", "integral"):
-                        visible[f"{name}.{attr.upper()}"] = getattr(value, attr)
-                else:
-                    visible[f"{name}.Q"] = value.q
-                    if kind in ("TON", "TOF", "TP"):
-                        visible[f"{name}.ET"] = value.et
-                    elif kind in ("CTU", "CTD"):
-                        visible[f"{name}.CV"] = value.cv
-            state["locals"] = visible
-        if self._scan_error is not None:
-            state["scan_error"] = self._scan_error
-        if observation is not None:
-            state["observation"] = observation
-        return state
+        return _render_state(self, self._observation_sample())
+
+    def capture_state(self):
+        """Unter externer Sperre festhalten, danach ohne Runtime-Zugriff rendern."""
+        sample = self._observation_sample()
+        return _StateImage(
+            self._mode, self._cycle_ms, self._program, self._addresses,
+            MappingProxyType(self._inputs.copy()), self._outputs, self._symbols, self._graph,
+            self._sfc_cursor, self._locals, self._block_types, self._definitions,
+            self._instructions, self._scan_error, sample, self._stop_generation,
+        )
 
     def retained_values(self) -> dict[str, bool]:
         """Liefert eine unabhängige Momentaufnahme der übernommenen RETAIN-Werte."""

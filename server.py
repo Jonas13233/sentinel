@@ -527,10 +527,23 @@ class Handler(BaseHTTPRequestHandler):
 
     def send(self, code, body, mime="application/json", *, event_project=None):
         if mime == "application/json":
-            body = body.data if type(body) is _TraceJSON else json.dumps(body, allow_nan=False).encode()
+            try:
+                body = body.data if type(body) is _TraceJSON else json.dumps(body, allow_nan=False).encode()
+            except Exception:
+                if getattr(self, "_state_poll", None) is None:
+                    raise
+                code, event_project = 503, None
+                body = b'{"error": "Simulatorzustand nicht darstellbar."}'
         self._send_bytes(code, body, mime, event_project=event_project)
 
     def _send_bytes(self, code, body, mime, *, event_project=None):
+        poll = getattr(self, "_state_poll", None)
+        if poll is not None and code == 200:
+            with self.server.lock:
+                current = self._poll_current_locked(*poll)
+            if not current:
+                code, event_project = 409, None
+                body = b'{"error": "Simulatorzustand nicht mehr aktuell. Erneut abrufen."}'
         self.send_response(code)
         self.send_header("Content-Type", mime + "; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
@@ -788,18 +801,64 @@ class Handler(BaseHTTPRequestHandler):
     def _state_response_locked(self):
         epoch = self._run_epoch_locked()
         state = {**self.server.runtime.state(), "run_epoch": epoch}
+        return state, self._event_project_locked()
+
+    def _event_project_locked(self):
         try:
             event_project = getattr(getattr(self.server, "events", None), "project_id", None)
         except Exception:
-            event_project = None
-        if not _hex_id(event_project):
-            event_project = None
-        return state, event_project
+            return None
+        return event_project if _hex_id(event_project) else None
 
     def _send_state(self, status, state, event_project):
         if event_project is None:
             return self.send(status, state)
         return self.send(status, state, event_project=event_project)
+
+    def _poll_current_locked(self, runtime, epoch, image, token, alarms):
+        server = self.server
+        done = getattr(server, "done", None)
+        if (server.runtime is not runtime or server.run_epoch != epoch
+                or not image.matches(runtime) or (done is not None and done.is_set())):
+            return False
+        if token is not None and (not self._recipes_allowed()
+                                  or server._recipe_confirmation != (runtime, epoch, token)):
+            return False
+        # Auch eine Behebung im Folgetakt gehört zum nächsten GET. Die kopierte
+        # Revision nicht mit späteren Werten desselben Rings vermischen.
+        return alarms is None or (self._alarms_allowed() and server.alarms is alarms)
+
+    def _get_state(self):
+        server = self.server
+        try:
+            with server.lock:
+                runtime = server.runtime
+                stamp = runtime.scan_stamp()
+                image = runtime.capture_state()
+                epoch = self._run_epoch_locked()
+                event_project = self._event_project_locked()
+                extras = {}
+                alarms = None
+                if self._alarms_allowed():
+                    extras["alarm_status"] = self._alarm_snapshot_locked()
+                    alarms = getattr(server, "alarms", None)
+                token = self._recipe_token_locked(epoch)
+                if token is not None:
+                    extras["recipe_token"] = token
+            state = image.render()
+            state["run_epoch"] = epoch
+            if stamp is not None:
+                state["sfc_scan" if "sfc" in state else "local_scan"] = stamp
+            state.update(extras)
+        except Exception:
+            return self.send(503, {"error": "Simulatorzustand nicht darstellbar."})
+        # Nur dieser GET wird nach der JSON-Kodierung noch einmal geprüft.
+        # Kein zweiter Scan, keine neue Bestätigung, kein Versand unter der Sperre.
+        self._state_poll = runtime, epoch, image, token, alarms
+        try:
+            return self._send_state(200, state, event_project)
+        finally:
+            del self._state_poll
 
     def _trace(self, query):
         match = re.fullmatch(r"address=(0|[1-9][0-9]{0,2})", query)
@@ -858,17 +917,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.local():
             return
         if self.path == "/api/state":
-            with self.server.lock:
-                stamp = self.server.runtime.scan_stamp()
-                state, event_project = self._state_response_locked()
-                if stamp is not None:
-                    state["sfc_scan" if "sfc" in state else "local_scan"] = stamp
-                if self._alarms_allowed():
-                    state["alarm_status"] = self._alarm_snapshot_locked()
-                token = self._recipe_token_locked(state["run_epoch"])
-                if token is not None:
-                    state["recipe_token"] = token
-            return self._send_state(200, state, event_project)
+            return self._get_state()
         path, separator, query = self.path.partition("?")
         if path == "/api/trace":
             return self._trace(query)

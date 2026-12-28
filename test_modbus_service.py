@@ -339,7 +339,8 @@ class ModbusServiceTest(unittest.TestCase):
 
             with ExitStack() as checks:
                 guards = [checks.enter_context(patch.object(runtime, attr)) for attr in
-                          ("state", "_clock_ns", "_observation_state", "set_input", "set_mode")]
+                          ("state", "capture_state", "_clock_ns", "_observation_sample",
+                           "scan_stamp", "set_input", "set_mode")]
                 words = checks.enter_context(patch.object(runtime, "station_words", side_effect=locked_copy))
                 result = self.exchange(self.snapshot, fc04(10), fc04(12))
                 self.assertEqual(result, [bytes.fromhex("1234 0000 0007 ff 04 04 8004 1234"),

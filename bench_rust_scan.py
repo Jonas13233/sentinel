@@ -29,7 +29,7 @@ def memory_scenario(slots, backend):
     compare([5], program, slots + 1, backend)
 
 
-def flow_scenario(language, size, backend, *, display):
+def flow_graph(language, size):
     if language == "FUP":
         nodes = [{"id": i + 1, "type": "NOT", "x": i % 16, "y": i // 16} for i in range(size)]
         nodes[0].update(type="IN", operand="S5.I0")
@@ -41,7 +41,11 @@ def flow_scenario(language, size, backend, *, display):
         sections = [{"branches": [branch]} for _ in range(min(8, size // 8))]
         graph = {"language": language, "rungs": [
             {"coil": f"S5.Q{i}", "sections": sections} for i in range(max(1, size // 64))]}
-    compare([5], graph, size, backend, display=display)
+    return graph
+
+
+def flow_scenario(language, size, backend, *, display):
+    compare([5], flow_graph(language, size), size, backend, display=display)
 
 
 _POU = """FUNCTION Weiter : BOOL
