@@ -423,6 +423,13 @@ V2-Paket. Eine zusätzliche Rust-ABI würde Parser und Dateiregeln
 duplizieren, ohne zyklische Arbeit zu verlagern. Die optionale native
 Signalbildprüfung bleibt im getrennten Konsolenablauf.
 
+Der [Paketdownload im Engineering](PROFIBUS.md#v2-paket-im-engineering-herunterladen)
+verpackt drei bereits vorgeprüfte UTF-8-Texte mit festen Dateinamen.
+Dafür nutzt `web/profile-map.js` die vorhandenen Browser-APIs für
+JSON, WebCrypto und Datei-Download. Kein zweiter ST-Übersetzer im
+Browser, keine neue native Schnittstelle und kein Aufwand im Scan.
+Die STOP-Konsole vertraut dem Download nicht als Prüfnachweis.
+
 Die [einzelne V2-Revision](PROFIBUS.md#eine-v2-paketrevision-direkt-in-stop-übernehmen)
 nutzt denselben Python-Containerprüfer `project_versions._decode_revision`
 wie das Archiv und dieselbe V2-Vorschau wie die Ordnerübernahme.

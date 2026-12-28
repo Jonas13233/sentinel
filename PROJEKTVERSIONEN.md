@@ -175,6 +175,12 @@ für das Objekt `source` aus Dateinamen und Originaltexten als kompaktes UTF-8-J
 mit sortierten Schlüsseln. Er ist weder die Export- noch die Zeilenprüfsumme.
 Container: `sentinel-dp-package-revision`, Version 1, höchstens 512 KiB.
 
+Das [Engineering](PROFIBUS.md#v2-paket-im-engineering-herunterladen)
+kann nach der V2-Vorprüfung genau diese Einzelrevision erzeugen.
+Nummer immer 0001, Label „Engineering V2“, UTC aus der Browseruhr.
+Das ist kein Fortschreiben eines Archivs. Auch bei mehreren Downloads
+niemals eine bestehende Revision überschreiben oder bloß umnummerieren.
+
 Für die [direkte RAM-Übernahme in STOP](PROFIBUS.md#eine-v2-paketrevision-direkt-in-stop-übernehmen)
 reicht eine einzelne solche Datei mit unverändertem Namen, etwa
 `0001.sentinel-rev`. `v2-revision-pruefen PFAD` prüft die gewählte Datei

@@ -3770,6 +3770,26 @@ async function openV2Mapping(panel) {
   };
 }
 
+test("V2-Einzelrevision: Wechsel zu KOP oder FUP entwertet die vorbereitete Datei", async () => {
+  for (const language of ["kop", "fup"]) {
+    const panel = await fupMappingPanel();
+    const {field, pick, requests, files} = panel;
+    const answer = await openV2Mapping(panel);
+    await answer();
+    field("prepare").click();
+    await flush();
+    assert.equal(field("download").disabled, false);
+    await pick("source-" + language, language === "kop" ? kopMapExample : fupMapExample);
+    await pick("file", language === "kop" ? kopMapChannels : fupMapChannels);
+    assert.ok(!field("bundle").hidden && field("review").hidden);
+    assert.ok(field("prepare").disabled && field("download").disabled);
+    assert.equal(field("revision-status").textContent, "");
+    field("download").click();
+    assert.equal(requests.length, 1);
+    assert.deepEqual(files, []);
+  }
+});
+
 test("KOP-Kanaldatei: abgebrochene Dateiauswahl belässt V2-Prüfung, echter Wechsel trennt V2", async () => {
   const panel = await kopMappingPanel();
   const {field,pick,requests} = panel;

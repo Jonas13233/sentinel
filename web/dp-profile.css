@@ -96,11 +96,11 @@
   color: #284f6c;
   font: .85rem/1.5 var(--mono);
 }
-.simulator :is(#pm-probe, #pm-package, #pm-graph, #pm-bundle) {
+.simulator :is(#pm-probe, #pm-revision, #pm-package, #pm-graph, #pm-bundle) {
   border-top: 1px solid #647c93;
   padding-top: .65rem;
 }
-.simulator :is(#pm-package, #pm-graph, #pm-bundle) { margin-top: .8rem; }
+.simulator :is(#pm-revision, #pm-package, #pm-graph, #pm-bundle) { margin-top: .8rem; }
 .simulator #pm-bundle-name { unicode-bidi: plaintext; margin: .25rem 0 .55rem; }
 .simulator #dp-profile :is(#pm-graph-line, #pm-package-line, #pm-bundle-line) {
   display: block;
@@ -109,12 +109,12 @@
   margin: .25rem 0 .55rem;
   font: .9rem/1.4 var(--mono);
 }
-.simulator :is(#pm-package-status, #pm-graph-status, #pm-bundle-status) {
+.simulator :is(#pm-revision-status, #pm-package-status, #pm-graph-status, #pm-bundle-status) {
   white-space: pre-line;
   overflow-wrap: anywhere;
   line-height: 1.5;
 }
-.simulator :is(#pm-package-status, #pm-graph-status, #pm-bundle-status):not(:empty) {
+.simulator :is(#pm-revision-status, #pm-package-status, #pm-graph-status, #pm-bundle-status):not(:empty) {
   padding: .45rem;
   background: white;
 }
@@ -129,7 +129,8 @@
 .simulator #pm-values > strong { display: block; }
 .simulator #pm-bundle-status[data-error="true"], .simulator #pm-graph-status[data-error="true"],
 .simulator #pm-status[data-error="true"], .simulator #pm-zero[data-error="true"],
-.simulator #pm-probe-status[data-error="true"], .simulator #pm-package-status[data-error="true"] {
+.simulator #pm-probe-status[data-error="true"], .simulator #pm-revision-status[data-error="true"],
+.simulator #pm-package-status[data-error="true"] {
   padding: .45rem;
   background: #fff3f4;
   color: #7d2235;

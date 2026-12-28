@@ -794,7 +794,17 @@ S5.Q0 := M.Aktiv;</code></pre>
             <pre id="pm-program"></pre>
             <p id="pm-zero"></p>
             <p id="pm-hashes"></p>
-            <p>Export nur separat mit profile_map.py. Prüfsumme vor dem Export dort vergleichen.</p>
+            <section id="pm-revision" aria-labelledby="pm-revision-title">
+              <strong id="pm-revision-title">V2-Paket für die STOP-Konsole</strong>
+              <p>Enthält das vollständige Projekt, die Kanaldatei und das geprüfte Zielprofil.
+                Nur lokal, keine Übernahme. Zieltext und Nullbild oben prüfen.</p>
+              <button id="pm-prepare" type="button" disabled>Paket vorbereiten</button>
+              <p id="pm-revision-status" role="status" aria-atomic="true" tabindex="-1"></p>
+              <button id="pm-download" type="button" disabled>0001.sentinel-rev herunterladen</button>
+              <p>Neuen privaten Ordner verwenden. In der STOP-Konsole
+                <code>v2-revision-pruefen PFAD</code> eingeben und beide SHA-256-Werte vergleichen.
+                Kein Start. Für ein einzelnes Zielprofil weiterhin <code>profile_map.py</code> verwenden.</p>
+            </section>
             <section id="pm-probe" aria-labelledby="pm-probe-title">
               <strong id="pm-probe-title">Signalprobe · nur Rechenwerte</strong>
               <p>Eingänge für ein künstliches Bild wählen. Alle anderen Eingänge sind 0.

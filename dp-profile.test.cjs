@@ -1248,6 +1248,133 @@ async function signalFixture() {
   return {...f,input,button,values};
 }
 
+test("V2-Einzelrevision: nur geprüfte Originaltexte, getrennte Bestätigung und beide Prüfsummen", async () => {
+  const {field, calls, files, dialogs, win, draft, input} = await signalFixture();
+  const old = draft.get();
+  const save = field("download"), status = field("revision-status");
+  assert.ok(save.disabled);
+  input.click();
+  field("prepare").click();
+  assert.ok(save.disabled);
+  await flush();
+  assert.equal(save.disabled, false);
+  assert.deepEqual(files, []);
+  win.yes = false;
+  save.click();
+  assert.deepEqual(files, []);
+  assert.match(status.textContent, /abgebrochen/);
+  win.yes = true;
+  save.click();
+  assert.deepEqual(files, ["0001.sentinel-rev"]);
+  const file = await win.saved.text();
+  const {checksum, ...record} = JSON.parse(file);
+  const source = {"mischprofil.kanaele.json": channelFile, "mischprofil.shadow.json": previewReply().target,
+    "projekt.json": v2File};
+  assert.deepEqual(record, {created_utc: record.created_utc, format: "sentinel-dp-package-revision",
+    label: "Engineering V2", number: 1, sha256: mapHash(JSON.stringify(source)), source, version: 1});
+  assert.equal(new Date(record.created_utc).toISOString(), record.created_utc);
+  // Referenz: project_versions.py --mischpaket check mit den unveränderten Beispieldateien.
+  assert.equal(record.sha256, "9af4c44db330460433cd27e95c211b3f703104bc87ce214d739a1b2e165f998f");
+  assert.equal(checksum, mapHash(JSON.stringify(record)));
+  for (const message of [dialogs.at(-1), status.textContent]) {
+    assert.ok(message.includes(record.sha256));
+    assert.ok(message.includes(mapHash(file)));
+  }
+  assert.match(dialogs.at(-1), /Master 0.*S7/);
+  assert.match(dialogs.at(-1), /Alle Eingänge 0/);
+  assert.equal(input.getAttribute("aria-pressed"), "true");
+  assert.deepEqual(draft.get(), old);
+  assert.equal(calls.length, 1);
+  field("links").querySelector("button").click();
+  assert.ok(save.disabled && field("prepare").disabled);
+  assert.equal(status.textContent, "");
+  save.click();
+  assert.equal(files.length, 1);
+});
+
+test("V2-Einzelrevision: Prüffehler, fehlendes WebCrypto und fehlgeschlagener Download", async () => {
+  const {field, calls, win, files, pick} = await mappingFixture();
+  await pick("file", channelFile);
+  const prepare = field("prepare"), save = field("download"), status = field("revision-status");
+  assert.ok(prepare.disabled && save.disabled);
+  field("check").click();
+  calls[0].answer({...previewReply(), target: previewReply().target + " "});
+  await flush();
+  assert.ok(prepare.disabled && save.disabled);
+  field("check").click();
+  calls[1].answer(previewReply());
+  await flush();
+  const crypto = win.crypto;
+  win.crypto = null;
+  prepare.click();
+  await flush();
+  assert.match(status.textContent, /SHA-256 fehlt/);
+  assert.ok(save.disabled);
+  win.crypto = crypto;
+  prepare.click();
+  await flush();
+  win.URL.createObjectURL = () => { throw Error("offline"); };
+  save.click();
+  assert.match(status.textContent, /nicht bestätigt/);
+  assert.deepEqual(files, []);
+  assert.equal(calls.length, 2);
+});
+
+test("V2-Einzelrevision: Planwechsel während SHA oder Bestätigung blockiert alte Downloads", async () => {
+  for (const stage of ["digest", "confirm", "blob"]) {
+    const {field, files, win, get, edit, calls} = await signalFixture();
+    const reset = () => { edit(get("master"), "8"); edit(get("master"), "0"); };
+    let finish;
+    if (stage === "digest") {
+      const digest = win.crypto.subtle.digest;
+      win.crypto.subtle.digest = (...args) => new Promise(resolve => {
+        win.crypto.subtle.digest = digest;
+        finish = () => resolve(digest(...args));
+      });
+    }
+    field("prepare").click();
+    if (stage === "digest") { reset(); finish(); }
+    else {
+      await flush();
+      if (stage === "confirm") win.confirm = () => { reset(); return true; };
+      else win.URL.createObjectURL = () => { reset(); return "blob:test"; };
+      field("download").click();
+    }
+    await flush();
+    assert.ok(field("download").disabled && field("review").hidden, stage);
+    assert.equal(field("revision-status").textContent, "");
+    assert.deepEqual(files, []);
+    assert.equal(calls.length, 1);
+  }
+});
+
+test("V2-Einzelrevision: Unicode, CRLF, 64 KiB und Nullwarnung bleiben erhalten", async () => {
+  const {field, pick, win, dialogs, calls, files} = await mappingFixture();
+  const raw = v2File.replace("Lampe := Start;", "(* Öl 🚦 *) Lampe := NOT Start;").replaceAll("\n", "\r\n");
+  const source = raw + " ".repeat(65536 - Buffer.byteLength(raw));
+  const channels = channelFile.replace(mapHash(v2File), mapHash(source));
+  const mapping = channels + " ".repeat(65536 - Buffer.byteLength(channels));
+  await pick("source", source);
+  await pick("file", mapping);
+  field("check").click();
+  const reply = previewReply(mapping, source, "S6.Q15 := NOT S7.I31;\n", [0,32768,null]);
+  calls[0].answer(reply);
+  await flush();
+  field("prepare").click();
+  await flush();
+  field("download").click();
+  assert.deepEqual(files, ["0001.sentinel-rev"]);
+  assert.match(dialogs.at(-1), /Warnung: Ausgänge EIN!.*S6: 32768/);
+  const record = JSON.parse(await win.saved.text());
+  assert.equal(record.source["projekt.json"], source);
+  assert.equal(record.source["mischprofil.kanaele.json"], mapping);
+  assert.equal(record.source["mischprofil.shadow.json"], reply.target);
+  await pick("source", source + " ");
+  assert.ok(field("prepare").disabled && field("download").disabled);
+  assert.equal(field("revision-status").textContent, "");
+  assert.equal(calls.length, 1);
+});
+
 function packageLine({id="a".repeat(32), project=v2File, mapping=channelFile, target=previewReply().target}={}) {
   const fields = ["SENTINEL-MISCHPAKET", "1", id, ...[project,mapping,target].map(mapHash)].join(" ");
   return fields + " " + mapHash(fields);

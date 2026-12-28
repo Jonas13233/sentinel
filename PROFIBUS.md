@@ -570,6 +570,49 @@ CLI-Prüfsumme `review`, geordnete Ausgangswörter `at_zero` (ohne Ausgänge:
 `null`) und `zero_sha256` für den Abgleich von Prüfsumme und Nullbild.
 Keine Dateipfade, keine Übernahme, kein Buszugriff.
 
+### V2-Paket im Engineering herunterladen
+
+Die [V2-Vorprüfung](#v2-symbole-im-mischprofil-zuordnen) muss erfolgreich
+sein. Für das Beispiel **Beispiel laden**, dann **V2-Projekt öffnen**
+mit [symbolik.json](examples/symbolik.json), **Kanaldatei öffnen** mit
+[mischprofil.kanaele.json](examples/mischprofil.kanaele.json) und
+**Übersetzung vorprüfen**. Nur die Vorprüfung sendet diese zwei Dateien
+nach Rückfrage an den Simulatorserver. Zum Paketexport ist keine weitere
+Anfrage nötig.
+
+1. Master, Stationen, Zuordnung, Ziel-ST und Nullbild prüfen. Bei
+   **Warnung: Ausgänge EIN!** die Ursache klären. Der Download ist keine
+   Einschaltfreigabe. Unter **V2-Paket für die STOP-Konsole** auf
+   **Paket vorbereiten** klicken. Das erzeugt im Browser eine einzelne
+   Revision 0001 mit dem vollständigen Quellprojekt, der zugehörigen
+   Kanaldatei und dem geprüften ST-Zielprofil. Nicht enthalten sind der
+   aktuelle Editorentwurf, Prüfbytes, Signalproben oder Betriebszustände.
+2. **0001.sentinel-rev herunterladen** wählen. Die Bestätigung zeigt
+   Stationen, Nullbild und beide SHA-256-Werte. Die Datei enthält auch
+   Programmkommentare und Symbolnamen. Nur in einem neuen privaten Ordner
+   speichern, nicht in einem bestehenden Archiv. Unveränderten Namen und
+   Speicherung prüfen. Der Browser kann weder Ordnerrechte noch eine
+   erfolgreiche Speicherung bestätigen.
+3. [STOP-Konsole ohne Port](#eine-v2-paketrevision-direkt-in-stop-übernehmen)
+   starten und mit `v2-revision-pruefen PFAD` genau diese Datei prüfen.
+   Vor `uebernehmen CODE` **beide** SHA-256-Werte aus dem Browser,
+   Quelltext, Zuordnung, Zieltext, Nullbild und Exportprüfsumme abgleichen.
+   Die Konsole übersetzt selbst erneut. Nach der Übernahme mit `stand`
+   die RAM-ID lesen, `v2-revision-vergleichen ID PFAD` muss fünfmal
+   **gleich** ergeben. Die Zeile `SENTINEL-MISCHPAKET` lässt sich
+   [direkt unter der Signalprobe vergleichen](#v2-paket-im-browser-vergleichen).
+   Kein automatischer Transfer an einen Pi, keine Aktivierung.
+
+Mit den beiden unveränderten Beispieldateien lautet **Mischpaket SHA-256**
+`9af4c44db330460433cd27e95c211b3f703104bc87ce214d739a1b2e165f998f`.
+Eine manuell erstellte Zuordnung kann andere Dateibytes ergeben.
+**Revisionsdatei SHA-256** bezieht zusätzlich die Metadaten einschließlich
+UTC-Zeit der Browseruhr und die Containerprüfsumme ein. Erneutes Vorbereiten
+kann deshalb einen anderen Dateihash ergeben. Die Prüfsummen belegen keine
+Herkunft. Bei Änderungen am Plan, an der Quelle oder der Zuordnung erneut
+vorprüfen. Für KOP und FUP bleibt die vollständige Signalbildprüfung am
+Terminal erforderlich.
+
 ### Signalbild von Quelle und Ziel vergleichen
 
 Nach **Übersetzung vorprüfen** im [Beispiel mit Start und Lampe](#v2-symbole-im-mischprofil-zuordnen)
@@ -1340,7 +1383,8 @@ außerhalb des Zyklus. Es gibt keinen zweiten, abweichenden Paketparser.
 
 ### Eine V2-Paketrevision direkt in STOP übernehmen
 
-Wenn das [V2-Mischpaket bereits archiviert ist](PROJEKTVERSIONEN.md#v2-mischpaket-gemeinsam-sichern),
+Aus dem [Engineering](#v2-paket-im-engineering-herunterladen) oder dem
+[V2-Archiv](PROJEKTVERSIONEN.md#v2-mischpaket-gemeinsam-sichern)
 genügt **eine lokale Datei**. Kein Entpacken, kein `restore`, kein
 Server. Beispiel: Aus dem dort angezeigten Arbeitsordner die Datei
 `archiv/0001.sentinel-rev` verwenden. Den ursprünglichen Dateinamen
@@ -1363,7 +1407,9 @@ probe ID S5:0000 S6:0000 S7:00000000
 ende
 ```
 
-- **Vor der Bestätigung:** Nummer und „Mischpaket SHA-256“ gegen
+- **Vor der Bestätigung:** Bei einer Browserdatei Nummer und beide
+  SHA-256-Werte mit der vorbereiteten Revision vergleichen. Bei einem
+  Archiv Nummer und „Mischpaket SHA-256“ gegen
   `project_versions.py --mischpaket check ARCHIV 1` am Ursprung prüfen.
   „Revisionsdatei SHA-256“ gilt dagegen für die komplette Datei einschließlich
   Metadaten und Leerzeichen. Quelltext, Kanäle, übersetztes ST, Nullbild
@@ -1406,7 +1452,7 @@ Kanaldatei deren Hash, aber nicht die Zuordnung oder das erzeugte ST.
 1. In der [STOP-Konsole](#v2-paket-in-der-stop-konsole) nach gemeinsamer
    Paketübernahme `stand` eingeben. Die vollständige Zeile **SENTINEL-MISCHPAKET**
    kopieren, nicht die letzte Zeile **SENTINEL-MISCHSTAND**. Bei einer
-   Einzeldatei gibt es keine Paketzeile.
+   Übernahme eines einzelnen Zielprofils ohne Quellen gibt es keine Paketzeile.
 2. Im Simulator unter **ET 200L · Mischprofil → ST-, KOP- und FUP-Symbole auf
    Mischprofilkanäle legen** den [passenden Plan, das V2-Projekt und die
    Kanaldatei](#v2-symbole-im-mischprofil-zuordnen) wählen. **Übersetzung
@@ -1414,7 +1460,7 @@ Kanaldatei deren Hash, aber nicht die Zuordnung oder das erzeugte ST.
    Simulatorserver. Während des Einlesens einer neuen Datei sind Download
    und Vorprüfung der alten Zuordnung gesperrt.
 3. Unter der Signalprobe in **V2-Paket mit RAM-Kopie vergleichen** die
-   Paketzeile einfügen und **Paket lokal vergleichen** wählen. Nur dieser
+   Paketzeile einfügen und **Paket lokal vergleichen** wählen. Dieser
    Vergleich benötigt keinen weiteren Serveraufruf. Die Kopierzeile wird
    nicht gesendet. Angezeigt werden die RAM-ID der Kopie und je ein
    Hashvergleich für V2-Projekt, Kanaldatei und das bei der Vorprüfung

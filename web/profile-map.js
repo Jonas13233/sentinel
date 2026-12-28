@@ -95,7 +95,7 @@
       return "S" + address + ": " + (value === null ? "keine Ausgänge" : value);
     });
     if (zeroHash !== await hash("sentinel-profile-zero-v1\n" + review + "\n" + JSON.stringify(zero), subtle)) invalid();
-    return {program: doc.program, words, zero, warning: zero.some(Boolean),
+    return {target, program: doc.program, words, zero, warning: zero.some(Boolean),
       projectHash: src.digest, mapHash, targetHash, review};
   }
 
@@ -376,6 +376,88 @@
     return {reset, cancelPending() { if (button.disabled) invalidate(); }};
   }
 
+  // Einzelrevision wie project_versions.py: feste ASCII-Schlüssel in sortierter
+  // Reihenfolge, die drei Dateitexte selbst niemals neu serialisieren.
+  async function revisionFile(project, mapping, target, subtle) {
+    const source = {"mischprofil.kanaele.json": mapping, "mischprofil.shadow.json": target, "projekt.json": project};
+    for (const text of Object.values(source)) {
+      if (typeof text !== "string" || !text || bytes(text).length > maxBytes) throw Error(sizeMessage);
+    }
+    const sha256 = await hash(JSON.stringify(source), subtle);
+    const record = {created_utc: new Date().toISOString(), format: "sentinel-dp-package-revision",
+      label: "Engineering V2", number: 1, sha256, source, version: 1};
+    if (!/^(?!0000)\d{4}-/.test(record.created_utc)) throw Error("Datum der Browseruhr prüfen.");
+    const checksum = await hash(JSON.stringify(record), subtle);
+    const file = JSON.stringify({checksum, ...record});
+    if (bytes(file).length > 512 * 1024) throw Error("Revision überschreitet 512 KiB.");
+    const digest = await hash(file, subtle);
+    return {file, proof: "Mischpaket SHA-256: " + sha256 + "\nRevisionsdatei SHA-256: " + digest};
+  }
+
+  function revisionPanel(get, el, browser, current) {
+    const prepare = get("prepare"), save = get("download"), status = get("revision-status");
+    let job, ready, generation = 0;
+    function say(message, error = false) {
+      status.dataset.error = String(error);
+      status.textContent = message;
+    }
+    function reset(next) {
+      generation++;
+      job = next;
+      ready = null;
+      prepare.disabled = !job;
+      save.disabled = true;
+      say("");
+    }
+    prepare.addEventListener("click", async () => {
+      if (!job || prepare.disabled || !current()) return;
+      const start = ++generation;
+      const valid = () => generation === start && current();
+      prepare.disabled = true;
+      save.disabled = true;
+      ready = null;
+      say("Paket wird lokal erstellt …");
+      try {
+        const result = await revisionFile(job.project, job.mapping, job.target, browser.crypto?.subtle);
+        if (!valid()) return;
+        ready = result;
+        say(ready.proof);
+        save.disabled = false;
+        status.focus();
+      } catch (error) {
+        if (valid()) say(error.message || "Paket konnte nicht erstellt werden.", true);
+      } finally {
+        if (generation === start) prepare.disabled = !current();
+      }
+    });
+    save.addEventListener("click", () => {
+      if (!ready || save.disabled || !current()) return;
+      const start = generation;
+      const valid = () => generation === start && current();
+      const name = "0001.sentinel-rev";
+      const {proof} = ready;
+      try {
+        const ok = browser.confirm("Vollständiges V2-Projekt, Kanaldatei und Zielprofil als " + name +
+          " herunterladen?\n" + job.bus + "\n" + job.zero + "\n" + proof +
+          "\nNur in einem neuen privaten Ordner speichern. Keine Übernahme oder Startfreigabe.");
+        if (!valid()) return;
+        if (!ok) return say(proof + "\nDownload abgebrochen.");
+        const a = el("a");
+        a.download = name;
+        const url = browser.URL.createObjectURL(new browser.Blob([ready.file], {type: "application/octet-stream"}));
+        try {
+          a.href = url;
+          if (!valid()) return;
+          a.click();
+        } finally { browser.setTimeout(() => browser.URL.revokeObjectURL(url), 30000); }
+        if (valid()) say(proof + "\nDownload angefordert. Datei und Prüfsummen in STOP prüfen.");
+      } catch {
+        if (valid()) say(proof + "\nDownload nicht bestätigt. Zielordner prüfen.", true);
+      }
+    });
+    return reset;
+  }
+
   function mount(root, draft, browser) {
     if (!draft || !model || !bus) return;
     const get = id => root.querySelector("#pm-" + id);
@@ -385,7 +467,7 @@
       return node;
     };
     const station = get("station"), symbol = get("symbol"), status = get("status");
-    let src, plan, links = [], text, generation = 0, dirty = false, reading = false, reviewed = false;
+    let src, plan, links = [], text, reviewed, generation = 0, dirty = false, reading = false;
     const say = (message, error = false) => {
       status.dataset.error = String(error);
       status.textContent = message;
@@ -395,6 +477,7 @@
       catch { return false; }
     }
     const available = () => !reading && current();
+    const resetRevision = revisionPanel(get, el, browser, available);
     const probe = probePanel(get, el, browser, available);
     const packageCopy = copyPanel(get, browser, available, "package", comparePackage, packageMessage);
     const graphCopy = copyPanel(get, browser, available, "graph", compareGraph, graphMessage);
@@ -431,7 +514,8 @@
       const active = current();
       // Nur eine abgeschlossene V2-Vorschau darf bei abgelehntem
       // Grafikwechsel zurückkehren, nie ein laufender Vergleich.
-      reviewed = reviewed && keepReview && active && !src.graphic;
+      if (!keepReview || !active || src.graphic) reviewed = null;
+      resetRevision(reviewed);
       if (reviewed) {
         probe.cancelPending();
         packageCopy.cancelPending();
@@ -668,7 +752,9 @@
           proof.targetHash + "\nPrüfsumme für Export: " + proof.review;
         packageCopy.reset(proof);
         probe.reset({source: src.text, mapping: text, review: proof.review, zero: proof.zero, plan, links});
-        reviewed = true;
+        reviewed = {project: src.text, mapping: text, target: proof.target,
+          bus: get("bound").textContent, zero: get("zero").textContent};
+        resetRevision(reviewed);
         get("review").hidden = false;
         say(proof.warning ? "Warnung: Bei Eingängen 0 wären Ausgänge EIN." : "Übersetzung und Nullbild geprüft.", proof.warning);
       } catch (error) {
