@@ -611,13 +611,18 @@ am Simulatorserver prüfen und sie anschließend im Entwurf ergänzen.
 [lokale Prüfung per CLI](PROFIBUS.md#mischprofil-ohne-bus-prüfen).
 Keine Busöffnung und keine Änderung am folgenden Festplan.
 
-Unter **ST-, KOP- und FUP-Symbole auf Mischprofilkanäle legen** mit
+Unter **ST-, KOP-, FUP- und SFC-Symbole auf Mischprofilkanäle legen** mit
 [**KOP V3 öffnen**](PROFIBUS.md#kontaktplan-als-mischprofil-prüfen) oder
 [**FUP V4 öffnen**](PROFIBUS.md#funktionsplan-als-mischprofil-prüfen)
 die verwendeten Ein- und Ausgänge einer Datei lokal zuordnen. Bei FUP
 sind auch die angeschlossenen Pins und erreichbaren Ausgänge sichtbar.
 Nach der Bitwahl die Kanaldatei herunterladen und mit dem Originalprojekt
 über `profile_map.py --kop` bzw. `--fup` prüfen. Keine Übernahme oder Gerätefreigabe.
+
+Mit [**SFC V5 öffnen**](SFC.md#kanaldatei-im-browser-erstellen) zeigt die
+Zuordnung die Schrittaktionen und Übergänge mit ihrem Eingangspegel.
+Die Schrittkette bleibt ein V5-Projekt. Die Eingangsfolge lässt sich
+mit `sfc_profile.py` offline prüfen, ohne ST-Export oder Transfer.
 
 Für symbolisches ST im selben Bereich **V2-Projekt öffnen** wählen.
 Die [Schrittfolge zum Beispiel](PROFIBUS.md#v2-symbole-im-mischprofil-zuordnen)

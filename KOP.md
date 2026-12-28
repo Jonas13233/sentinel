@@ -51,7 +51,7 @@ KOP läuft nur in diesem Simulatorprofil. Keine Kopplung an DP-CLI, PROFIBUS-Ger
 
 ## Getrennter Offline-Vergleich mit dem Mischprofil
 
-Unter **ET 200L · Mischprofil → ST-, KOP- und FUP-Symbole auf Mischprofilkanäle
+Unter **ET 200L · Mischprofil → ST-, KOP-, FUP- und SFC-Symbole auf Mischprofilkanäle
 legen → KOP V3 öffnen** eine gespeicherte Datei wählen. Für die Kanaldatei
 braucht auch eine direkte Adresse wie `S5.I0` ein Symbol. Mehrfach benutzte
 Kontakte am selben Eingang benötigen nur eine Verbindung. Der Browser zeigt

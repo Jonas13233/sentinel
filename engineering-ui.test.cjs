@@ -3695,8 +3695,8 @@ test("KOP-Kanaldatei: Dateifehler, direkte Kanäle ohne Alias und 13 Eingänge a
   assert.deepEqual(f.posts(), []);
 });
 
-async function kopMappingPanel({fup = false} = {}) {
-  const f = fup ? await fupFixture() : await kopFixture();
+async function kopMappingPanel({fup = false, sfc = false} = {}) {
+  const f = sfc ? await sfcFixture() : fup ? await fupFixture() : await kopFixture();
   const {htmlDocument} = require("./test-support/offline-dom.cjs");
   const pm = require("./web/profile-map.js");
   const {createHash} = require("node:crypto");
@@ -3706,6 +3706,7 @@ async function kopMappingPanel({fup = false} = {}) {
   const field = name=>document.getElementById("pm-"+name);
   const browser = Object.assign(new EventTarget(), {
     SentinelKopSource:f.window.SentinelKopSource, SentinelFupSource:f.window.SentinelFupSource,
+    SentinelSfcSource:f.window.SentinelSfcSource,
     yes:true, Blob, AbortSignal,
     confirm(text){ dialogs.push(text); return this.yes; },
     URL:{createObjectURL(blob){ browser.saved=blob; return "blob:test"; }, revokeObjectURL(){}},
@@ -6355,6 +6356,272 @@ const sfcState = (project = SFC, { status = READY, scan, ...options } = {}) => (
     ? { sfc_scan: scan ?? { scan_seq: (sfcTestScan += 15), age_ms: 0 } } : {}),
 });
 const sfcFixture = (state = sfcState()) => fixture(state, { kop: true, fup: true, sfc: true });
+const sfcMapExample = readFileSync(join(__dirname,"examples","schrittkette.json"),"utf8");
+const sfcMapChannels = readFileSync(join(__dirname,"examples","schrittkette.kanaele.json"),"utf8");
+
+test("SFC-Kanaldatei: nur benutzte Aliase und beide Transitionen mit Pegel", async () => {
+  const f = await sfcFixture();
+  const read = f.window.SentinelSfcSource?.read;
+  assert.ok(read,"SFC-Kanalleser fehlt");
+  const source = JSON.parse(sfcMapExample);
+  source.symbols.reverse();
+  source.symbols.push({name:"Reserve", address:5,port:"Q",bit:15});
+  source.graph.transitions[1].operand = "s5.i0";
+  source.graph.steps[1].action = "lInKs";
+  const {symbols,inputs,connections} = read(JSON.stringify(source));
+  assert.deepEqual(Array.from(symbols, row=>row.name), ["Wahl","Weiter","Reset","Links","Rechts","Fertig"]);
+  assert.deepEqual(Array.from(inputs), ["Wahl","Weiter","Reset"]);
+  assert.equal(connections.get("S5.I0"), "Übergang #1 → #2 bei 1; Übergang #1 → #3 bei 0");
+  assert.equal(connections.get("S5.Q0"), "Aktion #2 · Linksweg");
+  assert.deepEqual(f.posts(), []);
+});
+
+const sfcMappingPanel = () => kopMappingPanel({sfc:true});
+
+function assertSequenceOnly(field) {
+  for (const id of ["graph","bundle","past","review","check","mask-help","command-help"])
+    assert.equal(field(id).hidden,true,id);
+  for (const id of ["graph-check","bundle-check","past-load","check","run-probe","prepare"])
+    assert.equal(field(id).disabled,true,id);
+  assert.equal(field("graph-command").textContent,"");
+  assert.doesNotMatch(field("kop-inputs").textContent,/Masken|12 Eingänge/);
+  assert.match(field("kop-inputs").textContent,/1 bis 256 Bilder/);
+}
+
+test("SFC-Kanaldatei: I31, Q15, Teilentwurf, erneutes Öffnen und lokaler Ablauf statt ST", async () => {
+  const {field, document, pick, browser, edit, files, requests, f} = await sfcMappingPanel();
+  const map = JSON.parse(sfcMapChannels);
+  assert.equal(field("open-sfc").disabled,false);
+  await pick("source-sfc",sfcMapExample);
+  assert.match(field("bound").textContent,/SFC V5/);
+  assert.match(field("kop-state").textContent,/Noch offen: Wahl, Weiter, Reset, Links, Rechts, Fertig/);
+  assert.equal(document.activeElement,field("symbol"));
+  assertSequenceOnly(field);
+  for (const {symbol,address,port,bit} of map.links) {
+    assert.equal(field("command").textContent,"");
+    edit("symbol",symbol);
+    assert.equal(field("station").value,"");
+    if (port==="Q") assert.ok(!field("station").children.some(o=>o.value==="7"));
+    if (symbol==="Weiter") assert.match(field("pins").textContent,/#2 → #4 bei 1; Übergang #3 → #4 bei 1/);
+    edit("station",String(address));
+    const bits = field("bits").children;
+    if (symbol==="Reset") assert.equal(bits[31].disabled,true);
+    if (symbol==="Rechts") assert.equal(bits[15].disabled,true);
+    bits[bit].click();
+    if (symbol==="Wahl") {
+      assert.match(field("save").textContent,/entwurf/);
+      field("save").click();
+      const draft = await browser.saved.text();
+      assert.deepEqual(JSON.parse(draft), {...map, links:map.links.slice(0,1)});
+      field("links").querySelector("button").click();
+      assert.equal(field("links").children.length,0);
+      await pick("file",draft);
+    }
+  }
+  assertSequenceOnly(field);
+  assert.match(field("links").textContent,/Aktion #4 · Ende/);
+  assert.equal(field("kop-next").hidden,false);
+  assert.equal(field("sfc-help").hidden,false);
+  assert.equal(field("command").textContent,"python3 -B sfc_profile.py PROJEKT.json schrittkette.kanaele.json" +
+    " --bild S5:0000 S6:0000 S7:00000000".repeat(2));
+  assert.equal(document.activeElement,field("save"));
+  field("save").click();
+  assert.deepEqual(files,["schrittkette.kanaele.json","schrittkette.kanaele.json"]);
+  const text = await browser.saved.text();
+  assert.deepEqual(JSON.parse(text),map);
+  await pick("source-sfc",sfcMapExample);
+  assert.equal(field("links").children.length,0);
+  await pick("file",text);
+  assert.equal(field("links").children.length,6);
+  for (const name of ["check","run-probe","graph-check","bundle-check","past-load","prepare"])
+    field(name).dispatchEvent(new Event("click"));
+  await flush();
+  assert.deepEqual(requests,[]);
+  assert.deepEqual(f.posts(),[]);
+  field("links").querySelector("button").click();
+  assert.ok(field("kop-next").hidden);
+  assert.equal(field("command").textContent,"");
+});
+
+test("SFC-Kanaldatei: direkte Operanden ohne Alias, Entwürfe und uneindeutige Zweige abweisen", async () => {
+  const read = (await sfcFixture()).window.SentinelSfcSource.read;
+  for (const edit of [
+    doc=>{doc.graph.steps[1].action="S5.Q8";},
+    doc=>{doc.graph.transitions[3].operand="S5.I13";},
+    doc=>{doc.graph.transitions[1].negated=false;},
+    doc=>{doc.graph.transitions[1].operand="Reset";},
+    doc=>{doc.graph.transitions[1].operand="Rechts";},
+    doc=>{doc.graph.transitions[0].operand="Unbekannt";},
+    doc=>{doc.graph.steps[0].initial=false;},
+    doc=>{doc.graph.transitions.splice(0,1);},
+    doc=>{doc.symbols.push({name:"Frei",address:6,bit:4,port:"Q"});},
+    doc=>{doc.program="S5.Q0 := S5.I0;";},
+  ]) {
+    const doc = JSON.parse(sfcMapExample);
+    edit(doc);
+    assert.throws(()=>read(JSON.stringify(doc)));
+  }
+  assert.throws(()=>read(fupMapExample),/Version 5/);
+  assert.throws(()=>read(sfcMapExample.replace('"version"', '"version":5,"version"')));
+  assert.throws(()=>read(sfcMapExample.padEnd(65537)));
+  assert.equal(read(sfcMapExample.padEnd(65536)).symbols.length,6);
+});
+
+test("SFC-Kanaldatei: 32 Schritte, 64 Kanten und 32 Eingänge statt Maskengrenze", async () => {
+  const {field,pick,edit,browser} = await sfcMappingPanel();
+  const doc = v5({addresses:[5,6],symbols:[],program:"",graph:{language:"SFC",steps:[],transitions:[]}});
+  for (let i=0;i<32;i++) {
+    const id=i+1, operand="Wahl"+id;
+    doc.symbols.push({name:operand,address:i<16?5:6,port:"I",bit:i%16});
+    doc.graph.steps.push({id,name:"Weg"+id,x:i%16,y:i>>4,initial:i===0,action:null});
+    for (const negated of [true,false])
+      doc.graph.transitions.push({from:id,to:(i+(negated?31:1))%32+1,operand,negated});
+  }
+  await pick("source-sfc", JSON.stringify(doc));
+  for (let i=0;i<32;i++) {
+    edit("symbol","Wahl"+(i+1));
+    edit("station","7");
+    field("bits").children[i].click();
+  }
+  assert.match(field("count").textContent,/32 von 32/);
+  assertSequenceOnly(field);
+  field("save").click();
+  assert.equal(JSON.parse(await browser.saved.text()).links.length,32);
+  assert.match(field("command").textContent,/sfc_profile/);
+  doc.symbols=[];
+  doc.graph.steps.length=1;
+  doc.graph.transitions=[];
+  await pick("source-sfc",JSON.stringify(doc));
+  assert.match(field("count").textContent,/0 von 0/);
+  assert.match(field("command").textContent,/sfc_profile/);
+  assertSequenceOnly(field);
+});
+
+test("SFC-Kanaldatei: falscher Stand, Konflikte und Planwechsel erhalten die bestätigten Verbindungen", async () => {
+  const {field,pick,plan,notify,browser,requests} = await sfcMappingPanel();
+  await pick("source-sfc",sfcMapExample);
+  await pick("file",sfcMapChannels);
+  for (const edit of [
+    doc=>doc.stations.reverse(), doc=>{doc.master=3;}, doc=>{doc.links[0].bit=32;},
+    doc=>{doc.links[0].bit=16;}, doc=>{doc.links[3].address=7;}, doc=>{doc.links[3].bit=16;},
+    doc=>{doc.links[2].symbol="Wahl";}, doc=>{doc.links[2].port="Q";},
+    doc=>{doc.links[2].symbol="Reserve";}, doc=>{doc.stations[1].ident=21;},
+  ]) {
+    const doc=JSON.parse(sfcMapChannels);
+    edit(doc);
+    await pick("file",JSON.stringify(doc));
+    assert.equal(field("status").dataset.error,"true");
+    field("save").click();
+    assert.equal(await browser.saved.text(),sfcMapChannels);
+  }
+  plan.stations.reverse();
+  notify();
+  assert.ok(field("edit").hidden && field("save").disabled);
+  plan.stations.reverse();
+  notify();
+  assertSequenceOnly(field);
+  const changed = sfcMapExample + "\r\n";
+  await pick("source-sfc",changed);
+  await pick("file",sfcMapChannels);
+  assert.match(field("status").textContent,/exakten Projektdatei/);
+  assert.equal(field("links").children.length,0);
+  field("save").click();
+  assert.equal(JSON.parse(await browser.saved.text()).project_sha256,
+    require("node:crypto").createHash("sha256").update(changed).digest("hex"));
+  assert.deepEqual(requests,[]);
+});
+
+test("SFC-Kanaldatei: Dialogabbruch, spätes Lesen und Prüfsumme, Wechsel zwischen Grafikarten", async () => {
+  const panel = await sfcMappingPanel();
+  const {field,pick,plan,notify,browser,requests} = panel;
+  const answer = await openV2Mapping(panel);
+  await answer();
+  const proof=field("hashes").textContent;
+  browser.yes=false;
+  await pick("source-sfc",sfcMapExample);
+  assert.equal(field("review").hidden,false);
+  assert.equal(field("hashes").textContent,proof);
+  browser.yes=true;
+  let deliver;
+  await pick("source-sfc",{size:sfcMapExample.length,arrayBuffer:()=>new Promise(r=>{deliver=r;})});
+  field("open-sfc").click();
+  field("source-sfc").dispatchEvent(new Event("cancel"));
+  deliver(Buffer.from(sfcMapExample));
+  await flush();
+  assert.equal(field("review").hidden,false);
+  assert.equal(field("hashes").textContent,proof);
+  await pick("source-fup",fupMapExample);
+  await pick("file",fupMapChannels);
+  assert.ok(!field("graph").hidden);
+  const crypto=browser.crypto;
+  browser.crypto={subtle:{digest:()=>new Promise(r=>{deliver=r;})}};
+  await pick("source-sfc",sfcMapExample);
+  plan.master=1;
+  notify();
+  deliver(new Uint8Array(32));
+  await flush();
+  plan.master=0;
+  notify();
+  assert.match(field("bound").textContent,/FUP V4/);
+  browser.crypto=crypto;
+  await pick("source-sfc",{size:1,arrayBuffer:()=>Buffer.from(sfcMapExample)});
+  assert.match(field("status").textContent,/Dateigröße/);
+  assert.match(field("bound").textContent,/FUP V4/);
+  await pick("source-sfc",sfcMapExample);
+  await pick("file",sfcMapChannels);
+  assertSequenceOnly(field);
+  await pick("source-kop",kopMapExample);
+  await pick("file",kopMapChannels);
+  assert.match(field("command").textContent,/--kop /);
+  assert.ok(!field("graph").hidden && field("sfc-help").hidden && !field("mask-help").hidden);
+  assert.equal(requests.length,1);
+});
+
+test("SFC-Kanaldatei: abgelehnte Datei erhält fertige Grafikvergleiche und Verlauf", async () => {
+  const panel = await sfcMappingPanel();
+  const {field, pick, browser} = panel;
+  const record=graphicRecords[1], {p,show}=await openGraphicHistory(panel,record);
+  await show(record.text);
+  assert.ok(!p("view").hidden);
+  const line=record.text.split("\n")[0];
+  bundlePaste(field,line);
+  field("bundle-check").click();
+  await flush();
+  const result=field("bundle-status").textContent;
+  assert.match(result,/Alle drei Dateihashes/);
+  const file=field("bundle-file").files[0];
+  browser.yes=false;
+  await pick("source-sfc",sfcMapExample);
+  assert.equal(field("bundle-line").value,line);
+  assert.equal(field("bundle-status").textContent,result);
+  assert.equal(field("bundle-file").files[0],file);
+  assert.equal(p("text").value,record.text);
+  assert.ok(!p("view").hidden && !field("past").hidden);
+  browser.yes=true;
+  await pick("source-sfc",sfcMapExample);
+  assertSequenceOnly(field);
+  assert.equal(field("bundle-line").value,"");
+  assert.equal(p("text").value,"");
+});
+
+test("SFC-Kanaldatei: fertige V2-Revision nur bei tatsächlichem Wechsel entfernen", async () => {
+  const panel=await sfcMappingPanel();
+  const {field,pick,browser}=panel;
+  await (await openV2Mapping(panel))();
+  field("prepare").click();
+  await flush();
+  assert.ok(!field("download").disabled);
+  const receipt=field("revision-status").textContent;
+  browser.yes=false;
+  await pick("source-sfc",sfcMapExample);
+  assert.ok(!field("download").disabled);
+  assert.equal(field("revision-status").textContent,receipt);
+  browser.yes=true;
+  await pick("source-sfc",sfcMapExample);
+  assert.ok(field("download").disabled && field("review").hidden);
+  assert.equal(field("revision-status").textContent,"");
+});
+
 const sfcFind = (f, key) => findDescendant(f.$("sfc-editor"), (node) => node.dataset.sfcFocus === key);
 function sfcControl(f, key) {
   const node = sfcFind(f, key);

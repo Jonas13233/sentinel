@@ -38,6 +38,14 @@
 
   const kop = {language: "KOP", label: "KOP V3", option: "--kop", file: "kontaktplan.kanaele.json"};
   const fup = {language: "FUP", label: "FUP V4", option: "--fup", file: "funktionsplan.kanaele.json"};
+  const sfc = {language: "SFC", label: "SFC V5", file: "schrittkette.kanaele.json"};
+
+  function exampleCommand(format, plan) {
+    if (format !== sfc) return "python3 -B profile_map.py " + format.option + " PROJEKT.json " + format.file;
+    const image = "--bild " + plan.stations.map(({address, ident}) =>
+      "S" + address + ":" + (ident === 21 ? "00000000" : "0000")).join(" ");
+    return "python3 -B sfc_profile.py PROJEKT.json " + format.file + " " + image + " " + image;
+  }
 
   async function graphSource(raw, subtle, reader, format) {
     if (!reader?.read) throw Error(format.language + "-Projektleser nicht verfügbar.");
@@ -45,7 +53,7 @@
     const text = new TextDecoder("utf-8", {fatal:true, ignoreBOM:true}).decode(raw);
     const {symbols, inputs, connections} = reader.read(text);
     const result = {symbols, inputs, text, digest: await hash(text, subtle)};
-    if (format === fup) result.connections = connections;
+    if (connections) result.connections = connections;
     return result;
   }
 
@@ -256,8 +264,11 @@
         line.value = "";
         invalidate();
       },
-      cancelPending() {
-        if (button.disabled && line.value) invalidate();
+      cancelPending(discardLine = false) {
+        if (button.disabled && line.value && (!file || file.files?.[0])) {
+          if (discardLine) line.value = "";
+          invalidate();
+        }
       },
     };
   }
@@ -401,8 +412,9 @@
       status.dataset.error = String(error);
       status.textContent = message;
     }
-    function reset(next) {
+    function reset(next, keepReady = false) {
       generation++;
+      if (keepReady && ready && job === next) return;
       job = next;
       ready = null;
       prepare.disabled = !job;
@@ -493,18 +505,30 @@
     get("bundle-open").addEventListener("click", () => resetHistory?.());
     const draftOnly = () => src?.graphic === fup && src.inputs.length > 12;
     const graphReady = () => !!src?.graphic && links.length === src.symbols.length && !draftOnly();
-    function bindGraph(active) {
-      const ready = active && graphReady();
-      get("graph").hidden = !ready;
+    function showComparisons(visible) {
+      get("graph").hidden = get("bundle").hidden = !visible;
+      get("past").hidden = !visible || !resetHistory;
+    }
+    function bindGraph(active, keepReview = false) {
+      // Nur die beiden zustandslosen Sprachen haben einen ST-Export
+      // und können mit einem Grafikpaket oder Verlauf verglichen werden.
+      const ready = active && graphReady() && (src.graphic === kop || src.graphic === fup);
+      showComparisons(ready);
+      if (ready && keepReview && historyProof) {
+        // Noch kein bestätigter Wechsel: keine fertigen Vergleiche,
+        // Verlaufseingaben oder die manuelle ST-Dateiauswahl löschen.
+        graphCopy.cancelPending(true);
+        bundleCopy.cancelPending(true);
+        if (get("past-view").hidden) resetHistory?.();
+        return;
+      }
       get("graph-command").textContent = ready
         ? src.graphic.language.toLowerCase() + "-vergleichen ID ORDNER · " +
           (src.graphic === kop ? "kontaktplan.json" : "funktionsplan.json") + " und " + src.graphic.file : "";
-      get("bundle").hidden = !ready;
       const proof = ready ? {language: src.graphic.language, projectHash: src.digest, mapping: text} : null;
       graphCopy.reset(proof);
       bundleCopy.reset(proof);
       historyProof = proof;
-      get("past").hidden = !ready || !resetHistory;
       get("past-text").value = "";
       resetHistory?.();
     }
@@ -512,10 +536,10 @@
       generation++;
       reading = false;
       const active = current();
-      // Nur eine abgeschlossene V2-Vorschau darf bei abgelehntem
-      // Grafikwechsel zurückkehren, nie ein laufender Vergleich.
+      // Nur abgeschlossene Ergebnisse des unveränderten Projekts dürfen
+      // bei abgelehntem Grafikwechsel zurückkehren, nie laufende Vergleiche.
       if (!keepReview || !active || src.graphic) reviewed = null;
-      resetRevision(reviewed);
+      resetRevision(reviewed, keepReview);
       if (reviewed) {
         probe.cancelPending();
         packageCopy.cancelPending();
@@ -524,7 +548,7 @@
         packageCopy.reset();
         for (const id of ["program", "zero", "hashes"]) get(id).textContent = "";
       }
-      bindGraph(active);
+      bindGraph(active, keepReview);
       get("review").hidden = !reviewed;
       get("edit").hidden = get("load").disabled = get("save").disabled = !active;
       get("check").hidden = !!src?.graphic;
@@ -571,15 +595,21 @@
       const ready = graphReady();
       bindGraph(current());
       get("save").textContent = format && !ready ? "Kanalentwurf herunterladen" : "Kanaldatei herunterladen";
-      get("command").textContent = ready
-        ? "python3 -B profile_map.py " + format.option + " PROJEKT.json " + format.file : "";
+      get("command").textContent = ready ? exampleCommand(format, plan) : "";
+      get("mask-help").hidden = get("command-help").hidden = format === sfc;
+      get("sfc-help").hidden = format !== sfc;
       if (format) {
         const missing = src.symbols.filter(s => !links.some(l => l.symbol === s.name));
         get("kop-state").textContent = missing.length ? "Noch offen: " + missing.map(s => s.name).join(", ")
           : "Alle verwendeten Signale verbunden · noch nicht geprüft";
-        get("kop-inputs").textContent = draftOnly()
-          ? src.inputs.length + " Eingänge · nur Entwurf. Der FUP-Vergleich erlaubt höchstens 12."
-          : "Maskenbits ab Bit 0: " + src.inputs.join(", ") + " · " + (2 ** src.inputs.length) + " Eingangsbilder";
+        if (format === sfc) {
+          get("kop-inputs").textContent = "SFC · 1 bis 256 Bilder in Folge. Die Aktion gehört zum ausgeführten " +
+            "Schritt, der Folgeschritt beginnt im nächsten Scan. Nur Offline-Probe, kein ST-Export oder Transfer.";
+        } else {
+          get("kop-inputs").textContent = draftOnly()
+            ? src.inputs.length + " Eingänge · nur Entwurf. Der FUP-Vergleich erlaubt höchstens 12."
+            : "Maskenbits ab Bit 0: " + src.inputs.join(", ") + " · " + (2 ** src.inputs.length) + " Eingangsbilder";
+        }
         get("kop-next").hidden = !ready;
       } else {
         get("kop-state").textContent = get("kop-inputs").textContent = "";
@@ -660,7 +690,7 @@
         // Während des Einlesens nicht versehentlich den alten Entwurf
         // herunterladen oder zur Vorprüfung an den Server senden.
         reading = true;
-        bindGraph(false);
+        showComparisons(false);
         get("review").hidden = get("edit").hidden = get("save").disabled = get("check").disabled = true;
         try {
           const selected = draft.getPlan();
@@ -669,6 +699,7 @@
           say("Datei wird gelesen …");
           const raw = new Uint8Array(await item.arrayBuffer());
           if (start !== generation) return;
+          if (raw.byteLength !== item.size) throw Error("Dateigröße stimmt nicht mit der Auswahl überein.");
           const next = project ? await readProject(raw, browser.crypto?.subtle) : src;
           if (graphic) next.graphic = graphic;
           const rows = project ? [] : mapping(raw, next, selected);
@@ -705,10 +736,12 @@
     picker("open", "source", source);
     picker("open-kop", "source-kop", (raw, subtle) => kopSource(raw, subtle, browser.SentinelKopSource), kop);
     picker("open-fup", "source-fup", (raw, subtle) => graphSource(raw, subtle, browser.SentinelFupSource, fup), fup);
+    picker("open-sfc", "source-sfc", (raw, subtle) => graphSource(raw, subtle, browser.SentinelSfcSource, sfc), sfc);
     picker("load", "file");
     get("open").disabled = false;
     get("open-kop").disabled = !browser.SentinelKopSource?.read;
     get("open-fup").disabled = !browser.SentinelFupSource?.read;
+    get("open-sfc").disabled = !browser.SentinelSfcSource?.read;
     browser.addEventListener("beforeunload", event => {
       if (dirty) { event.preventDefault(); event.returnValue = ""; }
     });

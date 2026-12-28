@@ -575,7 +575,7 @@ für einen aktiven Versuch.
 1. Im Projektbaum **ET 200L · Mischprofil → Beispiel laden** wählen und
    den Ersatz des lokalen Entwurfs bestätigen. Prüfen: Master 0, S5 und S6
    mit je 16 DI/16 DO, danach S7 mit 32 DI. Das ist ein synthetischer Plan.
-2. **ST-, KOP- und FUP-Symbole auf Mischprofilkanäle legen → V2-Projekt öffnen**.
+2. **ST-, KOP-, FUP- und SFC-Symbole auf Mischprofilkanäle legen → V2-Projekt öffnen**.
    [symbolik.json](examples/symbolik.json) wählen. Die Bestätigung bindet
    die Originaldatei an diesen Plan und leert die bisherige Zuordnung.
    Weder der aktuelle ST-Editor noch der Text unter der Zuordnung ist die Quelle.
@@ -711,7 +711,7 @@ für den Bus. Es wird nichts installiert oder gesendet.
 
 1. Unter **ET 200L · Mischprofil → Beispiel laden** den synthetischen
    Plan bestätigen: Master 0, S5 und S6 mit je 16 DI/16 DO, S7 mit 32 DI.
-   **ST-, KOP- und FUP-Symbole auf Mischprofilkanäle legen → KOP V3 öffnen**
+   **ST-, KOP-, FUP- und SFC-Symbole auf Mischprofilkanäle legen → KOP V3 öffnen**
    wählen und [kontaktplan.json](examples/kontaktplan.json) bestätigen.
    Maßgeblich ist diese Datei, nicht der aktuelle Editor oder das direkte ST.
    Eine neue Projektauswahl leert nach Bestätigung die Zuordnung.
@@ -842,7 +842,7 @@ Paketfunktionen für V2 akzeptieren keine V4-Quelle.
    | – | Lampe | S5.Q0 | S6.Q15 |
 
    **Kanaldatei selbst erstellen:** Unter **ET 200L · Mischprofil → Beispiel
-   laden** den Plan bestätigen. Dann **ST-, KOP- und FUP-Symbole auf
+   laden** den Plan bestätigen. Dann **ST-, KOP-, FUP- und SFC-Symbole auf
    Mischprofilkanäle legen → FUP V4 öffnen** wählen. Die Originaldatei
    `funktionsplan.json` öffnen und Master, Stationen und Dateihash prüfen.
    Nur die gewählte Datei zählt, nicht der Editor oder das direkte ST.
@@ -939,6 +939,8 @@ Abschlussregeln und die Wiederanlaufsperre.
 
 ## Schrittkette mit Mischprofilkanälen prüfen
 
+Mit [**SFC V5 öffnen**](SFC.md#kanaldatei-im-browser-erstellen) lassen sich
+die verwendeten Ein- und Ausgänge im Browser ausdrücklich zuordnen.
 Für **SFC V5** gibt es eine [separate Offline-Bildfolge](SFC.md#sfc-mit-mischprofilkanälen-erproben)
 mit `sfc_profile.py` und `examples/schrittkette.kanaele.json`. Die Kanaldatei
 verwendet dasselbe Format wie KOP/FUP, aber der Zustand bleibt über alle
@@ -1130,7 +1132,7 @@ Dafür ist kein erneuter Export nötig.
    Die RAM-ID mit `stand` abgleichen. Nur die anschließende Zeile
    `SENTINEL-GRAFIKZIEL 1 …` kopieren. Sie erscheint auch bei einem
    abweichenden Ziel, nicht bei einer abgelehnten Prüfung.
-2. Unter **ET 200L · Mischprofil → ST-, KOP- und FUP-Symbole auf
+2. Unter **ET 200L · Mischprofil → ST-, KOP-, FUP- und SFC-Symbole auf
    Mischprofilkanäle legen** denselben Master und dieselben Stationen in
    derselben Reihenfolge verwenden. Für die Beispiele **Beispiel laden**.
    Mit **FUP V4 öffnen** oder **KOP V3 öffnen** genau die im Quellordner
@@ -1392,8 +1394,8 @@ KOP- oder FUP-Pakets übereinstimmen, die eigene Paketzeile verwenden:
    Zeile **`SENTINEL-GRAFIKPAKET 1 …`** kopieren, nicht die darunter
    stehende Zielzeile. Bei Ausgabefehlern keine Kopie verwenden.
 2. Im Engineering unter **ET 200L · Mischprofil** Master und Stationen
-   in der Reihenfolge des Kanalplans einstellen. Im Bereich **ST-, KOP-
-   und FUP-Symbole auf Mischprofilkanäle legen** das lokale Projekt mit
+   in der Reihenfolge des Kanalplans einstellen. Im Bereich **ST-, KOP-, FUP-
+   und SFC-Symbole auf Mischprofilkanäle legen** das lokale Projekt mit
    **KOP V3 öffnen** oder **FUP V4 öffnen** wählen, danach **Kanaldatei
    öffnen**. Für ein wiederhergestelltes [Archivpaket](PROJEKTVERSIONEN.md#kop--und-fup-pakete-gemeinsam-sichern)
    die drei Dateien aus demselben neuen Ordner verwenden.
@@ -1575,7 +1577,7 @@ Kanaldatei deren Hash, aber nicht die Zuordnung oder das erzeugte ST.
    Paketübernahme `stand` eingeben. Die vollständige Zeile **SENTINEL-MISCHPAKET**
    kopieren, nicht die letzte Zeile **SENTINEL-MISCHSTAND**. Bei einer
    Übernahme eines einzelnen Zielprofils ohne Quellen gibt es keine Paketzeile.
-2. Im Simulator unter **ET 200L · Mischprofil → ST-, KOP- und FUP-Symbole auf
+2. Im Simulator unter **ET 200L · Mischprofil → ST-, KOP-, FUP- und SFC-Symbole auf
    Mischprofilkanäle legen** den [passenden Plan, das V2-Projekt und die
    Kanaldatei](#v2-symbole-im-mischprofil-zuordnen) wählen. **Übersetzung
    vorprüfen** sendet nach Bestätigung die beiden Dateitexte an den
@@ -2676,7 +2678,7 @@ verwenden.
    lokal erzeugen. Unter **ET 200L · Mischprofil** mit **Beispiel laden**
    den passenden Stationsplan wählen (Master 0, S5/S6 je 16 DI/DO,
    S7 mit 32 DI). Das Beispiel ersetzt den Mischprofilentwurf.
-2. Unter **ST-, KOP- und FUP-Symbole auf Mischprofilkanäle legen** mit
+2. Unter **ST-, KOP-, FUP- und SFC-Symbole auf Mischprofilkanäle legen** mit
    **KOP V3 öffnen** bzw. **FUP V4 öffnen** das Projekt und danach mit
    **Kanaldatei öffnen** die zugehörige Zuordnung laden. Bei vollständiger
    Belegung unter **Grafikpaket mit RAM-Kopie vergleichen** den

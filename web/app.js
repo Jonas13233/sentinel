@@ -2444,16 +2444,26 @@ function graphChannels(text, language) {
   const editor = graphEditors[language];
   if (draft.graph?.language !== language) throw new Error(`${language}-Projekt Version ${editor.version} erforderlich.`);
   const connections = new Map();
-  if (language === "FUP") {
+  function record(signal, path) {
+    used.add(signal);
+    const previous = connections.get(signal);
+    connections.set(signal, previous ? previous + "; " + path : path);
+  }
+  if (language === "SFC") {
+    // Die Originalbytes sind bereits begrenzt. Keine Größenprüfung anhand
+    // der neu eingerückten Projektdatei und keine Übernahme in den Editor.
+    if (!editor.api?.problem) throw new Error("SFC-Prüfung nicht verfügbar.");
+    const problem = editor.api.problem(draft.graph, draft.addresses, draft.symbols, (signal, item) => {
+      record(signal, "from" in item
+        ? `Übergang #${item.from} → #${item.to} bei ${item.negated ? 0 : 1}`
+        : `Aktion #${item.id} · ${item.name}`);
+    });
+    if (problem) throw new Error(problem.message);
+  } else if (language === "FUP") {
     // Der normale Editor darf unfertige Entwürfe laden. Die Kanaldatei
     // dagegen benötigt einen ausführbaren Plan, nicht nur gültige JSON-Struktur.
     const describe = fupConnections(draft.graph);
-    const problem = fupDraftProblem(draft, (signal, type, id) => {
-      used.add(signal);
-      const path = describe(type, id);
-      const previous = connections.get(signal);
-      connections.set(signal, previous ? previous + "; " + path : path);
-    });
+    const problem = fupDraftProblem(draft, (signal, type, id) => record(signal, describe(type, id)));
     if (problem) throw new Error(problem.message);
   }
   const byChannel = new Map(draft.symbols.map(s => [`S${s.address}.${s.port}${s.bit}`, s]));
@@ -2465,11 +2475,12 @@ function graphChannels(text, language) {
   const inputs = selected.filter(s => s.port === "I").map(s => s.name);
   if (language === "KOP" && inputs.length > 12)
     throw new Error("KOP-Vergleich: höchstens 12 verschiedene benutzte Eingänge.");
-  return language === "FUP" ? {symbols: selected, inputs, connections} : {symbols: selected, inputs};
+  return language === "KOP" ? {symbols: selected, inputs} : {symbols: selected, inputs, connections};
 }
 
 window.SentinelKopSource = Object.freeze({read: text => graphChannels(text, "KOP")});
 window.SentinelFupSource = Object.freeze({read: text => graphChannels(text, "FUP")});
+window.SentinelSfcSource = Object.freeze({read: text => graphChannels(text, "SFC")});
 
 async function readProjectFile(file) {
   if (file.size > maxProjectBytes) throw new Error(projectTooLargeMessage);

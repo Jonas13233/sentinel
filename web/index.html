@@ -704,11 +704,11 @@ S5.Q0 := M.Aktiv;</code></pre>
         <p id="mp-usage-status" role="status" aria-atomic="true" tabindex="-1"></p>
         <div id="mp-usage-list" hidden></div>
         <details id="mp-map">
-          <summary>ST-, KOP- und FUP-Symbole auf Mischprofilkanäle legen</summary>
+          <summary>ST-, KOP-, FUP- und SFC-Symbole auf Mischprofilkanäle legen</summary>
           <p>Erst Master und Stationen festlegen, dann eine eigene Projektdatei wählen.
             Diese Zuordnung nutzt nur den Plan oben, nicht die Prüfbytes oder das direkte ST unten.
-            KOP und FUP bleiben lokal. Nur vollständige Pläne wählen.
-            Der Vergleich aller Eingangsbilder erfolgt am Terminal.</p>
+            KOP, FUP und SFC bleiben lokal. Nur vollständige Pläne wählen.
+            Am Terminal: KOP/FUP mit allen Eingangsbildern vergleichen oder SFC mit einer Bildfolge prüfen.</p>
           <div class="actions">
             <button type="button" id="pm-open" disabled>V2-Projekt öffnen</button>
             <input id="pm-source" type="file" accept=".json,application/json" hidden>
@@ -716,6 +716,8 @@ S5.Q0 := M.Aktiv;</code></pre>
             <input id="pm-source-kop" type="file" accept=".json,application/json" hidden>
             <button type="button" id="pm-open-fup" disabled>FUP V4 öffnen</button>
             <input id="pm-source-fup" type="file" accept=".json,application/json" hidden>
+            <button type="button" id="pm-open-sfc" disabled>SFC V5 öffnen</button>
+            <input id="pm-source-sfc" type="file" accept=".json,application/json" hidden>
             <button type="button" id="pm-load" disabled>Kanaldatei öffnen</button>
             <input id="pm-file" type="file" accept=".json,application/json" hidden>
           </div>
@@ -734,9 +736,12 @@ S5.Q0 := M.Aktiv;</code></pre>
             <div id="pm-kop" hidden>
               <strong id="pm-kop-state"></strong>
               <p id="pm-kop-inputs"></p>
-              <p>Für die beiden Vergleiche unten alle verwendeten Symbole verbinden (höchstens 12 Eingänge).</p>
+              <p id="pm-mask-help">Für die beiden Vergleiche unten alle verwendeten Symbole verbinden (höchstens 12 Eingänge).</p>
               <div id="pm-kop-next" hidden>
-                <p>Kanaldatei herunterladen. Am Terminal beide Dateinamen anpassen und alle Eingangsbilder prüfen:</p>
+                <p id="pm-command-help">Kanaldatei herunterladen. Am Terminal beide Dateinamen anpassen und alle Eingangsbilder prüfen:</p>
+                <p id="pm-sfc-help" hidden>Kanaldatei herunterladen und beide Dateinamen anpassen.
+                  Beispiel: zwei Scans mit allen Eingängen 0. Auch dabei können berechnete Ausgänge EIN sein.
+                  Für eigene Folgen je Scan ein vollständiges <code>--bild</code> in Empfangsreihenfolge angeben.</p>
                 <pre id="pm-command"></pre>
               </div>
             </div>

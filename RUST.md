@@ -1648,6 +1648,13 @@ PROFIBUS-Zykluszeiten oder Echtzeit.
 
 ## SFC-Kanalprobe
 
+Die [grafische Kanalwahl](SFC.md#kanaldatei-im-browser-erstellen) nutzt den
+bestehenden SFC-Projektleser und dessen aufgelöste Referenzen. JavaScript
+übernimmt Dateiauswahl, DOM, WebCrypto und Download. Der Browser ordnet
+Kanäle zu, führt aber keinen Scan der gewählten Datei aus. Ein zusätzlicher
+Rust- oder WASM-Laufzeitkern würde die Ausführung und Prüfung im Terminal
+nicht ersetzen.
+
 `sfc_profile.py --rust-scan` verwendet dieselbe
 [SFC-Schritttabelle](#sfc-schritttabelle) wie der Simulator.
 `sentinel_sfc_step_v1` berechnet in STOP für jeden Schritt beide

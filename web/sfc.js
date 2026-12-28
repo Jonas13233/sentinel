@@ -164,7 +164,7 @@
     return { resolve, names: [...names.values()].filter(Boolean).map(({ name }) => name) };
   }
 
-  function inspect(graph, refs) {
+  function inspect(graph, refs, onSignal) {
     const byId = new Map(graph.steps.map((step) => [step.id, step]));
     const cells = new Map(graph.steps.map((step) => [cellKey(step.x, step.y), step]));
     const outgoing = new Map(graph.steps.map(({ id }) => [id, []]));
@@ -176,8 +176,9 @@
     if (initial === undefined) issues.push({ message: "Ein Initialschritt fehlt." });
     for (const { id, action } of graph.steps) {
       if (action !== null) {
-        const { issue } = refs.resolve(action, "Q");
+        const { signal, issue } = refs.resolve(action, "Q");
         if (issue) stepIssue(id, `Aktion ${action}: ${issue}`);
+        else onSignal?.(signal, byId.get(id));
       }
     }
     const inputs = graph.transitions.map(({ from, to, operand }, i) => {
@@ -185,6 +186,7 @@
       incoming.get(to).push(i);
       const { signal, issue } = refs.resolve(operand, "I");
       if (issue) edgeIssue(i, `Bedingung ${operand}: ${issue}`);
+      else onSignal?.(signal, graph.transitions[i]);
       return signal;
     });
     for (const [id, edges] of outgoing) {
@@ -205,10 +207,10 @@
     return { byId, cells, incoming, outgoing, initial, issues };
   }
 
-  function problem(graph, addresses, symbols) {
+  function problem(graph, addresses, symbols, onSignal) {
     let message;
     try {
-      message = inspect(normalize(graph), references(configured(addresses), symbolTable(symbols))).issues[0]?.message;
+      message = inspect(normalize(graph), references(configured(addresses), symbolTable(symbols)), onSignal).issues[0]?.message;
     } catch (error) {
       message = error.message;
     }

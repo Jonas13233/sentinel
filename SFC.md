@@ -57,6 +57,54 @@ Nach jeder Einstellung auf das stabile Bild warten. Beobachtet werden die **Soll
 | 2 | `2 Linksweg` / `3 Rechtsweg` | `4 Ende` / `4 Ende` | `Q0` / `Q1` |
 | 3 | `4 Ende` | `4 Ende` / `4 Ende` | `Q2` / `Q2` |
 
+## Kanaldatei im Browser erstellen
+
+1. **ET 200L · Mischprofil → Beispiel laden** wählen und den Ersatz des
+   Mischprofilentwurfs bestätigen. Prüfen: Master 0, S5 und S6 mit je
+   16 DI/16 DO, S7 mit 32 DI. Das direkte ST und die Prüfbytes dort sind
+   **nicht** das Programm oder die Eingänge der Schrittkette.
+2. **ST-, KOP-, FUP- und SFC-Symbole auf Mischprofilkanäle legen → SFC V5
+   öffnen** wählen. [schrittkette.json](examples/schrittkette.json) laden,
+   Plan und Projektprüfsumme prüfen, dann bestätigen. Der bestätigte Wechsel
+   leert die bisherige Zuordnung. Der Projekteditor und eine laufende
+   Simulation bleiben unverändert.
+3. Pro Zeile erst das Symbol wählen, dann die Zielstation und das freie Bit
+   anklicken. Beispiel: **Wahl · S5.I0 → S7 → I31**. Der Hinweis nennt beide
+   möglichen Übergänge mit Pegel. Auch bei mehreren Verwendungen genügt
+   **eine** Zuordnung pro Symbol.
+
+   | Symbol | Simulator | Ziel | Verwendung |
+   | --- | --- | --- | --- |
+   | Wahl | S5.I0 | S7.I31 | 1 → 2 bei 1, 1 → 3 bei 0 |
+   | Weiter | S5.I1 | S5.I0 | 2 → 4 und 3 → 4 bei 1 |
+   | Reset | S5.I2 | S7.I16 | 4 → 1 bei 1 |
+   | Links | S5.Q0 | S6.Q15 | Aktion in Schritt 2 |
+   | Rechts | S5.Q1 | S6.Q0 | Aktion in Schritt 3 |
+   | Fertig | S5.Q2 | S5.Q3 | Aktion in Schritt 4 |
+
+4. Belegte Bits sind gesperrt. Zum Ändern **Lösen** wählen. Offene Signale
+   bleiben sichtbar; **Kanalentwurf herunterladen** sichert auch eine
+   Teilbelegung. Erst bei vollständiger Zuordnung **Kanaldatei herunterladen**
+   wählen und die gespeicherte Datei prüfen. Alternativ über **Kanaldatei
+   öffnen** die [Beispieldatei](examples/schrittkette.kanaele.json) übernehmen.
+   Zum Wiederöffnen dieselben Projektbytes und denselben geordneten Plan
+   verwenden. Gegenprobe: S5 und S6 in der Kanaldatei vertauschen. Die Datei
+   muss abgewiesen werden, ohne die bisherige Belegung zu ersetzen.
+5. Die angezeigte Befehlsvorlage verwendet zwei vollständige Nullbilder.
+   Beide Dateipfade anpassen. Im Beispiel folgt auf 1 → 3 der Schritt
+   3 → 3 mit S6 Soll-QW 1, **obwohl alle Eingänge 0 sind**. Für beide Zweige
+   die [sieben Bilder](#sfc-mit-mischprofilkanälen-erproben) mit dem Pfad zur
+   eigenen Kanaldatei verwenden. Das ist keine Prüfung aller möglichen Folgen.
+
+Nur vollständige V5-Ketten mit gültigen Übergängen sind hier zulässig.
+Auch direkt adressierte Signale benötigen einen Alias im Projekt. Die
+12-Eingangsgrenze des KOP/FUP-Maskenvergleichs gilt nicht. SFC bietet weder
+eine V2-Servervorschau noch ST-Ziel, Grafikpaket oder Übertragung an.
+Bei abgelehnter Grafikauswahl bleiben abgeschlossene Vergleiche des
+unveränderten Projekts erhalten; laufende Prüfungen werden verworfen.
+
+Offline-UI-Test: `node --test --test-name-pattern='SFC-Kanaldatei:' engineering-ui.test.cjs`.
+
 ## SFC mit Mischprofilkanälen erproben
 
 Die Offline-Probe liest das **unveränderte V5-Projekt** und eine separate

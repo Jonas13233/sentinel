@@ -67,7 +67,7 @@ STOP-Probe: Bei Maske 7 **STOP** wählen. `Q0` und alle übrigen Sollausgänge s
 
 ## Getrennter Offline-Vergleich mit dem Mischprofil
 
-Unter **ET 200L · Mischprofil → ST-, KOP- und FUP-Symbole auf
+Unter **ET 200L · Mischprofil → ST-, KOP-, FUP- und SFC-Symbole auf
 Mischprofilkanäle legen → FUP V4 öffnen** eine vollständige V4-Datei
 auswählen. Die [Schrittfolge zum Beispiel](PROFIBUS.md#funktionsplan-als-mischprofil-prüfen)
 zeigt die Bitwahl für Wahl, Links, Rechts und Lampe. Auch direkte Operanden
