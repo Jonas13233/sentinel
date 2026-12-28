@@ -119,7 +119,7 @@ class ExportUnconfirmed(ValueError):
     """Der Exportname könnte bereits sichtbar sein. Nicht erneut schreiben."""
 
 
-def _export_new(directory, name, raw):
+def _export_new(directory, name, raw, *, require_empty=False, before_link=None):
     """Geprüftes DP-Ziel in einem privaten Ordner ohne Ersetzen veröffentlichen."""
     if not name or Path(name).name != name or name == "..":
         raise ValueError("Ein einfacher Exportdateiname ist erforderlich.")
@@ -149,7 +149,13 @@ def _export_new(directory, name, raw):
                 if (stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 0
                         or os.pread(fd, len(raw) + 1, 0) != raw):
                     raise ValueError("Dateiinhalt oder Zugriffsrechte nicht bestätigt.")
+                if before_link is not None:
+                    before_link()
                 check_directory(dest)
+                if require_empty:
+                    with os.scandir(dest) as entries:
+                        if next(entries, None) is not None:
+                            raise ValueError("Leerer Zielordner für die Einzelrevision erforderlich.")
                 uncertain = True
                 try:
                     os.link(f"/proc/self/fd/{fd}", name, dst_dir_fd=dest, follow_symlinks=True)
@@ -586,6 +592,32 @@ def _publish(directory, parent, name, data, result):
         raise _Published(f"{name} angelegt; {'; '.join(warnings)}. Ziel vor erneutem Versuch prüfen.")
 
 
+def _revision_bytes(kind, number, label, source):
+    record = dict(format=kind.format, version=1, number=number, label=label,
+                  created_utc=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+                  source=json.loads(source) if kind.files else source.decode("utf-8"), sha256=_sha(source))
+    record["checksum"] = _sha(_canonical(record))
+    data = _canonical(record)
+    if len(data) > kind.limit:
+        raise _Error(f"Container überschreitet {kind.limit // 1024} KiB.")
+    return data
+
+
+def graph_revision(language, project, channels, target):
+    """Die drei geprüften Originaltexte als eigenständige Revision, ohne Archivzugriff."""
+    kind = _graph_kind(language)
+    originals = project, channels, target
+    files = {name: raw.decode("utf-8") for name, raw in zip(kind.files, originals)}
+    source = _bundle_bytes(files, kind)
+    data = _revision_bytes(kind, 1, f"Engineering {language}", source)
+    # Den echten Leser der STOP-Konsole einschließlich statischer Neuübersetzung
+    # verwenden. Auch ein gültiger Container muss exakt diese Quellen enthalten.
+    digest, restored = PackageRevision(1, data).unpack(language)
+    if restored != originals:
+        raise _Error("Grafikrevision weicht von den geprüften Dateien ab.")
+    return _filename(1), data, digest
+
+
 def _save(archive, source_path, label, result, kind):
     label = _label(label, trim=True)
     with _directory(archive.parent, parent=True) as parent, ExitStack() as opened:
@@ -617,13 +649,7 @@ def _save(archive, source_path, label, result, kind):
         number = len(metadata) + 1
         if number > _MAX_REVISIONS:
             raise _Error("Archiv ist voll (256 Revisionen).")
-        record = dict(format=kind.format, version=1, number=number, label=label,
-                      created_utc=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-                      source=json.loads(source) if kind.files else source.decode("utf-8"), sha256=_sha(source))
-        record["checksum"] = _sha(_canonical(record))
-        data = _canonical(record)
-        if len(data) > kind.limit:
-            raise _Error(f"Container überschreitet {kind.limit // 1024} KiB.")
+        data = _revision_bytes(kind, number, label, source)
         _publish(directory, parent, _filename(number), data, result)
     return f"Revision {number:04d} gespeichert ({version})."
 

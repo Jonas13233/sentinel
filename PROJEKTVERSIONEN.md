@@ -207,6 +207,15 @@ Offline-Tests: `python3 -B -m unittest test_package_versions`.
 
 ## KOP- und FUP-Pakete gemeinsam sichern
 
+Für eine einzelne Übergabe gibt es den
+[direkten Paketexport](PROFIBUS.md#grafikrevision-aus-projekt-und-kanaldatei-erzeugen)
+mit `profile_map.py --kop` oder `--fup` und `--paket-export ORDNER PRÜFSUMME`.
+Er erzeugt nach dem vollständigen Signalbildvergleich eine Revision 0001
+mit Label „Engineering KOP“ bzw. „Engineering FUP“. Anders als `save`
+benötigt er keinen vorbereiteten Ordner mit allen drei Quelldateien.
+Er schreibt nicht in ein bestehendes Archiv. Für `check` und `restore`
+den privaten Ausgabeordner als Archiv und die Nummer 1 verwenden.
+
 Für jeden Pakettyp eine **eigene Versionsreihe** anlegen. Anders als beim
 einzelnen Simulatorprojekt oder bei `--mischprofil` bleibt nachvollziehbar,
 welcher Plan über welche Kanäle zum ST-Ziel gehört.

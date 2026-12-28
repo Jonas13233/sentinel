@@ -7,10 +7,10 @@ import sys
 from typing import NamedTuple
 
 import dp_profile as profile
-from project_store import MAX_FILE_BYTES, decode_project, parse_project_json, project_of
-from project_versions import _export_new, read_regular_file
+from console_output import check_output, write_line
+from project_store import MAX_FILE_BYTES, canonical_json, decode_project, parse_project_json, project_of
+from project_versions import _export_new, graph_revision, read_regular_file
 from runner_preview import _bindings, _check_types, _fields, _list, _name, _translate
-from runner_service import _write, canonical_json
 from runtime import Runtime, ScanError, _MAX_EXPRESSION_STEPS
 
 
@@ -478,14 +478,28 @@ def _export(directory, raw):
     _export_new(directory, _FILENAME, raw)
 
 
-def _output(text):
-    # print() meldet bei fehlendem stdout keinen Fehler.
-    if sys.stdout is None:
-        raise OSError("Standardausgabe fehlt.")
-    _write(sys.stdout, text)
+def _failure(detail):
+    message = "".join(c if c.isprintable() else "?" for c in detail[:400])
+    try:
+        write_line(sys.stderr, "Mischprofil-Export nicht bestätigt: " + message)
+    except (OSError, ValueError, KeyboardInterrupt):
+        pass
+    return 1
 
 
 def main(argv=None):
+    output = sys.stdout
+    try:
+        # argparse kann schon beim Aufbau isatty() am geschlossenen Stream aufrufen.
+        check_output(output)
+    except OSError:
+        return _failure("Lokaler Datei- oder Ausgabefehler.")
+
+    def _output(text):
+        if sys.stdout is not output:
+            raise OSError("Standardausgabe gewechselt.")
+        write_line(output, text)
+
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("projekt", type=Path)
     parser.add_argument("kanaele", type=Path)
@@ -496,9 +510,16 @@ def main(argv=None):
                        help="FUP V4 statt V2-ST; bis 12 benutzte Eingänge vollständig vergleichen")
     parser.add_argument("--rust-scan", action="store_true",
                         help="Nur mit --kop oder --fup: Rust laden, Kern je nach Plangröße auswählen")
-    parser.add_argument("--export", nargs=2, action="append", metavar=("ORDNER", "PRÜFSUMME"))
+    export = parser.add_mutually_exclusive_group()
+    export.add_argument("--export", nargs=2, action="append", metavar=("ORDNER", "PRÜFSUMME"),
+                        help="Nur das übersetzte ST-Zielprofil anlegen")
+    export.add_argument("--paket-export", nargs=2, action="append", metavar=("ORDNER", "PRÜFSUMME"),
+                        help="KOP/FUP, Kanaldatei und Ziel als 0001.sentinel-rev in leeren privaten Ordner")
     args = parser.parse_args(argv)
-    if args.export and len(args.export) != 1:
+    if args.paket_export and not (args.kop or args.fup):
+        parser.error("--paket-export erfordert --kop oder --fup.")
+    destination = args.export or args.paket_export
+    if destination and len(destination) != 1:
         parser.error("Genau ein Exportziel zulässig.")
     if args.rust_scan and not (args.kop or args.fup):
         parser.error("--rust-scan erfordert --kop oder --fup.")
@@ -515,27 +536,51 @@ def main(argv=None):
             raw, report, review = preview_fup(source, mapping, rust_backend=backend)
         else:
             raw, report, review = preview(source, mapping)
-        if not args.export:
+        if not destination:
             _output(f"{report}\nPrüfsumme für Export: {review}")
             return 0
-        directory, confirmation = args.export[0]
+        directory, confirmation = destination[0]
         if not directory.strip():
             raise ValueError("Export erfordert einen ausdrücklich angegebenen Zielordner.")
         if confirmation != review:
             raise ValueError("Prüfsumme passt nicht. Projekt, Kanaldatei und Ziel erneut prüfen.")
-        _output(report)
-        _export(Path(directory), raw)
+        if args.paket_export:
+            language = "KOP" if args.kop else "FUP"
+            name, data, digest = graph_revision(language, source, mapping, raw)
+            path = (Path(directory) / name).absolute()
+            # Auch der längere Vergleichsbefehl muss in eine Konsolenzeile passen.
+            command = f"{language.lower()}-revision-vergleichen {'0' * 32} {path}\n"
+            if (directory != directory.strip() or not str(path).isprintable()
+                    or len(command.encode("utf-8")) > 4096):
+                raise ValueError("Kurzen, druckbaren Zielpfad für die STOP-Konsole angeben.")
+            _output(f"{report}\nPrüfsumme für Export: {review}\n"
+                    f"{language}-Mischpaket SHA-256: {digest}\nRevisionsdatei SHA-256: {_digest(data)}")
+
+            def recheck():
+                if (read_regular_file(args.projekt, MAX_FILE_BYTES) != source
+                        or read_regular_file(args.kanaele, profile.MAX_BYTES) != mapping):
+                    raise ValueError("Projekt oder Kanaldatei während der Prüfung geändert. Erneut prüfen.")
+
+            _export_new(Path(directory), name, data, require_empty=True, before_link=recheck)
+        else:
+            name = _FILENAME
+            _output(report)
+            _export(Path(directory), raw)
         try:
-            _output(f"{_FILENAME} neu angelegt. Keine Übernahme in die Konsole.")
+            _output(f"{name} neu angelegt. Keine Übernahme in die Konsole.")
         except (OSError, ValueError, KeyboardInterrupt) as exc:
             raise ValueError("Datei angelegt, Erfolgsausgabe fehlgeschlagen. Ziel prüfen.") from exc
         return 0
     except (ValueError, ScanError, OSError, KeyboardInterrupt) as exc:
-        detail = ("Lokaler Datei- oder Ausgabefehler." if isinstance(exc, OSError)
-                  else "Abbruch." if isinstance(exc, KeyboardInterrupt) else str(exc))
-        message = "".join(c if c.isprintable() else "?" for c in detail[:400])
-        print("Mischprofil-Export nicht bestätigt: " + message, file=sys.stderr)
-        return 1
+        if isinstance(exc, KeyboardInterrupt):
+            detail = "Abbruch."
+            if destination:
+                detail += " Zieldatei kann bereits vorliegen. Vor erneutem Versuch prüfen."
+        elif isinstance(exc, OSError):
+            detail = "Lokaler Datei- oder Ausgabefehler."
+        else:
+            detail = str(exc)
+        return _failure(detail)
 
 
 if __name__ == "__main__":

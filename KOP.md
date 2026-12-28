@@ -70,6 +70,10 @@ Mit `kop-vergleichen ID examples` lässt sich diese Übersetzung in der
 Mit `kop-paket-pruefen ORDNER` lassen sich darüber hinaus Projekt,
 Kanaldatei und ST-Export als [Grafikpaket in STOP](PROFIBUS.md#grafikpaket-in-der-stop-konsole)
 prüfen und anschließend ausdrücklich in den RAM übernehmen. Kein automatischer Start.
+Für die Übergabe als **eine Datei** nach der Vorprüfung
+[`--paket-export ORDNER PRÜFSUMME`](PROFIBUS.md#grafikrevision-aus-projekt-und-kanaldatei-erzeugen)
+statt `--export` verwenden. Die STOP-Konsole prüft das Paket mit
+`kop-revision-pruefen PFAD` erneut.
 
 ## Dateiformat und Fehlergrenzen
 

@@ -670,7 +670,10 @@ Für die [gemeinsame RAM-Übernahme von Grafik, Kanaldatei und ST-Export](PROFIB
 `kop-paket-pruefen ORDNER` oder `fup-paket-pruefen ORDNER` verwenden.
 Erst nach Prüfung `uebernehmen CODE`, dann `stand` und
 `kop-paket-vergleichen ORDNER` bzw. `fup-paket-vergleichen ORDNER`.
-Alternativ eine [einzelne Grafikrevision](PROFIBUS.md#eine-grafikrevision-direkt-in-stop-übernehmen)
+Für die Übergabe als **eine Datei** kann `profile_map.py` mit `--kop`
+oder `--fup` und [`--paket-export ORDNER PRÜFSUMME`](PROFIBUS.md#grafikrevision-aus-projekt-und-kanaldatei-erzeugen)
+direkt nach dem vollständigen Signalbildvergleich eine `0001.sentinel-rev`
+erzeugen. Diese oder eine [einzelne Grafikrevision aus dem Archiv](PROFIBUS.md#eine-grafikrevision-direkt-in-stop-übernehmen)
 mit `kop-revision-pruefen PFAD` bzw. `fup-revision-pruefen PFAD`
 vollständig prüfen. Nach Bestätigung und `stand` folgt
 `kop-revision-vergleichen ID PFAD` bzw. `fup-revision-vergleichen ID PFAD`.

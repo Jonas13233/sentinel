@@ -1204,11 +1204,78 @@ authentifiziert Absender oder Bediener.
 Offline-Prüfung: `python3 -B -m unittest test_graph_package test_graph_comparison test_profile_package test_shadow_service`.
 Für die optionalen nativen Fälle vorher die [Bibliothek bauen](RUST.md).
 
+### Grafikrevision aus Projekt und Kanaldatei erzeugen
+
+Mit `--paket-export` erhältst du **eine** Datei für die STOP-Konsole.
+Anders als `--export` enthält sie auch das vollständige Grafikprojekt und
+die Kanaldatei. Du musst die drei Dateien nicht mehr zusammenkopieren.
+Es gibt keinen Upload und keine automatische Übernahme.
+
+1. Zunächst den [Kontaktplan](#kontaktplan-als-mischprofil-prüfen) oder
+   [Funktionsplan](#funktionsplan-als-mischprofil-prüfen) vorprüfen.
+   Für die unveränderten Beispiele **einen** der beiden Befehle wählen:
+
+   ```sh
+   python3 -B profile_map.py --kop examples/kontaktplan.json examples/kontaktplan.kanaele.json
+   python3 -B profile_map.py --fup examples/funktionsplan.json examples/funktionsplan.kanaele.json
+   ```
+
+2. Quellprojekt, Master, Stationen, Kanalbelegung, erzeugtes ST, Nullbild
+   und alle Vergleichsergebnisse prüfen. Erst dann im **passenden** Befehl
+   unten `PRÜFSUMME` durch die vollständige **Prüfsumme für Export** ersetzen.
+   Für eigene Dateien in beiden Schritten dieselben Pfade verwenden.
+
+   **KOP V3** (Beispiel: 16 von 16 Eingangsbildern gleich):
+
+   ```sh
+   ziel=$(mktemp -d) &&
+   python3 -B profile_map.py --kop examples/kontaktplan.json examples/kontaktplan.kanaele.json \
+       --paket-export "$ziel" PRÜFSUMME &&
+   python3 -B project_versions.py --kop-paket check "$ziel" 1 &&
+   printf '%s\n' "$ziel/0001.sentinel-rev"
+   ```
+
+   **FUP V4** (Beispiel: 8 von 8 Eingangsbildern gleich):
+
+   ```sh
+   ziel=$(mktemp -d) &&
+   python3 -B profile_map.py --fup examples/funktionsplan.json examples/funktionsplan.kanaele.json \
+       --paket-export "$ziel" PRÜFSUMME &&
+   python3 -B project_versions.py --fup-paket check "$ziel" 1 &&
+   printf '%s\n' "$ziel/0001.sentinel-rev"
+   ```
+
+3. Der Export vergleicht **alle** Eingangsbilder erneut (bis 12 Eingänge,
+   4.096 Bilder), prüft STOP beider Prüfkerne und liest das neue Paket mit
+   dem Revisionsleser der Konsole zurück. Optional `--rust-scan` bei
+   `profile_map.py` nach [lokalem Bau](RUST.md#bauen-und-prüfen).
+   Vor der Veröffentlichung prüft er die beiden Quelldateien nochmals
+   bytegenau. Es gibt keine zusätzliche lose ST-Datei.
+4. Nur nach erfolgreichem Abschluss (Exitcode 0) mit dem ausgegebenen
+   Pfad [in STOP weiterprüfen](#eine-grafikrevision-direkt-in-stop-übernehmen).
+   **Mischpaket SHA-256** bindet die drei Dateien, **Revisionsdatei SHA-256**
+   auch die Metadaten wie die Erstellungszeit. Beide mit der Konsolenvorschau
+   vergleichen. Weder diese Werte noch die Exportprüfsumme ersetzen
+   `uebernehmen CODE` oder erlauben einen Start.
+
+Nur Linux, eigener leerer Zielordner (0700), kurze druckbare Pfade,
+vertrauenswürdiges procfs und Dateisystem mit `O_TMPFILE` und Hardlinks.
+Auch versteckte Einträge verhindern den Paketexport. Die neue Datei (0600)
+enthält die Originaltexte einschließlich Symbolen und Kommentaren.
+Keine parallelen Änderungen: Die letzten Prüfungen und das Anlegen des
+Namens sind nicht atomar. Bei Abbruch oder Ausgabefehler zuerst den Ordner
+prüfen. Die Datei kann schon vorhanden sein. Nicht blind wiederholen.
+Zum Weiterschreiben eines Archivs dient weiterhin
+[`project_versions.py`](PROJEKTVERSIONEN.md#kop--und-fup-pakete-gemeinsam-sichern).
+
+Offline prüfen: `python3 -B -m unittest test_graph_export test_graph_revision test_graph_versions`.
+
 ### Eine Grafikrevision direkt in STOP übernehmen
 
-Für ein bereits [archiviertes KOP- oder FUP-Paket](PROJEKTVERSIONEN.md#kop--und-fup-pakete-gemeinsam-sichern)
-genügt die einzelne lokale Datei, etwa `archiv/0001.sentinel-rev` aus
-dem dortigen Beispiel. Kein Entpacken, kein `restore`, keine automatische
+Für den [direkten Paketexport](#grafikrevision-aus-projekt-und-kanaldatei-erzeugen)
+oder ein [archiviertes KOP- oder FUP-Paket](PROJEKTVERSIONEN.md#kop--und-fup-pakete-gemeinsam-sichern)
+genügt die einzelne lokale Datei, etwa `0001.sentinel-rev`.
+Kein Entpacken, kein `restore`, keine automatische
 Sprachwahl. Die Konsole prüft nur diese Revision, nicht das übrige Archiv.
 
 `python3 -B dp_shadow.py --console` **ohne Port** starten. Beispiel für FUP:

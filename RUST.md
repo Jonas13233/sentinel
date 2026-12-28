@@ -421,7 +421,14 @@ und kompiliertes ST-Ziel, führt aber keinen Scan aus. Der vorhandene
 Python-Dateipfad prüft und veröffentlicht die drei Dateien wie beim
 V2-Paket. Eine zusätzliche Rust-ABI würde Parser und Dateiregeln
 duplizieren, ohne zyklische Arbeit zu verlagern. Die optionale native
-Signalbildprüfung bleibt im getrennten Konsolenablauf.
+Signalbildprüfung gibt es bei der Konsolenübernahme und beim
+[direkten Grafikpaketexport](PROFIBUS.md#grafikrevision-aus-projekt-und-kanaldatei-erzeugen).
+`profile_map.py --paket-export` nutzt mit `--rust-scan` dieselben
+KOP-/FUP- und ST-Kerne wie die Vorschau. Die unabhängigen Solltabellen,
+das Verpacken der Originaltexte und der letzte Dateiabgleich bleiben in
+Python. `project_versions.py` verwendet denselben Container-Schreiber
+für Archiv und Einzelrevision. Der Archivbefehl selbst führt keine Scans
+aus. Keine Veränderung an `Runtime.scan()` oder neue Geschwindigkeitsaussage.
 
 Der [Paketdownload im Engineering](PROFIBUS.md#v2-paket-im-engineering-herunterladen)
 verpackt drei bereits vorgeprüfte UTF-8-Texte mit festen Dateinamen.
