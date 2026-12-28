@@ -886,6 +886,17 @@ def _scan_stateless(instructions, inputs, outputs):
             outputs[target] &= ~mask
 
 
+def _dp_probes(addresses, widths, verify_words):
+    """Unterschiedliche Adresswörter und für den festen Runner getrennte Bitmuster."""
+    yield {a: (1 << (size * 8 - 1)) | (a + 1) for a, size in zip(addresses, widths)}
+    if verify_words:
+        # Jedes Stationspaar hat bei mindestens einem Durchgang auch an
+        # Bit 15 verschiedene Pegel. Höchstens sieben zusätzliche Bilder.
+        for bit in range(len(addresses).bit_length()):
+            yield {a: (1 << (size * 8)) - 1 if i & (1 << bit) else 0
+                   for i, (a, size) in enumerate(zip(addresses, widths), 1)}
+
+
 def _execute_pou_body(definition, frame, definitions):
     for slot, steps in definition.body:
         frame[slot] = _evaluate(steps, None, definitions=definitions, frame=frame)
@@ -1367,7 +1378,12 @@ class Runtime:
         """Kennzeichnet Simulatorlogik, die nicht im DP-Profil ausgeführt werden darf."""
         return self._local_initial is not None or self._graph is not None
 
-    def enable_rust_scan(self, backend):
+    @property
+    def native_scan_bound(self) -> bool:
+        """Kernwahl im STOP, kein Nachweis für einen ausgeführten Scan."""
+        return self._native_scan is not None
+
+    def enable_rust_scan(self, backend, *, verify_dp_words=False):
         """Geprüfte ST- oder Grafikpläne in STOP an den optionalen Kern binden."""
         if self._mode != "STOP":
             raise ValueError("Scankern nur in STOP auswählen.")
@@ -1378,6 +1394,12 @@ class Runtime:
             return False
         generation = self._stop_generation
         instructions, initial = self._instructions, self._local_initial
+
+        def check_binding():
+            if (self._mode != "STOP" or self._stop_generation != generation
+                    or self._instructions is not instructions or self._local_initial is not initial):
+                raise ValueError("Programm oder STOP-Zustand während der Kernwahl geändert.")
+
         if self._sfc_cursor is not None:
             bind = getattr(backend, "compile_sfc", None)
             evaluate = None if bind is None else bind(instructions, self.addresses)
@@ -1406,22 +1428,21 @@ class Runtime:
                 _scan_stateless(instructions, zeros, expected)
                 if evaluate(zeros) != expected:
                     raise ValueError("Nullbild von Rust und Python weicht ab.")
-                if self._profile_widths is not None and hasattr(evaluate, "decode_scan"):
-                    # Eindeutige Stationsmuster mit gesetztem oberstem Bit prüfen
-                    # zusätzlich die Reihenfolge und Little Endian vor einem RUN.
-                    probe = {a: (1 << (size * 8 - 1)) | (a + 1)
-                             for a, size in zip(self._addresses, self._profile_widths)}
-                    expected = zeros.copy()
-                    _scan_stateless(instructions, probe, expected)
-                    if evaluate(probe) != expected:
-                        raise ValueError("DP-Prüfmuster von Rust und Python weicht ab.")
+                widths = self._profile_widths
+                if verify_dp_words and widths is None:
+                    widths = (2,) * len(self._addresses)
+                if widths is not None and (verify_dp_words or hasattr(evaluate, "decode_scan")):
+                    for probe in _dp_probes(self._addresses, widths, verify_dp_words):
+                        check_binding()
+                        expected = zeros.copy()
+                        _scan_stateless(instructions, probe, expected)
+                        if evaluate(probe) != expected:
+                            raise ValueError("DP-Prüfmuster von Rust und Python weicht ab.")
         elif initial and all(type(value) is bool for value in initial.values()):
             evaluate = backend.compile(instructions, self.addresses, tuple(initial))
         else:
             return False
-        if (self._mode != "STOP" or self._stop_generation != generation
-                or self._instructions is not instructions or self._local_initial is not initial):
-            raise ValueError("Programm oder STOP-Zustand während der Kernwahl geändert.")
+        check_binding()
         self._native_scan = None if evaluate is None else (instructions, initial, evaluate)
         return evaluate is not None
 

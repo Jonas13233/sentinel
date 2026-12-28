@@ -181,7 +181,7 @@ class DPBus:
 
 
 @contextmanager
-def open_bus(port, addresses):
+def open_bus(port, addresses, *, stop_requested=lambda: False):
     # Kein pyprofibus-Import beim Projektimport oder in den Simulator-Tests.
     from pyprofibus.dp import (DpCfgDataElement, DpTelegram, DpTelegram_ChkCfg_Req,
                                DpTelegram_DataExchange_Con, DpTelegram_DataExchange_Req,
@@ -295,16 +295,25 @@ def open_bus(port, addresses):
             if ack:
                 bus.pending_ack = address
 
+    def check_open():
+        if stop_requested():
+            raise RunnerError("Abbruchsignal während der Busöffnung.")
+
+    check_open()
     phy = CheckedSerial(port)
     try:
         # CpPhySerial 1.13 öffnet bereits im Konstruktor. pySerial hält die
         # kooperative Sperre auch beim erneuten Öffnen durch setConfig().
+        check_open()
         serial_port = phy._CpPhySerial__serial
         hardware = isinstance(serial_port, SerialBase)
         if hasattr(serial_port, "write"):
             serial_port.exclusive = True
         serial_port.write_timeout = 0.05
-        phy.setConfig(baudrate=BAUD)
+        configure = phy.setConfig
+        check_open()
+        configure(baudrate=BAUD)
+        check_open()
         master = DPM1(phy, MASTER)
         master.dpTrans = CheckedTransceiver(master.fdlTrans, thisIsMaster=True)
         slaves = {}
@@ -320,6 +329,7 @@ def open_bus(port, addresses):
             slaves[address] = slave
         bus = DPBus(phy, master, slaves)
         bus.register_next()
+        check_open()
         master.initialize()
         yield bus
     finally:
@@ -347,6 +357,8 @@ def run(bus, runtime, addresses, duration, *, enable_outputs=False, publish=None
     # STOP (auch STOP -> RUN zwischen Prüfungen) verhindert die Freigabe.
     stop_generation = runtime.stop_generation
     startup_stop = stop_generation != 0 and runtime.mode == "STOP"
+    native = runtime.native_scan_bound
+    plan = None if runtime.uses_locals else runtime.stateless_assignments()
     zeros = dict.fromkeys(addresses, 0)
     latest_inputs = zeros.copy()
     outputs = zeros
@@ -373,6 +385,10 @@ def run(bus, runtime, addresses, duration, *, enable_outputs=False, publish=None
         # Auch Aufrufer ohne CLI-Lader dürfen kein VAR-Programm betreiben.
         if runtime.uses_locals:
             raise RunnerError(_VAR_UNSUPPORTED)
+        if native and shadow is None:
+            raise RunnerError("Rust-Scankern nur im Prüfbetrieb mit Nullausgängen erlaubt.")
+        if native != runtime.native_scan_bound or plan is not runtime.stateless_assignments():
+            raise RunnerError("Programm oder Kernwahl während des Laufs geändert.")
         if evaluate and (startup_stop or
                          ((ready or require_round) and runtime.mode != "RUN") or
                          runtime.stop_generation != stop_generation):
@@ -429,12 +445,18 @@ def run(bus, runtime, addresses, duration, *, enable_outputs=False, publish=None
                 elif not evaluate and runtime.mode != "STOP":
                     runtime.set_mode("STOP")
                 now_ns = int(now * 1_000_000_000)
+                if native and now_ns >= 1 << 64:
+                    raise RunnerError("Scanzeit außerhalb des Rust-Zeitbereichs.")
                 scanned = runtime.scan(round_inputs, now_ns=now_ns)
                 # Ein Scan darf abgelaufene Eingangsdaten oder Freigaben nicht verlängern.
                 active_time(require_round=True)
                 ready = True
                 if shadow is not None:
                     # Nur der private Puffer erhält die Rechenergebnisse. Bus und Status bleiben null.
+                    if (type(scanned) is not dict or scanned.keys() != zeros.keys()
+                            or any(type(a) is not int or type(q) is not int or not 0 <= q <= 65535
+                                   for a, q in scanned.items())):
+                        raise RunnerError("Ungültiges Sollabbild im Prüfbetrieb.")
                     shadow.record(now_ns, {a: round_inputs[a] for a in addresses}, scanned)
                 elif enable_outputs:
                     outputs = scanned
@@ -493,8 +515,12 @@ def main(argv=None):
     mode.add_argument("--enable-outputs", action="store_true", help="Echte Sollausgänge freigeben")
     mode.add_argument("--shadow", action="store_true",
                       help="Aktiver Bus mit Nullausgängen, Programm nur rechnerisch auswerten")
+    parser.add_argument("--rust-scan", action="store_true",
+                        help="Nur mit --shadow: lokalen Rust-Kern für größere V1-Programme verwenden")
     parser.add_argument("--status-file", type=Path, help="Optionale lokale JSON-Statusdatei")
     args = parser.parse_args(argv)
+    if args.rust_scan and not args.shadow:
+        parser.error("--rust-scan ist nur mit --shadow und ohne Ausgangsfreigabe erlaubt.")
     try:
         if not math.isfinite(args.duration) or not 1 <= args.duration <= 60:
             raise ValueError("--duration muss zwischen 1 und 60 Sekunden liegen.")
@@ -525,18 +551,30 @@ def main(argv=None):
         nonlocal stopped
         stopped = True
 
+    def stop_requested():
+        return stopped
+
     handlers = {sig: signal.signal(sig, request_stop) for sig in (signal.SIGINT, signal.SIGTERM)}
     try:
-        with open_bus(str(port), addresses) as bus:
+        selection = None
+        if args.rust_scan:
+            from rust_scan import RustScan
+            native = runtime.enable_rust_scan(RustScan(), verify_dp_words=True)
+            selection = "Rust" if native else "Python (unterhalb der Rust-Schwelle)"
+        if stopped:
+            raise RunnerError("Abbruchsignal vor Busöffnung.")
+        with open_bus(str(port), addresses, stop_requested=stop_requested) as bus:
             code, message = run(bus, runtime, addresses, args.duration,
                                 enable_outputs=args.enable_outputs, publish=publish,
-                                shadow=shadow, stop_requested=lambda: stopped)
+                                shadow=shadow, stop_requested=stop_requested)
     except Exception as exc:
         code, message = 1, f"PROFIBUS-Fehler: {exc}"
     finally:
         for sig, old_handler in handlers.items():
             signal.signal(sig, old_handler)
     print(message, file=sys.stderr if code else sys.stdout)
+    if selection is not None:
+        print("Scankern für den Prüfbetrieb:", selection)
     if shadow is not None and shadow.count:
         print(shadow.report())
     return code

@@ -1,4 +1,4 @@
-# Rust-Scankern für den Simulator
+# Rust-Scankern für Simulator und Prüfbetrieb
 
 Der Simulator kann größere BOOL-Programme in Rust auswerten, auch mit
 Merkern, flachen STRUCTs, VAR RETAIN, Zeit- und Zählfunktionen, Flankenerkennung
@@ -9,8 +9,9 @@ Für SFC berechnet er in STOP eine [Schritttabelle](#sfc-schritttabelle).
 Der Parser bleibt derselbe: Er übersetzt das Programm beim Laden in begrenzte
 Anweisungen. Der Simulator wählt im STOP für jedes neue Projekt genau
 eine Auswertung. Pro RUN-Scan gibt es höchstens einen Aufruf der Bibliothek,
-nicht einen pro Kontakt oder Zuweisung. Der Browser, der Live-Prüfstand und
-der feste `dp_runner.py` laden sie nicht. Der getrennte
+nicht einen pro Kontakt oder Zuweisung. Browser und Live-Prüfstand laden
+sie nicht. Der [feste DP-Runner](#fester-dp-runner-mit-nullausgängen)
+kann sie ausschließlich im Prüfbetrieb auswählen. Der getrennte
 [Mischprofil-Prüflauf](PROFIBUS.md#begrenzter-mischprofil-prüflauf) kann mit
 `--rust-scan` den zustandslosen BOOL-Kern einschließlich 32-Bit-Eingängen
 auswählen. Die Transportlogik erhält keine berechneten Sollwerte.
@@ -26,7 +27,7 @@ belegt keine allgemeine Gleichheit.
 ## Bauen und prüfen
 
 Nur im vertrauenswürdigen, vor fremden Schreibzugriffen geschützten
-Quellverzeichnis bauen. Die Bibliothek führt nativen Code im Simulatorprozess
+Quellverzeichnis bauen. Die Bibliothek führt nativen Code im jeweiligen Prozess
 aus. Weder aus Projektdateien übernehmen noch eine fremde Binärdatei einsetzen.
 Für das Zielsystem selbst bauen; die x86-64-Bibliothek läuft nicht auf ARM.
 Bei geändertem Quellstand neu bauen, **nicht im laufenden Betrieb ersetzen**.
@@ -386,6 +387,70 @@ Auswertung, **nicht** als Beschleunigung. Die Diagnose liegt außerhalb
 des zyklischen Scans. Keine pyprofibus-, UART-, Bus-, Pi- oder
 Echtzeitmessung. 32 Stationen gelten nur für den Typabgleich, nicht
 für den aktiven Nullversuch.
+
+## Fester DP-Runner mit Nullausgängen
+
+Nur im [Prüfbetrieb des V1-Runners](PROFIBUS.md#prüfbetrieb-mit-nullausgängen)
+ist die Kombination `--shadow --rust-scan` vorgesehen. **Kein Offline-Aufruf:**
+Auch Nullausgänge erfordern vorher eine gesonderte Freigabe am isolierten
+Prüfstand. Die folgenden Tests und Messungen verwenden dagegen kein Gerät:
+
+```sh
+python3 -B -m unittest test_rust_runner test_runner_shadow test_rust_scan
+taskset -c 3 python3 -B bench_rust_runner.py
+```
+
+Die lokale Bibliothek wie [oben](#bauen-und-prüfen) bauen. Der feste
+Runner lädt sie vor der Busöffnung. Er nutzt den vorhandenen ABI-Einstieg
+`sentinel_bool_scan_v1` für zustandslose Anweisungen. Eine Station antwortet
+pro Poll. Der Python-Adapter ordnet daher weiterhin sofort die einzelnen
+Zwei-Byte-Antworten zu, liest das Wort Little Endian und prüft die Frische.
+Im Unterschied zum Mischprofil liegt beim Scan schon ein Wörterbuch vor.
+Es für einen zweiten Decoder wieder in Bytes zu packen ist nicht erforderlich.
+
+Die Auswahlgrenze beträgt wie im Simulator 32 + 3 × Stationszahl
+Anweisungswörter. Bei ausgewähltem Rust prüft die Runtime in STOP das
+Nullbild, Stationsadresse + 1 mit gesetztem Bit 15 und bis zu sieben weitere
+Bilder. Die Binärstellen der fortlaufenden Stationsnummer im Plan (ab 1)
+bestimmen in jedem dieser Bilder, welche Stationen 65535 statt 0 erhalten.
+So unterscheiden sich je zwei Stationen mindestens einmal an jedem Bit,
+auch wenn beide beim ersten Muster I15 gesetzt hatten. Das ist eine
+Stichprobe, kein Beweis für alle Kombinationen.
+
+Ein Fehler beim Binden führt nicht zur Busöffnung. Während des Laufs gibt
+es bei Fehlern keinen zweiten Scan mit Python. Eingänge, freigegebene
+Buswörter (hier immer null), Zeitprüfung, STOP und Nullphase bleiben beim
+gemeinsamen Runner. Auch die direkte Python-Schnittstelle `dp_runner.run`
+lehnt einen vorgebundenen nativen Kern außerhalb des Prüfbetriebs ab.
+Das ist keine Absicherung gegen fremden Code im selben Prozess.
+
+### Lokale Messung des festen Runners
+
+Linux x86-64, Python 3.14.10, rustc 1.100.1, optimierte lokale Bibliothek,
+CPU 3. Median aus acht Blöcken mit wechselnder Reihenfolge, µs pro Runde.
+Eine Zuweisung verknüpft zwei Eingänge mit AND und NOT. Die Messung
+erzwingt Rust auch unter der automatischen Schwelle.
+
+| Stationen / Zuweisungen | Automatik | Scan Python | Scan Rust | Speicherlauf Python | Speicherlauf Rust |
+|---|---|---:|---:|---:|---:|
+| 1 / 1 | Python | 1,82 | 2,64 | 5,18 | 5,96 |
+| 1 / 6 | Python | 4,44 | 2,68 | 7,52 | 5,94 |
+| 1 / 7 | Rust | 4,78 | 2,63 | 8,07 | 5,92 |
+| 2 / 16 | Rust | 9,55 | 3,01 | 14,66 | 7,90 |
+| 2 / 32 | Rust | 17,62 | 3,17 | 22,81 | 8,07 |
+| 16 / 256 | Rust | 130,63 | 8,06 | 173,09 | 50,08 |
+
+**Scan:** Nach dem Vergleich von 256 identischen Eingangsbildern je
+Block 2.048 vollständige `Runtime.scan()`-Aufrufe inklusive Übergabe der
+Wörter und Ergebnisrückgabe. **Speicherlauf:** Getrennte Messung von
+`dp_runner.run` mit künstlicher Uhr, umgekehrter Antwortreihenfolge,
+Eingangsdekodierung, Prüfungen, Aufzeichnung, Nullphase und STOP, geteilt
+durch 256 Scans. Beide Spuren müssen übereinstimmen. Ohne Programm- und
+Kernladung, Statusdatei, Berichtsausgabe, echte Wartezeit oder Transport.
+
+Bei nur einer Zuweisung kostet Rust mehr Zeit. Bei sechs ist es hier bereits
+schneller, obwohl die konservative Auswahl noch Python nutzt. Keine Aussage
+über Pi, PROFIBUS-Durchsatz, mögliche Stationszahlen am Bus oder Echtzeit.
 
 ## DP-Eingangsabbild und BOOL in einem Aufruf
 

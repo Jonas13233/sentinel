@@ -1464,8 +1464,10 @@ Inbetriebnahme. Für die Beispiele hier den Hardware-Prüfstand nicht öffnen.
   Scanabbilder, STOP und Zeitfehler sowie DP-Runden, Fristen und den Nullpfad
   mit Testbussen, ohne HTTP-Server, echte Geräte oder Netzwerk. Der optionale
   DPM1-Fall in `test_dp_runner` wird ohne pyprofibus/pySerial übersprungen.
-- `python3 -B -m unittest test_runner_shadow`: prüft am Bus-Doppel den
+- `python3 -B -m unittest test_runner_shadow test_rust_runner`: prüft am Bus-Doppel den
   [Prüfbetrieb mit Nullausgängen](PROFIBUS.md#prüfbetrieb-mit-nullausgängen).
+  Der [optionale Rust-Kern](RUST.md#fester-dp-runner-mit-nullausgängen)
+  ist beim festen DP-Runner nur zusammen mit `--shadow` zulässig.
   Der echte CLI-Schalter `--shadow` startet dagegen aktive Buskommunikation.
 - `python3 -B -m unittest test_dp_profile test_rust_dp`: Offline-Mischprofil, Masterkonflikte,
   Signalfolge und alle 32 Eingangsbits ohne Bus oder Adapter.

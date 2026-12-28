@@ -1135,6 +1135,18 @@ Ein ausstehender Schreibversuch mit Nichtnull-Daten wird auch an der
 Schreibgrenze abgewiesen. Die Statusdatei meldet keine Freigabe und
 zeigt bei Soll-QW weiterhin 0, nicht den berechneten Wert.
 
+Nur mit `--shadow` ist zusätzlich `--rust-scan` zulässig. Der
+[lokal gebaute Kern](RUST.md#fester-dp-runner-mit-nullausgängen) muss dann
+auch bei kleinen Programmen verfügbar sein. Die Auswahl und Gegenprüfung
+erfolgen in STOP vor der Busöffnung. Nach Verlassen des Buskontexts nennt
+die Konsole die Auswahl **Rust** oder **Python (unterhalb der Rust-Schwelle)**.
+Eine Auswahlmeldung allein belegt keinen erfolgreichen Scan. Ohne Option
+bleibt die Auswertung in Python. Ein Abbruchsignal wird nach dem Treiberimport
+vor dem Konstruktor und erneut vor der Konfiguration geprüft; ein bereits
+begonnener Treiberaufruf lässt sich dadurch nicht sicher verhindern oder
+abbrechen. Master 2, Ident 0x0017 und die Grenzen der Ausgangsfreigabe
+ändern sich nicht. Für ein gemischtes Netz mit Station 2 ungeeignet.
+
 Erst nach Verlassen des Buskontexts zeigt die Konsole die letzten 256
 vollständig ausgewerteten, fristgerecht geprüften Runden in Planreihenfolge.
 Beispiel: `S5 IW=1 berechnet=32768` bedeutet, dass die Logik Q15 setzen
