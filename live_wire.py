@@ -150,7 +150,7 @@ class _DiagnosticLink:
         frames = []
         while raw:
             size = fdl.getSizeFromRaw(bytes(raw))
-            if not 0 < size <= len(raw):
+            if type(size) is not int or not 0 < size <= len(raw):
                 raise WireError(f"S{address}: Antwort verstümmelt oder mehrdeutig.")
             part, raw = raw[:size], raw[size:]
             try:
@@ -246,6 +246,12 @@ class _DiagnosticLink:
                 self._confirmed = False
             raise
 
+    def _reply_size(self, raw, address):
+        size = self._fdl.FdlTelegram.getSizeFromRaw(raw)
+        if type(size) is not int:
+            raise WireError(f"S{address}: Ungültige FDL-Längenangabe.")
+        return size
+
     def _receive(self, address, diagnostic, data):
         # Kein potentiell unbeschränktes tcdrain()/flush(). Empfang und
         # Wartefrist schließen die Übertragung auf der Leitung mit ein.
@@ -253,7 +259,6 @@ class _DiagnosticLink:
         # Nur Diagnose kann bis zu 255 Bytes übertragen (~146 ms bei 8E1).
         # Verlängern nur bei begonnenem, noch nicht vollständigem SD2-Frame.
         hard_end = end + (.150 if diagnostic else 0)
-        fdl = self._fdl.FdlTelegram
         while monotonic() < end:
             chunk = self._serial.read(min(256, max(1, self._serial.in_waiting)))
             if chunk:
@@ -267,8 +272,8 @@ class _DiagnosticLink:
                     self._activity("Zu viel Empfang für eine einzelne Antwort.")
                 # Der Größenleser darf den Empfang vor einer unabhängigen
                 # Rohprüfung weder ändern noch die Fehlerspur leeren.
-                size = fdl.getSizeFromRaw(bytes(data))
-                if diagnostic and data[0] == fdl.SD2 and (len(data) < 3 or size > len(data)):
+                size = self._reply_size(bytes(data), address)
+                if diagnostic and data[0] == 0x68 and (len(data) < 3 or size > len(data)):
                     end = hard_end
                 else:
                     end = min(hard_end, received + _GUARD)

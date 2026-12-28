@@ -147,6 +147,19 @@ class MixedDiagnosticLink(_DiagnosticLink):
             raise WireError("Diagnoseziel nicht im Prüfplan.")
         return _DiagRequest(address, self._plan.master, self._fc.get(address, 0x6D), self.diag_request_check)
 
+    def _reply_size(self, raw, address):
+        check = self.fdl_check
+        if check is None:
+            return super()._reply_size(raw, address)
+        try:
+            size = super()._reply_size(raw, address)
+            matches = check.prefix(raw, size)
+        except Exception as exc:
+            raise WireError(f"S{address}: FDL-Längenprüfung fehlgeschlagen.") from exc
+        if matches is not True:
+            raise WireError(f"S{address}: FDL-Länge nicht durch Rust bestätigt.")
+        return size
+
     def _frames(self, raw, address):
         check = self.fdl_check
         if check is None:

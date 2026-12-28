@@ -13,11 +13,22 @@ from test_dp_profile import encode
 from test_rust_fdl import FrameBus
 
 
-def sample(check, backend, zero=None, diag=None, setup=None):
+class FragmentBus(FrameBus):
+    """Jedes Empfangsbyte einzeln nach 1 ms, Leerlesungen wie im FrameBus."""
+
+    def read(self, n):
+        if not self.rx:
+            return super().read(n)
+        self.now += .001
+        first, self.rx = self.rx[:1], self.rx[1:]
+        return first
+
+
+def sample(check, backend, zero=None, diag=None, setup=None, *, bus_type=FrameBus):
     scan = ProfileScan(encode(), rust_backend=backend)
     if scan.native != (backend is not None):
         raise ValueError("Unerwartete Kernwahl im Vergleich.")
-    bus = FrameBus()
+    bus = bus_type()
     link = bus.bind(dp_shadow._ShadowLink("synthetic", scan))
     link.fdl_check = check
     link.zero_check = zero
@@ -40,7 +51,7 @@ def sample(check, backend, zero=None, diag=None, setup=None):
                      tuple(bytes(frame) for frame in bus.setup_frames))
 
 
-def compare():
+def compare(bus_type=FrameBus):
     from rust_fdl import RustDiagRequest, RustSetup, RustZeroDX
 
     check = RustFDL()
@@ -53,7 +64,7 @@ def compare():
                 (None, None, None, setup), (check, zero, diag, setup)]
     cases = [(rx, scan, tx, request, config) for scan in (None, backend)
              for rx, tx, request, config in variants]
-    reference = sample(None, None)[1]
+    reference = sample(None, None, bus_type=bus_type)[1]
     times = [[] for _ in cases]
     for block in range(8):
         order = [(block + i) % len(cases) for i in range(len(cases))]
@@ -62,7 +73,7 @@ def compare():
         for index in order:
             total = 0
             for _ in range(128):
-                elapsed, result = sample(*cases[index])
+                elapsed, result = sample(*cases[index], bus_type=bus_type)
                 if result != reference:
                     raise ValueError("Abweichende Rundendaten oder Anfragen.")
                 total += elapsed
@@ -74,4 +85,8 @@ def compare():
 
 
 if __name__ == "__main__":
-    compare()
+    from argparse import ArgumentParser
+
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("--fragments", action="store_true", help="Antworten byteweise liefern")
+    compare(FragmentBus if parser.parse_args().fragments else FrameBus)

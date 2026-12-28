@@ -80,11 +80,25 @@ class RustFDL:
 
         try:
             self._lib = ctypes.CDLL(str(LIBRARY))
+            self._prefix = self._lib.sentinel_fdl_prefix_v1
+            self._prefix.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
+            self._prefix.restype = ctypes.c_int32
             self._execute = self._lib.sentinel_fdl_reply_v1
             self._execute.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.c_uint32]
             self._execute.restype = ctypes.c_uint32
         except (OSError, AttributeError) as exc:
             raise ValueError("Rust-FDL-Prüfung nicht verfügbar. libsentinel_scan.so neu bauen.") from exc
+
+    def prefix(self, raw, size):
+        """Unabhängige Größenangabe für genau den bisherigen Empfang."""
+        if type(raw) is not bytes or not 1 <= len(raw) <= 255 or type(size) is not int:
+            return False
+        result = self._prefix(raw, len(raw))
+        if type(result) is not int or result != size:
+            return False
+        if result == -1:
+            return len(raw) < 3 and raw[0] == 0x68
+        return len(raw) <= result <= 255
 
     def __call__(self, raw, master, station, frame):
         """Rust bestimmt die Feldgrenzen direkt aus dem unveränderten Empfang."""

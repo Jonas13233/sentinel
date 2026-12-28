@@ -455,6 +455,24 @@ als `--rust-diagnosis`: Diese vergleicht die sechs Standardbytes mit der
 DP-Diagnose. Beide Optionen sind unabhängig voneinander und von
 `--rust-scan`. Sie ersetzen keine Freigabe und schalten keinen Adapter ein.
 
+**Teilantworten:** Mit `--rust-fdl` wird bereits nach jedem nichtleeren
+Leseergebnis geprüft, ob der bisherige Anfang zu einer einzelnen Antwort
+passt und die Größenangabe des Decoders stimmt. Für eine Diagnose darf
+nur ein noch unvollständiges SD2-Telegramm (`68`) das längere Fenster
+nutzen. Bei einem oder zwei Bytes ist die Länge noch nicht bestätigt;
+ein bereits erkennbar ungültiges Längenbyte wird trotzdem abgelehnt.
+Die Gesamtgrenze bleibt 205 ms ab Beginn des Empfangs, sonst 55 ms.
+Bei vollständiger Antwort oder ohne verlängerte Diagnose gilt zusätzlich
+der Nachlauf von 10 ms ab der letzten Datenrückgabe, höchstens bis zur
+Gesamtgrenze. Ein Prüfschritt startet keine dieser Fristen neu.
+
+Bei **FDL-Länge nicht durch Rust bestätigt** oder **FDL-Längenprüfung
+fehlgeschlagen** gilt dieselbe Bussperre wie bei einem widersprüchlichen
+Gesamtrahmen. Auch ein gültiger Rest kann zu spät kommen, etwa wenn die
+Auswertung zu lange dauert. STOP kann einen blockierenden Treiber- oder
+Prüfaufruf nicht unterbrechen. Nach einem Update für `--rust-fdl` die
+Bibliothek vor dem Einsatz [neu bauen](RUST.md#fdl-antworten).
+
 Nach dem lokalen Bau die Verfügbarkeit ohne Port prüfen:
 
 ```sh

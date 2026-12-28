@@ -38,10 +38,18 @@ def packet(du=b"", *, sd=0x68, master=0, station=1, dae=b"", sae=b"", fc=8):
 class FrameBus(shadow.Bus):
     """Rohantwort und Decoder-Double können unabhängig voneinander abweichen."""
 
+    @staticmethod
+    def size(raw):
+        if raw[0] != 0x68:
+            return {0xe5: 1, 0x10: 6, 0xa2: 14, 0xdc: 3}.get(raw[0], -1)
+        if len(raw) < 3 or not 3 <= raw[1] <= 249 or raw[1] != raw[2]:
+            return -1
+        return raw[1] + 6
+
     def bind(self, link):
         super().bind(link)
         self.link = link
-        link._fdl.FdlTelegram.getSizeFromRaw = lambda raw: raw[1] + 6 if raw[0] == 104 else 1
+        link._fdl.FdlTelegram.getSizeFromRaw = self.size
         return link
 
     def write(self, data):

@@ -565,7 +565,9 @@ Ohne Browser lässt sich [dieselbe Zeile am Terminal prüfen](PROFIBUS.md#gespei
 `python3 -B dp_identify.py examples/mischprofil.shadow.json --replay examples/mischprofil.typabgleich.txt`
 (offline, erwarteter Exitcode 1). Die Standardbytes lassen sich mit
 `--rust-diagnosis` gegenprüfen. Die separate [FDL-Gegenprüfung](PROFIBUS.md#fdl-antworten-im-mischprofil-gegenprüfen)
-mit `--rust-fdl` benötigt vollständige Empfangsrahmen, keine kopierte Ergebniszeile.
+mit `--rust-fdl` prüft bereits beim Empfang die Länge der Teilantworten
+und anschließend den vollständigen Rahmen. Eine kopierte Ergebniszeile
+reicht dafür nicht. Nach einem Update die Rust-Bibliothek neu bauen.
 Typabgleich und Mischprofil prüfen [ausgehende Diagnoseanforderungen](PROFIBUS.md#diagnoseanforderungen-vor-dem-schreiben-prüfen)
 immer vor der Treiberübergabe, mit `--rust-diag-request` zusätzlich in Rust.
 

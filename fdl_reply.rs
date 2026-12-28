@@ -1,5 +1,43 @@
 //! Zweite Prüfung genau einer FDL-Antwort des Mischprofils. Kein Streamparser.
 
+/// Zulässiger Anfang genau einer Antwort. Bei SD2 kennt der Decoder
+/// die Gesamtlänge erst nach beiden Längenbytes (Rückgabe -1).
+fn prefix_size(raw: &[u8]) -> i32 {
+    let size = match raw.first() {
+        Some(0xe5) => 1,
+        Some(0x10) => 6,
+        Some(0xa2) => 14,
+        Some(0x68) => match raw {
+            [_] | [_, 3..=249] => return -1,
+            [_, le @ 3..=249, repeated, rest @ ..]
+                if le == repeated && (rest.is_empty() || rest[0] == 0x68) =>
+            {
+                i32::from(*le) + 6
+            }
+            _ => return 0,
+        },
+        _ => return 0,
+    };
+    if raw.len() > size as usize {
+        return 0;
+    }
+    size
+}
+
+/// Gesamtlänge, -1 bei noch offener SD2-Länge, 0 bei Widerspruch.
+/// Weder Fristentscheidung noch Bestätigung eines vollständigen Rahmens.
+///
+/// # Safety
+/// Bei 1..=255 Bytes muss ein nichtleerer Zeiger für diese Anzahl Bytes
+/// während des Aufrufs lesbar und unverändert bleiben.
+#[no_mangle]
+pub unsafe extern "C" fn sentinel_fdl_prefix_v1(raw: *const u8, len: usize) -> i32 {
+    if raw.is_null() || !(1..=255).contains(&len) {
+        return 0;
+    }
+    prefix_size(unsafe { std::slice::from_raw_parts(raw, len) })
+}
+
 fn extension(data: &[u8], address: u8) -> Option<usize> {
     if address & 0x80 == 0 {
         return Some(0);
@@ -67,6 +105,53 @@ mod tests {
 
     fn check(raw: &[u8]) -> u32 {
         unsafe { sentinel_fdl_reply_v1(raw.as_ptr(), raw.len(), 0, 1) }
+    }
+
+    #[test]
+    fn prefixes_and_trailing_bytes() {
+        let size = |raw: &[u8]| unsafe { sentinel_fdl_prefix_v1(raw.as_ptr(), raw.len()) };
+        assert_eq!(unsafe { sentinel_fdl_prefix_v1(std::ptr::null(), 1) }, 0);
+        assert_eq!(size(&[]), 0);
+        for sd in 0..=255 {
+            let expected = match sd {
+                0xe5 => 1,
+                0x10 => 6,
+                0xa2 => 14,
+                0x68 => -1,
+                _ => 0,
+            };
+            assert_eq!(size(&[sd]), expected);
+            if expected > 0 {
+                let frame = [sd; 15];
+                for len in 1..=expected as usize {
+                    assert_eq!(size(&frame[..len]), expected);
+                }
+                assert_eq!(size(&frame[..expected as usize + 1]), 0);
+            }
+        }
+        let mut frame = [0; 256];
+        for le in 0..=255 {
+            let valid = (3..=249).contains(&le);
+            assert_eq!(size(&[0x68, le]), if valid { -1 } else { 0 });
+            for repeated in 0..=255 {
+                let n = if valid && le == repeated {
+                    i32::from(le) + 6
+                } else {
+                    0
+                };
+                assert_eq!(size(&[0x68, le, repeated]), n);
+            }
+            if valid {
+                frame[..4].copy_from_slice(&[0x68, le, le, 0x68]);
+                let n = usize::from(le) + 6;
+                for len in 4..=n {
+                    assert_eq!(size(&frame[..len]), n as i32);
+                }
+                assert_eq!(size(&frame[..=n]), 0);
+                frame[3] = 0x10;
+                assert_eq!(size(&frame[..4]), 0);
+            }
+        }
     }
 
     #[test]

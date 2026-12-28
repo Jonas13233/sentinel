@@ -551,6 +551,65 @@ Python-Scan **433,86 → 554,18**, erzwungener Rust-Scan
 Speicherdoppel mit synthetischen Rohbytes und vorgegebenen Decoderfeldern;
 keine Messung von pyprofibus, serieller Übertragung, Pi oder Echtzeit.
 
+### Längenprüfung während des Empfangs
+
+Mit `--rust-fdl` braucht `RustFDL` **beide** Symbole: Vor der Endprüfung
+prüft `sentinel_fdl_prefix_v1` nach jedem nichtleeren Lesen den bisher
+empfangenen Anfang. Derselbe unveränderliche Puffer geht an den
+Größenleser und an Rust (Zeiger, explizite Länge 1–255, keine Aufbewahrung).
+Die Rückgabe `i32` ist die erwartete Gesamtlänge, **0** bedeutet Ablehnung,
+**−1** ist nur bei SD2 mit noch nicht vollständig vorliegendem Längenpaar
+zulässig. Bei SC, SD1, SD3 sind es 1, 6, 14 Bytes. Bei SD2 müssen LE und
+Wiederholung gleich und in 3–249 sein, das vierte Byte wieder `68`, sobald
+vorhanden. Gesamtlänge LE + 6. Token und Überlänge sind nie zulässig.
+Siehe pyprofibus 1.13 [feste Größen](https://github.com/mbuesch/pyprofibus/blob/pyprofibus-1.13/pyprofibus/fdl.py#L209-L214)
+und [Größenleser](https://github.com/mbuesch/pyprofibus/blob/pyprofibus-1.13/pyprofibus/fdl.py#L229-L246).
+Die Gegenprüfung unterscheidet damit einen unvollständigen Anfang von
+einem ungültigen, auch wenn der Größenleser für beide −1 meldet.
+
+Beispiel mit künstlichem Decoderfehler: Eine 17-Byte-Diagnose wurde zunächst
+als 255 Bytes angekündigt, beim Auspacken korrekt als 17. Früher wartete
+der Speichertransport bis 205 ms und akzeptierte sie. Jetzt sperrt er nach
+der ersten Rückgabe bei 5 ms. Kein nachgewiesener Treiberfehler.
+Auch ohne Rust dürfen die Größenangaben im gemeinsamen Python-Transport
+keine Wahrheitswerte sein: `True` ist keine Länge für eine Kurzquittung.
+Die Frist bleibt in Python an den Zeitpunkt der Datenrückgabe gebunden,
+nicht an die Rückkehr aus Rust. Das ist keine Unterbrechungsgarantie:
+Ein angehaltener Prüfer kann STOP und das Schließen verzögern.
+
+Nach dem Bau, rein lokal:
+
+```sh
+python3 -B -m unittest -v test_fdl_prefix test_rust_fdl test_dp_identify test_dp_shadow test_wire_stop
+taskset -c 3 python3 -B bench_rust_fdl.py
+taskset -c 3 python3 -B bench_rust_fdl.py --fragments
+```
+
+Wie oben, Median aus acht Blöcken zu 128 vollständigen Speicherläufen
+je Variante. Jeweils dieselben Antworten, Aufträge, Scanwerte, Zeitabstände
+und STOP innerhalb eines Empfangsmodells. Einmal komplette Antworten
+(5 ms je Lesen), einmal pro Datenbyte ein Leseaufruf (1 ms, Leerlesung
+5 ms). Die simulierten Scanabstände von 45 bzw. 65 ms sind vorgegeben,
+keine gemessenen Buszeiten. Gemessen wurden **µs Rechenzeit pro Lauf**
+einschließlich aller Übergaben, nicht die reine Scanzeit:
+
+| Empfang | Scan | ohne FDL-Zusatzprüfung | nur Rust-Empfang | alle vier FDL-Prüfungen |
+|---|---|---:|---:|---:|
+| komplett | Python | 682,25 | 872,89 | 943,79 |
+| komplett | Rust erzwungen | 687,60 | 868,06 | 952,12 |
+| byteweise | Python | 908,50 | 1285,46 | 1366,98 |
+| byteweise | Rust erzwungen | 919,17 | 1292,42 | 1378,11 |
+
+Ein separater Wechselvergleich mit `19cd5e3` (gleicher neuer
+Speicherbus, jeweils eigene Bibliothek, acht Blöcke in wechselnder
+Reihenfolge) isoliert den Versionswechsel bei aktivem `--rust-fdl`:
+komplett Python **824,55 → 858,07**, Rust **864,19 → 893,77** µs;
+byteweise Python **1014,39 → 1266,76**, Rust **1024,31 → 1268,76** µs.
+Ohne Option komplett **688,77 → 684,97** bzw. **682,97 → 689,90**,
+byteweise **848,08 → 889,38** bzw. **873,87 → 923,71** µs. Die
+zusätzliche Prüfung kostet Zeit, besonders bei vielen kleinen Fragmenten.
+Keine Beschleunigung oder Aussage zu Raspberry Pi und realer Leitung.
+
 ## Einrichtung im Mischprofil
 
 `dp_shadow._SetupRequest` bindet vor der Telegrammerzeugung den
