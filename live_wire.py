@@ -181,25 +181,37 @@ class _DiagnosticLink:
             if latest is not None and monotonic() >= latest:
                 raise _Deadline()
 
-    def _exchange(self, request, *, diagnostic=False, latest=None, zero_dx=None):
+    def _exchange(self, request, *, diagnostic=False, latest=None, expected=None):
         if self._contended or self._serial.in_waiting:
             self._activity("Unerwarteter Empfang vor dem Senden.")
-        address = request.da
-        request.fc = self._fc.get(address, 0x6D)
-        raw = request.toFdlTelegram().getRawData()
-        if zero_dx is not None:
+        try:
+            address = request.da
+            request.fc = self._fc.get(address, 0x6D)
+            raw = request.toFdlTelegram().getRawData()
+            if expected is not None:
+                # Auch ein fehlerhafter Zugriff auf die Metadaten bleibt
+                # ein Vorbereitungsfehler, nicht etwa ein Empfangsfehler.
+                target, control = request.da, request.fc
+        except (_Stop, _Deadline):
+            raise
+        except Exception as exc:
+            if expected is None:
+                raise
+            raise WireError(f"S{expected.da}: {expected.service} nicht serialisierbar.") from exc
+        if expected is not None:
             # Nur die unveränderliche, tatsächlich geprüfte Kopie schreiben.
             # Die Prüfung liefert weder Ersatzbytes noch eine Sendefreigabe.
-            if type(raw) not in (bytes, bytearray) or len(raw) not in (6, 11):
-                raise WireError(f"S{zero_dx.da}: Ungültiges Format der Nullanforderung.")
+            if type(raw) not in (bytes, bytearray) or len(raw) not in expected.sizes:
+                raise WireError(f"S{expected.da}: Ungültiges Format der {expected.purpose}.")
             raw = bytes(raw)
             # Widersprüchliche Metadaten des Codecs ebenfalls nicht übernehmen.
-            if (type(address) is not int or address != zero_dx.da or self._master != zero_dx.master
-                    or type(request.da) is not int or request.da != address
-                    or type(request.fc) is not int or request.fc != zero_dx.fc):
-                raise WireError(f"S{zero_dx.da}: Widersprüchlicher Data_Exchange-Auftrag.")
-            if zero_dx.accepts(raw) is not True:
-                raise WireError(f"S{zero_dx.da}: Data_Exchange entspricht nicht der geplanten Nullanforderung.")
+            if (type(address) is not int or address != expected.da or self._master != expected.master
+                    or type(target) is not int or target != address
+                    or type(control) is not int or control != expected.fc):
+                raise WireError(f"S{expected.da}: Widersprüchlicher {expected.service}-Auftrag.")
+            if expected.accepts(raw) is not True:
+                raise WireError(f"S{expected.da}: {expected.service} entspricht nicht der geplanten "
+                                f"{expected.purpose}.")
         write = self._serial.write
         # Letzte Softwareprüfung: Ein bereits begonnener write ist nicht rückrufbar.
         self._write_guard(latest)
@@ -253,14 +265,24 @@ class _DiagnosticLink:
     def _accepted(self, request):
         self._fc[request.da] = 0x5D if request.fc in (0x6D, 0x7D) else 0x7D
 
+    def _diag_expectation(self, address):
+        return None  # Der feste Live-Prüfstand bleibt getrennt.
+
     def _diag(self, address):
-        dp = self._dp
-        q = dp.DpTelegram_SlaveDiag_Req(address, self._master)
-        f = self._exchange(q, diagnostic=True)
+        expected = self._diag_expectation(address)
+        try:
+            q = self._dp.DpTelegram_SlaveDiag_Req(address, self._master)
+        except (_Stop, _Deadline):
+            raise
+        except Exception as exc:
+            if expected is None:
+                raise
+            raise WireError(f"S{address}: Slave_Diag nicht erstellbar.") from exc
+        f = self._exchange(q, diagnostic=True, expected=expected)
         if f is None:
             return None
         d = self._decode_diag(address, f)
-        self._accepted(q)
+        self._accepted(q if expected is None else expected)
         return d
 
     def _decode_diag(self, address, f):

@@ -83,12 +83,64 @@ def _octets(data):
     return bytes(data)
 
 
+class _DiagRequest(NamedTuple):
+    """Erwartung aus Plan und FC-Zustand, nicht aus dem Telegrammobjekt."""
+
+    da: int
+    master: int
+    fc: int
+    native: object
+
+    service = "Slave_Diag"
+    purpose = "Diagnoseanforderung"
+    sizes = (11,)
+
+    def accepts(self, raw):
+        if (type(raw) is not bytes or len(raw) != 11
+                or type(self.da) is not int or type(self.master) is not int
+                or not 0 <= self.da <= 125 or not 0 <= self.master <= 125 or self.da == self.master
+                or type(self.fc) is not int or self.fc not in (0x6D, 0x5D, 0x7D)):
+            return False
+        # SD2, genau ein DSAP/SSAP, keine DU. Beide Erweiterungsbits sind Pflicht.
+        if (raw[:4] != b"\x68\x05\x05\x68" or raw[4] != self.da | 128
+                or raw[5] != self.master | 128 or raw[6] != self.fc
+                or raw[7:9] != b"\x3c\x3e" or sum(raw[4:9]) % 256 != raw[9] or raw[10] != 22):
+            return False
+        if self.native is not None:
+            try:
+                valid = self.native(raw, self.master, self.da, self.fc)
+            except Exception as exc:
+                raise WireError(f"S{self.da}: Rust-Prüfung der Diagnoseanforderung fehlgeschlagen.") from exc
+            if valid is not True:
+                raise WireError(f"S{self.da}: Diagnoseanforderung nicht durch Rust bestätigt.")
+        return True
+
+
 class MixedDiagnosticLink(_DiagnosticLink):
     """Nur für Typabgleich und Mischprofil-Nullversuch, nicht den Live-Prüfstand."""
 
     _standard_only = False
     diagnosis_check = None
     fdl_check = None
+    diag_request_check = None
+
+    def __init__(self, port, plan):
+        super().__init__(port)
+        self._plan = plan
+        self._master = plan.master
+
+    def _write_guard(self, latest):
+        super()._write_guard(latest)
+        # Auch Verkehr während der STOP-/Fristabfrage berücksichtigen.
+        if self._contended or self._serial.in_waiting:
+            self._activity("Unerwarteter Empfang während der Sendevorbereitung.")
+        if self._cycle_write_cancel is not None:
+            self._stop(self._cycle_write_cancel)
+
+    def _diag_expectation(self, address):
+        if type(address) is not int or address not in self._plan.addresses:
+            raise WireError("Diagnoseziel nicht im Prüfplan.")
+        return _DiagRequest(address, self._plan.master, self._fc.get(address, 0x6D), self.diag_request_check)
 
     def _frames(self, raw, address):
         check = self.fdl_check

@@ -42,9 +42,7 @@ class _ProfileLink(MixedDiagnosticLink):
     """Genau zwei Diagnoserunden, kein Suchlauf außerhalb des Plans."""
 
     def __init__(self, port, plan):
-        super().__init__(port)
-        self._master = plan.master
-        self._plan = plan
+        super().__init__(port, plan)
         self._used = False
 
     def identify(self, cancel):
@@ -130,7 +128,7 @@ def _report(raw, rows, *, historical=False):
         print(_comparison_line(raw, rows))
 
 
-def _probe(port, plan, *, check=None, fdl=None):
+def _probe(port, plan, *, check=None, fdl=None, diag_request=None):
     stopped = False
 
     def stop(signum, frame):
@@ -152,6 +150,7 @@ def _probe(port, plan, *, check=None, fdl=None):
             link = _ProfileLink(pinned, plan)
             link.diagnosis_check = check
             link.fdl_check = fdl
+            link.diag_request_check = diag_request
             link._open_cancel = cancelled
             with link:
                 rows = link.identify(cancelled)
@@ -171,9 +170,13 @@ def main(argv=None):
     mode.add_argument("--replay", type=Path, action="append", help="Historische Vergleichszeile offline prüfen")
     parser.add_argument("--rust-diagnosis", action="store_true", help="Standarddiagnose zusätzlich mit Rust prüfen")
     parser.add_argument("--rust-fdl", action="store_true", help="FDL-Antworten zusätzlich mit Rust prüfen")
+    parser.add_argument("--rust-diag-request", action="store_true",
+                        help="Serialisierte Slave_Diag-Anfragen zusätzlich mit Rust prüfen")
     args = parser.parse_args(argv)
     if args.rust_fdl and args.replay is not None:
         parser.error("--replay enthält keine FDL-Rahmen für --rust-fdl.")
+    if args.rust_diag_request and args.replay is not None:
+        parser.error("--replay enthält keine Diagnoseanforderungen für --rust-diag-request.")
     try:
         raw = read_regular_file(args.profile, MAX_BYTES)
         fdl = None
@@ -181,6 +184,11 @@ def main(argv=None):
             from rust_fdl import RustFDL
             fdl = RustFDL()
             print("Rust-FDL-Prüfung geladen.")
+        diag_request = None
+        if args.rust_diag_request:
+            from rust_fdl import RustDiagRequest
+            diag_request = RustDiagRequest()
+            print("Rust-Prüfung der Diagnoseanforderungen geladen.")
         check = RustDiagnosis() if args.rust_diagnosis else None
         if check is not None:
             print("Rust-Gegenprüfung der Standarddiagnose gewählt.")
@@ -214,7 +222,7 @@ def main(argv=None):
         if input(f"Zum Bestätigen exakt eingeben: {confirmation}\n") != confirmation:
             print("Abgebrochen. Kein Adapter geöffnet.", file=sys.stderr)
             return 1
-        rows = _probe(port, plan, check=check, fdl=fdl)
+        rows = _probe(port, plan, check=check, fdl=fdl, diag_request=diag_request)
     except (KeyboardInterrupt, EOFError, _Stop):
         print("Diagnose abgebrochen, kein vollständiger Befund.", file=sys.stderr)
         return 1

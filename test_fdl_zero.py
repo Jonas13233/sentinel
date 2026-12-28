@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 import dp_shadow as cli
-from rust_fdl import RustZeroDX
+from rust_fdl import RustDiagRequest, RustZeroDX
 from rust_scan import LIBRARY
 from test_dp_diagnosis import invoke
 from test_dp_profile import encode
@@ -255,10 +255,12 @@ class Native(unittest.TestCase):
                 before, after = t.bus.before_write, t.bus.before_reply
                 t.bus = FrameBus()
                 t.bus.before_write, t.bus.before_reply = before, after
-                args = [OPTION, "--rust-fdl", "--rust-diagnosis", "--rust-scan", *service.ARGS]
+                args = [OPTION, "--rust-diag-request", "--rust-fdl", "--rust-diagnosis", "--rust-scan", *service.ARGS]
                 code, out, err, asks, opens = t.invoke(args=args, command=b"stop\n" if stop else b"stand\n")
                 self.assertEqual((code, asks, opens, len(t.bus.dx_frames)), (int(stop), 1, 1, 15 if stop else 18), err)
                 self.assertIsInstance(t.bus.link.zero_check, RustZeroDX)
+                self.assertIsInstance(t.bus.link.diag_request_check, RustDiagRequest)
+                self.assertEqual(len(t.bus.diag_frames), 9)
                 self.assertEqual("SENTINEL-MISCHLAUF" in out, not stop)
             finally:
                 t.doCleanups()

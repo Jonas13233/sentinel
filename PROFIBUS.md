@@ -335,6 +335,42 @@ zweimal die passende Identnummer hatte. Er bestätigt keine Betriebsbereitschaft
   gespeicherten Zeilen nur die sechs wiedergegebenen Standardbytes,
   nicht den FDL-Rahmen oder erweiterte Blöcke.
 
+### Diagnoseanforderungen vor dem Schreiben prüfen
+
+Beim Typabgleich und im Mischprofil prüft SENTINEL **jede** serialisierte
+`Slave_Diag`-Anfrage vor der Übergabe an den Treiber. Das gilt auch
+für das zweite Diagnosefenster und die Bereitschaftsprüfung nach der
+Konfiguration. Die Bytes müssen zum geplanten Master, zur gerade
+angefragten Station, zum erwarteten Steuerfeld und zum Diagnosedienst
+passen. Zusätzliche Nutzdaten sind unzulässig. Eine passende Prüfsumme
+allein reicht nicht.
+
+Die Pflichtprüfung läuft auch ohne Rust. `--rust-diag-request` prüft
+denselben unveränderlichen Puffer [zusätzlich in Rust](RUST.md#diagnoseanforderungen).
+Nach dem lokalen Bau die Option **ohne Port** prüfen:
+
+```sh
+python3 -B dp_identify.py examples/mischprofil.shadow.json --rust-diag-request
+python3 -B dp_shadow.py examples/mischprofil.shadow.json --rust-diag-request
+```
+
+Erwartet: **Rust-Prüfung der Diagnoseanforderungen geladen** und **Nur
+Plananzeige**. Das weist die Verfügbarkeit nach, keine Gerätekommunikation.
+Die Wahl gilt auch im begrenzten Mischprofildienst und ist unabhängig
+von `--rust-fdl` (Antworten), `--rust-diagnosis` (Standarddiagnose),
+`--rust-zero-dx` (Nullanforderungen) und `--rust-scan`. Ein historischer
+`--replay`-Befund enthält keine Anfragen und erlaubt die Option nicht.
+
+Bei einem Widerspruch wird der Puffer nicht geschrieben. Der Typabgleich
+bricht ohne Befundzeile ab. Im Mischprofil bleibt nach einem solchen
+Fehler die Wiederanlaufsperre bestehen. Nur schon bestätigte Stationen
+kommen für die bisherigen Abschluss-Nullversuche infrage, nur bei
+eindeutigem Bus und innerhalb der Frist. Die vorbereitete Anfrage ist
+kein Nachweis für Übertragung, Teilnehmeridentität oder sichere Ausgänge.
+
+Die Prüfung gilt nicht für Parametrierung, Konfiguration, den festen
+Live-Prüfstand oder den DPM1-Runner. Keine neue Sendefunktion oder Freigabe.
+
 ### Nullanforderungen im Mischprofil prüfen
 
 Vor jedem `Data_Exchange` prüft `dp_shadow.py` die tatsächlich serialisierten

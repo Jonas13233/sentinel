@@ -20,11 +20,12 @@ def compare(count, native):
                               du=bytes([0, 4, 0, 255, 0, 21 if i % 2 else 23])) for i in range(count)]
     codec = SimpleNamespace(DpTelegram_SlaveDiag_Req=lambda a, m: SimpleNamespace(da=a, fc=109),
                             DpTelegram_SlaveDiag_Con=SimpleNamespace(B1_ONE=4, fromFdlTelegram=decode))
-    links = [_DiagnosticLink("synthetic"), MixedDiagnosticLink("synthetic"), MixedDiagnosticLink("synthetic")]
+    plan = SimpleNamespace(master=0, addresses=tuple(range(1, count + 1)))
+    links = [_DiagnosticLink("synthetic"), MixedDiagnosticLink("synthetic", plan), MixedDiagnosticLink("synthetic", plan)]
     links[2].diagnosis_check = native
     for link in links:
         link._dp = codec
-        link._exchange = lambda req, diagnostic: frames[req.da - 1]
+        link._exchange = lambda req, diagnostic, expected: frames[req.da - 1]
 
     def sample(index):
         values = []

@@ -34,6 +34,10 @@ class _ZeroDX(NamedTuple):
     width: int
     native: object
 
+    service = "Data_Exchange"
+    purpose = "Nullanforderung"
+    sizes = (6, 11)
+
     def accepts(self, raw):
         if (type(raw) is not bytes or type(self.da) is not int or type(self.master) is not int
                 or not 0 <= self.da <= 125 or not 0 <= self.master <= 125 or self.da == self.master
@@ -69,12 +73,11 @@ class _ShadowLink(MixedDiagnosticLink):
     zero_check = None
 
     def __init__(self, port, scan, events=None, progress=None):
-        super().__init__(port)
+        super().__init__(port, scan.plan)
         self._events = events
         self._progress = progress
         self._scan = scan
-        self._master = scan.plan.master
-        self._stations = scan.plan.stations
+        self._stations = self._plan.stations
         self._used = False
 
     def _mark(self, phase, **details):
@@ -131,7 +134,7 @@ class _ShadowLink(MixedDiagnosticLink):
                            layout.output_bytes, self.zero_check)
             request = self._dp.DpTelegram_DataExchange_Req(
                 address, self._master, du=bytes(layout.output_bytes))
-            frame = self._exchange(request, zero_dx=zero)
+            frame = self._exchange(request, expected=zero)
             self._guard()
             if (frame is None or frame.fc != 8 or frame.dae or frame.sae
                     or len(frame.du or b"") != layout.input_bytes):
@@ -163,6 +166,15 @@ class _ShadowLink(MixedDiagnosticLink):
             raise WireError("Zeitgrenze des Prüflaufs erreicht.")
         self._check_stop()
         return False
+
+    def _write_guard(self, latest):
+        super()._write_guard(latest)
+        # Auch die letzte Flag-Abfrage gehört ins Zeitbudget. Nach der
+        # Uhr nur noch die Generation lesen, kein weiterer Callback.
+        if self._now() >= self._deadline:
+            raise WireError("Zeitgrenze des Prüflaufs erreicht.")
+        if not self._ending and self._scan.stop_generation != self._generation:
+            raise WireError("STOP-Generation geändert.")
 
     def _finish(self, uncertain):
         if self._contended:
@@ -303,7 +315,7 @@ class _ShadowLink(MixedDiagnosticLink):
             return trace
 
 
-def _run(port, scan, rounds, *, events=None, service=False, diagnosis=None, fdl=None, zero=None):
+def _run(port, scan, rounds, *, events=None, service=False, diagnosis=None, fdl=None, zero=None, diag_request=None):
     stopped = False
 
     def stop(signum, frame):
@@ -322,6 +334,7 @@ def _run(port, scan, rounds, *, events=None, service=False, diagnosis=None, fdl=
             link = _ShadowLink(pinned, scan, events, progress)
             link.diagnosis_check = diagnosis
             link.fdl_check = fdl
+            link.diag_request_check = diag_request
             link.zero_check = zero
             link._open_cancel = cancel
             with link:
@@ -360,6 +373,8 @@ def main(argv=None):
     parser.add_argument("--rust-scan", action="store_true")
     parser.add_argument("--rust-diagnosis", action="store_true", help="Standarddiagnose zusätzlich mit Rust prüfen")
     parser.add_argument("--rust-fdl", action="store_true", help="FDL-Antworten zusätzlich mit Rust prüfen")
+    parser.add_argument("--rust-diag-request", action="store_true",
+                        help="Serialisierte Slave_Diag-Anfragen zusätzlich mit Rust prüfen")
     parser.add_argument("--rust-zero-dx", action="store_true",
                         help="Serialisierte Data_Exchange-Nullanforderungen zusätzlich mit Rust prüfen")
     args = parser.parse_args(argv)
@@ -380,6 +395,11 @@ def main(argv=None):
             from rust_fdl import RustFDL
             fdl = RustFDL()
             print("Rust-FDL-Prüfung geladen.")
+        diag_request = None
+        if args.rust_diag_request:
+            from rust_fdl import RustDiagRequest
+            diag_request = RustDiagRequest()
+            print("Rust-Prüfung der Diagnoseanforderungen geladen.")
         zero = None
         if args.rust_zero_dx:
             from rust_fdl import RustZeroDX
@@ -436,7 +456,7 @@ def main(argv=None):
         events = ShadowEvents(digest, job.installation if job else None, target_digest=target_digest)
         try:
             trace = _run(port, scan, rounds, events=events, service=args.service,
-                         diagnosis=diagnosis, fdl=fdl, zero=zero)
+                         diagnosis=diagnosis, fdl=fdl, zero=zero, diag_request=diag_request)
         except (Exception, KeyboardInterrupt, SystemExit) as exc:
             events.failed(exc)
             print(events.report(), file=sys.stderr)

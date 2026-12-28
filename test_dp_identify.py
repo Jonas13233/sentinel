@@ -21,6 +21,7 @@ class Medium:
         self.now = 0.
         self.rx = b""
         self.sent = []
+        self.diag_frames = []
         self.cancel = False
         self.stop_after_serialization = False
         self.dest = None
@@ -29,15 +30,32 @@ class Medium:
         self.locked = False
         self.duplicate = False
 
+    @staticmethod
+    def diag_bytes(address, master, fc):
+        body = bytes((128 | address, 128 | master, fc, 60, 62))
+        return bytearray([104, 5, 5, 104]) + body + bytes((sum(body) % 256, 22))
+
+    def capture_diag(self, raw):
+        self.diag_frames.append(raw)
+        if (type(raw) is not bytes or len(raw) != 11 or raw[:4] != b"\x68\x05\x05\x68"
+                or raw[4] < 128 or raw[5] < 128 or raw[7:9] != b"\x3c\x3e"
+                or raw[-2:] != bytes((sum(raw[4:9]) % 256, 22))):
+            raise AssertionError("Ungültige Diagnosebytes am Speichertreiber.")
+        return raw[4] - 128, raw[5] - 128
+
     def request(self, address, master):
+        request = SimpleNamespace(da=address)
+
         def raw():
             if self.stop_after_serialization:
                 self.cancel = True
-            return bytes((address, master))
-        return SimpleNamespace(da=address, toFdlTelegram=lambda: SimpleNamespace(getRawData=raw))
+            return bytes(self.diag_bytes(address, master, request.fc))
+
+        request.toFdlTelegram = lambda: SimpleNamespace(getRawData=raw)
+        return request
 
     def write(self, raw):
-        a, master = raw
+        a, master = self.capture_diag(raw)
         self.sent.append((a, master))
         number = self.ident[a]
         if isinstance(number, list):

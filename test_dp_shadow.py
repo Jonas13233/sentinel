@@ -43,6 +43,8 @@ class Bus(Medium):
         def raw():
             self.before_write(data)
             self.pending = data
+            if kind == "diag":
+                return self.diag_bytes(a, master, data.fc)
             if kind == "dx":
                 body = bytes((a, master, data.fc)) + du
                 size = len(body)
@@ -55,6 +57,8 @@ class Bus(Medium):
 
     def write(self, raw):
         req = self.pending
+        if req.kind == "diag" and self.capture_diag(raw) != (req.da, req.master):
+            raise AssertionError("Falsches Diagnoseziel am Speichertreiber.")
         if req.kind == "dx":
             # Unabhängig vom DU des Anforderungsobjekts die tatsächliche
             # Treiberübergabe festhalten und nur Null-DX quittieren.

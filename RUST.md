@@ -386,6 +386,62 @@ Python-Scan **433,86 → 554,18**, erzwungener Rust-Scan
 Speicherdoppel mit synthetischen Rohbytes und vorgegebenen Decoderfeldern;
 keine Messung von pyprofibus, serieller Übertragung, Pi oder Echtzeit.
 
+## Diagnoseanforderungen
+
+`dp_diagnosis.MixedDiagnosticLink` bindet die Anforderung vor dem Aufruf
+des Codecs an die aktuelle Planadresse, Masteradresse und FC-Folge. Nur
+eine beantwortete und erfolgreich ausgewertete Diagnose schaltet das
+Steuerfeld für die Station weiter. `live_wire._exchange` übergibt den
+tatsächlich geprüften, unveränderlichen Puffer an das vorhandene `write`.
+Der feste Live-Prüfstand nutzt diese Mischprofilprüfung nicht.
+
+- Python verlangt genau elf Bytes: SD2, zweimal Länge 5, zweites SD2,
+  Ziel und Quelle mit Erweiterungsbit (verschieden, je 0–125), das
+  erwartete FC aus `6D/5D/7D`, DSAP `3C`, SSAP `3E`, FCS und Ende
+  `16` (hex). Keine DU, keine angehängten Rahmen. Beide Erweiterungsbits
+  zusammen ändern die Bytesumme modulo 256 nicht; sie werden eigens geprüft.
+- Optional prüft `fdl_diag_request.rs` dieselben Bytes unabhängig per
+  Slice-Muster und berechnet die Prüfsumme aus der Erwartung.
+  `sentinel_fdl_diag_request_v1` erhält Zeiger, Länge, Master, Station
+  und FC. Nur Rückgabe 1 bestätigt die Prüfung. Kein gespeicherter
+  Zeiger, keine Rückgabe von Ersatzbytes. Ohne das neue Symbol bleiben
+  die bisherigen Optionen verfügbar; die [explizite Wahl](PROFIBUS.md#diagnoseanforderungen-vor-dem-schreiben-prüfen)
+  scheitert dann vor dem Öffnen.
+- Der Python-Transport prüft bei Typabgleich und Mischprofil nach der
+  ersten STOP-Abfrage nochmals auf ausstehende Bytes und danach wieder
+  den Abbruch. Der Mischlauf zählt die Abfragezeit zur Frist und prüft
+  die STOP-Generation nach der letzten Uhrablesung. Kein atomarer
+  Übergang: Änderungen nach der jeweiligen letzten Prüfung sind weiterhin
+  möglich. Ein begonnener Systemaufruf lässt sich nicht zurücknehmen.
+
+Quelltextreferenz pyprofibus 1.13: [Dienstnummern](https://github.com/mbuesch/pyprofibus/blob/pyprofibus-1.13/pyprofibus/dp.py#L72-L86),
+[Slave_Diag](https://github.com/mbuesch/pyprofibus/blob/pyprofibus-1.13/pyprofibus/dp.py#L251-L261),
+[Rahmenauswahl](https://github.com/mbuesch/pyprofibus/blob/pyprofibus-1.13/pyprofibus/dp.py#L113-L134),
+[Serialisierung](https://github.com/mbuesch/pyprofibus/blob/pyprofibus-1.13/pyprofibus/fdl.py#L293-L328).
+
+Nach lokalem Bau: `python3 -B -m unittest test_fdl_diag_request test_fdl_zero`
+und `taskset -c 3 python3 -B bench_rust_fdl.py`. Linux x86-64, Python
+3.14.10, rustc 1.100.1, `-O -C codegen-units=1`. Median aus acht
+rotierenden Blöcken zu je 128 vollständigen Speicherläufen, zweite Hälfte
+umgekehrt. Je drei synthetische Stationen, zwei Rechenrunden, STOP;
+Zeitabstände, Ergebnisse und Anforderungen einschließlich neun
+Diagnosepuffern und 18 Null-DX verglichen. µs je Lauf nach Auswahl der
+Rust-Rahmenprüfungen (Python-Pflichtprüfungen immer aktiv):
+
+| Scan | keine | nur Diagnoseanfrage | Empfang + Null-DX | alle drei |
+|---|---:|---:|---:|---:|
+| Python | 783,66 | 798,19 | 1048,92 | 1041,05 |
+| Rust erzwungen | 781,07 | 831,10 | 1024,13 | 1072,27 |
+
+Separater Vergleich gegen `bc26468`, beide mit demselben Speicherbus
+und ohne optionale Rahmenprüfungen, acht Blöcke à 128, abwechselnde
+Reihenfolge: Python-Scan **691,47 → 792,89** µs, erzwungener Rust-Scan
+**721,87 → 774,79** µs. Die Pflichtprüfung und zusätzlichen Kontrollen
+kosten Zeit. Auch die einzelne Rust-Gegenprüfung war langsamer. Der
+kleine gegenläufige Unterschied bei der Kombination mit Python-Scan
+belegt keine Beschleunigung. Die Änderungen liegen außerhalb von
+`Runtime.scan()`. Keine Treiber-, Pi-, PROFIBUS- oder Echtzeitmessung.
+
 ## Nullanforderungen im Mischprofil
 
 `dp_shadow._ZeroDX` hält vor der Telegrammerzeugung Master, Station,
@@ -418,7 +474,8 @@ Formatreferenz pyprofibus 1.13: [Auswahl des Rahmens](https://github.com/mbuesch
 Quelltextvergleich, keine Treiber- oder Geräteabnahme.
 
 Nach lokalem Bau: `python3 -B -m unittest test_fdl_zero test_rust_fdl`
-und `taskset -c 3 python3 -B bench_rust_fdl.py`. Wie bei den FDL-Antworten
+und `taskset -c 3 python3 -B bench_rust_fdl.py`. Messstand `bc26468` vor
+der Prüfung der Diagnoseanforderungen. Wie bei den FDL-Antworten
 je acht Blöcke à 128 vollständige Speicherläufe, jetzt mit SD1/SD2 für
 die 18 DX-Anfragen. Neben den Rechenergebnissen und Intervallen werden
 auch alle übergebenen DX-Bytes verglichen. Median in µs je Lauf auf
@@ -475,15 +532,15 @@ Lokale Kosten: `taskset -c 3 python3 -B bench_dp_diagnosis.py` nach
 Build mit `-O -C codegen-units=1`, Linux x86-64, Python 3.14.10,
 rustc 1.100.1. Jeweils zwei vollständige Typfenster aus denselben
 synthetischen FDL-Objekten mit DP-API-Double, inklusive Anforderung
-im Speicher, Decoder, Felderübergabe und Vergleich der Ergebnisse vor
+im Speicher (ohne Serialisierung oder Treiber), Decoder, Felderübergabe und Vergleich der Ergebnisse vor
 der Messung. Median von sechs rotierenden Messblöcken, zweite Hälfte
 umgekehrt, je Block abgerundet 4096 / Stationszahl Durchläufe pro Variante.
 
 | Stationen | Bisheriger Decoder (µs) | Mit Rohabgleich (µs) | Rohabgleich + Rust (µs) |
 |---:|---:|---:|---:|
-| 1 | 3,12 | 5,94 | 7,99 |
-| 3 | 8,78 | 18,40 | 23,65 |
-| 32 | 92,70 | 195,85 | 251,27 |
+| 1 | 3,45 | 7,45 | 9,41 |
+| 3 | 9,94 | 21,89 | 28,35 |
+| 32 | 99,85 | 228,91 | 294,08 |
 
 Beide Zusatzprüfungen kosten Zeit. Die Rust-Variante dient als zweite
 Auswertung, **nicht** als Beschleunigung. Die Diagnose liegt außerhalb
