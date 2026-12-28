@@ -1618,7 +1618,19 @@ class Runtime:
             if image is not None and (type(image) is not dict or len(image) != len(self._addresses)
                                       or any(type(a) is not int or type(v) is not int for a, v in image.items())):
                 return False
-        rows = self.station_words()
+        try:
+            rows = self.station_words()
+        except (KeyError, TypeError):
+            return False
+        if outputs is None:
+            # Das gehaltene Nullbild nach dem Kopieren gegenprüfen.
+            # Auch ein zusätzlicher oder als bool gespeicherter Schlüssel
+            # darf nicht in der geordneten Stationsauswahl verschwinden.
+            held = self._outputs
+            if (type(held) is not dict or len(held) != len(self._addresses)
+                    or any(address not in held for address in self._addresses)
+                    or any(type(a) is not int or type(q) is not int or q != 0 for a, q in held.items())):
+                return False
         if type(rows) is not tuple or len(rows) != len(self._addresses):
             return False
         for address, row in zip(self._addresses, rows):

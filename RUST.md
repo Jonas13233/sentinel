@@ -36,6 +36,17 @@ Die Prüfung des Terminalmodus und die Abfragen vor der Arbeiterfreigabe
 sind unabhängig von der Wahl des Scankerns und nicht Teil von
 `Runtime.scan()`. Keine weitere Eingabequelle in der Rust-Bibliothek.
 
+Die [Abschlussprüfung des Mischlaufs](PROFIBUS.md#kern-stop-vor-bericht-und-entsperrung)
+gehört zum Python-Code, der die gehaltenen Wörter, die STOP-Generation,
+die Berichtsausgabe und die Wiederanlaufsperre verwaltet. Eine Prüfung
+der temporären Rust-Ausgabewörter im letzten Scan könnte weder den
+späteren STOP noch eine Änderung beim Adapterschluss erkennen.
+`ProfileScan.stopped_at_zero()` prüft den Abschluss für beide Scanwege,
+`Runtime.confirms_words()` im Nullfall auch das vollständige gehaltene
+Ausgangsbild neben der geordneten Kopie. Kein neuer FFI-Aufruf, keine
+Änderung an `Runtime.scan()`. Die bisherigen Messwerte sind keine
+Laufzeitmessung dieses erweiterten Abschlusses.
+
 Die [Fristaufsicht](PROFIBUS.md#wenn-der-busarbeiter-nicht-zurückkehrt)
 bleibt beim Python-Terminaladapter. Sie muss auch dann prüfen, wenn der
 Busarbeiter in einem Treiber oder einem nativen Prüfaufruf wartet und

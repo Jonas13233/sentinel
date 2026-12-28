@@ -1764,6 +1764,46 @@ und vertrauenswürdig sein. Der Beispielplan ist kein realer Gerätebefund.
    belegt. `test_dp_shadow.py` nutzt ausschließlich künstliche Frames und
    Speichertransport, keinen realen Codec oder Bus.
 
+### Kern-STOP vor Bericht und Entsperrung
+
+Der begrenzte Nullversuch prüft zwei verschiedene Ergebnisse:
+die Antworten auf die Abschlussanforderungen und den **STOP des privaten
+Rechenkerns**. Weder das eine noch das andere bestätigt die elektrische
+Abschaltung. Das gilt bei direktem Dateiaufruf, in der RAM-Konsole und
+im Vordergrunddienst, auch mit `--rust-scan`.
+
+Für einen erfolgreichen Versuch muss der frische Kern vom STOP-Zähler
+0 genau auf 1 wechseln, in STOP stehen und für weitere Scans gesperrt
+sein. Alle geplanten Stationen müssen in der richtigen Reihenfolge
+vorliegen. Jedes gehaltene Soll-QW muss exakt 0 sein, auch das interne
+Wort einer reinen Eingangsstation. Der STOP löscht **nicht** das letzte
+Eingangsbild oder den privaten Verlauf. Ein im Bericht berechnetes
+EIN ist also mit einem korrekt zurückgesetzten Kern vereinbar.
+
+Die Prüfung erfolgt vor und nach den Abschlussrunden im gleichen
+600-ms-Fenster, nach dem Schließen des Adapters, unmittelbar vor der
+Berichtsausgabe und vor Freigabe der Wiederanlaufsperre. Bei
+`Kern-STOP und Nullabbild nicht bestätigt.` wird nur das Rücksetzen
+noch einmal versucht. Kein neuer Scan und keine zweite Portöffnung.
+Die bisherigen Abschlussnullen bleiben bei eindeutiger Buslage und
+ausreichender Restzeit zulässig. Auch ein nachgeholter STOP macht den
+Versuch nicht erfolgreich: keine Vergleichszeile, Startsperre bleibt
+bestehen. Das Fehlerprotokoll in Reihenfolge lesen, etwa erst den
+Ausfall einer Station und danach den Fehler im Abschluss.
+
+Wenn der Fehler erst beim oder nach dem Schreiben auffällt, kann der
+Bericht schon sichtbar sein. **Bericht verwerfen und vor Ort prüfen.**
+Prüfung, Ausgabe und Entfernen der Sperre sind keine atomare Operation.
+
+Offline prüfen: `python3 -B -m unittest test_shadow_stop`. Im Beispiel
+mit einer Rechenrunde hält der Kern vor STOP die Sollwerte 32768 und 1.
+Bei allen sechs anschließenden Stationsanfragen stehen die Sollwörter
+auf 0. Die Anfragen enthalten wie vorher nur Nullausgänge. Ein absichtlich
+verbliebenes Sollbit, eine zusätzliche STOP-Generation oder ein fehlender
+STOP verhindern den Erfolg trotz beantworteter Abschlussrunden. Nur
+Speichertransport; für den nativen Paketfall zuvor die
+[Scanbibliothek](RUST.md) lokal bauen.
+
 ### Wiederanlaufsperre für Mischprofile
 
 **Neue Voraussetzung nur für aktive Aufrufe von `dp_shadow.py`:** ein
@@ -1783,7 +1823,8 @@ Dateiaufruf, RAM-Konsole und Vordergrunddienst teilen dieselbe Sperre:
   Abbruchprüfung**. Erst nach vollständiger Rundenzahl, bestätigtem
   Abschluss und Adapterschluss schreibt er Protokoll, STOP-Hinweis und
   Messreihe. Er prüft die Schreibmenge und leert den Ausgabepuffer.
-  Im Vordergrunddienst prüft er danach nochmals auf Terminaleingaben.
+  Im Vordergrunddienst prüft er unmittelbar vor und nach der Ausgabe
+  nochmals auf Terminaleingaben.
   Bei kurzer oder fehlgeschlagener Berichtsausgabe bleibt der Eintrag
   bestehen. Ein blockierter Bericht kann das Programmende verzögern;
   der Adapter ist dann bereits geschlossen.
@@ -1883,15 +1924,15 @@ nach Aufforderung eingeben, nicht als Befehlsblock einfügen.
 4. `stop` und Enter, `ende`, Ctrl+C, SIGTERM oder SIGHUP fordern den
    Abbruch an. Jede andere oder unvollständig gelesene Eingabe, EOF oder ein
    Ausgabefehler beim Status bricht ebenfalls ab. Kein Nachladen, kein
-   zweiter Start. Ein Abbruch ergibt Exitcode 1, keine Messreihe und
-   keine Vergleichszeile. Das Ende der Abschlussversuche und das
+   zweiter Start. Bei Abbruch keine Vergleichszeile, einen bereits
+   begonnenen Bericht verwerfen. Das Ende der Abschlussversuche und das
    Schließen des Adapters abwarten. Bei Unklarheit unabhängig abschalten.
 
 Der Zeilenmodus liefert getippte Zeichen normalerweise **erst mit Enter**.
-Nach Ende des Arbeiters prüft die Bedienung das Terminal und nach dem
-Schreiben des Berichts nochmals. Noch lesbare Eingabe (auch ein
+Nach Ende des Arbeiters prüft die Bedienung das Terminal, dann nochmals
+vor und nach dem Schreiben des Berichts. Noch lesbare Eingabe (auch ein
 unbearbeitetes `stand` oder ein `stop` hinter der letzten Statusabfrage)
-verhindert die Sperraufhebung und den Erfolgsbeleg. Bei der zweiten
+verhindert die Sperraufhebung und den Erfolgsbeleg. Bei der letzten
 Prüfung kann die Messreihe bereits sichtbar sein. Die letzte Abfrage
 und das Entfernen der Sperre sind nicht atomar. Später eintreffende
 Zeilen gehören nicht mehr zum Versuch.

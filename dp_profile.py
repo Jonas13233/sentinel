@@ -170,14 +170,23 @@ class ProfileScan:
             if self._ended or self.stop_generation != generation or self.mode != "RUN":
                 raise ValueError("STOP während der Profilauswertung.")
             return sample
-        except BaseException:
-            self.stop()
+        except BaseException as primary:
+            try:
+                self.stop()
+            except (Exception, KeyboardInterrupt, SystemExit) as failure:
+                # Selbst bei unterbrochenem Rücksetzen nie wieder scannen.
+                # Das Phasenprotokoll braucht weiterhin den ursprünglichen Fehler.
+                self._ended = True
+                raise primary from failure
             raise
 
     def stopped_at_zero(self, generation):
-        """Abschluss einer ununterbrochenen Nachrechnung, keine physische Rückmeldung."""
-        return (self._ended and self.mode == "STOP" and self._core.confirms_words()
-                and self.stop_generation == generation + 1)
+        """Genau ein STOP seit der Bezugsmarke, kein physischer AUS-Nachweis."""
+        if type(generation) is not int or generation < 0 or self._core.confirms_words() is not True:
+            return False
+        current = self.stop_generation
+        return (type(current) is int and current == generation + 1 and self._ended is True
+                and self.mode == "STOP" and self._core.addresses == self.plan.addresses)
 
     def stop(self):
         with self._start_stop:

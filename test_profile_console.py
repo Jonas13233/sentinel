@@ -1,6 +1,6 @@
 """Mischprofil-Konsole: nur Testdateien, Testterminals und künstlicher Bus."""
 
-from contextlib import nullcontext, redirect_stdout, redirect_stderr
+from contextlib import contextmanager, nullcontext, redirect_stdout, redirect_stderr
 from hashlib import sha256
 from io import StringIO
 import json
@@ -22,6 +22,16 @@ from test_dp_shadow import Bus
 CODE = "12"*8
 JOB = "34"*16
 NONCE = "56"*8
+
+
+@contextmanager
+def memory_bus(bus):
+    with (patch.object(dp_shadow, "_pinned_port", return_value=nullcontext("synthetic")) as device,
+          patch.object(dp_shadow._ShadowLink, "__enter__", lambda link: bus.bind(link)),
+          patch.object(live_wire, "monotonic", lambda: bus.now),
+          patch.object(dp_shadow, "monotonic_ns", lambda: round(bus.now * 1e9)),
+          patch.object(dp_shadow.signal, "signal")):
+        yield device
 
 
 class ProfileConsoleTests(unittest.TestCase):
@@ -176,11 +186,7 @@ class ProfileConsoleTests(unittest.TestCase):
 
         with (redirect_stdout(output), redirect_stderr(error), patch.object(dp_shadow.sys, "stdin", script),
               patch("builtins.input", side_effect=respond) as ask,
-              patch.object(dp_shadow, "_pinned_port", return_value=nullcontext("synthetic")) as device,
-              patch.object(dp_shadow._ShadowLink, "__enter__", lambda link: bus.bind(link)),
-              patch.object(live_wire, "monotonic", lambda: bus.now),
-              patch.object(dp_shadow, "monotonic_ns", lambda: round(bus.now * 1e9)),
-              patch.object(dp_shadow.signal, "signal"),
+              memory_bus(bus) as device,
               patch.object(dp_shadow.secrets, "token_hex", side_effect=[CODE, JOB, NONCE])):
             args = ["--console"] + (["--port", "/synthetic", "--rounds", "2"] if active else [])
             try:
@@ -297,13 +303,14 @@ class ProfileConsoleTests(unittest.TestCase):
 
             script, output = Reader(prefix + answer), StringIO()
             script.isatty = output.isatty = lambda: True
+            bus = Bus()
             with (redirect_stdout(output), redirect_stderr(StringIO()),
                   patch.object(sys, "stdin", script),
                   patch.object(dp_shadow.secrets, "token_hex", side_effect=[CODE, JOB, NONCE]),
-                  patch.object(dp_shadow, "_run") as run):
-                run.side_effect = lambda *args, **kwargs: kwargs["finish"](
-                    SimpleNamespace(count=2, report=lambda: "Testbericht"))
+                  memory_bus(bus) as device):
                 code = dp_shadow.main(["--console", "--port", "/synthetic", "--rounds", "2"])
             self.assertIn(key, output.getvalue())
             self.assertEqual(code, expected)
-            self.assertEqual(run.call_count, int(expected == 0))
+            self.assertEqual(device.call_count, int(expected == 0))
+            self.assertEqual((bus.dx, bus.closed), (18, True) if expected == 0 else (0, False))
+            self.assertEqual("SENTINEL-MISCHLAUF" in output.getvalue(), expected == 0)

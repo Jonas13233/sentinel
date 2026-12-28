@@ -1,5 +1,6 @@
 """Kurzes lokales Ereignisprotokoll eines bestätigten Mischprofil-Versuchs."""
 
+from copy import copy
 from datetime import datetime, timezone
 from hashlib import sha256
 from os import urandom
@@ -105,6 +106,13 @@ class ShadowEvents:
             raise ValueError("Keine vollständige Rundenfolge für die Prüfsumme.")
         digest = sha256("\n".join([prefix, *rows]).encode("utf-8")).hexdigest()
         return f"{prefix} {digest}"
+
+    def completion_report(self, rounds):
+        # Eine erst vorbereitete Erfolgszeile gehört nicht ins Fehlerprotokoll.
+        completed = copy(self)
+        completed._rows = self._rows.copy()
+        completed.mark("Versuch beendet · Rechenrunden:", number=rounds)
+        return completed.report()
 
     def report(self):
         lines = [f"Prüfprotokoll · {self.identity} · Datei SHA-256: {self._digest}"]

@@ -725,8 +725,10 @@ ist mit Port- und Rundenoption **aktiver Busbetrieb**: Parametrierung,
 Watchdog und Nullanforderungen, kein Schalten nach Rechenergebnis.
 Aktive Aufrufe benötigen die gemeinsame
 [Wiederanlaufsperre](PROFIBUS.md#wiederanlaufsperre-für-mischprofile).
-Bei ungeklärtem Busabschluss oder unvollständiger Berichtsausgabe bleibt
-eine gesetzte Sperre bestehen. Erst nach Aufheben der Sperre folgt die
+Bei ungeklärtem Busabschluss, fehlender Bestätigung von
+[Kern-STOP und Nullabbild](PROFIBUS.md#kern-stop-vor-bericht-und-entsperrung)
+oder unvollständiger Berichtsausgabe bleibt eine gesetzte Sperre
+bestehen. Erst nach Aufheben der Sperre folgt die
 Vergleichszeile. Fehlt sie oder endet der Prozess mit Fehler, den Bericht
 nicht verwenden und vor Ort prüfen: Die Sperre kann bereits aufgehoben sein.
 Optional bleibt die lokale Konsole als [begrenzter Vordergrunddienst](PROFIBUS.md#begrenzter-vordergrunddienst-für-mischprofile)

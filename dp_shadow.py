@@ -112,6 +112,24 @@ class _ZeroDX(NamedTuple):
         return True
 
 
+def _confirm_stop(scan, generation=0, *, stop=False):
+    """Nur die private Berechnung prüfen. Ein Fehlschlag bleibt endgültig."""
+    try:
+        if stop:
+            scan.stop()
+        if scan.stopped_at_zero(generation) is True:
+            return
+    except (Exception, KeyboardInterrupt, SystemExit):
+        pass
+    # Auch ein unterbrochener STOP kann den Kern noch in RUN hinterlassen.
+    # Nur das Rücksetzen nachholen, niemals Scan, Transfer oder Freigabe.
+    try:
+        scan.stop()
+    except (Exception, KeyboardInterrupt, SystemExit):
+        raise WireError("Kern-STOP und Nullabbild nicht bestätigt. Erneuter STOP fehlgeschlagen.") from None
+    raise WireError("Kern-STOP und Nullabbild nicht bestätigt.")
+
+
 class _ShadowLink(MixedDiagnosticLink):
     """Eigener, einmaliger Buskontext. Die E/A-Methode nimmt keinen Sollwert an."""
 
@@ -268,14 +286,23 @@ class _ShadowLink(MixedDiagnosticLink):
         self._guard()
 
     def _shutdown(self, uncertain):
+        preparation_error = None
+        generation = self._generation
         try:
             try:
                 # Kein neues Budget nach STOP, Phasenmeldung oder Busruhe.
                 if self._verified:
                     self._budget(self._now() + _END_NS)
                     self._ending = True
+                if uncertain:
+                    # Ein Scanfehler kann den Kern bereits angehalten haben.
+                    # Nur beim Abbruch relativ zum jetzigen Stand prüfen.
+                    generation = self._scan.stop_generation
             finally:
-                self._scan.stop()
+                _confirm_stop(self._scan, generation, stop=True)
+        except (Exception, KeyboardInterrupt, SystemExit) as exc:
+            preparation_error = exc
+            raise
         finally:
             try:
                 if self._progress is not None:
@@ -285,18 +312,24 @@ class _ShadowLink(MixedDiagnosticLink):
                     try:
                         self._finish(uncertain)
                     except (Exception, KeyboardInterrupt, SystemExit) as exc:
+                        if preparation_error is not None:
+                            self._mark("Fehler vor den Abschlussrunden", error=preparation_error)
                         raise WireError(f"Abschluss-Nulltransfer nicht bestätigt: {reason(exc)}") from exc
+        _confirm_stop(self._scan, generation)
+        if self._ending:
+            self._guard()
 
     def run(self, rounds, cancel):
         with self._exclusive():
             self._open()
-            if self._used or self._scan.mode != "STOP" or self._scan.stop_generation:
+            generation = self._scan.stop_generation
+            if self._used or self._scan.mode != "STOP" or type(generation) is not int or generation != 0:
                 raise WireError("Kein frischer Prüflauf.")
             if type(rounds) is not int or not 1 <= rounds <= 256 or len(self._stations) > 3:
                 raise WireError("Nur 1–256 Runden und höchstens drei Stationen.")
             self._used = True
             self._last = 0
-            self._generation = self._scan.stop_generation
+            self._generation = generation
             self._cancel = cancel
             self._ending = False
             self._budget(self._now() + _SYNC_NS)
@@ -469,9 +502,11 @@ def _run(port, scan, rounds, *, events=None, service=False, diagnosis=None, fdl=
             raise _Stop()
         if trace.count != rounds:
             raise WireError("Anzahl der bestätigten Rechenrunden stimmt nicht.")
+        _confirm_stop(scan)
         result = finish(trace) if finish is not None else trace
         if service and terminal.read(0) is not None:
             raise WireError("Ausstehende Terminaleingabe nach dem Abschlussbericht.")
+        _confirm_stop(scan)
         return result
 
 
@@ -622,16 +657,20 @@ def main(argv=None):
             # Erst nach Adapterschluss, noch unter der Wiederanlaufsperre.
             if engineering is not None:
                 engineering.close()
-            events.mark("Versuch beendet · Rechenrunden:", number=trace.count)
+            completed = events.completion_report(trace.count)
             report = trace.report()
             receipt = events.comparison_line(rounds, report=report if args.runden_pruefsumme else None)
-            lines = [events.report(),
+            lines = [completed,
                      "STOP · zwei Abschlussrunden mit Nullanforderungen beantwortet. Keine physische AUS-Bestätigung."]
             if job is not None:
                 lines.append(f"Geprüfter RAM-Stand: {job.installation} · Datei SHA-256: {digest}")
             lines.append(report)
+            message = "\n".join(lines)
+            if args.service and terminal.read(0) is not None:
+                raise WireError("Ausstehende Terminaleingabe vor dem Abschlussbericht.")
+            _confirm_stop(scan)
             try:
-                output("\n".join(lines))
+                output(message)
             except Exception:
                 raise WireError("Abschlussbericht nicht vollständig bestätigt.") from None
             return receipt
