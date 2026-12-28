@@ -492,6 +492,45 @@ für Diagnose-, Parametrier- oder Konfigurationsanfragen, Live-Schütztest
 oder festen DPM1-Runner. Sie bestätigt weder die tatsächliche Übertragung
 noch AUS am Gerät. Keine neue Freigabe; unabhängig abschalten können.
 
+### Nulltelegramme vor dem Start vorbereiten
+
+`dp_shadow.py --rust-dx-plan` lässt Rust die Nullanforderungen einmal im
+STOP vorbereiten. Ohne diese Option bleibt die bisherige Bildung je
+Anfrage erhalten. Nach dem [lokalen Bau](RUST.md) **ohne Port** prüfen:
+
+```sh
+python3 -B dp_shadow.py examples/mischprofil.shadow.json --rust-dx-plan
+python3 -B dp_shadow.py examples/mischprofil.shadow.json --rust-dx-plan --rust-zero-dx
+```
+
+Beide Aufrufe melden **Rust-DX-Plan · 9 Nullanforderungen vorbereitet und
+geprüft.** und **Nur Plananzeige. Kein Adapter geöffnet.** Drei Stationen
+mal drei mögliche Steuerfelder ergeben neun Vorlagen, nicht neun
+Übertragungen. Die zweite Variante prüft die vorbereiteten Bytes zusätzlich
+mit dem Rust-Prüfer. Sie ersetzt nicht die Python-Pflichtprüfung.
+
+- Die Vorlagen hängen nur von Master, Stationsadresse, Ausgangsbreite
+  und Steuerfeld ab. Ein Rechenergebnis wird dem Encoder nie übergeben.
+  Bei der Vorbereitung muss jede Variante stimmen, auch eine später
+  nicht benutzte. Fehlt das neue Bibliothekssymbol oder ist der Plan
+  fehlerhaft, gibt es keinen Startdialog und keinen Adapterzugriff.
+- Für einen **separat freigegebenen** Nullversuch ergänzt die Wahl die
+  einmalige Bestätigungszeile unmittelbar vor dem Zufallswert um
+  `RUST-DX`, auch in der RAM-Konsole und im Vordergrunddienst. Alle
+  [Voraussetzungen und Grenzen](#begrenzter-mischprofil-prüflauf)
+  bleiben bestehen. Die Option allein startet nichts.
+- Erst im jeweiligen Austausch wählt der Busarbeiter die Variante für
+  die gerade bestätigte Station und das aktuelle Steuerfeld. Er prüft
+  die ausgewählten Bytes erneut, auch nach Zurücksetzen der Steuerfelder
+  für den Abschluss. `--rust-zero-dx` ergänzt auch hier die zweite Prüfung.
+  Keine zusätzliche Schreibstelle, kein Wechsel zum alten Encoder bei
+  einem Fehler. Die Regeln zu STOP, Fristen, unklarem Empfang und
+  zulässigen Abschlussnullen gelten unverändert.
+
+Der [Speichervergleich](RUST.md#vorbereitete-nulltelegramme) nutzt
+synthetische Telegramme. Er bestätigt keine Übertragung oder Kompatibilität
+mit einem installierten Treiber oder konkreten Gerät.
+
 ### FDL-Antworten im Mischprofil gegenprüfen
 
 Die optionale [Rust-FDL-Prüfung](RUST.md#fdl-antworten) vergleicht den

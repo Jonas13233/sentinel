@@ -1,4 +1,4 @@
-"""Optionale Prüfung von FDL-Antworten und Mischprofil-Anfragen ohne Transport."""
+"""Optionale FDL-Prüfungen und Null-DX-Vorbereitung ohne Transport."""
 
 import ctypes
 
@@ -50,6 +50,32 @@ class RustSetup:
             return False
         result = self._execute(raw, len(raw), master, station, fc, dsap, ident)
         return type(result) is int and result == 1
+
+
+class RustDXPlan:
+    """Ein fester Block mit drei Nullanforderungen je Station. Kein Gerätezugriff."""
+
+    def __init__(self):
+        from rust_scan import LIBRARY
+
+        try:
+            self._lib = ctypes.CDLL(str(LIBRARY))
+            self._execute = self._lib.sentinel_fdl_zero_plan_v1
+            self._execute.argtypes = [ctypes.c_uint32] * 3 + [ctypes.POINTER(ctypes.c_ubyte), ctypes.c_size_t]
+            self._execute.restype = ctypes.c_size_t
+        except (OSError, AttributeError) as exc:
+            raise ValueError("Rust-DX-Plan nicht verfügbar. libsentinel_scan.so neu bauen.") from exc
+
+    def __call__(self, master, station, width):
+        if (any(type(a) is not int or not 0 <= a <= 125 for a in (master, station))
+                or master == station or type(width) is not int or width not in (0, 2)):
+            raise ValueError("Ungültige Adresse oder Ausgangsbreite für den Rust-DX-Plan.")
+        length = 18 if width == 0 else 33
+        buffer = (ctypes.c_ubyte * length)()
+        result = self._execute(master, station, width, buffer, length)
+        if type(result) is not int or result != length:
+            raise ValueError("Rust-DX-Plan unvollständig.")
+        return bytes(buffer)
 
 
 class RustZeroDX:

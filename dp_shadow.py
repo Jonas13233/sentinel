@@ -7,6 +7,7 @@ import secrets
 import signal
 import sys
 from time import monotonic_ns
+from types import MappingProxyType
 from typing import NamedTuple
 
 from dp_diagnosis import MixedDiagnosticLink, RustDiagnosis, UNBOUND, WATCHDOG, matches_sd2
@@ -112,6 +113,42 @@ class _ZeroDX(NamedTuple):
         return True
 
 
+def _prepare_dx(plan, encode, check=None):
+    """Alle FC-Varianten vor dem Start prüfen; der Treiber prüft die Auswahl erneut."""
+    frames = {}
+    for address, layout in plan.stations:
+        width = layout.output_bytes
+        size = 6 if width == 0 else 11
+        try:
+            block = encode(plan.master, address, width)
+        except Exception as exc:
+            raise WireError(f"S{address}: Rust-DX-Plan konnte nicht erstellt werden.") from exc
+        if type(block) is not bytes or len(block) != 3 * size:
+            raise WireError(f"S{address}: Rust-DX-Plan unvollständig.")
+        for i, fc in enumerate((0x6D, 0x5D, 0x7D)):
+            raw = block[i * size:(i + 1) * size]
+            if _ZeroDX(address, plan.master, fc, width, check).accepts(raw) is not True:
+                raise WireError(f"S{address}: Rust-DX-Plan widerspricht der Nullanforderung.")
+            frames[address, fc] = raw
+    return MappingProxyType(frames)
+
+
+class _PlannedDX:
+    """Wie beim DP-Codec setzt nur _exchange das aktuelle Steuerfeld."""
+
+    __slots__ = ("da", "fc", "_frames")
+
+    def __init__(self, address, frames):
+        self.da = address
+        self._frames = frames
+
+    def toFdlTelegram(self):
+        return self
+
+    def getRawData(self):
+        return self._frames[self.da, self.fc]
+
+
 def _confirm_stop(scan, generation=0, *, stop=False):
     """Nur die private Berechnung prüfen. Ein Fehlschlag bleibt endgültig."""
     try:
@@ -135,6 +172,7 @@ class _ShadowLink(MixedDiagnosticLink):
 
     _standard_only = True
     zero_check = None
+    dx_plan = None
     setup_check = None
 
     def __init__(self, port, scan, events=None, progress=None):
@@ -203,8 +241,11 @@ class _ShadowLink(MixedDiagnosticLink):
             self._guard()
             zero = _ZeroDX(address, self._scan.plan.master, self._fc.get(address, 0x6D),
                            layout.output_bytes, self.zero_check)
-            request = self._dp.DpTelegram_DataExchange_Req(
-                address, self._master, du=bytes(layout.output_bytes))
+            if self.dx_plan is None:
+                request = self._dp.DpTelegram_DataExchange_Req(
+                    address, self._master, du=bytes(layout.output_bytes))
+            else:
+                request = _PlannedDX(address, self.dx_plan)
             frame = self._exchange(request, expected=zero)
             self._guard()
             if (frame is None or frame.fc != 8 or frame.dae or frame.sae
@@ -438,7 +479,7 @@ class _ShadowLink(MixedDiagnosticLink):
 
 def _run(port, scan, rounds, *, events=None, service=False, diagnosis=None, fdl=None,
          zero=None, diag_request=None, setup=None, terminal=None, finish=None, status_fd=None,
-         engineering=None):
+         engineering=None, dx_plan=None):
     if (service != (terminal is not None) or (status_fd is not None and not service)
             or (engineering is not None and (not service or status_fd is not None))):
         raise WireError("Bedienterminal passt nicht zum Dienstmodus.")
@@ -467,6 +508,7 @@ def _run(port, scan, rounds, *, events=None, service=False, diagnosis=None, fdl=
             link.fdl_check = fdl
             link.diag_request_check = diag_request
             link.zero_check = zero
+            link.dx_plan = dx_plan
             link.setup_check = setup
             link._open_cancel = cancel
             with link:
@@ -535,7 +577,11 @@ def main(argv=None):
                         help="Set_Prm und Chk_Cfg vor der Übergabe zusätzlich mit Rust prüfen")
     parser.add_argument("--rust-zero-dx", action="store_true",
                         help="Serialisierte Data_Exchange-Nullanforderungen zusätzlich mit Rust prüfen")
+    parser.add_argument("--rust-dx-plan", action="count", default=0,
+                        help="Nullanforderungen im STOP mit Rust vorbereiten, keine Sollwerte übertragen")
     args = parser.parse_args(argv)
+    if args.rust_dx_plan > 1:
+        parser.error("--rust-dx-plan nur einmal angeben.")
     active = args.port is not None or args.rounds is not None
     if args.stand_fd is not None and (not args.service or len(args.stand_fd) != 1
                                      or not 3 <= args.stand_fd[0] <= 0x7fffffff):
@@ -608,6 +654,11 @@ def main(argv=None):
         output(f"Profil SHA-256: {digest} · Scankern: {'Rust' if scan.native else 'Python'}")
         if backend is not None:
             output("Eingangsdekodierung: " + ("Rust" if scan.native_inputs else "Python"))
+        dx_plan = None
+        if args.rust_dx_plan:
+            from rust_fdl import RustDXPlan
+            dx_plan = _prepare_dx(scan.plan, RustDXPlan(), zero)
+            output(f"Rust-DX-Plan · {len(dx_plan)} Nullanforderungen vorbereitet und geprüft.")
         if not active:
             output("Nur Plananzeige. Kein Adapter geöffnet.")
             return 0
@@ -646,6 +697,8 @@ def main(argv=None):
                 output(f"Serverreferenz Datei SHA-256: {source_hash} · Plan und ST SHA-256: {plan_hash}")
                 output("Nur für diesen Versuch. Kein Bedienweg zum Dienst. Abfrage im Browser separat starten.")
                 key += f" ENGINEERING-{web_port}-{source_hash[:12]}"
+        if args.rust_dx_plan:
+            key += " RUST-DX"
         key += " " + secrets.token_hex(8)
         confirmed = (terminal.confirm(key) if args.service
                      else input(f"Zum einmaligen Start exakt eingeben: {key}\n") == key)
@@ -678,7 +731,7 @@ def main(argv=None):
         try:
             receipt = _run(port, scan, rounds, events=events, service=args.service, terminal=terminal,
                            diagnosis=diagnosis, fdl=fdl, zero=zero, diag_request=diag_request, setup=setup,
-                           finish=finish, status_fd=status_fd, engineering=engineering)
+                           finish=finish, status_fd=status_fd, engineering=engineering, dx_plan=dx_plan)
         except (Exception, KeyboardInterrupt, SystemExit) as exc:
             events.failed(exc)
             print(events.report(), file=sys.stderr)

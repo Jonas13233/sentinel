@@ -1045,6 +1045,88 @@ Median beim Python-Scan von 456,51 auf 504,62 µs, beim erzwungenen
 Rust-Scan von 453,64 auf 514,11 µs. Die Zusatzprüfungen dienen der
 Fehlererkennung, nicht der Beschleunigung. Kein Pi- oder Echtzeitnachweis.
 
+## Vorbereitete Nulltelegramme
+
+[Bedienweg ohne Port](PROFIBUS.md#nulltelegramme-vor-dem-start-vorbereiten).
+`fdl_zero.rs:sentinel_fdl_zero_plan_v1` erhält Master, Station,
+Ausgangsbreite, Zielzeiger und exakte Länge. Pro Station entstehen für
+FC `6D/5D/7D` drei SD1-Rahmen ohne Ausgangsdaten (18 Bytes) oder drei
+SD2-Rahmen mit je zwei Nullbytes (33 Bytes). Rückgabe: geschriebene
+Gesamtlänge, bei Ablehnung 0 ohne Änderung. Kein Argument für
+Prozesswerte, keine gespeicherten Zeiger und kein Treiberzugriff.
+
+`rust_fdl.RustDXPlan` begrenzt die Argumente vor der FFI-Konvertierung.
+`dp_shadow._prepare_dx` trennt und prüft alle Varianten, bevor die
+unveränderlichen Bytes in eine schreibgeschützte Tabelle gelangen.
+`_PlannedDX` bietet dieselbe schmale Aufrufschnittstelle wie das
+Anforderungsobjekt des Codecs. Erst in `live_wire._exchange` wird das
+aktuelle FC gesetzt. Die [bestehende Prüfung](#nullanforderungen-im-mischprofil)
+bleibt vom Encoder getrennt. Nur `--rust-zero-dx` wählt zusätzlich den
+Rust-Prüfer. Python besitzt weiterhin den FC-Zustand, die Zuordnung zur
+bestätigten Station, Abbruch, Fristen und die einzige Schreibübergabe.
+Keine Änderung an `Runtime.scan()`. Eine Bibliothek aus `ba32193`
+funktionierte mit den bisherigen Optionen; `--rust-dx-plan` wurde damit
+vor dem Start abgelehnt.
+
+Nach dem lokalen Bau:
+
+```sh
+python3 -B -m unittest test_fdl_plan test_fdl_zero
+taskset -c 3 python3 -B bench_rust_fdl.py --dx-plan
+```
+
+`test_fdl_plan.py` vergleicht 126 × 125 verschiedene Master-/Stationspaare,
+zwei Breiten und drei FC, also **94 500 Rahmen**, mit dem bisherigen
+Speicher-Codec und beiden Prüfern. Dazu kommen unter anderem eine trotz
+korrekter FCS gesetzte Ausgangsanforderung, vertauschte Varianten an
+allen 18 Übergaben des Zweirundenbeispiels, nur teilweise bestätigte
+Stationen, STOP, Empfang während der Vorbereitung, Zeitüberschreitung
+und der Abschluss nach FC-Rücksetzung.
+
+### Laufzeit am Speicherbus
+
+Linux x86-64, CPU 3, Python 3.14.10, rustc 1.100.1, optimierte Bibliothek.
+Median von sechs Blöcken mit allen Reihenfolgen der drei Varianten.
+Je Block 64 Läufe mit zwei oder 16 Läufe mit 64 Rechenrunden. Identisches
+Dreistationenprofil, kontrollierte Buszeit und gleiches Speicherdoppel.
+Gemessen wird die **Gesamtdauer je Lauf** einschließlich etwaiger
+Vorbereitung, Einrichtungsdialog am Speicherbus, zwei Vorrunden, aller
+vollständigen `Runtime.scan()`-Aufrufe samt Übergabe, Rücksetzung und
+zweier Abschlussrunden. Ohne Bibliotheksladen, Profilkompilierung,
+Adapteröffnung/-schluss oder Terminalbericht. Im Vergleich müssen
+Anfragebytes, Zeitfolge, Eingänge und Berechnungen übereinstimmen.
+Die mittlere Spalte mit vorbereiteten Speicher-Codec-Bytes ist eine
+Messkontrolle, keine weitere Betriebsart.
+
+| Rechenrunden | Scan | DX-Prüfung | je Anfrage µs | vorbereitet Speicher-Codec µs | vorbereitet Rust µs |
+|---:|---|---|---:|---:|---:|
+| 2 | Python | Python | 749,57 | 653,55 | 664,62 |
+| 2 | Python | Python + Rust | 750,87 | 726,72 | 727,13 |
+| 2 | Rust erzwungen | Python | 710,78 | 671,77 | 662,26 |
+| 2 | Rust erzwungen | Python + Rust | 763,08 | 747,31 | 721,52 |
+| 64 | Python | Python | 4 685,21 | 3 937,68 | 3 979,96 |
+| 64 | Python | Python + Rust | 5 236,04 | 4 555,11 | 4 523,14 |
+| 64 | Rust erzwungen | Python | 4 879,67 | 4 251,53 | 4 208,51 |
+| 64 | Rust erzwungen | Python + Rust | 5 453,95 | 4 769,18 | 4 719,42 |
+
+Separater Vorher/Nachher-Vergleich mit dem originalen `dp_shadow.py`
+aus `ba32193`, sonst demselben Messaufbau, nur Pflichtprüfung.
+Reihenfolge der Werte: Vorgänger / heutiger Standard / heutiger Rust-Plan,
+µs je Lauf.
+
+| Rechenrunden | Python-Scan | Rust-Scan erzwungen |
+|---:|---:|---:|
+| 2 | 701,88 / 694,43 / 656,38 | 715,67 / 704,88 / 671,43 |
+| 64 | 4 775,98 / 4 935,79 / 3 954,32 | 5 168,53 / 5 092,26 / 4 228,53 |
+
+Mit 64 Runden war der Rust-Plan gegenüber dem Vorgänger rund 17 bzw.
+18 % schneller. Der Standard mit Python-Scan war in diesem Vergleich
+langsamer. **Vorberechnung ist der wesentliche Unterschied:** Auch der
+vorbereitete Speicher-Codec spart Zeit und war in einigen Fällen sogar
+schneller als die Rust-Variante. Der erzwungene Rust-Scan ist für dieses
+kleine Programm kein allgemeiner Vorteil. Kein Vergleich mit realem
+pyprofibus, keine Aussage über Raspberry Pi, Leitungszeiten oder Echtzeit.
+
 ## Diagnoseblöcke der Aufzeichnung
 
 Der [optionale Export](PROFIBUS.md#beide-diagnoserunden-aufzeichnen)

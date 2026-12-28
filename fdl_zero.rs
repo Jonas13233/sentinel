@@ -1,4 +1,4 @@
-//! Nur Prüfung eines bereits serialisierten Null-DX. Kein Encoder, keine E/A.
+//! Getrennte Prüfung und Vorbereitung von Null-DX. Keine E/A.
 
 fn zero(raw: &[u8], master: u32, station: u32, fc: u32, outputs: u32) -> bool {
     if master > 125 || station > 125 || master == station || !matches!(fc, 0x6d | 0x5d | 0x7d) {
@@ -36,9 +36,94 @@ pub unsafe extern "C" fn sentinel_fdl_zero_dx_v1(
     u32::from(zero(raw, master, station, fc, outputs))
 }
 
+/// Drei unveränderliche Vorlagen in der Reihenfolge 6D, 5D, 7D.
+/// Keine Sollwerte als Argument. Nur SD1 ohne DU oder SD2 mit zwei Nullbytes.
+/// Bei ungültiger Eingabe 0 und keine Änderung am Ziel.
+///
+/// # Safety
+/// Ist dst nicht null und len gleich 18 oder 33, müssen len Bytes während
+/// des Aufrufs initialisiert und exklusiv beschreibbar sein. Kein Zeiger wird gespeichert.
+#[no_mangle]
+pub unsafe extern "C" fn sentinel_fdl_zero_plan_v1(
+    master: u32,
+    station: u32,
+    outputs: u32,
+    dst: *mut u8,
+    len: usize,
+) -> usize {
+    if dst.is_null() || master > 125 || station > 125 || master == station {
+        return 0;
+    }
+    let size = match (outputs, len) {
+        (0, 18) => 6,
+        (2, 33) => 11,
+        _ => return 0,
+    };
+    let da = station as u8;
+    let sa = master as u8;
+    let data = unsafe { std::slice::from_raw_parts_mut(dst, len) };
+    for (frame, fc) in data.chunks_exact_mut(size).zip([0x6d, 0x5d, 0x7d]) {
+        let fcs = da.wrapping_add(sa).wrapping_add(fc);
+        if outputs == 0 {
+            frame.copy_from_slice(&[0x10, da, sa, fc, fcs, 0x16]);
+        } else {
+            frame.copy_from_slice(&[0x68, 5, 5, 0x68, da, sa, fc, 0, 0, fcs, 0x16]);
+        }
+    }
+    len
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zero_plan_only_exact_buffers() {
+        let mut data = [0xa5; 35];
+        for (m, s, w) in [(0, 1, 0), (0, 1, 2), (125, 124, 0), (124, 125, 2)] {
+            let size = if w == 0 { 6 } else { 11 };
+            for n in 0..=34 {
+                data.fill(0xa5);
+                let out = data[1..].as_mut_ptr();
+                let result = unsafe { sentinel_fdl_zero_plan_v1(m, s, w, out, n) };
+                if n != 3 * size {
+                    assert_eq!(result, 0);
+                    assert_eq!(data, [0xa5; 35]);
+                    continue;
+                }
+                assert_eq!(result, n);
+                assert_eq!(data[0], 0xa5);
+                assert!(data[n + 1..].iter().all(|&b| b == 0xa5));
+                for (i, fc) in [0x6d, 0x5d, 0x7d].into_iter().enumerate() {
+                    let start = 1 + i * size;
+                    assert!(zero(&data[start..start + size], m, s, fc, w));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn zero_plan_rejects_bad_addresses_and_widths_without_writing() {
+        let mut data = [0xa5; 33];
+        for (m, s, w) in [
+            (0, 0, 2),
+            (125, 125, 0),
+            (126, 0, 2),
+            (1, 126, 0),
+            (u32::MAX, 1, 0),
+            (2, 257, 2),
+            (0, 1, 1),
+            (1, 0, 258),
+        ] {
+            for n in [18, 33, usize::MAX] {
+                let out = data.as_mut_ptr();
+                assert_eq!(unsafe { sentinel_fdl_zero_plan_v1(m, s, w, out, n) }, 0);
+                assert_eq!(data, [0xa5; 33]);
+            }
+        }
+        let null = std::ptr::null_mut();
+        assert_eq!(unsafe { sentinel_fdl_zero_plan_v1(0, 1, 2, null, 33) }, 0);
+    }
 
     #[test]
     fn exact_request_and_single_bit_errors() {

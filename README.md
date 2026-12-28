@@ -669,6 +669,9 @@ den Plan, den Datei-Hash und das Rechenergebnis für Eingänge null.
 Im Mischprofil werden die [serialisierten Nullanforderungen](PROFIBUS.md#nullanforderungen-im-mischprofil-prüfen)
 vor der Treiberübergabe immer geprüft. `--rust-zero-dx` ergänzt eine
 unabhängige Prüfung derselben Bytes und erteilt keine Ausgangsfreigabe.
+Mit [`--rust-dx-plan`](PROFIBUS.md#nulltelegramme-vor-dem-start-vorbereiten)
+kann Rust alle Nulltelegramme bereits im STOP vorbereiten. Ohne Port
+lässt sich der Plan ohne Buszugriff prüfen.
 Auch [Parametrierung und Konfiguration](PROFIBUS.md#parametrierung-und-konfiguration-vor-dem-schreiben-prüfen)
 werden vor der Übergabe geprüft, mit `--rust-setup` zusätzlich in Rust.
 Eine Kurzquittung muss als einzelnes Byte `E5` empfangen worden sein.

@@ -213,6 +213,8 @@ class ServiceTests(unittest.TestCase):
         if engineering is not None:
             port, reference = engineering
             channel = f" ENGINEERING-{port}-{reference[:12]}"
+        if "--rust-dx-plan" in args:
+            channel += " RUST-DX"
         key = f"NULLRUN M0 S1 S2 S3 {rounds} {digest[:12]} {STAND} DIENST{channel} {NONCE}"
         release = self.release
 

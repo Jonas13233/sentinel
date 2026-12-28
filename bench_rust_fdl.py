@@ -24,7 +24,7 @@ class FragmentBus(FrameBus):
         return first
 
 
-def sample(check, backend, zero=None, diag=None, setup=None, *, bus_type=FrameBus):
+def sample(check, backend, zero=None, diag=None, setup=None, *, bus_type=FrameBus, rounds=2, prepare=None):
     scan = ProfileScan(encode(), rust_backend=backend)
     if scan.native != (backend is not None):
         raise ValueError("Unerwartete Kernwahl im Vergleich.")
@@ -38,12 +38,16 @@ def sample(check, backend, zero=None, diag=None, setup=None, *, bus_type=FrameBu
           patch.object(dp_shadow, "monotonic_ns", lambda: round(bus.now * 1e9))):
         try:
             start = perf_counter_ns()
-            trace = link.run(2, lambda: False)
+            if prepare is not None:
+                link.dx_plan = dp_shadow._prepare_dx(scan.plan, prepare, zero)
+            trace = link.run(rounds, lambda: False)
             elapsed = perf_counter_ns() - start
         finally:
             link.__exit__(None, None, None)
-    if (scan.mode != "STOP" or trace.count != 2 or not bus.closed
-            or len(bus.requests) != 33 or bus.dx != 18 or len(bus.dx_frames) != 18 or len(bus.diag_frames) != 9
+    exchanges = (rounds + 4) * 3
+    if (not scan.stopped_at_zero(0) or trace.count != rounds or not bus.closed
+            or len(bus.requests) != exchanges + 15 or bus.dx != exchanges
+            or len(bus.dx_frames) != exchanges or len(bus.diag_frames) != 9
             or len(bus.setup_frames) != 6 or any(any(r.du) for r in bus.requests if r.kind == "dx")):
         raise ValueError("Unvollständiger Speicherlauf.")
     return elapsed, (trace.samples, trace.intervals(), [(r.kind, r.da, r.fc, r.du) for r in bus.requests],
@@ -84,9 +88,56 @@ def compare(bus_type=FrameBus):
         print(label + ": " + " / ".join(f"{median(row):.2f}" for row in times[start:start + len(variants)]))
 
 
+def compare_plan():
+    """Mediane kompletter Läufe, einschließlich der einmaligen Vorbereitung."""
+    from rust_fdl import RustDXPlan, RustZeroDX
+    from test_fdl_plan import ByteBus
+
+    encoder = RustDXPlan()
+    verifier = RustZeroDX()
+    backend = RustScan(force=True)
+
+    def reference_block(master, station, width):
+        # Nur ein Vergleich der Vorberechnung mit demselben Speicher-Codec.
+        request = reference_bus.request("dx", station, master, bytes(width))
+        block = bytearray()
+        for request.fc in (109, 93, 125):
+            block.extend(request.toFdlTelegram().getRawData())
+        return bytes(block)
+
+    reference_bus = ByteBus()
+    print("µs je Speicherlauf · DX je Anfrage / vorbereitet mit Speicher-Codec / vorbereitet mit Rust")
+    for rounds, repeats in ((2, 64), (64, 16)):
+        reference = sample(None, None, bus_type=ByteBus, rounds=rounds)[1]
+        for scan in (None, backend):
+            for check in (None, verifier):
+                variants = (None, reference_block, encoder)
+                totals = [[], [], []]
+                for order in ("012", "120", "201", "210", "021", "102"):
+                    for i in map(int, order):
+                        total = 0
+                        for _ in range(repeats):
+                            elapsed, result = sample(None, scan, check, bus_type=ByteBus,
+                                                     rounds=rounds, prepare=variants[i])
+                            if result != reference:
+                                raise ValueError("Abweichende Scans, Zeitfolge oder Anfragen.")
+                            total += elapsed
+                        totals[i].append(total / repeats / 1000)
+                label = "Rust erzwungen" if scan else "Python"
+                validation = "Python + Rust" if check else "Python"
+                print(f"{rounds} Runden · Scan {label} · Prüfung {validation}: "
+                      + " / ".join(f"{median(t):.2f}" for t in totals))
+
+
 if __name__ == "__main__":
     from argparse import ArgumentParser
 
     parser = ArgumentParser(description=__doc__)
-    parser.add_argument("--fragments", action="store_true", help="Antworten byteweise liefern")
-    compare(FragmentBus if parser.parse_args().fragments else FrameBus)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--fragments", action="store_true", help="Antworten byteweise liefern")
+    mode.add_argument("--dx-plan", action="store_true", help="Null-DX mit und ohne Vorberechnung vergleichen")
+    args = parser.parse_args()
+    if args.dx_plan:
+        compare_plan()
+    else:
+        compare(FragmentBus if args.fragments else FrameBus)
