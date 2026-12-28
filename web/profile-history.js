@@ -75,7 +75,8 @@
     const status = get("status"), view = get("view"), chart = get("chart");
     const input = get("in"), output = get("out"), round = get("round");
     const stats = get("stats"), scale = get("scale"), values = get("values");
-    const sequences = get("sequences");
+    const sequences = get("sequences"), feedback = get("feedback"), contact = get("contact");
+    const deviation = get("deviation"), next = get("next");
     let generation = 0, current = null;
     const option = (index, label) => {
       const node = document.createElement("option");
@@ -86,8 +87,12 @@
     function reset() {
       generation++;
       current = null;
-      view.hidden = true;
-      for (const field of [input, output, round, chart, stats, scale, values]) field.replaceChildren();
+      view.hidden = feedback.hidden = next.hidden = true;
+      get("source").hidden = false;
+      chart.className = "";
+      deviation.dataset.mismatch = "false";
+      for (const field of [input, output, round, chart, stats, scale, values, contact, deviation, get("for")])
+        field.replaceChildren();
       if (sequences) sequences.replaceChildren();
       remove.disabled = !text.value;
       load.disabled = !text.value || !ready();
@@ -120,46 +125,98 @@
       for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
       return node;
     }
-    function draw() {
-      if (!current) return;
-      const { samples, span, inputs, outputs } = current;
+    function draw(advance = false) {
+      const { samples, span, inputs, outputs, contacts, deltas } = current;
+      const right = outputs[Number(output.value)];
+      const compare = contacts.length > 0 && contact.value !== "-";
+      const left = compare ? contacts[Number(contact.value)] : inputs[Number(input.value)];
+      const high = [];
+      if (compare) samples.forEach((s, i) => { if (level(s, left)) high.push(i); });
+      if (advance && high.length)
+        round.value = String(high.find(i => i > Number(round.value)) ?? high[0]);
       const selected = samples[Number(round.value)];
-      const left = inputs[Number(input.value)], right = outputs[Number(output.value)];
+      get("source").hidden = compare;
+      const target = "S" + current.doc.stations[right.station].address + ".Q" + right.bit;
+      if (contacts.length) {
+        get("for").textContent = "Rückmeldeeingang für " + target + " (1 = aktiv)";
+      }
+      next.hidden = !high.length;
+      deviation.dataset.mismatch = String(high.length > 0);
+      deviation.textContent = compare ? "Abweichung von Null: " + high.length + " von " + samples.length +
+        (samples.length === 1 ? " Runde" : " Runden") +
+        (high.length ? " · zuerst Runde " + (high[0] + 1) + " · +" + ms(samples[high[0]].ns) + " ms" : "") : "";
+      scale.textContent = (span ? "0 bis " + ms(span) + " ms" : "Nur eine Zeitposition") +
+        (compare ? " · Rechenbit laut Bericht, kein Sendebeleg." +
+          " Keine Prüfung der ST-Belegung oder Verdrahtung, kein AUS-Nachweis."
+          : " · oben Eingang, unten berechneter Ausgang.") +
+        " Je Spur oben 1, unten 0. Gestrichelt: gewählte Runde. Punkte: Stichproben. Zwischenwerte unbekannt." +
+        (deltas.includes(0) ? " Gleiche Zeiten überlagern sich." : "");
+
       const x = sample => span ? 6 + 788 * sample.ns / span : 400;
-      const plot = svg("svg", { viewBox: "0 0 800 124", preserveAspectRatio: "none", focusable: "false" });
-      for (const [channel, base, color] of [[left, 48, "#12577b"], [right, 112, "#714082"]]) {
-        const y = sample => base - 36 * level(sample, channel);
+      const height = compare ? 188 : 124;
+      const plot = svg("svg", { viewBox: "0 0 800 " + height, preserveAspectRatio: "none", focusable: "false" });
+      const tracks = [[left, 48, "#12577b"], [right, 112, "#714082"]];
+      // Die dritte Spur ist die feste Vorgabe des Nullversuchs, kein Messwert.
+      if (compare) tracks.push([null, 176, "#20634a"]);
+      for (const [channel, base, color] of tracks) {
+        const y = sample => channel ? base - 36 * level(sample, channel) : base;
         let path = "M" + x(samples[0]) + " " + y(samples[0]);
         for (const sample of samples.slice(1)) path += " H" + x(sample) + " V" + y(sample);
         plot.append(svg("path", { d: path, fill: "none", stroke: color, "stroke-width": 2,
           "vector-effect": "non-scaling-stroke" }));
-        for (const sample of samples) plot.append(svg("circle", {
-          cx: x(sample), cy: y(sample), r: 3, fill: color }));
+        for (const sample of samples) {
+          const alert = compare && channel === left && level(sample, left);
+          plot.append(svg("circle", { cx: x(sample), cy: y(sample), r: alert ? 5 : 3,
+            fill: alert ? "#9a253a" : color }));
+        }
       }
-      plot.append(svg("line", { x1: x(selected), x2: x(selected), y1: 0, y2: 124,
+      plot.append(svg("line", { x1: x(selected), x2: x(selected), y1: 0, y2: height,
         stroke: "#7d2235", "stroke-dasharray": "4 3", "stroke-width": 2, "vector-effect": "non-scaling-stroke" }));
+      chart.className = compare ? "past-triple" : "";
       chart.replaceChildren(plot);
+      if (compare) {
+        const labels = document.createElement("div");
+        for (const caption of ["Eingang\n" + left.label, "Bericht\n" + target, "Vorgabe\nNull"]) {
+          const label = document.createElement("span");
+          label.textContent = caption;
+          labels.append(label);
+        }
+        chart.append(labels);
+      }
       values.textContent = "Runde " + (Number(round.value) + 1) + " · +" + ms(selected.ns) + " ms · " +
-        left.label + " = " + level(selected, left) + " · " + right.label + " berechnet = " + level(selected, right);
+        left.label + " = " + level(selected, left) + " · " + right.label +
+        (compare ? " laut Bericht = " : " berechnet = ") + level(selected, right) +
+        (compare ? " · Nullvorgabe = 0" + (level(selected, left) ? " · Abweichung" : "") : "");
       if (sequences) {
         const bits = signal => samples.map(sample => level(sample, signal)).join("");
-        sequences.textContent = left.name + " · " + bits(left) + "\n" + right.name + " · " + bits(right);
+        sequences.textContent = (left.name || left.label) + " · " + bits(left) + "\n" + right.name + " · " + bits(right) +
+          (compare ? "\nNullvorgabe · " + "0".repeat(samples.length) : "");
       }
     }
 
     text.disabled = false;
     text.addEventListener("input", reset);
     remove.addEventListener("click", () => { text.value = ""; reset(); text.focus(); });
-    for (const field of [input, output, round]) field.addEventListener("change", () => {
+    function refresh(field) {
       if (!current) return;
       try {
         if (current.source !== text.value || current.profile !== snapshot().profile
             || !input.value || !output.value || !round.value) return reset();
-        draw();
+        // Kein automatisches Übertragen einer Paarung auf ein anderes Ziel.
+        if (current.contacts.length) {
+          if (current.output !== output.value) contact.value = "-";
+          else if (field !== contact && current.contact !== contact.value) return reset();
+          if (!contact.value) return reset();
+          current.output = output.value;
+          current.contact = contact.value;
+        }
+        draw(field === next);
       } catch {
         reset();
       }
-    });
+    }
+    for (const field of [input, output, round, contact]) field.addEventListener("change", () => refresh(field));
+    next.addEventListener("click", () => refresh(next));
     load.addEventListener("click", async () => {
       if (load.disabled) return;
       reset();
@@ -179,11 +236,15 @@
         stats.textContent = deltas.length ? "Startabstände Min / Mittel / Max [ms]: " +
           [Math.min(...deltas), span / deltas.length, Math.max(...deltas)].map(ms).join(" / ")
           : "Nur eine Runde · kein Startabstand.";
-        scale.textContent = (span ? "0 bis " + ms(span) + " ms" : "Nur eine Zeitposition") +
-          " · oben Eingang, unten berechneter Ausgang. Je Spur oben 1, unten 0. Gestrichelt: gewählte Runde." +
-          " Punkte: Stichproben. Zwischenwerte unbekannt." +
-          (deltas.includes(0) ? " Gleiche Zeiten überlagern sich." : "");
-        current = { ...history, inputs, outputs, source, profile };
+        let contacts = [];
+        if (receipt.checksum) {
+          contact.append(option("-", "Kein Vergleich"));
+          // Auch Eingänge ohne Quellsymbol können eine Rückmeldung liefern.
+          contacts = channels({doc: history.doc}, "input", contact);
+          contact.value = "-";
+          feedback.hidden = false;
+        }
+        current = { ...history, inputs, outputs, source, profile, contacts, output: output.value, contact: contact.value };
         draw();
         status.textContent = "Lauf-ID der Kopie: " + receipt.run + " · " + samples.length +
           (samples.length === 1 ? " Runde" : " Runden") +

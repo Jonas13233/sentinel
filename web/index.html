@@ -778,8 +778,15 @@ S5.Q0 := M.Aktiv;</code></pre>
             <p id="pm-past-status" tabindex="-1" role="status" aria-atomic="true"></p>
             <div id="pm-past-view" hidden>
               <div class="mp-pair">
-                <label>Eingangssymbol<select id="pm-past-in"></select></label>
+                <label id="pm-past-source">Eingangssymbol<select id="pm-past-in"></select></label>
                 <label>Ausgangssymbol<select id="pm-past-out"></select></label>
+              </div>
+              <div class="past-feedback" id="pm-past-feedback" hidden>
+                <label><span id="pm-past-for"></span>
+                  <select id="pm-past-contact" autocomplete="off"></select>
+                </label>
+                <p class="past-deviation" id="pm-past-deviation" role="status" aria-atomic="true"></p>
+                <button type="button" id="pm-past-next" hidden>Nächste Abweichung</button>
               </div>
               <p id="pm-past-stats"></p>
               <p id="pm-past-scale"></p>
@@ -885,8 +892,15 @@ S5.Q0 := M.Aktiv;</code></pre>
         <p id="mp-past-status" tabindex="-1" role="status" aria-atomic="true">Nachschau nicht verfügbar.</p>
         <div id="mp-past-view" hidden>
           <div class="mp-pair">
-            <label>Eingang<select id="mp-past-in"></select></label>
+            <label id="mp-past-source">Eingang<select id="mp-past-in"></select></label>
             <label>Berechneter Ausgang<select id="mp-past-out"></select></label>
+          </div>
+          <div class="past-feedback" id="mp-past-feedback" hidden>
+            <label><span id="mp-past-for"></span>
+              <select id="mp-past-contact" autocomplete="off"></select>
+            </label>
+            <p class="past-deviation" id="mp-past-deviation" role="status" aria-atomic="true"></p>
+            <button type="button" id="mp-past-next" hidden>Nächste Abweichung</button>
           </div>
           <p id="mp-past-stats"></p>
           <p id="mp-past-scale"></p>

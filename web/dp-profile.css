@@ -42,6 +42,38 @@
   height: 8rem;
   background: linear-gradient(#eef5fb 50%, #faf2fc 50%);
 }
+.simulator #dp-profile .past-feedback {
+  padding: .65rem;
+  background: #f3f7fb;
+  border: 1px solid #647c93;
+  border-radius: .35rem;
+}
+.simulator #dp-profile .past-deviation:not(:empty) { margin: .55rem 0 0; line-height: 1.45; }
+.simulator #dp-profile .past-deviation[data-mismatch="true"] {
+  padding: .4rem;
+  color: #84243a;
+  background: #fff3f4;
+  font-weight: bold;
+}
+.simulator #dp-profile .past-feedback button { margin: .55rem 0 0; border-color: #647c93; }
+.simulator #dp-profile .past-triple {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  background: linear-gradient(#eef5fb 33.33%, #faf2fc 33.33% 66.67%, #e8f4ef 66.67%);
+}
+.simulator #dp-profile .past-triple > div {
+  order: -1;
+  display: grid;
+  grid-template-rows: repeat(3, 1fr);
+  align-items: center;
+  white-space: pre-line;
+  font: bold .9rem/1.35 var(--mono);
+  padding: 0 .45rem;
+}
+.simulator #dp-profile .past-triple svg {
+  height: 12rem;
+  background: transparent;
+}
 .simulator :is(#mp-past-values, #pm-past-values) { font: bold 1rem/1.4 var(--mono); }
 .simulator :is(#mp-past-status, #pm-past-status)[data-error="true"] { padding: .45rem; color: #7d2235; background: #fff3f4; }
 .simulator #pm-past { margin-top: .8rem; border-top: 1px solid #647c93; padding-top: .65rem; }

@@ -423,6 +423,130 @@ test("Verlauf V2: späte Rundenprüfung nach Eingabewechsel verworfen", async ()
   assert.ok(!f.get("past-load").disabled);
 });
 
+const contactHistory = fs.readFileSync(__dirname + "/examples/mischprofil.rueckmeldung.txt","utf8");
+async function feedbackView(text = contactHistory) {
+  const f = fixture();
+  f.win.crypto = {subtle: {digest: async (_, data) => Buffer.from(sha(data), "hex")}};
+  const p = key => f.get("past-" + key);
+  f.sample();
+  async function show(value) {
+    f.edit(p("text"), value);
+    f.click("past-load");
+    await flush();
+  }
+  await show(text);
+  assert.ok(!p("view").hidden, p("status").textContent);
+  return {...f, p, show};
+}
+
+test("Rückmeldespur: nur nach Auswahl, Nullvorgabe nie aus dem Rechenbit", async () => {
+  const {p, edit, click, calls, document} = await feedbackView();
+  assert.ok(p("feedback"), "Rückmeldeauswahl fehlt");
+  assert.ok(!p("feedback").hidden);
+  assert.equal(p("contact").children.length, 65);
+  assert.equal(p("contact").value, "-");
+  const plot = () => p("chart").children[0];
+  const paths = () => plot().querySelectorAll("path");
+  assert.equal(paths().length, 2);
+  edit(p("out"), "15");
+  assert.match(p("for").textContent, /S5\.Q15/);
+  edit(p("contact"), "62");
+  assert.equal(paths().length, 3);
+  assert.ok(p("source").hidden);
+  assert.match(p("deviation").textContent, /2 von 5 .*Runde 2 .*40 ms/);
+  assert.equal(p("deviation").dataset.mismatch, "true");
+  assert.deepEqual(p("chart").children[1].children.map(c=>c.textContent),
+    ["Eingang\nS7.I30","Bericht\nS5.Q15","Vorgabe\nNull"]);
+  assert.match(p("values").textContent, /S7.I30 = 0 .*S5.Q15 .* = 0 .*Nullvorgabe = 0/);
+  assert.equal(paths()[0].getAttribute("d"),"M6 48 H163.6 V12 H360.6 V48 H597 V12 H794 V48");
+  assert.equal(paths()[1].getAttribute("d"),"M6 112 H163.6 V112 H360.6 V76 H597 V112 H794 V112");
+  assert.equal(paths()[2].getAttribute("d"),"M6 176 H163.6 V176 H360.6 V176 H597 V176 H794 V176");
+  p("next").focus();
+  for (const n of [1,3,1]) {
+    click("past-next");
+    assert.equal(p("round").value,String(n));
+    assert.match(p("values").textContent, /S7.I30 = 1 .*S5.Q15 .* = 0 .*Abweichung/);
+    assert.equal(document.activeElement,p("next"));
+  }
+  edit(p("round"), "2");
+  assert.match(p("values").textContent, /S7.I30 = 0 .*S5.Q15 .* = 1 .*Nullvorgabe = 0/);
+  assert.doesNotMatch(p("values").textContent, /Abweichung/);
+  edit(p("contact"), "-");
+  assert.ok(!p("source").hidden && p("next").hidden);
+  assert.equal(paths().length,2);
+  assert.equal(p("deviation").textContent,"");
+  assert.deepEqual(calls,[]);
+});
+
+test("Rückmeldespur: neue Paarung nach Ausgangswechsel, nie für V1 oder falsche Prüfsumme", async () => {
+  const {p, edit, show, click, calls} = await feedbackView();
+  edit(p("out"), "15");
+  edit(p("contact"), "62");
+  edit(p("out"), "16");
+  assert.match(p("for").textContent, /S6.Q0/);
+  assert.equal(p("contact").value, "-");
+  assert.ok(p("next").hidden && !p("source").hidden);
+  assert.equal(p("deviation").textContent, "");
+  edit(p("contact"), "63");
+  assert.match(p("deviation").textContent, /2 von 5 .*Runde 3/);
+  p("out").value = "15";
+  click("past-next");
+  assert.equal(p("contact").value, "-");
+  assert.equal(p("round").value,"0");
+  assert.doesNotMatch(p("values").textContent,/Nullvorgabe/);
+  edit(p("contact"), "62");
+  await show(past);
+  assert.ok(!p("view").hidden && p("feedback").hidden);
+  assert.equal(p("contact").children.length, 0);
+  assert.equal(p("deviation").textContent, "");
+  assert.equal(p("chart").children[0].querySelectorAll("path").length,2);
+  await show(boundPast);
+  assert.equal(p("contact").value, "-");
+  edit(p("contact"), "62");
+  assert.match(p("deviation").textContent, /0 von 5/);
+  assert.equal(p("deviation").dataset.mismatch, "false");
+  assert.ok(p("next").hidden);
+  await show(contactHistory.replace("1073741825","1"));
+  assert.match(p("status").textContent,/Rundenprüfsumme stimmt nicht/);
+  assert.ok(p("view").hidden && p("feedback").hidden && p("next").hidden);
+  for (const id of ["for","deviation","chart","contact","values"]) assert.equal(p(id).textContent,"");
+  assert.deepEqual(calls,[]);
+});
+
+test("Rückmeldespur: einzelne oder 256 gleichzeitige Runden und I31 ausdrücklich wählbar", async () => {
+  for (const count of [1,256]) {
+    const lines = past.trimEnd().split("\n");
+    const prefix = lines.pop().replace("MISCHLAUF 1","MISCHLAUF 2").replace(" - 5 "," - "+count+" ");
+    const rows = Array.from({length:count},(_,i) => lines[0].replace("#1","#"+(i+1))
+      .replace("S7 IW=0","S7 IW="+(i===count-1 ? 2147483648 : 0)));
+    const text = rows.concat(prefix+" "+sha([prefix,...rows].join("\n"))).join("\r\n");
+    const {p,edit,click} = await feedbackView(text);
+    edit(p("contact"), "63");
+    const unit = count === 1 ? " Runde" : " Runden";
+    assert.ok(p("deviation").textContent.includes("1 von "+count+unit+" · zuerst Runde "+count+" · +0 ms"));
+    assert.equal(p("chart").children[0].querySelectorAll("circle").length,3*count);
+    click("past-next");
+    assert.equal(p("round").value,String(count-1));
+    assert.match(p("values").textContent,/S7.I31 = 1 .*Abweichung/);
+    if (count > 1) assert.match(p("scale").textContent,/Gleiche Zeiten/);
+  }
+});
+
+test("Rückmeldespur: bei stiller Änderung vor Sprung oder geleertem Verlauf keine Altdaten", async () => {
+  for (const field of ["past-text","program","past-contact","clear"]) {
+    const {p,get,click,edit} = await feedbackView();
+    edit(p("contact"), "62");
+    if (field === "clear") click("past-clear");
+    else {
+      get(field).value = field === "past-contact" ? "63" : "neu";
+      click("past-next");
+    }
+    assert.ok(p("view").hidden && p("feedback").hidden && p("next").hidden);
+    assert.equal(p("deviation").textContent,"");
+    assert.equal(p("chart").children.length,0);
+  }
+});
+
 test("Verlauf: nur vollständige, geordnete und zum Plan passende Kopie, Nanosekunden und I31", async () => {
   const parsed = await decodePast(past.trimEnd().replaceAll("\n", "\r\n") + "\r\n");
   assert.deepEqual(parsed.deltas, [40000000, 50000000, 60000000, 50000000]);

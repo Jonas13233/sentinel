@@ -4289,6 +4289,41 @@ test("Grafikverlauf: beide Originaldateien, Quellsymbole, Zeiten und Spuren ohne
   assert.deepEqual([requests,files],[[],[]]);
 });
 
+test("Rückmeldespur: KOP und FUP verwenden explizite Zielkanäle auch ohne Quellsymbol", async () => {
+  for (const record of graphicRecords) {
+    const panel = await fupMappingPanel();
+    const {p,show} = await openGraphicHistory(panel, record);
+    await show(record.text);
+    assert.ok(p("feedback").hidden);
+    const [header,...rows] = record.text.trimEnd().split("\n");
+    const prefix = rows.pop().replace("MISCHLAUF 1","MISCHLAUF 2");
+    const checked = () => [header,...rows,prefix+" "+graphDigest([prefix,...rows].join("\n"))].join("\n");
+    await show(checked());
+    assert.match(p("for").textContent,/S6.Q15/);
+    assert.equal(p("contact").children.length,65);
+    const bits = record.language === "kop" ? "010100" : "011010";
+    panel.edit("past-contact","32");
+    assert.equal(p("sequences").textContent,"S7.I0 · 000100\nLampe · "+bits+"\nNullvorgabe · 000000");
+    assert.match(p("deviation").textContent,/1 von 6 .*Runde 4 .*150 ms/);
+    p("next").click();
+    assert.match(p("values").textContent,/Runde 4 .*S7.I0 = 1 .*S6.Q15 laut Bericht = .*Abweichung/);
+    panel.edit("past-contact","-");
+    assert.ok(p("sequences").textContent.endsWith("Lampe · "+bits));
+    assert.doesNotMatch(p("sequences").textContent,/Nullvorgabe/);
+    // Ein neu gebundener falscher Rechenwert bleibt ein Berichtswert, kein Browser-Scan.
+    rows[3] = rows[3].replace(/S6 IW=0 berechnet=\d+/, "S6 IW=0 berechnet=1");
+    await show(checked());
+    panel.edit("past-contact","32");
+    p("next").click();
+    assert.match(p("values").textContent,/S7.I0 = 1 .*S6.Q15 laut Bericht = 0 .*Abweichung/);
+    await panel.pick("bundle-file",record.target);
+    assert.ok(p("feedback").hidden && p("view").hidden && p("next").hidden);
+    assert.equal(p("deviation").textContent,"");
+    assert.equal(p("sequences").textContent,"");
+    assert.deepEqual([panel.files,panel.requests],[[],[]]);
+  }
+});
+
 test("Grafikverlauf V2: Laufzeile und jede Runde prüfen, Paketzeile getrennt behandeln", async () => {
   for (const record of graphicRecords) {
     const panel = await fupMappingPanel();

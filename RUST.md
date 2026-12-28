@@ -328,6 +328,11 @@ führt keinen Scan aus. `web/profile-map.js`, `web/dp-profile.js` und
 DOM und SVG für höchstens 256 Runden. Das bleibt in JavaScript: Es
 wird nur je ein Bit aus den kopierten Wörtern ausgewählt, nicht ein
 zweiter Compiler oder ein weiterer Laufzeitkern im Browser betrieben.
+Auch der [Rückmeldevergleich im Diagramm](PROFIBUS.md#rückmeldung-im-zeitdiagramm)
+bleibt in dieser Ansicht: JavaScript wählt ein Eingangsbit und ein Rechenbit
+je Runde aus und zeichnet die Nullvorgabe als eigene Spur. Kein Browser-Scan,
+kein zusätzlicher Serveraufruf und keine Änderung der Rust-Kerne. Die
+Python-Nachrechnung bleibt ein unabhängiger Vergleich für die Anzeige.
 
 Die [Rundenprüfsumme V2](PROFIBUS.md#rundenprüfsumme-für-vollständige-kopien)
 entsteht erst nach Adapterschluss über den formatierten Bericht, nie im

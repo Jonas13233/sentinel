@@ -174,7 +174,7 @@
     });
     const notice = proof.language + " · RAM-ID der Kopie: " + result.installation +
       ". Nur Berichtswerte, nicht nachgerechnet oder authentifiziert. Kein Online-Status.";
-    return {...historyRows, signals, receipt, notice};
+    return {...historyRows, doc, signals, receipt, notice};
   }
 
   async function compareGraph(text, proof, subtle) {

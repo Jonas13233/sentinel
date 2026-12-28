@@ -2036,6 +2036,45 @@ Die V1-Vergleichszeile bindet **nicht die Messwerte**: Auch bei passendem
 Plan können die Zeilen verändert oder aus einem anderen Lauf kopiert
 worden sein. Der Browser führt den ST-Text nicht nochmals aus.
 
+### Rückmeldung im Zeitdiagramm
+
+Ist ein Rückmeldeeingang aktiv, obwohl der Prüfbetrieb nur Null vorgibt?
+Dafür gibt es in **Verläufen mit geprüfter Rundenprüfsumme V2** eine
+zusätzliche Auswahl. Die Zuordnung gilt nur für die aktuelle Anzeige.
+
+1. Im Mischprofil-Editor **Beispiel laden**. Unter **Signalverlauf eines
+   abgeschlossenen Prüflaufs** den vollständigen Inhalt von
+   [mischprofil.rueckmeldung.txt](examples/mischprofil.rueckmeldung.txt)
+   einfügen und **Verlauf lokal auswerten** wählen.
+2. **Berechneter Ausgang** auf **S5.Q15** stellen. Bei **Rückmeldeeingang
+   für S5.Q15 (1 = aktiv)** ausdrücklich **S7.I30** auswählen. Das Beispiel
+   ist synthetisch, die Zuordnung keine Empfehlung für reale Anlagen.
+3. Die obere Spur zeigt jetzt den gewählten Rückmeldeeingang **01010**
+   statt des bisherigen Eingangs. In der Mitte steht das Rechenbit aus
+   dem Bericht **00100**, unten die feste Nullvorgabe **00000**.
+   **Nächste Abweichung** springt von Runde 1 zu Runde 2 (+40 ms),
+   dann zu Runde 4 (+150 ms) und wieder zu Runde 2. Maßgeblich ist
+   der Eingangspegel **1**, nicht das Rechenbit. Runde 3 zählt deshalb
+   trotz berechnetem EIN nicht als Abweichung.
+4. **Kein Vergleich** stellt die beiden ursprünglichen Spuren wieder her.
+   Ein Ausgangswechsel löscht die Paarung. Bei einem neuen Verlauf
+   erneut auswählen. Gegenprobe mit
+   [mischprofil.verlauf-v2.txt](examples/mischprofil.verlauf-v2.txt)
+   und denselben Kanälen: 0 von 5 Runden, kein Sprungknopf.
+
+Auch im [Zeitdiagramm eines Grafikpakets](#historische-signalspuren-mit-quellsymbolen)
+mit V2-Laufzeile möglich. Dort zuerst das **Ausgangssymbol** wählen.
+Der Vergleich gilt für dessen Zieladresse. Zur Wahl stehen alle Eingänge
+des Zielplans, auch ohne Quellsymbol. Bei V1 bleibt die bisherige
+Zweispuransicht ohne Rückmeldevergleich.
+
+Der Browser sendet dafür keine Daten und rechnet ST **nicht** nach.
+Er prüft die Kanalbreite, nicht den Schreiber im ST oder die physische
+Zuordnung. Für die Prüfung mit dem übersetzten Programm die
+[lokale Nachrechnung](#rückmeldeeingang-mit-der-nullvorgabe-vergleichen)
+nutzen. Die Nullvorgabe ist kein protokolliertes Sendetelegramm. Kein
+Nachweis von Schaltzeiten, Verdrahtung, erfolgreichem Abschluss oder AUS.
+
 ### Historische Rechenwerte lokal nachrechnen
 
 Mit dem separaten Python-Werkzeug lassen sich alle im Verlauf genannten
