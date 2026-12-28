@@ -1575,6 +1575,23 @@ class Runtime:
             raise ValidationError("FUP-Projekt Version 4 in STOP erforderlich.", "graph")
         return self._instructions
 
+    def sfc_plan(self):
+        """Unveränderlicher V5-Schrittplan für den Kanalvergleich im STOP."""
+        if self._mode != "STOP" or self._sfc_cursor is None:
+            raise ValidationError("SFC-Projekt Version 5 in STOP erforderlich.", "graph")
+        return self._instructions
+
+    @property
+    def sfc_table_bound(self) -> bool:
+        """Statische, in STOP geprüfte Schritttabelle statt dynamischem Adapter."""
+        return type(self._native_scan) is _BoundSteps
+
+    def sfc_position(self):
+        """(Nächster, zuletzt ausgeführter Schritt) wie im Zustandsbild, extern synchronisieren."""
+        if self._sfc_cursor is None:
+            raise ValidationError("Kein SFC-Projekt geladen.", "graph")
+        return self._sfc_cursor
+
     def stateless_assignments(self):
         """Unveränderliche BOOL-Zuweisungen für den Offline-Übersetzungsvergleich."""
         if self.uses_locals:

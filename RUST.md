@@ -1646,6 +1646,44 @@ langsamer (2,98 → 3,02 bzw. 3,24 → 3,40 µs). Daher die konservative
 Schwelle von acht Stationen. Kein Nachweis für ARM, Raspberry Pi,
 PROFIBUS-Zykluszeiten oder Echtzeit.
 
+## SFC-Kanalprobe
+
+`sfc_profile.py --rust-scan` verwendet dieselbe
+[SFC-Schritttabelle](#sfc-schritttabelle) wie der Simulator.
+`sentinel_sfc_step_v1` berechnet in STOP für jeden Schritt beide
+Pegelvarianten. Nur die geprüfte, unveränderliche Tabelle wird gebunden.
+Kein FFI-Aufruf pro Bild. S7.I31 ist ein **Zielkanal**, kein 32. Bit des
+logischen 16-Bit-SFC-Worts. Die Kanaldatei legt im Beispiel fest, dass
+dieser Pegel auf S5.I0 erscheint.
+
+Python hält die geprüfte Projekt- und Kanalbindung, dekodiert die höchstens
+32 Stationsabbilder über `Plan.words` und vergleicht den Scan mit Aktionen und
+Kanten aus der V5-Datei direkt auf den Mischprofilworten. Die Gegenprüfung
+umfasst auch die vollständigen übernommenen Quellwörter vor der Projektion.
+Kein zweiter nativer Zustandsautomat, kein zusätzlicher ABI- oder Treiberpfad.
+Die bisherigen ST-Mischprofilscans können eine Schrittkette nicht ersetzen.
+
+Nach dem normalen lokalen Bibliotheksbau im Projektverzeichnis:
+`MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B bench_sfc_profile.py` (CPU anpassen).
+Linux x86-64, Python 3.14.10, rustc 1.100.1, optimierte Bibliothek.
+Median von vier Blöcken je Variante, Reihenfolge Python/Rust/Rust/Python
+zweimal. Pro Block 100, 20 bzw. 10 Folgen mit identischen Eingangsbytes.
+
+| Folge | Gesamt µs Python / Rust | Je Bild µs Python / Rust |
+| --- | ---: | ---: |
+| Beispiel, 7 Bilder | 262,06 / 301,71 | 10,86 / 10,28 |
+| Beispiel, 256 Bilder | 1 971,28 / 1 973,31 | 6,93 / 6,74 |
+| 32 Schritte, 125 virtuelle und 32 Zielstationen, 256 Bilder | 19 609,69 / 20 940,58 | 71,76 / 73,32 |
+
+Gesamt ab Projekt- und Kanalbytes im RAM, inklusive Laden des Projekts,
+Tabellenbindung und vollständiger Folge bis STOP, ohne Bibliotheksladen,
+Dateizugriff und Textausgabe. Je Bild: Folge ohne Projektaufbau und Bindung
+geteilt durch Bildzahl, inklusive Dekodierung, RUN/STOP, aller vollständigen
+`Runtime.scan()`-Aufrufe, Gegenprüfung und Rückzuordnung. Die Tabelle spart
+hier bei kleinen Abbildungen etwas Zeit je Bild, im großen Fall nicht.
+**Gesamt war Rust in allen drei Fällen langsamer.** Keine Aussage zu
+Raspberry Pi, Feldbus oder Echtzeit.
+
 ## SFC-Schritttabelle
 
 Im [SFC-Simulatorprofil V5](SFC.md) hat ein Schritt höchstens eine Aktion

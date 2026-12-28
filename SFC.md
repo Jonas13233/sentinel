@@ -57,6 +57,74 @@ Nach jeder Einstellung auf das stabile Bild warten. Beobachtet werden die **Soll
 | 2 | `2 Linksweg` / `3 Rechtsweg` | `4 Ende` / `4 Ende` | `Q0` / `Q1` |
 | 3 | `4 Ende` | `4 Ende` / `4 Ende` | `Q2` / `Q2` |
 
+## SFC mit Mischprofilkanälen erproben
+
+Die Offline-Probe liest das **unveränderte V5-Projekt** und eine separate
+[Kanaldatei](examples/schrittkette.kanaele.json). Sie startet für die ganze Folge
+einen eigenen Simulatorkern. Weder der offene Editor noch ein laufender
+Simulator werden benutzt. Keine Übertragung, keine ST-Ableitung, kein Buszugriff.
+
+Im Projektverzeichnis ausführen:
+
+```sh
+python3 -B sfc_profile.py examples/schrittkette.json examples/schrittkette.kanaele.json \
+  --bild S5:0000 S6:0000 S7:00000080 \
+  --bild S5:0000 S6:0000 S7:00000000 \
+  --bild S5:0100 S6:0000 S7:00000000 \
+  --bild S5:0000 S6:0000 S7:00000100 \
+  --bild S5:0000 S6:0000 S7:00000000 \
+  --bild S5:0100 S6:0000 S7:00000000 \
+  --bild S5:0000 S6:0000 S7:00000000
+```
+
+Jedes `--bild` ist **genau ein Scan**. Empfangsreihenfolge, niedrigstes Byte
+zuerst: `00000080` setzt S7.I31 (`Wahl`), `0100` setzt S5.I0 (`Weiter`),
+`00000100` setzt S7.I16 (`Reset`). Auch S6 braucht beide Eingangsbytes.
+Die Aktion gehört zum ausgeführten Schritt links vom Pfeil. Die rechte Seite
+nennt den Schritt für das **nächste** Bild.
+
+| Bild | Schritt → Folge | S5 Soll-QW | S6 Soll-QW | Bedeutung |
+| ---: | :--- | ---: | ---: | --- |
+| 1 | 1 → 2 | 0 | 0 | Links wählen, noch keine Aktion |
+| 2 | 2 → 2 | 0 | 32768 | Links halten (S6.Q15) |
+| 3 | 2 → 4 | 0 | 32768 | Weiter, noch Links |
+| 4 | 4 → 1 | 8 | 0 | Fertig (S5.Q3), Reset wirkt ab Bild 5 |
+| 5 | 1 → 3 | 0 | 0 | Rechts wählen |
+| 6 | 3 → 4 | 0 | 1 | Rechts (S6.Q0), Weiter |
+| 7 | 4 → 4 | 8 | 0 | Fertig halten |
+
+S7 hat **keine Ausgänge**, also auch kein Soll-QW 0. Die Schlusszeile meldet
+STOP mit Schritt 1 und zurückgesetzten Rechenwerten. Ein neuer Aufruf startet
+wieder im Initialschritt. Keine vorangestellte Nullrunde, kein Weiterschalten
+mehrerer Schritte im selben Bild, keine Zeitmessung: Die Bildnummer gibt nur
+die Reihenfolge vor. Der Bericht bestätigt weder Verdrahtung noch eine reale
+Ausgangsstellung.
+
+Für eigene Proben die Kanaldatei separat anlegen: `sentinel-profile-map` V1
+mit SHA-256 der **genauen Projektbytes**, Master, geordneter Stationsliste und
+`links` wie im Beispiel. Je Datei höchstens 64 KiB. Jedes verwendete Signal
+braucht ein Symbol und eine eindeutige Bindung, auch direkt adressierte
+Operanden. Symbolschreibweise in der Kanaldatei exakt übernehmen. Andere
+Symbole dürfen im Projekt stehen, nicht als unbenutzte Bindungen. Die
+Kanaldatei enthält den Zielplan; beide Dateiprüfsummen und die Zuordnungen
+mit dem beabsichtigten Stand vergleichen. Kein Herkunftsnachweis.
+
+1 bis 256 vollständige Bilder; pro Bild jede der 1 bis 32 Stationen genau
+einmal. Ident 23: zwei Eingangsbytes und 16 berechenbare Q-Bits. Ident 21:
+vier Eingangsbytes, keine Q-Bits. Nicht zugeordnete Eingänge bleiben im
+angezeigten IW erhalten, erreichen aber nicht die Kette. Unbelegte Q-Bits
+bleiben null. Fehlerprobe: Im letzten Bild `S7:0000` statt `S7:00000000`
+angeben. Die gesamte Folge wird vor RUN abgewiesen. Bei Scanfehler oder
+Abbruch wird STOP angefordert; es gibt keinen automatischen Wiederanlauf.
+Nur den vollständigen Bericht **mit Exit 0** verwenden. Bei Fehler (1),
+falschem Aufruf (2) oder unterbrochener Ausgabe alle Teilzeilen verwerfen.
+
+Optional `--rust-scan` mit [lokal gebauter Rust-Bibliothek](RUST.md#sfc-kanalprobe)
+ergänzen. Es wird eine geprüfte Schritttabelle verlangt, kein Ersatzlauf.
+Prüfungen: `python3 -B -m unittest test_sfc_profile` (native Fälle benötigen
+die Bibliothek). Die Probe prüft nur die eingegebene Folge, nicht alle
+möglichen Zustandsfolgen. Sie erstellt kein installierbares Mischprofil.
+
 ## Scan, Laufzustand und Fristen
 
 - Ein RUN-Scan nimmt ein vollständiges Eingangsabbild. Er beginnt mit einem genullten Ausgangsabbild, wertet die Aktion des Schritts zu Scanbeginn aus und schaltet danach höchstens eine Transition. Erst beim erfolgreichen Commit nach Zeit- und STOP-Generationsprüfung werden E/A und Folgeschritt gemeinsam übernommen. Ein Schritt ohne Nachfolger bleibt aktiv. Bei einem Scanfehler wird das neue Abbild verworfen, die bisherigen Eingänge bleiben erhalten, alle Sollausgänge gehen sofort auf 0 und die Kette geht in STOP zum Initialschritt zurück. Die Meldung `scan_error` bleibt bis zu explizitem RUN oder erfolgreichem Projektersatz erhalten.

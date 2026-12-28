@@ -170,17 +170,21 @@ def _fup_assignments(plan):
     return tuple(assignments)
 
 
-def _verified(source, mapping, *, kop=False, fup=False, rust_backend=None):
-    """Gemeinsame Bytebindung, Übersetzung und Gegenprüfung für CLI und Simulator."""
-    if kop and fup:
-        raise ValueError("Nur eine Grafiksprache wählen.")
-    kind = "KOP" if kop else "FUP" if fup else "ST"
+def _bound_mapping(source, mapping, kind):
     if type(source) is not bytes or not 1 <= len(source) <= MAX_FILE_BYTES:
         raise ValueError(f"{kind}-Projekt benötigt 1 Byte bis 64 KiB.")
     doc = _mapping(mapping)
     if doc["project_sha256"] != _digest(source):
         raise ValueError("Kanaldatei gehört nicht zur vorliegenden Projektdatei. Zuordnung erneut prüfen.")
-    plan = profile._plan(doc["master"], doc["stations"])
+    return doc, profile._plan(doc["master"], doc["stations"])
+
+
+def _verified(source, mapping, *, kop=False, fup=False, rust_backend=None):
+    """Gemeinsame Bytebindung, Übersetzung und Gegenprüfung für CLI und Simulator."""
+    if kop and fup:
+        raise ValueError("Nur eine Grafiksprache wählen.")
+    kind = "KOP" if kop else "FUP" if fup else "ST"
+    doc, plan = _bound_mapping(source, mapping, kind)
     try:
         runtime = decode_project(source)
         project = project_of(runtime)

@@ -1,0 +1,239 @@
+"""SFC V5 mit manuellen Mischprofil-Eingangsbildern prüfen. Kein Bus oder Export."""
+
+import argparse
+from pathlib import Path
+import sys
+from typing import NamedTuple
+
+from console_output import check_output, write_line
+from dp_profile import MAX_BYTES, _inputs
+from profile_map import _bound_mapping, _digest, _resolve, _same_words
+from project_store import MAX_FILE_BYTES, decode_project, parse_project_json, project_of
+from project_versions import read_regular_file
+from runner_preview import _bindings, _name
+from runtime import ScanError
+
+
+class Sample(NamedTuple):
+    executed: int
+    following: int
+    stations: tuple  # (Adresse, IW, berechnetes QW oder None bei reiner Eingangsstation)
+
+
+def _reference(graph, compiled, names, mapped):
+    """Aktionen und Kanten aus der Datei gegen den Scanplan und die Kanäle prüfen."""
+    symbols = {alias.upper(): key for key, alias in names.items()}
+    symbols.update({_name(key): key for key in names})
+    used = set()
+
+    def mismatch():
+        raise ValueError("SFC-Scanplan weicht von der Projektdatei ab.")
+
+    def signal(operand, port, resolved):
+        key = symbols.get(operand.upper())
+        if key is None:
+            raise ValueError(f"Für {operand} fehlen Symbol und explizite Zuordnung.")
+        if (key[1] != port or resolved != (key[0], key[2])
+                or any(type(v) is not int for v in resolved)):
+            mismatch()
+        if key not in mapped:
+            raise ValueError(f"Zuordnung für {names[key]} ({_name(key)}) fehlt.")
+        used.add(key)
+        return mapped[key]
+
+    steps = graph["steps"]
+    if (type(compiled.initial) is not int or len(steps) != len(compiled.steps)
+            or any(type(k) is not int for k in compiled.steps)):
+        mismatch()
+    edges = {step["id"]: [] for step in steps}
+    for transition in graph["transitions"]:
+        edges[transition["from"]].append(transition)
+    reference = {}
+    for step in steps:
+        key = step["id"]
+        if key not in compiled.steps or step["initial"] != (key == compiled.initial):
+            mismatch()
+        action, outgoing = compiled.steps[key]
+        if (step["action"] is None) != (action is None) or len(edges[key]) != len(outgoing):
+            mismatch()
+        output = None if action is None else signal(step["action"], "Q", action)
+        branches = []
+        for edge, (target, operand, inverse) in zip(edges[key], outgoing):
+            if type(target) is not int or edge["to"] != target or edge["negated"] is not inverse:
+                mismatch()
+            address, _, mask = signal(edge["operand"], "I", operand)
+            branches.append((address, mask, inverse, target))
+        reference[key] = output, tuple(branches)
+    unused = mapped.keys() - used
+    if unused:
+        raise ValueError(f"Bindung für {names[min(unused)]} wird in der Schrittkette nicht verwendet.")
+    return reference
+
+
+class _Probe:
+    """Ein privater V5-Kern pro Folge. Keine Installation oder Anbindung an einen Treiber."""
+
+    def __init__(self, source, mapping, rust_backend):
+        doc, self.plan = _bound_mapping(source, mapping, "SFC")
+        try:
+            self.core = decode_project(source)
+            self.generation = self.core.stop_generation
+            compiled = self.core.sfc_plan()
+            project = project_of(self.core)
+            if parse_project_json(source.decode("utf-8")) != {"version": 5, **project}:
+                raise ValueError("SFC-Projekt weicht nach dem Laden ab.")
+        except (UnicodeError, RecursionError) as exc:
+            raise ValueError("Ungültiges UTF-8-SFC-Projekt.") from exc
+        mapped, names = _bindings(doc["links"], project["symbols"], _resolve(self.plan))
+        # Der Referenzpfad darf einen vertauschten Zielkanal des Resolvers
+        # nicht als Sollwert übernehmen. Direkt mit der Kanaldatei vergleichen.
+        by_name = {s["name"]: (s["address"], s["port"], 1 << s["bit"]) for s in project["symbols"]}
+        for link in doc["links"]:
+            source_key = by_name.get(link["symbol"])
+            if (source_key is None or names.get(source_key) != link["symbol"]
+                    or mapped.get(source_key) != (link["address"], link["port"], 1 << link["bit"])):
+                raise ValueError("SFC-Zuordnung weicht von der Kanaldatei ab.")
+        self.steps = _reference(project["graph"], compiled, names, mapped)
+        self.initial = compiled.initial
+        self.inputs = []
+        self.outputs = []
+        self.links = []
+        for key, target in mapped.items():
+            src, port, mask = key
+            address, _, bit = target
+            self.links.append(f"{names[key]} · {_name(key)} → {_name(target)}")
+            if port == "I":
+                self.inputs.append((address, bit, src, mask))
+            else:
+                self.outputs.append((src, mask, address, bit))
+        self.zeros = {a: 0 for a, layout in self.plan.stations if layout.output_bytes}
+        if rust_backend is not None and not (self.core.enable_rust_scan(rust_backend)
+                                             and self.core.sfc_table_bound):
+            raise ValueError("Rust-SFC-Tabelle nicht verfügbar. Kein Ersatzlauf.")
+
+    def _running(self):
+        if self.core.mode != "RUN" or self.core.stop_generation != self.generation:
+            raise ScanError("STOP während der SFC-Probe.")
+
+    def _scan(self, words, active, index):
+        self._running()
+        inputs = dict.fromkeys(self.core.addresses, 0)
+        for address, bit, src, mask in self.inputs:
+            if words[address] & bit:
+                inputs[src] |= mask
+
+        # Referenz auf den Mischprofilworten, nicht auf den umgesetzten
+        # Simulator-IW. Die Aktion gehört noch zum bisherigen Schritt.
+        action, transitions = self.steps[active]
+        following = active
+        for address, bit, inverse, target in transitions:
+            if bool(words[address] & bit) != inverse:
+                following = target
+                break
+        expected = self.zeros.copy()
+        if action is not None:
+            expected[action[0]] = action[2]
+
+        outputs = self.core.scan(inputs.copy(), now_ns=index)
+        self._running()
+        position = self.core.sfc_position()
+        if position != (following, active) or any(type(v) is not int for v in position):
+            raise ScanError(f"Bild {index + 1}: SFC-Schrittfolge nicht bestätigt.")
+        held = self.core.station_words()
+        if (not _same_words({a: iw for a, iw, _ in held}, inputs)
+                or not _same_words(outputs, {a: qw for a, _, qw in held})):
+            raise ScanError(f"Bild {index + 1}: SFC-Prozessabbild nicht bestätigt.")
+        # Vor dem Weglassen unbenutzter Bits auch das gesamte Quell-Q prüfen.
+        calculated = self.zeros.copy()
+        remaining = outputs.copy()
+        for src, mask, address, bit in self.outputs:
+            if remaining[src] & mask:
+                calculated[address] |= bit
+                remaining[src] ^= mask
+        if any(remaining.values()) or calculated != expected:
+            raise ScanError(f"Bild {index + 1}: SFC-Ausgangsaktion nicht bestätigt.")
+        return Sample(active, following, tuple((a, words[a], calculated.get(a)) for a in self.plan.addresses))
+
+    def run(self, images):
+        if type(images) not in (tuple, list) or not 1 <= len(images) <= 256:
+            raise ValueError("1 bis 256 vollständige Eingangsbilder erforderlich.")
+        # Alle Bilder vor RUN in eigene Wörter übernehmen. Keine implizite Nullrunde.
+        snapshots = [self.plan.words(image) for image in images]
+        active = self.initial
+        samples = []
+        try:
+            self.core.set_mode("RUN", expected_stop_generation=self.generation)
+            for index, words in enumerate(snapshots):
+                sample = self._scan(words, active, index)
+                samples.append(sample)
+                active = sample.following
+            self._running()
+        finally:
+            try:
+                self.core.set_mode("STOP")
+            except KeyboardInterrupt:
+                # Ein einzelnes Ctrl+C kann auch das Rücksetzen selbst
+                # unterbrechen. Nur den STOP nachholen, niemals einen Scan.
+                self.core.set_mode("STOP")
+                raise
+            if (self.core.mode != "STOP" or self.core.sfc_position() != (self.initial, None)
+                    or any(qw for _, _, qw in self.core.station_words())):
+                raise ScanError("STOP nach SFC-Probe nicht bestätigt.")
+        if self.core.stop_generation != self.generation + 1:
+            raise ScanError("Zusätzlicher STOP während der SFC-Probe.")
+        return tuple(samples)
+
+
+def probe(source, mapping, images, *, rust_backend=None):
+    """Folge vollständiger {Adresse: Eingangsbytes}-Abbilder, Rückgabe erst nach STOP."""
+    return _Probe(source, mapping, rust_backend).run(images)
+
+
+def _report(job, samples, source, mapping):
+    lines = [f"SFC V5 · Offline-Probe · Master {job.plan.master} · kein Buszugriff",
+             "Schrittauswertung: " + ("in STOP geprüfte Rust-Tabelle" if job.core.native_scan_bound else "Python"),
+             f"Projekt SHA-256: {_digest(source)}", f"Kanaldatei SHA-256: {_digest(mapping)}",
+             *job.links, "Nur Rechenwerte · keine Übertragung oder Ausgangsfreigabe."]
+    for number, sample in enumerate(samples, 1):
+        words = [f"S{a} IW={iw} " + ("ohne Q" if qw is None else f"Soll-QW={qw}")
+                 for a, iw, qw in sample.stations]
+        lines.append(f"#{number} Schritt {sample.executed} → {sample.following} · " + " · ".join(words))
+    lines.append(f"STOP · zurück auf Schritt {job.initial} · alle berechneten Ausgänge 0.")
+    return "\n".join(lines)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("project", type=Path, help="SFC-Projekt V5")
+    parser.add_argument("channels", type=Path, help="Zugehörige Kanaldatei sentinel-profile-map V1")
+    parser.add_argument("--bild", action="append", nargs="+", required=True, metavar="S5:HEX",
+                        help="Einmal je Scan: vollständige Eingangsbytes in Empfangsreihenfolge")
+    parser.add_argument("--rust-scan", action="store_true", help="Rust-SFC-Schritttabelle verlangen")
+    args = parser.parse_args(argv)
+    output = sys.stdout
+    try:
+        check_output(output)
+        source = read_regular_file(args.project, MAX_FILE_BYTES)
+        mapping = read_regular_file(args.channels, MAX_BYTES)
+        backend = None
+        if args.rust_scan:
+            from rust_scan import RustScan
+            backend = RustScan()
+        job = _Probe(source, mapping, backend)
+        if len(args.bild) > 256 or any(len(row) != len(job.plan.stations) for row in args.bild):
+            raise ValueError("1 bis 256 Bilder mit genau einer Angabe je Station erforderlich.")
+        images = [_inputs(row, job.plan) for row in args.bild]
+        samples = job.run(images)
+        write_line(output, _report(job, samples, source, mapping))
+    except (OSError, ValueError, ScanError, KeyboardInterrupt) as exc:
+        try:
+            if sys.stderr is not None:
+                print(f"SFC-Probe nicht bestätigt. Bericht verwerfen. {exc}", file=sys.stderr, flush=True)
+        except (OSError, ValueError):
+            pass
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -937,6 +937,15 @@ Eingangsstationen. Ein unerwartetes Sollbit dort ist ein Scanfehler und
 beendet den Prüflauf. Im getrennten Nullversuch gelten weiterhin die
 Abschlussregeln und die Wiederanlaufsperre.
 
+## Schrittkette mit Mischprofilkanälen prüfen
+
+Für **SFC V5** gibt es eine [separate Offline-Bildfolge](SFC.md#sfc-mit-mischprofilkanälen-erproben)
+mit `sfc_profile.py` und `examples/schrittkette.kanaele.json`. Die Kanaldatei
+verwendet dasselbe Format wie KOP/FUP, aber der Zustand bleibt über alle
+Bilder im V5-Kern erhalten. Die berechneten Zielwörter sind reine
+Vergleichswerte. Kein ST-Export, keine Übernahme in die STOP-Konsole und
+kein SFC-Betrieb im Mischprofildienst.
+
 ## Symbolisches ST als Mischprofil exportieren
 
 Nur Offline-Übersetzung. Anders als beim [festen Runner](KANALZUORDNUNG.md)

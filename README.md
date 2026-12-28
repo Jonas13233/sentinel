@@ -364,7 +364,10 @@ V5 führt nur den Graphen aus, höchstens einen Übergang pro Scan. Der Editor
 unterscheidet den für die Ausgänge **ausgewerteten** Schritt vom Schritt für
 den **Folgezyklus**; die Browseranzeige kann Übergangsscans überspringen.
 SFC läuft nur im Simulator. Siehe [SFC: grafischer Nachbau, Signalfolge,
-Diagnose und API](SFC.md).
+Diagnose und API](SFC.md). Mit `sfc_profile.py` lässt sich dieselbe Kette
+[offline mit Mischprofilkanälen erproben](SFC.md#sfc-mit-mischprofilkanälen-erproben):
+pro Eingangsbild ausgeführter Schritt, Folgeschritt und berechnete Zielwörter.
+Keine ST-Übersetzung oder Busfreigabe.
 
 ## Scan-Kern offline ausprobieren
 
