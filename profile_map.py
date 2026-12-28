@@ -84,6 +84,35 @@ def _kop_assignments(rungs):
     return tuple(assignments)
 
 
+def _check_kop_plan(source, project, plan):
+    """Kontakte und Verzweigungen direkt gegen die V3-Datei prüfen, nicht gegen erzeugtes ST."""
+    def mismatch():
+        raise ValueError("KOP-Scanplan weicht von der Projektdatei ab. Kein Export.")
+
+    def paired(original, compiled):
+        if len(original) != len(compiled):
+            mismatch()
+        return zip(original, compiled)
+
+    def signal(operand, station, port, mask):
+        name = operand.upper()
+        if (type(station) is not int or type(mask) is not int or not 0 < mask <= 32768
+                or mask & (mask - 1) or aliases.get(name, name) != _name((station, port, mask))):
+            mismatch()
+
+    if parse_project_json(source.decode("utf-8")) != {"version": 3, **project}:
+        mismatch()
+    aliases = {s["name"].upper(): f"S{s['address']}.{s['port']}{s['bit']}" for s in project["symbols"]}
+    for rung, (station, mask, sections) in paired(project["graph"]["rungs"], plan):
+        signal(rung["coil"], station, "Q", mask)
+        for section, branches in paired(rung["sections"], sections):
+            for branch, contacts in paired(section["branches"], branches):
+                for contact, (address, bit, negated) in paired(branch, contacts):
+                    if contact["negated"] is not negated:
+                        mismatch()
+                    signal(contact["operand"], address, "I", bit)
+
+
 def _check_fup_plan(source, project, plan):
     """Plan auf die ursprünglichen Blöcke, Pinverbindungen und Operanden zurückführen."""
     def mismatch():
@@ -156,7 +185,9 @@ def _verified(source, mapping, *, kop=False, fup=False, rust_backend=None):
         runtime = decode_project(source)
         project = project_of(runtime)
         if kop:
-            instructions = _kop_assignments(runtime.kop_plan())
+            rungs = runtime.kop_plan()
+            _check_kop_plan(source, project, rungs)
+            instructions = _kop_assignments(rungs)
         elif fup:
             blocks = runtime.fup_plan()
             _check_fup_plan(source, project, blocks)
@@ -246,16 +277,16 @@ def _coil_tables(rungs, inputs):
     return tables
 
 
-def _compare_kop(job):
+def _kop_tables(job):
     """Alle belegten Eingänge variieren, keine Masken aus dem Zieltext ableiten."""
     rungs = job.runtime.kop_plan()
     inputs = sorted({(station, "I", bit) for _, _, sections in rungs for branches in sections
                      for contacts in branches for station, bit, _ in contacts})
     coils = [(station, "Q", bit) for station, bit, _ in rungs]
-    return _compare_images(job, "KOP", 3, inputs, coils, _coil_tables(rungs, inputs))
+    return inputs, coils, _coil_tables(rungs, inputs)
 
 
-def _compare_fup(job):
+def _fup_tables(job):
     """Erwartete OUT-Spalten direkt im Blockplan, ohne ST-Entfaltung oder Scan-ABI."""
     plan = job.runtime.fup_plan()
     inputs = sorted({(args[0], "I", args[1]) for _, kind, args in plan if kind == "IN"})
@@ -276,7 +307,15 @@ def _compare_fup(job):
             tables.append(values[driver])
         else:
             raise ValueError("Unbekannter FUP-Block. Kein Export.")
-    return _compare_images(job, "FUP", 4, inputs, coils, tables)
+    return inputs, coils, tables
+
+
+def _compare_kop(job):
+    return _compare_images(job, "KOP", 3, *_kop_tables(job))
+
+
+def _compare_fup(job):
+    return _compare_images(job, "FUP", 4, *_fup_tables(job))
 
 
 def _compare_images(job, language, version, inputs, coils, tables):

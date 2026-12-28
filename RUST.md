@@ -227,8 +227,12 @@ pro Spule: ein Bit je Eingangsmaske, unabhängig von Postfix, Zielparser
 und nativem Auswerter. Der Vergleich prüft beide Sollabbilder gegen
 diese Tabellen. Im Fehlertest mit absichtlich auf XOR geänderter
 ODER-Codierung in beiden Rust-Pfaden scheitert der Export bei Maske 3.
-Der KOP-Quellcompiler und die vom Nutzer gewählte Kanalzuordnung bleiben
-gemeinsame Voraussetzungen, keine Aussage über deren physische Richtigkeit.
+Zusätzlich vergleicht `_check_kop_plan` jede Spule, die Abschnitts- und
+Zweigstruktur, Kontakte, Aliasauflösung und Negation mit der V3-Datei.
+Ein künstlich invertierter Öffner im gemeinsamen Scanplan konnte vorher
+16 von 16 Bildern bestätigen und dabei fälschlich Maske 11 statt 3
+einschalten. Jetzt scheitert bereits die Übersetzung. Die physische
+Richtigkeit der vom Nutzer gewählten Kanalzuordnung bleibt ungeprüft.
 
 Nach lokalem Bau:
 
@@ -266,6 +270,59 @@ drei Messungen langsamer. Bei zwölf Eingängen wurde der Zielscan damit
 schneller, der KOP-Scan langsamer. Der kleine Unterschied der gesamten
 Vorschau liegt hier innerhalb der Streuung der beiden Python-Varianten.
 Keine Messung am Pi, am Bus oder unter Echtzeitbedingungen.
+
+## Historische Grafikpakete nachrechnen
+
+[`profile_replay.py`](PROFIBUS.md#signalfolgen-eines-grafikpakets-nachrechnen)
+verwendet mit `--rust-scan` dieselben optionalen Rust-Kerne für Grafik
+und übersetztes ST wie die Vorschau. Die Python-Seite prüft die beiden
+kopierten Zeilen, die drei Dateien und die vollständige Zeitfolge.
+Sie ordnet die Eingangsbits zurück, vergleicht beide Ausführungen mit den
+unabhängigen Spaltentabellen und verwirft den Bericht bei einem internen
+Widerspruch. Das bleibt außerhalb der gemeinsam genutzten Rust-Logik,
+damit ein identischer falscher Opcode in beiden Kernen erkennbar ist.
+Keine weitere ABI, keine native Gerätefreigabe.
+
+Nach dem lokalen Bau:
+
+```sh
+python3 -B -m unittest test_graph_replay test_profile_replay test_graph_package
+taskset -c 3 python3 -B bench_graph_replay.py
+taskset -c 3 python3 -B bench_kop_profile.py
+taskset -c 3 python3 -B bench_kop_profile.py --fup
+```
+
+Lokale x86-64-Mediane, Python 3.14.10, Rust 1.100.1, optimierter
+Bibliotheksbau mit einer Codegen-Einheit. Sechs rotierende und umgekehrte
+Blöcke, gleiche Eingaben für **Python / Automatik / Rust erzwungen**.
+Die letzte Spalte misst vollständige `replay_graph()`-Aufrufe einschließlich
+Paketprüfung, Übersetzung, Tabellen, beider Scanpfade, Vergleich, Aufbereitung
+der Symbolfolgen und STOP. 85 Aufrufe je Block bei sechs Runden, zwei bei
+256 Runden. Keine Datei- oder Terminalausgabe und kein Bibliotheksladen.
+Die mittleren Spalten sind separate Messungen aus `bench_kop_profile.py`
+über sämtliche Eingangsmasken derselben Projekte. Vollständige
+`Runtime.scan()` bzw. `ProfileScan.evaluate(..., with_inputs=True)` mit
+Datenübergabe, **nicht** nur der native Funktionsaufruf.
+
+| Projekt / Verlaufsrunden | Grafik µs | ST-Ziel µs | Nachrechnung ms |
+|---|---|---|---|
+| KOP-Beispiel / 6 | 2,247 / 2,268 / 3,087 | 4,446 / 4,400 / 4,926 | 0,372 / 0,404 / 0,500 |
+| KOP 1024 Kontakte / 256 | 66,261 / 19,757 / 19,351 | 221,495 / 10,863 / 10,813 | 96,369 / 19,807 / 19,365 |
+| FUP-Beispiel / 6 | 2,155 / 1,870 / 3,247 | 5,089 / 4,571 / 5,621 | 0,408 / 0,418 / 0,487 |
+| FUP 64 Blöcke, 15 OUT / 256 | 5,532 / 3,617 / 3,724 | 123,715 / 8,064 / 8,265 | 40,338 / 10,834 / 11,111 |
+
+Bei den kleinen Beispielen bleibt die Automatik beidseitig bei Python.
+Schon die Auswahl kostet hier Zeit, erzwungenes Rust ist nochmals langsamer.
+Bei den großen Plänen wählt sie auf beiden Seiten Rust. Die 256 Runden
+decken alle Belegungen der acht Eingänge ab. Kein Raspberry-Pi-, Bus- oder Echtzeitnachweis.
+
+Die zusätzliche Kontrolle der KOP-Struktur kostet Zeit: Auf derselben
+CPU mit der Datei `profile_map.py` aus `4bbf834` und der neuen Fassung,
+sonst identische Python-Module und Eingabebytes, acht Blöcke mit
+wechselnder Reihenfolge zu je 32 Aufrufen von
+`graph_export_bytes(source, channels, "KOP")`. Median alt → neu beim
+Beispiel 0,141 → 0,164 ms, bei `wide(16)` 5,736 → 6,329 ms.
+Das sind statische Übersetzungen in STOP, keine Zykluszeiten.
 
 ## Grafische Quellen mit dem RAM-Ziel vergleichen
 

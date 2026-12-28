@@ -439,10 +439,11 @@ class GraphService(unittest.TestCase):
                 row["bit"] = 0
         data = source, canonical_json(doc)
         _, _, t.path = write(t.path.parent, graph, preview, data)
-        digest = sha256(t.path.read_bytes()).hexdigest()
+        original = t.path.read_bytes()
+        digest = sha256(original).hexdigest()
         args = ["--rust-scan", *service.ARGS] if native else service.ARGS
         code, result, err, asks, opens = t.invoke(
-            package=True, package_command=language + "-paket-pruefen", args=args,
+            package=True, package_command=language + "-paket-pruefen", args=args, copy_stand=True,
             command=b"stop\n" if stop else b"stand\n", answer=service.CODE if wrong else None)
         self.assertIn(language.upper() + "-Paket", result)
         if native:
@@ -463,6 +464,20 @@ class GraphService(unittest.TestCase):
         else:
             self.assertIn(f"berechnet={expected}", result)
             self.assertEqual(result.splitlines()[-1].split()[3:], [service.STAND, "2", digest, digest])
+            # RAM-Kopie und Bericht stammen aus demselben tatsächlichen
+            # Konsolendialog. Die Datei wurde im Doppel inzwischen ersetzt.
+            from profile_replay import replay_graph
+            lines = result.splitlines()
+            header, = (line for line in lines if line.startswith("SENTINEL-GRAFIKPAKET "))
+            start, = (i for i, line in enumerate(lines) if line.startswith("#1 +"))
+            history = ("\n".join([header, *lines[start:]]) + "\n").encode()
+            files = (*data, original)
+            summary, signals = replay_graph(language.upper(), files, history,
+                                            rust_backend=RustScan() if native else None)
+            self.assertEqual((summary.rounds, summary.words, summary.differences), (2, 4, 0))
+            self.assertIn("Grafik/ST 10 · Bericht 10", signals)
+            with self.assertRaisesRegex(ValueError, "Kopien"):
+                replay_graph(language.upper(), (*data, t.path.read_bytes()), history)
 
     def test_explicit_separate_confirmation_and_stop(self):
         for language, graph, preview, _ in CASES:

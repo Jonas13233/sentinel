@@ -645,6 +645,9 @@ zwei Signalspuren und die Startabstände. Zum Ausprobieren ohne Bus gibt
 es einen [synthetischen Verlauf](examples/mischprofil.verlauf.txt).
 Mit `profile_replay.py` lassen sich alle Ausgangswörter
 [lokal nachrechnen](PROFIBUS.md#historische-rechenwerte-lokal-nachrechnen).
+Für vollständige KOP- und FUP-Pakete zeigt die
+[Nachrechnung mit Quellsymbolen](PROFIBUS.md#signalfolgen-eines-grafikpakets-nachrechnen)
+die Eingangsfolge je Symbol und stellt Grafik, ST und Bericht gegenüber.
 Das ist kein Online-Status oder Nachweis der physischen Ausgänge.
 
 Für den **Runner-Festplan V2** gibt es eine eigene lokale Zuordnung.
@@ -1545,8 +1548,8 @@ Inbetriebnahme. Für die Beispiele hier den Hardware-Prüfstand nicht öffnen.
   Der echte CLI-Schalter `--shadow` startet dagegen aktive Buskommunikation.
 - `python3 -B -m unittest test_dp_profile test_rust_dp`: Offline-Mischprofil, Masterkonflikte,
   Signalfolge und alle 32 Eingangsbits ohne Bus oder Adapter.
-- `python3 -B -m unittest test_profile_replay`: lokale Nachrechnung, Zeitgrenzen,
-  Wortbreiten, Abweichungen und Abbruch ohne Bus.
+- `python3 -B -m unittest test_profile_replay test_graph_replay`: lokale Nachrechnung,
+  Grafikpaketbindung, Zeitgrenzen, Wortbreiten, Abweichungen und Abbruch ohne Bus.
 - `python3 -B -m unittest test_graph_comparison test_profile_package test_profile_console test_shadow_service`:
   Übernahme und Vergleich im RAM, erneute Übersetzung, alte Stände, getrennte
   Bestätigung und STOP mit Testdateien und Speichertransport.

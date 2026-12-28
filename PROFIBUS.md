@@ -1797,6 +1797,94 @@ Nachrechnung bestehen. Geprüft wird die Konsistenz mit der heutigen
 Python-Auswertung, nicht die Herkunft der Daten, ein tatsächlicher
 Busbefehl oder die Stellung eines Kontakts.
 
+### Signalfolgen eines Grafikpakets nachrechnen
+
+Welche Eingänge des Kontakt- oder Funktionsplans waren in jeder Runde
+gesetzt? Passt der protokollierte Rechenwert zur Spule oder zum OUT?
+Die Grafik-Nachrechnung verwendet dafür das **vollständige Paket** und
+eine zusätzliche Zeile aus der STOP-Konsole. Sie braucht weder einen
+laufenden Dienst noch einen Adapter.
+
+**Zwei künstliche Beispiele ohne Bus.** Erst die [KOP-Vorschau](#kontaktplan-als-mischprofil-prüfen)
+bzw. [FUP-Vorschau](#funktionsplan-als-mischprofil-prüfen) prüfen und wie
+dort beschrieben mit der angezeigten Prüfsumme in einen eigenen neuen
+Ordner exportieren. Im jeweiligen Terminal ist `$ziel` der Ordner mit
+dem gerade erzeugten `mischprofil.shadow.json`. Die gleichnamige Datei
+aus `examples/` gehört **nicht** zu diesen Paketen. Falls die beiden
+Quelldateien schon im Ordner liegen, deren Inhalt prüfen statt sie
+zu überschreiben.
+
+KOP mit [kontaktplan.verlauf.txt](examples/kontaktplan.verlauf.txt):
+
+```sh
+test -n "$ziel" && test -f "$ziel/mischprofil.shadow.json" &&
+cp -n examples/kontaktplan.json examples/kontaktplan.kanaele.json "$ziel/" &&
+python3 -B profile_replay.py --kop-paket "$ziel" examples/kontaktplan.verlauf.txt
+```
+
+FUP in einem **separaten** Ordner mit [funktionsplan.verlauf.txt](examples/funktionsplan.verlauf.txt):
+
+```sh
+test -n "$ziel" && test -f "$ziel/mischprofil.shadow.json" &&
+cp -n examples/funktionsplan.json examples/funktionsplan.kanaele.json "$ziel/" &&
+python3 -B profile_replay.py --fup-paket "$ziel" examples/funktionsplan.verlauf.txt
+```
+
+Beide Beispiele verwenden dieselben Eingänge bei 0, 40, 90, 150, 200
+und 250 ms. Die IDs sind künstlich. Erwartet: je **6 Rechenrunden,
+12 Ausgangswörter, 0 abweichend**. Jede Ziffer bezeichnet eine Runde,
+von links nach rechts. Die Pfeile zeigen die Richtung der Zuordnung:
+
+| Signal | KOP | FUP |
+|---|---|---|
+| S5.I0 ← S7.I31 | Start `011100` | Wahl `011100` |
+| S5.I1 ← S5.I0 | Freigabe `011000` | Links `011000` |
+| S5.I2 ← S7.I16 | Hand `000110` | Rechts `000110` |
+| S5.I3 ← S6.I15 | Sperre `001000` | nicht belegt |
+| Lampe S5.Q0 → S6.Q15 | `010100` | `011010` |
+
+In Runde 3 unterbricht der Öffner **Sperre** den KOP-Pfad. FUP verwendet
+dieses Bit nicht und wählt **Links**. In Runde 4 ist **Hand** aktiv,
+während FUP weiterhin das jetzt ausgeschaltete **Links** auswählt.
+In einer **Kopie** des KOP-Beispiels bei `#2` den Wert `berechnet=32768`
+durch `berechnet=1` ersetzen. Ergebnis: Exit 3, ein abweichendes Wort
+(S6, Q0 und Q15), Lampe `Grafik/ST 010100 · Bericht 000100`. Auch ein
+falsches Bit ohne Quellsymbol zählt im Wortvergleich.
+
+**Eigene Kopie:** Nur bei vollständig erfolgreichem Abschluss verwenden.
+Die Datei für diesen CLI-Modus besteht aus:
+
+1. Genau der `SENTINEL-GRAFIKPAKET`-Zeile aus [`stand`](#grafikpaket-in-der-stop-konsole)
+   nach der Übernahme, vor dem Versuch. Kein Zielvergleich und kein V2-Beleg.
+2. Direkt darunter den Zeilen `#1` bis zur letzten Rechenrunde und der
+   abschließenden Zeile `SENTINEL-MISCHLAUF`. Keine Überschriften,
+   Leerzeilen oder weiteren Meldungen. Für die bisherige Browser-Nachschau
+   weiterhin nur den Teil ab `#1` verwenden.
+
+Je Datei höchstens 64 KiB, UTF-8, Verlauf mit LF oder CRLF. Nur reguläre
+Dateien in einem vertrauenswürdigen, unveränderten Ordner verwenden;
+die Lesevorgänge sind kein atomarer Schnappschuss. Betriebsdaten nicht
+ins Repository übernehmen. Paketzeile, Sprache, RAM-ID und alle drei
+Dateien müssen zueinander passen. Beide Zielhashes des Laufbelegs müssen
+zum bytegleichen, neu übersetzten ST-Export gehören. Bei Abweichung
+oder ungültiger Runde: Exit 1 ohne Teilvergleich. Ein Dateiaufruf mit
+`-` statt RAM-ID genügt nicht.
+
+Zwei private Kerne rechnen die protokollierten Runden, nicht hypothetische
+Zwischenwerte. Das Grafikprogramm erhält nur zugeordnete Eingänge,
+der ST-Kern die vollständigen Stationswörter. Beide Ergebnisse müssen
+auch mit den unabhängigen Solltabellen für diese Belegungen übereinstimmen.
+Erst danach werden die berichteten Rechenwörter verglichen. Beide Kerne
+enden in STOP. Die Nachrechnung ersetzt nicht die Prüfung aller Masken
+vor Übernahme. Optional nach [lokalem Rust-Bau](RUST.md#bauen-und-prüfen)
+`--rust-scan` ergänzen. Die Ausgabe nennt für Grafik und Ziel getrennt
+den tatsächlich gewählten Kern.
+
+**Grenze:** Die beiden Kennzeilen binden keine Messwerte. Gleiche
+Dateihashes und RAM-IDs bestätigen weder die Herkunft der Kopie noch
+einen aktuellen RAM-Stand. Eine Folge von Rechenwerten ist weder ein
+gesendetes Ausgangsbild noch eine physische Rückmeldung.
+
 ## Ablauf
 
 ### Wiederanlaufsperre des festen Runners
