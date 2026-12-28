@@ -53,7 +53,8 @@ class Harness(unittest.TestCase):
         def drive(*args, **kwargs):
             return run(*args, clock=bus.clock, pause=bus.pause, **kwargs)
 
-        with (patch.object(signal, "signal", install), patch.object(Path, "is_char_device", return_value=True),
+        with (TemporaryDirectory() as root, patch.object(dp, "_LOCK_ROOT", Path(root)),
+              patch.object(signal, "signal", install), patch.object(Path, "is_char_device", return_value=True),
               patch.object(dp, "open_bus", dp.open_bus if driver else opening), patch.object(dp, "run", drive),
               redirect_stdout(out), redirect_stderr(err)):
             try:

@@ -184,6 +184,7 @@ class ShadowTests(unittest.TestCase):
                 return code
 
             with (patch.object(Path, "is_char_device", return_value=True),
+                  patch.object(dp, "_LOCK_ROOT", Path(tmp)),
                   patch.object(dp, "open_bus", return_value=nullcontext(self.bus)) as opening,
                   patch.object(dp, "run", drive), patch.object(dp.signal, "signal"),
                   redirect_stdout(out), redirect_stderr(io.StringIO())):

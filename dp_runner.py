@@ -7,7 +7,7 @@ Busvalidierung bleiben reale Mehrstationen-Sollausgänge gesperrt.
 """
 
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import json
 import math
 import os
@@ -18,6 +18,7 @@ from tempfile import NamedTemporaryFile
 from time import monotonic, sleep, time
 
 from project_store import build_runtime
+from restart_lock import restart_lock
 from runner_shadow import ShadowTrace
 
 
@@ -33,6 +34,8 @@ SYNC_SECONDS = 4.0
 INPUT_TIMEOUT = 0.30
 ZERO_SECONDS = 0.60
 MAX_PROJECT_BYTES = 65536
+_LOCK_ROOT = Path("/var/lib/sentinel-dp-runner")
+_LOCK_NAME = ".sentinel-dp-runner.lockout"
 _VAR_UNSUPPORTED = (
     "VAR-Deklarationen sowie eigene Definitionen mit FUNCTION oder FUNCTION_BLOCK "
     "sind im PROFIBUS-DP-Runner nicht erlaubt."
@@ -664,46 +667,74 @@ def main(argv=None):
     def stop_requested():
         return stopped
 
-    selection = None
     message = None
     final_status = {}
-    handlers = {sig: signal.signal(sig, request_stop) for sig in (signal.SIGINT, signal.SIGTERM)}
+    code = 1
+
+    def attempt(arm):
+        nonlocal code, message
+        selection = None
+        with ExitStack() as handlers:
+            for sig in (signal.SIGINT, signal.SIGTERM):
+                previous = signal.signal(sig, request_stop)
+                handlers.callback(signal.signal, sig, previous)
+            if args.rust_scan:
+                from rust_scan import RustScan
+                native = runtime.enable_rust_scan(RustScan(), verify_dp_words=True)
+                selection = "Rust" if native else "Python (unterhalb der Rust-Schwelle)"
+            if stopped:
+                raise RunnerError("Abbruchsignal vor Busöffnung.")
+            arm()
+            if stopped:
+                raise RunnerError("Abbruchsignal vor Busöffnung. DP-Runner bleibt gesperrt.")
+            try:
+                with open_bus(str(port), addresses, stop_requested=stop_requested) as bus:
+                    code, message = run(bus, runtime, addresses, args.duration,
+                                        enable_outputs=args.enable_outputs, publish=publish,
+                                        publish_final=final_status.update if publish is not None else None,
+                                        shadow=shadow, stop_requested=stop_requested)
+            except _FAILURES as exc:
+                code = 1
+                if message is None:
+                    message = f"PROFIBUS-Fehler: {_reason(exc)}"
+                else:
+                    message += f" Fehler beim Schließen des Adapters: {_reason(exc)}"
+        if stopped and code == 0:
+            code, message = 1, f"{message} Abbruchsignal erhalten."
+        if code:
+            message += " DP-Runner bleibt gesperrt. Vor Ort prüfen."
+        if final_status:
+            # Noch unter der Sperre schreiben. Der Zeitstempel bleibt der
+            # Aufnahmezeitpunkt vor dem Schließen des Adapters.
+            final_status["message"] = message
+            try:
+                publish(final_status)
+            except _FAILURES as exc:
+                if not code:
+                    message += " DP-Runner bleibt gesperrt. Vor Ort prüfen."
+                code, message = 1, f"{message} Abschlussfehler: {_reason(exc)}"
+
+        # Auch eine abgebrochene oder blockierte Ausgabe darf keinen
+        # nachfolgenden Start freigeben. Erst nach dem Adapterabschluss.
+        print(message, file=sys.stderr if code else sys.stdout, flush=True)
+        if selection is not None:
+            print("Scankern für den Prüfbetrieb:", selection, flush=True)
+        if shadow is not None and shadow.count:
+            print(shadow.report(), flush=True)
+
     try:
-        if args.rust_scan:
-            from rust_scan import RustScan
-            native = runtime.enable_rust_scan(RustScan(), verify_dp_words=True)
-            selection = "Rust" if native else "Python (unterhalb der Rust-Schwelle)"
-        if stopped:
-            raise RunnerError("Abbruchsignal vor Busöffnung.")
-        with open_bus(str(port), addresses, stop_requested=stop_requested) as bus:
-            code, message = run(bus, runtime, addresses, args.duration,
-                                enable_outputs=args.enable_outputs, publish=publish,
-                                publish_final=final_status.update if publish is not None else None,
-                                shadow=shadow, stop_requested=stop_requested)
+        # run() meldet auch Fehler ohne Ausnahme. Nur Exitcode 0 nach dem
+        # vollständigen Versuch darf den eigenen Eintrag wieder entfernen.
+        with restart_lock(_LOCK_ROOT, _LOCK_NAME, "DP-Runner", RunnerError,
+                          release_if=lambda: code == 0) as arm:
+            attempt(arm)
     except _FAILURES as exc:
         code = 1
         if message is None:
             message = f"PROFIBUS-Fehler: {_reason(exc)}"
         else:
-            message += f" Fehler beim Schließen des Adapters: {_reason(exc)}"
-    finally:
-        for sig, old_handler in handlers.items():
-            signal.signal(sig, old_handler)
-    if stopped and code == 0:
-        code, message = 1, f"{message} Abbruchsignal erhalten."
-    if final_status:
-        # Erst nach Verlassen des Buskontexts veröffentlichen. Die Aufnahme
-        # vor dem Schließen darf dadurch keinen neueren Zeitstempel erhalten.
-        final_status["message"] = message
-        try:
-            publish(final_status)
-        except _FAILURES as exc:
-            code, message = 1, f"{message} Abschlussfehler: {_reason(exc)}"
-    print(message, file=sys.stderr if code else sys.stdout)
-    if selection is not None:
-        print("Scankern für den Prüfbetrieb:", selection)
-    if shadow is not None and shadow.count:
-        print(shadow.report())
+            message += f" Abschlussfehler: {_reason(exc)} Sperrzustand vor Ort prüfen."
+        print(message, file=sys.stderr)
     return code
 
 

@@ -1464,6 +1464,10 @@ Inbetriebnahme. Für die Beispiele hier den Hardware-Prüfstand nicht öffnen.
   Scanabbilder, STOP und Zeitfehler sowie DP-Runden, Fristen und den Nullpfad
   mit Testbussen, ohne HTTP-Server, echte Geräte oder Netzwerk. Der optionale
   DPM1-Fall in `test_dp_runner` wird ohne pyprofibus/pySerial übersprungen.
+- `python3 -B -m unittest test_runner_restart test_shadow_lock`: prüft
+  [Wiederanlaufsperre und Betriebsvoraussetzungen](PROFIBUS.md#wiederanlaufsperre-des-festen-runners)
+  mit temporären Verzeichnissen und Kindprozessen. Die feste DP-CLI benötigt
+  für jeden Buslauf den geschützten Ordner `/var/lib/sentinel-dp-runner`.
 - `python3 -B -m unittest test_runner_shutdown`: prüft den
   [Abschluss des festen Runners](PROFIBUS.md#abschluss-des-festen-runners)
   mit STOP vor der Nullphase, verspäteten Schreibversuchen und Antworten,

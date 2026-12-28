@@ -298,6 +298,7 @@ class Terminal(unittest.TestCase):
                     return previous
 
                 with (patch.object(Path, "is_char_device", return_value=True),
+                      patch.object(dp, "_LOCK_ROOT", Path(tmp)),
                       patch.object(dp, "open_bus", opening), patch.object(dp, "run", drive),
                       patch.object(dp, "time", side_effect=lambda: 104.0 if closed else 100.0),
                       patch.object(dp.signal, "signal", install), patch.object(dp, "atomic_status", publish),
@@ -305,6 +306,7 @@ class Terminal(unittest.TestCase):
                     rc = dp.main([str(project), "--port", "/synthetisch", "--duration", "1",
                                   "--status-file", str(status)])
                 self.assertEqual(rc, int(stage != "ok"))
+                self.assertEqual((Path(tmp) / dp._LOCK_NAME).exists(), stage != "ok")
                 self.assertFalse(any(handlers.values()))
                 message = (err if rc else out).getvalue().strip()
                 if stage == "status":

@@ -34,6 +34,9 @@ kann am realen Bus aktive Ausgänge abschalten.
   bestätigten seriellen Adapter. Auf dem bisherigen Prüfstand ist die Umgebung
   unter `/home/a/ET200L-PROFIBUS/.venv` installiert. Keine zwei Masterprozesse
   gleichzeitig auf denselben Adapter starten.
+- Für alle Betriebsarten des festen Runners ist der
+  [geschützte Sperrordner](#wiederanlaufsperre-des-festen-runners)
+  erforderlich. Die Offline-Vorschau und die STOP-Konsole benötigen ihn nicht.
 
 ## Festes Profil der DP-CLI
 
@@ -843,8 +846,9 @@ Dateiaufruf, RAM-Konsole und Vordergrunddienst teilen dieselbe Sperre:
   des Adapters und Ende der Abbruchprüfung entfernt der Prozess seinen
   eigenen Eintrag. Das passiert vor der Berichtsausgabe. Ein Ausfall
   der Ausgabe danach macht die Sperre nicht erneut wirksam. Schlägt die
-  abschließende Ordnersynchronisation fehl, ist die Datei möglicherweise
-  bereits entfernt; der Aufruf gibt keinen Erfolgsbeleg aus.
+  abschließende Ordnersynchronisation oder das Schließen des Ordners fehl,
+  ist die Datei möglicherweise bereits entfernt; der Aufruf gibt keinen
+  Erfolgsbeleg aus.
 - Nach Fehler, STOP oder Prozessverlust bei bereits gesetzter Sperre
   bleibt sie bestehen. Das gilt auch bei beantworteten Abschlussrunden
   nach STOP und bei Fehlern vor dem ersten Telegramm. **Nicht einfach
@@ -1092,6 +1096,52 @@ Python-Auswertung, nicht die Herkunft der Daten, ein tatsächlicher
 Busbefehl oder die Stellung eines Kontakts.
 
 ## Ablauf
+
+### Wiederanlaufsperre des festen Runners
+
+**Betriebsvoraussetzung:** Für `dp_runner.py` muss die zuständige
+Administration vor dem ersten Buslauf einen dauerhaften lokalen Ordner
+`/var/lib/sentinel-dp-runner` bereitstellen. Modus 0700, Eigentümer ist
+das ausführende Betriebskonto, kein Symlink. Ein fehlender oder
+unzulässiger Ordner verhindert die Busöffnung. Der Runner legt ihn nicht
+selbst an. Nicht als root starten, um fehlende Rechte zu umgehen.
+
+1. Nullbetrieb, `--shadow` (auch mit `--rust-scan`) und `--enable-outputs`
+   teilen sich die Datei `.sentinel-dp-runner.lockout`. Weder Projekt,
+   Stationsliste noch Adapterpfad wählen eine andere Sperre. Nach Prüfung
+   von Projekt, Optionen und gegebenenfalls Scankern legt die CLI die
+   Datei exklusiv an und synchronisiert Datei und Ordner **vor Öffnen des
+   Adapters**. Ein vorhandener Eintrag blockiert jeden weiteren Versuch.
+2. Die Sperre bleibt während des gesamten Laufs, der Nullphase, des
+   Schließens des Adapters, der optionalen Statusausgabe und der
+   Terminalausgabe bestehen. Erst nach fehlerfreiem Ablauf entfernt die
+   CLI ihren Eintrag. Es gibt keinen automatischen Folgestart.
+3. **Bei Abbruch oder Fehler unabhängig abschalten und vor Ort prüfen.**
+   Auch ein Öffnungsfehler nach Setzen der Sperre, ein STOP mit beantworteter
+   Nullphase oder ein Prozessverlust vor dem Entfernen lässt den Eintrag
+   bestehen. Ein blockierter Versuch überschreibt keine Statusdatei.
+   Kein automatischer Reset: Vor einer gesondert freizugebenden Aufhebung
+   durch die Administration laufende Versuche ausschließen, Ursache klären
+   und sicheren Zustand feststellen. Die Aufhebung ist keine Startfreigabe.
+4. Eine Meldung wie „Laufzeit beendet.“ beschreibt den Buslauf, nicht die
+   Aufhebung der Sperre. Auch die **abschließende** Fehlermeldung und den
+   Exitcode prüfen. Bei einem Fehler beim Synchronisieren oder Schließen des
+   Ordners nach dem Entfernen kann der Eintrag bereits fehlen. Dann nicht
+   einfach erneut starten. Die CLI kann in diesem Fall keine fortbestehende
+   Sperre garantieren.
+
+Das gilt nur für die feste CLI auf demselben unveränderten, geschützten
+Dateisystem. Die Prüfung der Dateizugehörigkeit und das Entfernen sind
+nicht atomar. Andere Programme, ältere Versionen, andere Rechner und
+direkte Treiberaufrufe werden nicht gesperrt. Live- und Mischprofil haben
+eigene Schutzpfade. Die Sperre ersetzt weder Masterexklusivität noch
+Gerätewatchdog oder unabhängige Abschaltung.
+
+Offline: `python3 -B -m unittest -v test_runner_restart test_runner_shutdown test_shadow_lock`.
+Temporäre Ordner, Kindprozesse, kontrollierte Zeit und Speicherbus;
+kein Nachweis für Stromausfall, die Pi-Installation oder elektrische Wirkung.
+
+### Geprüfte Kopie am freigegebenen Prüfstand starten
 
 1. Stationsliste und Programm zunächst in der Web-IDE simulieren. STOP, speichern,
    als JSON exportieren. Eine **lokale, geprüfte Kopie** außerhalb des vom

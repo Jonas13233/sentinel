@@ -465,6 +465,13 @@ wurden auf derselben CPU mit den Szenarien und dem Speicherbus aus
 `bench_rust_runner.py` zehn Blöcke mit je 256 Scans in wechselnder
 Reihenfolge verglichen, einschließlich Nullphase, ohne Statusdatei.
 
+Die [Wiederanlaufsperre](PROFIBUS.md#wiederanlaufsperre-des-festen-runners)
+liegt außerhalb des gemessenen Laufs. `restart_lock.py` nutzt für beide
+DP-CLIs dieselben lokalen Dateisystemoperationen mit getrennten Pfaden.
+Die Entscheidung zum Aufheben gehört zum Python-Prozess, der Adapter,
+Fehlerstatus und Abschlussausgabe verwaltet. Eine zweite Zustandsführung
+im optionalen Scankern würde den Python-Betrieb nicht abdecken.
+
 ## DP-Eingangsabbild und BOOL in einem Aufruf
 
 Im [Mischprofil](PROFIBUS.md#32-eingänge-offline-nachrechnen) prüft
