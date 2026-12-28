@@ -176,10 +176,11 @@ class ProfileStation(Station):
         self._offer = _PackageOffer(secrets.token_hex(8), directory, package, rust_backend)
         return self._offer
 
-    def prepare_revision(self, path, language="V2", rust_backend=None):
+    def prepare_revision(self, path, language="V2", rust_backend=None, *, read=None):
         self.stop()
         path = _revision_path(path)
-        package = _Package.from_revision(PackageRevision.read(path), language, rust_backend)
+        revision = PackageRevision.read(path) if read is None else read(path)
+        package = _Package.from_revision(revision, language, rust_backend)
         self._offer = _PackageOffer(secrets.token_hex(8), path, package, rust_backend)
         return self._offer
 
@@ -390,7 +391,7 @@ def _compare_revision(station, arg, language, rust_backend):
             f"{details}\n{_revision_comparison(job, package)}")
 
 
-def _command(station, line, rust_backend=None, *, copies=None):
+def _command(station, line, rust_backend=None, *, copies=None, receive=None):
     command, _, arg = line.partition(" ")
     if command == "uebernehmen":
         return _status(station.install(arg))
@@ -404,7 +405,11 @@ def _command(station, line, rust_backend=None, *, copies=None):
         return _compare_revision(station, arg, revision, rust_backend)
     station.stop()
     language = _PACKAGE_COMMANDS.get(command)
-    if revision:
+    transfer = command == "v2-empfangen" and receive is not None
+    if transfer:
+        digest, _, path = arg.partition(" ")
+        offer = station.prepare_revision(path, "V2", rust_backend, read=lambda file: receive(file, digest))
+    elif revision:
         offer = station.prepare_revision(arg, revision, rust_backend)
     elif language and arg:
         directory = Path(arg) if language == "V2" else _graph_directory(arg)
@@ -425,7 +430,8 @@ def _command(station, line, rust_backend=None, *, copies=None):
                     replacement += "\n" + _revision_comparison(job, p)
                 elif job.package.revision is not None:
                     replacement += "\nAchtung: Ordnerübernahme ersetzt auch die Revisionsdatei im RAM."
-        return (f"{p.report}\nPrüfsumme für Export: {p.review}\n"
+        origin = "V2-Empfang mit Soll-SHA-256 geprüft · noch nicht übernommen.\n" if transfer else ""
+        return (f"{origin}{p.report}\nPrüfsumme für Export: {p.review}\n"
                 f"{replacement}\nNach Abgleich: uebernehmen {offer.confirmation}")
     if command == "pruefen" and arg:
         proposal = station.prepare(Path(arg))
@@ -459,7 +465,7 @@ def _command(station, line, rust_backend=None, *, copies=None):
     raise ValueError("Unbekannter Befehl oder fehlendes Argument.")
 
 
-def select_profile(reader, writer, *, allow_shadow=False, rust_backend=None):
+def select_profile(reader, writer, *, allow_shadow=False, rust_backend=None, receive=None):
     """Liefert höchstens einmal einen Stand für den getrennten Bestätigungsdialog."""
     station = ProfileStation()
     if reader is None or writer is None:
@@ -473,6 +479,10 @@ def select_profile(reader, writer, *, allow_shadow=False, rust_backend=None):
            "fup-paket-pruefen ORDNER | fup-paket-vergleichen ORDNER\n"
            "kop-vergleichen ID ORDNER | fup-vergleichen ID ORDNER\n"
            "pruefen PFAD | uebernehmen CODE | vergleichen PFAD | stand | stop | probe ID S…:HEX … | ende")
+    if receive is not None:
+        if allow_shadow:
+            raise ValueError("Projektkanal nur in der reinen STOP-Konsole erlaubt.")
+        _write(writer, "v2-empfangen SHA256 PFAD · eigener lokaler Projektkanal · kein Start möglich.")
     if allow_shadow:
         _write(writer, "nulllauf ID → getrennter einmaliger Startdialog, danach Sitzungsende.")
     while True:
@@ -488,10 +498,12 @@ def select_profile(reader, writer, *, allow_shadow=False, rust_backend=None):
         try:
             if allow_shadow and line.startswith("nulllauf "):
                 return station.select(line.partition(" ")[2])
-            message = _command(station, line, rust_backend, copies=copies)
+            message = _command(station, line, rust_backend, copies=copies, receive=receive)
         except OSError:
+            station.stop()
             message = "Abgelehnt: Lokale Profildatei oder Paket nicht lesbar."
         except (ValueError, ScanError) as exc:
+            station.stop()
             message = "Abgelehnt: " + "".join(c if c.isprintable() else "?" for c in str(exc)[:400])
         _write(writer, message)
         # Erst nach vollständigem Schreiben und Flush des Berichts.

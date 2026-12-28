@@ -715,6 +715,9 @@ Für eine [vollständige V2-Revision](PROFIBUS.md#eine-v2-paketrevision-direkt-i
 genügt die lokale `NNNN.sentinel-rev`: `v2-revision-pruefen PFAD`,
 nach Abgleich `uebernehmen CODE`, `stand`, dann
 `v2-revision-vergleichen ID PFAD`. Kein Entpacken oder automatischer Start.
+Für die [lokale Übergabe über einen separaten Rust-Sender](PROFIBUS.md#eine-v2-revision-über-einen-eigenen-projektkanal-empfangen)
+gibt es `python3 -B profile_transfer.py` mit `v2-empfangen SHA256 PFAD`.
+Diese STOP-Konsole kann keinen Buslauf starten.
 Die [32-Bit-Probe](PROFIBUS.md#32-eingänge-offline-nachrechnen) zeigt die
 Bytefolge und die berechneten Wörter mit und ohne Rust-Dekodierung.
 Nur bei einem V2-Paket liefert `stand` die Zeile `SENTINEL-MISCHPAKET`.

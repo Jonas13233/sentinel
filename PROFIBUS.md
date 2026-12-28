@@ -1544,6 +1544,70 @@ Programme können trotz `--rust-scan` den Python-Kern verwenden. Übersetzung,
 Dateiprüfung und Übernahme teilen sich bewusst den bestehenden Python-Prüfweg
 außerhalb des Zyklus. Es gibt keinen zweiten, abweichenden Paketparser.
 
+### Eine V2-Revision über einen eigenen Projektkanal empfangen
+
+Für die **lokale Übergabe zwischen zwei Prozessen** gibt es eine eigene
+STOP-Konsole. Sie startet auf Befehl einen kurzlebigen Rust-Sender. Sie
+verwendet weder die Standpipe noch die Bedieneingabe für Projektdaten.
+Beide Prozesse laufen auf demselben Linux-Rechner. Die Quellrevision
+muss der Konsole auch bei Bestätigung noch lokal vorliegen. Das ist
+keine Übertragung auf einen anderen Rechner und kein laufender DP-Dienst.
+
+1. Den [Sender lokal bauen](RUST.md#lokaler-v2-projektkanal). Eine
+   vollständige `0001.sentinel-rev` aus dem
+   [Engineering](#v2-paket-im-engineering-herunterladen) oder dem
+   [V2-Archiv](PROJEKTVERSIONEN.md#v2-mischpaket-gemeinsam-sichern)
+   wählen. Auch 0002 bis 0256 sind mit passender interner Nummer möglich.
+   Als Sollwert die **SHA-256 der gesamten Revisionsdatei** am Ursprung
+   notieren, nicht die Mischpaket- oder Exportprüfsumme. Beim lokalen
+   Archiv z. B. `sha256sum archiv/0001.sentinel-rev`.
+2. Im Projektverzeichnis `python3 -B profile_transfer.py` starten. Die
+   Konsole bleibt in STOP. Einzeln eingeben, Platzhalter ersetzen:
+
+   ```text
+   v2-empfangen SHA256 PFAD
+   uebernehmen CODE
+   stand
+   v2-revision-vergleichen ID PFAD
+   probe ID S5:0000 S6:0000 S7:00000000
+   probe ID S5:0000 S6:0000 S7:00000080
+   probe ID S5:0000 S6:0000 S7:00000000
+   ende
+   ```
+
+3. Nach `v2-empfangen` (64 Hexzeichen, danach Dateipfad auch mit
+   Leerzeichen, ohne Anführungszeichen) auf **V2-Empfang mit Soll-SHA-256
+   geprüft · noch nicht übernommen** achten. Der Empfänger verlangt die
+   exakte Dateilänge, das Ende der Pipe, erfolgreichen Senderexit,
+   den Sollhash und die vollständige V2-Paketprüfung mit Neuübersetzung.
+   Die bisherigen Dateibefehle bleiben erreichbar, benutzen aber **keinen**
+   Projektkanal. Es gibt keinen automatischen Ersatzweg.
+4. Vor `uebernehmen` Revision, Projekt, Kanäle, Ziel-ST, Nullbild und
+   einen eventuell zu ersetzenden RAM-Stand wie bei der
+   [direkten Übernahme](#eine-v2-paketrevision-direkt-in-stop-übernehmen)
+   abgleichen. Nur dann den Einmalcode als nächsten Befehl verwenden.
+   `stop` verwirft das Angebot. Bei Bestätigung liest die Konsole die
+   Originaldatei direkt neu, prüft das vollständige Paket erneut und
+   vergleicht nach der Übersetzung nochmals die Originalbytes mit der
+   übertragenen Revision. Eine erkannte Änderung, ein fehlgeschlagener
+   Empfang oder ein falscher Code ersetzen den alten Stand nicht.
+5. Die **neue** ID aus `stand` verwenden. Der Vergleich mit derselben
+   Datei zeigt fünfmal **gleich**. Die drei getrennten Proben mit dem
+   Beispiel Symbolik ergeben S6 **0 → 32768 → 0** (nur berechnet).
+   Die Vorschau in `stand` enthält bereits ein eigenes Nullbild.
+   `ende` verwirft den RAM-Inhalt. Ein erfolgreicher Konsolenexit
+   bestätigt keine Übernahme; auf die Antworten der einzelnen Befehle achten.
+
+Voraussetzungen: vertrauenswürdige lokale Programme und Bedienung,
+privater stabiler Quellpfad und procfs wie bei der direkten Übernahme.
+Die Konsole ist kein Rollen- oder Herkunftsnachweis. Nicht aus einer
+Projektdatei bedienen. Das einzige Lesegerät für Befehle ist die Konsole;
+sie bearbeitet während des einmaligen Empfangs keine weiteren Befehle.
+Kein RUN, kein `nulllauf`, kein Anschluss an eine aktive Sitzung.
+
+Offline-Prüfung nach dem Senderbau:
+`python3 -B -m unittest test_profile_transfer`.
+
 ### Eine V2-Paketrevision direkt in STOP übernehmen
 
 Aus dem [Engineering](#v2-paket-im-engineering-herunterladen) oder dem

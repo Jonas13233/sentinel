@@ -460,6 +460,72 @@ wechselnder Reihenfolge zu je 32 Aufrufen von
 Beispiel 0,141 → 0,164 ms, bei `wide(16)` 5,736 → 6,329 ms.
 Das sind statische Übersetzungen in STOP, keine Zykluszeiten.
 
+## Lokaler V2-Projektkanal
+
+Der [V2-Empfang in STOP](PROFIBUS.md#eine-v2-revision-über-einen-eigenen-projektkanal-empfangen)
+nutzt einen separaten Rust-Prozess, keine Erweiterung der Scanbibliothek.
+Unter Linux mit dem lokalen Rust-Werkzeugsatz aus dem Projektverzeichnis
+bauen, nur im vertrauenswürdigen Programmverzeichnis, nicht im laufenden
+Betrieb ersetzen:
+
+```sh
+rustc -C codegen-units=1 --edition=2021 -D warnings -O revision_send.rs -o sentinel-v2-send
+python3 -B -m unittest test_profile_transfer
+taskset -c 3 python3 -B bench_profile_transfer.py
+```
+
+- `project_versions.open_regular_file` hält die geprüfte reguläre Datei
+  über denselben Deskriptor wie für den bisherigen Leser. Die Konsole
+  übergibt dem Sender diesen Lesezugriff als eigene Standardeingabe,
+  nicht das Bedienterminal. `revision_send.rs` verlangt eine reguläre
+  Datei mit 1 bis 524 288 Bytes und eine anonyme Pipe als Ausgabe.
+  Er liest bis zur erwarteten Länge plus höchstens einem Prüfbyte,
+  prüft die Länge und schreibt erst dann die Originalbytes vollständig.
+  Keine Projektauslegung im Sender. Keine Dateinamen oder Inhalte als
+  Prozessargumente. Der Sender ist kein eigenständiger Bedienbefehl.
+- `profile_transfer.py` erstellt die Pipe je Empfang neu, liest
+  nichtblockierend mit eigener Längengrenze bis EOF und verlangt
+  Exit 0. Die Frist von fünf Sekunden ab vor dem Prozessstart gilt
+  bis zur Bestätigung des Senderendes, nicht für das Öffnen der
+  Quelldatei oder die anschließende Übersetzung. Bei Fehler wird ein
+  noch nicht beendeter eigener Sender beendet und bis zu zwei Sekunden
+  auf sein Ende gewartet. Unklares Ende bricht die Sitzung ab.
+  Standardverhalten von SIGCHLD und kein fremder Prozessabräumer
+  erforderlich. Keine harte Obergrenze für blockierende Systemaufrufe.
+- SHA-256 über **alle** empfangenen Bytes vor dem Entpacken. Python
+  besitzt bereits den V2-Parser, den lokalen Einmalcode und den einzigen
+  RAM-Stand. `profile_console.ProfileStation` verwendet dieselbe
+  Neuübersetzung und Abschlussprüfung wie bei der direkten Revision.
+  Kein zweiter Parser, keine neue ABI, kein Einfluss auf `Runtime.scan()`.
+
+### Kosten der lokalen Übernahme
+
+`bench_profile_transfer.py` misst je eine vollständige Prüfung und
+Bestätigung in STOP mit identischen Revisionsbytes, inklusive Senderstart,
+Übertragung und Sollhash beim Kanal, in beiden Fällen einschließlich
+Berichtsbildung im Speicher, erneuter Datei- und Signalprüfung und
+RAM-Übernahme. Ohne Erzeugung der Beispieldatei, Bedienzeit oder
+Terminalausgabe. Das geprüfte Paket einschließlich Revision muss gleich
+sein. Beispiel `symbolik.json` mit `mischprofil.kanaele.json`, zweiter
+Fall mit Leerzeichen bis zur Containergrenze aufgefüllt.
+
+Linux x86-64, CPU 3, Python 3.14.10, rustc 1.100.1, Median aus sechs
+Blöcken je 16 Übernahmen pro Weg, Reihenfolge ABBA dreimal:
+
+| Revisionsbytes | direkt ms | Rust-Kanal ms |
+|---:|---:|---:|
+| 1 306 | 1,044 | 3,045 |
+| 524 288 | 2,637 | 5,766 |
+
+Zusätzlich die Dateien `project_versions.py` und `profile_console.py`
+aus `aac786d` als direkte Referenz, sonst dieselben Eingaben und Bedingungen,
+sechs Reihenfolgen der drei Varianten mit je 16 Übernahmen. Median
+Vorgänger direkt / aktuell direkt / aktuell Rust-Kanal in ms:
+1,221 / 1,097 / 3,247 und 2,987 / 2,885 / 6,670.
+**Der zusätzliche Prozess mit eigener Übergabe ist langsamer.** Die
+Messung erfasst unterschiedliche Übertragungswege, keinen isolierten
+Sprachvergleich. Keine Aussage zu Pi, Netzwerk, PROFIBUS oder Echtzeit.
+
 ## Grafische Quellen mit dem RAM-Ziel vergleichen
 
 Bei [`kop-vergleichen` und `fup-vergleichen`](PROFIBUS.md#kop-und-fup-mit-dem-ram-ziel-vergleichen)

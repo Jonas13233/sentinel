@@ -86,8 +86,9 @@ def _path_flags():
     return os.O_PATH | os.O_NOFOLLOW
 
 
-def read_regular_file(name, limit, *, directory=None):
-    """Liest nur einen geprüften regulären Endpunkt, auch bei atomarem Dateitausch."""
+@contextmanager
+def open_regular_file(name, limit, *, directory=None):
+    """Hält genau den geprüften regulären Endpunkt bis zum Abschluss offen."""
     # O_PATH öffnet nicht zum Lesen. Das erneute Öffnen setzt ein echtes,
     # vertrauenswürdiges procfs unter /proc voraus; niemals den Namen erneut öffnen.
     pinned = os.open(name, _path_flags(), dir_fd=directory)
@@ -103,15 +104,22 @@ def read_regular_file(name, limit, *, directory=None):
             opened = os.fstat(fd)
             if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(before, opened):
                 raise _Error("Geöffnete Datei entspricht nicht dem geprüften regulären Objekt.")
-            if opened.st_size <= limit:
-                with os.fdopen(fd, "rb", closefd=False) as file:
-                    raw = file.read(limit + 1)
-                if len(raw) <= limit:
-                    return raw
+            if opened.st_size > limit:
+                raise _Error(f"Datei überschreitet {limit // 1024} KiB.")
+            yield fd, opened
         finally:
             os.close(fd)
     finally:
         os.close(pinned)
+
+
+def read_regular_file(name, limit, *, directory=None):
+    """Liest nur einen geprüften regulären Endpunkt, auch bei atomarem Dateitausch."""
+    with open_regular_file(name, limit, directory=directory) as (fd, _):
+        with os.fdopen(fd, "rb", closefd=False) as file:
+            raw = file.read(limit + 1)
+        if len(raw) <= limit:
+            return raw
     raise _Error(f"Datei überschreitet {limit // 1024} KiB.")
 
 
@@ -482,15 +490,20 @@ class PackageRevision:
     number: int
     raw: bytes
 
-    @classmethod
-    def read(cls, path):
-        path = Path(path)
+    @staticmethod
+    def file_number(path):
         match = _REV_NAME.fullmatch(path.name)
         if not match or not 1 <= int(match[1]) <= _MAX_REVISIONS:
             raise _Error("Paketdatei 0001.sentinel-rev bis 0256.sentinel-rev erforderlich.")
+        return int(match[1])
+
+    @classmethod
+    def read(cls, path):
+        path = Path(path)
+        number = cls.file_number(path)
         with _directory(path.parent) as directory:
             raw = read_regular_file(path.name, _MAX_CONTAINER, directory=directory)
-        return cls(int(match[1]), raw)
+        return cls(number, raw)
 
     def unpack(self, language="V2"):
         # Nur die explizite Auswahl bestimmt das Schema, nie der Dateiinhalt.
