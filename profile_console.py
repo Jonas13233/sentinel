@@ -9,12 +9,11 @@ import secrets
 from dp_profile import MAX_BYTES, ProfileScan, check
 import profile_map
 from project_store import MAX_FILE_BYTES, parse_project_json
-from project_versions import _directory, read_regular_file
+from project_versions import _directory, graph_package_files, read_regular_file
 from runner_service import Station, _write, canonical_json
 from runtime import ScanError
 
 
-_GRAPH_STEMS = {"KOP": "kontaktplan", "FUP": "funktionsplan"}
 _PACKAGE_COMMANDS = {
     "paket-pruefen": "V2", "paket-vergleichen": "V2",
     "kop-paket-pruefen": "KOP", "kop-paket-vergleichen": "KOP",
@@ -36,12 +35,9 @@ def _graph_directory(directory):
 
 
 def _read_graph(directory, language, *, package=False, compare=None):
-    if language not in _GRAPH_STEMS:
-        raise ValueError("KOP oder FUP für das Grafikpaket erforderlich.")
-    stem = _GRAPH_STEMS[language]
-    names = [(stem + ".json", MAX_FILE_BYTES), (stem + ".kanaele.json", MAX_BYTES)]
-    if package:
-        names.append(("mischprofil.shadow.json", MAX_BYTES))
+    names = graph_package_files(language)
+    if not package:
+        names = names[:2]
     files = []
     try:
         with _directory(directory) as fd:

@@ -110,6 +110,9 @@ versionieren und bytegleich zurückholen. Keine automatische Übernahme.
 Für [V2-Projekt, Kanaldatei und übersetztes Mischprofil als Einheit](PROJEKTVERSIONEN.md#v2-mischpaket-gemeinsam-sichern)
 `--mischpaket` statt `--mischprofil` verwenden. Das Ziel muss der bytegleiche
 Export sein. Die Wiederherstellung legt einen neuen Ordner an.
+Für [KOP V3 und FUP V4 mit Kanaldatei und ST-Export](PROJEKTVERSIONEN.md#kop--und-fup-pakete-gemeinsam-sichern)
+gibt es getrennte Archive mit `--kop-paket` und `--fup-paket`. Die statische
+Prüfung startet keinen Scan und ersetzt nicht den Signalbildvergleich.
 Mit `--bedienprojekt` lassen sich [ST-Projekt, HMI-Bild und Rezepte gemeinsam
 sichern und wiederherstellen](PROJEKTVERSIONEN.md#bedienprojekt-mit-hmi-bild-und-rezepten).
 Diese Option prüft die Projektbindung mit den lokalen Browsermodellen

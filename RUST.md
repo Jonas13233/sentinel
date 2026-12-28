@@ -281,6 +281,15 @@ Austausch des einzigen RAM-Standes bleiben bei der Python-Konsole;
 sie sind keine zyklischen Aufgaben. Kein zusätzliches natives Dateiformat
 und keine Änderung von `Runtime.scan()`.
 
+Die [Archivprüfung](PROJEKTVERSIONEN.md#kop--und-fup-pakete-gemeinsam-sichern)
+verwendet `profile_map.graph_export_bytes` und den gemeinsamen statischen
+Übersetzer für KOP und FUP in STOP. Sie prüft Projektbindung, Kanalplan
+und kompiliertes ST-Ziel, führt aber keinen Scan aus. Der vorhandene
+Python-Dateipfad prüft und veröffentlicht die drei Dateien wie beim
+V2-Paket. Eine zusätzliche Rust-ABI würde Parser und Dateiregeln
+duplizieren, ohne zyklische Arbeit zu verlagern. Die optionale native
+Signalbildprüfung bleibt im getrennten Konsolenablauf.
+
 ## FUP und Mischprofil vergleichen
 
 Die grafische Zuordnung nutzt in JavaScript den V4-Leser und die Pinprüfung

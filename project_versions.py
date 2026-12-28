@@ -1,8 +1,9 @@
-"""Lokale Versionen von Simulator- und Bedienprojekten, DP-Mischprofilen und V2-Paketen ohne Server oder RUN."""
+"""Lokale Versionen von Simulator- und Bedienprojekten, DP-Mischprofilen und Paketen ohne Server oder RUN."""
 
 import argparse
 import errno
 import hashlib
+import io
 import json
 import os
 import re
@@ -355,6 +356,40 @@ _PACKAGE = _Kind("sentinel-dp-package-revision", "Mischpaket", _package_version,
                         "mischprofil.shadow.json": 65536})
 
 
+def graph_package_files(language):
+    """Nur feste Namen, gemeinsam für STOP-Konsole und Versionsarchiv."""
+    stems = {"KOP": "kontaktplan", "FUP": "funktionsplan"}
+    if language not in stems:
+        raise ValueError("KOP oder FUP für das Grafikpaket erforderlich.")
+    stem = stems[language]
+    return ((stem + ".json", MAX_FILE_BYTES), (stem + ".kanaele.json", 65536),
+            ("mischprofil.shadow.json", 65536))
+
+
+def _graph_kind(language):
+    files = dict(graph_package_files(language))
+    project, channels, target = files
+
+    def validate(raw):
+        from profile_map import graph_export_bytes
+        source = json.loads(raw)
+        try:
+            expected = graph_export_bytes(source[project].encode(), source[channels].encode(), language)
+        except (ValueError, RecursionError, OverflowError):
+            raise _Error(f"{language}-Projekt oder Kanalzuordnung ungültig. "
+                         "Projektbindung und Übersetzung prüfen.") from None
+        if source[target].encode() != expected:
+            raise _Error(f"{target}: Kein bytegleicher Export von Projekt und Kanaldatei.")
+        return f"{language}-Mischpaket"
+
+    return _Kind(f"sentinel-dp-{language.lower()}-package-revision", f"{language}-Mischpaket",
+                 validate, files=files)
+
+
+_KOP_PACKAGE = _graph_kind("KOP")
+_FUP_PACKAGE = _graph_kind("FUP")
+
+
 def _canonical(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
@@ -630,9 +665,28 @@ def _restore(archive, number, new_dir, source, result, kind):
     return f"Revision {number:04d} als {kind.filename} wiederhergestellt."
 
 
+def _output_stream():
+    stream = sys.stdout
+    if stream is None or getattr(stream, "closed", False):
+        raise _Error("Standardausgabe fehlt oder ist geschlossen.")
+    # TextIOWrapper kann bei ungepufferter, nicht blockierender Ausgabe
+    # die volle Zeichenzahl melden, obwohl der Rohstream nichts annahm.
+    if isinstance(stream, io.TextIOWrapper) and not isinstance(stream.buffer, io.BytesIO):
+        try:
+            ready = stream.writable() and os.get_blocking(stream.fileno())
+        except (OSError, ValueError):
+            ready = False
+        if not ready:
+            raise _Error("Beschreibbare, blockierende Standardausgabe erforderlich.")
+    return stream
+
+
 def _print_success(message):
+    stream = _output_stream()
     try:
-        print(message, flush=True)
+        if stream.write(message + "\n") != len(message) + 1:
+            raise OSError
+        stream.flush()
     except (OSError, ValueError):
         raise _Error("Erfolgsausgabe fehlgeschlagen.") from None
 
@@ -644,6 +698,10 @@ def main(argv=None):
                       help="Separates Archiv für ET-200L-Mischprofile statt Simulatorprojekte")
     mode.add_argument("--mischpaket", action="store_true",
                       help="Separates Archiv für V2-Projekt, Kanaldatei und bytegleiches Mischprofil im Quellordner")
+    mode.add_argument("--kop-paket", action="store_true",
+                      help="Separates Archiv für KOP V3, Kanaldatei und bytegleiches Mischprofil")
+    mode.add_argument("--fup-paket", action="store_true",
+                      help="Separates Archiv für FUP V4, Kanaldatei und bytegleiches Mischprofil")
     mode.add_argument("--bedienprojekt", action="store_true",
                       help="Separates Archiv für einen Ordner mit projekt.json, bild.hmi.json und werte.recipes.json")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -669,8 +727,13 @@ def main(argv=None):
         kind = _MIXED
     elif args.mischpaket:
         kind = _PACKAGE
+    elif args.kop_paket:
+        kind = _KOP_PACKAGE
+    elif args.fup_paket:
+        kind = _FUP_PACKAGE
     result = _Publication()
     try:
+        _output_stream()
         archive = _endpoint(args.archive)
         if args.command == "save":
             message = _save(archive, _endpoint(args.source), args.label, result, kind)
@@ -689,7 +752,7 @@ def main(argv=None):
                             message = f"Revision {args.number:04d}: Container, Prüfsummen und {label} gültig."
                             if kind.files:
                                 message += f"\n{kind.filename} SHA-256: " + record["sha256"]
-                                if kind is _PACKAGE:
+                                if kind in (_PACKAGE, _KOP_PACKAGE, _FUP_PACKAGE):
                                     for name in kind.files:
                                         message += f"\n{name} SHA-256: " + _sha(record["source"][name].encode())
                             elif kind is _MIXED:

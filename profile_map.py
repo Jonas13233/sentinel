@@ -191,6 +191,22 @@ def export_bytes(source, mapping):
     return _verified(source, mapping).raw
 
 
+def graph_export_bytes(source, mapping, language):
+    """Statischer Archivvergleich; die Signalbilder prüft separat die STOP-Konsole."""
+    if language not in ("KOP", "FUP"):
+        raise ValueError("KOP oder FUP für das Grafikpaket erforderlich.")
+    job = _verified(source, mapping, kop=language == "KOP", fup=language == "FUP")
+    # _translate verlangt genau eine Bindung pro tatsächlich benutztem
+    # Signal. Wiederholte Kontakte und Abzweige zählen deshalb nur einmal.
+    _check_input_count(sum(port == "I" for _, port, _ in job.mapped), language)
+    return job.raw
+
+
+def _check_input_count(count, language):
+    if count > 12:
+        raise ValueError(f"{language}-Vergleich: höchstens 12 verschiedene benutzte Eingänge.")
+
+
 def _same_words(actual, expected):
     return (type(actual) is dict and actual == expected
             and all(type(a) is int and type(word) is int for a, word in actual.items()))
@@ -198,8 +214,7 @@ def _same_words(actual, expected):
 
 def _input_tables(inputs, language):
     """Bit i jeder Spaltentabelle ist der Sollwert bei Eingangsmaske i."""
-    if len(inputs) > 12:
-        raise ValueError(f"{language}-Vergleich: höchstens 12 verschiedene benutzte Eingänge.")
+    _check_input_count(len(inputs), language)
     count = 1 << len(inputs)  # Auf höchstens 4096 Bilder begrenzt.
     all_on = (1 << count) - 1
     columns = {}

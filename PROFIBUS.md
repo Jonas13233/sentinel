@@ -1078,6 +1078,8 @@ verdrahteter oder neu gespeicherter Graph mit demselben Zieltext erkennen.
 Anders als beim [reinen Zielvergleich](#kop-und-fup-mit-dem-ram-ziel-vergleichen)
 müssen hier alle drei Dateien vorliegen. Das Ziel bleibt das ST-Profil.
 Eine Übernahme startet weder den Graphen noch einen Buszugriff.
+Die drei Dateien lassen sich auch ohne Übernahme
+[gemeinsam versionieren und wiederherstellen](PROJEKTVERSIONEN.md#kop--und-fup-pakete-gemeinsam-sichern).
 
 1. Das Beispiel [KOP](#kontaktplan-als-mischprofil-prüfen) oder
    [FUP](#funktionsplan-als-mischprofil-prüfen) wie dort beschrieben prüfen

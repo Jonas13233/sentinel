@@ -1,4 +1,4 @@
-# Simulatorprojekte, Bedienprojekte, Mischprofile und V2-Mischpakete lokal versionieren
+# Simulatorprojekte, Bedienprojekte, Mischprofile und Mischpakete lokal versionieren
 
 `project_versions.py` archiviert eine **manuell gewählte Versionsreihe** von gültigen SENTINEL-Simulatorprojekten (V1–V5). Es ordnet kein Archiv automatisch einem Projektpfad zu. Die CLI braucht weder Installation noch laufenden Server und verwendet kein Netzwerk, keine Steuerungsgeräte und kein RUN. Sie importiert nichts auf Master 2 und gehört nicht zur DP-CLI.
 
@@ -192,10 +192,73 @@ Start. Zum Abgleich mit einem bereits übernommenen Paket in der STOP-Konsole
 
 Offline-Tests: `python3 -B -m unittest test_package_versions`.
 
+## KOP- und FUP-Pakete gemeinsam sichern
+
+Für jeden Pakettyp eine **eigene Versionsreihe** anlegen. Anders als beim
+einzelnen Simulatorprojekt oder bei `--mischprofil` bleibt nachvollziehbar,
+welcher Plan über welche Kanäle zum ST-Ziel gehört.
+
+| Modus | Quellprojekt | Kanaldatei | Ziel |
+| --- | --- | --- | --- |
+| `--kop-paket` | `kontaktplan.json` (V3) | `kontaktplan.kanaele.json` | `mischprofil.shadow.json` |
+| `--fup-paket` | `funktionsplan.json` (V4) | `funktionsplan.kanaele.json` | `mischprofil.shadow.json` |
+
+Das Beispiel setzt den [vorbereiteten Paketordner](PROFIBUS.md#grafikpaket-in-der-stop-konsole)
+`$ziel` mit dem **FUP**-Export voraus. Eine RAM-Übernahme ist nicht nötig.
+Für **KOP** den passenden Paketordner wählen und die beiden Zuweisungen durch
+`modus=--kop-paket` und `plan=kontaktplan` ersetzen.
+
+```sh
+(
+    set -eu
+    test -n "$ziel"
+    modus=--fup-paket
+    plan=funktionsplan
+    arbeit=$(mktemp -d /tmp/sentinel-grafik.XXXXXXXX)
+    printf 'Archiv und Wiederherstellung unter: %s\n' "$arbeit"
+    version() { python3 -B project_versions.py "$modus" "$@"; }
+    version save "$arbeit/archiv" "$ziel" --label "Erste Belegung"
+    version list "$arbeit/archiv"
+    version check "$arbeit/archiv" 1
+    version restore "$arbeit/archiv" 1 "$arbeit/alt"
+    for datei in "$plan.json" "$plan.kanaele.json" mischprofil.shadow.json; do
+        cmp "$ziel/$datei" "$arbeit/alt/$datei"
+    done
+)
+```
+
+Erwartet: Revision 0001, Paket- und drei Datei-Hashes bei `check`, drei
+stille Vergleiche. Der Paket-Hash gilt wie beim V2-Paket für das kanonische
+Dateiobjekt, **nicht** als Exportprüfsumme. Die Container haben Version 1,
+höchstens 512 KiB und das Format `sentinel-dp-kop-package-revision` bzw.
+`sentinel-dp-fup-package-revision`. Es gibt keine automatische Spracherkennung.
+Nur die drei genannten regulären UTF-8-Dateien (je höchstens 64 KiB)
+werden aus dem geöffneten Quellordner gelesen. Nichts dabei ändern:
+Die drei Lesezugriffe sind kein atomarer Schnappschuss.
+
+`save` prüft die Quelle und alle bisherigen Revisionen, `list` alle Revisionen,
+`check` und `restore` nur die gewählte. Jede Prüfung übersetzt den Graphen
+mit der an seine Originalbytes gebundenen Kanaldatei in STOP neu. Sie lässt
+höchstens zwölf verschiedene benutzte Eingänge zu, kompiliert das Ziel
+und verlangt den **bytegleichen Export**. Ein zusätzlicher Zeilenumbruch
+im Ziel genügt zur Ablehnung. Eine anders formatierte, weiterhin gültige
+Kanaldatei kann dagegen bei gleichem Ziel eine eigene Revision bilden.
+
+Wie beim V2-Paket erscheint der neue Ordner erst nach Rücklesen aller
+Dateien per Linux-`renameat2(RENAME_NOREPLACE)`. Kein Scan, keine Übernahme
+und kein Start. Das Archiv ersetzt **nicht** den vollständigen
+Signalbildvergleich: Für eine spätere Prüfung in der STOP-Konsole
+`fup-paket-pruefen ORDNER` bzw. `kop-paket-pruefen ORDNER` mit dem Pfad
+zum wiederhergestellten Ordner verwenden. Erst `uebernehmen CODE` würde
+den RAM-Stand ersetzen.
+
+Offline-Tests: `python3 -B -m unittest test_graph_versions`.
+
 ## Befehle und Grenzen
 
 Die folgenden Einzeldateigrenzen gelten für den Standardmodus und
-`--mischprofil`. Bei `--bedienprojekt` und `--mischpaket` gelten stattdessen
+`--mischprofil`. Bei `--bedienprojekt`, `--mischpaket`, `--kop-paket` und
+`--fup-paket` gelten stattdessen
 der Quellordner, die drei Dateien und die Containergrenze des jeweiligen Modus.
 
 - `save ARCHIV QUELLE --label "Anlauf"` liest eine vorhandene reguläre UTF-8-JSON-Datei (bis 64 KiB, ohne BOM), keinen symbolischen Link und keine Quelle im Archiv. Es gibt keinen Demo-Fallback. Labels werden getrimmt und müssen danach 1–80 Unicode-Zeichen lang sein; Steuerzeichen und Zeilenumbrüche sind nicht erlaubt. Fehlt das Archiv, wird nur dessen letzter Ordner privat angelegt, nicht der Elternpfad. Die Dateien heißen `0001.sentinel-rev` bis `0256.sentinel-rev`. Nur ein lückenloses, gültiges Archiv wird fortgeschrieben. Konkurrierende Schreibvorgänge können mit Konflikt abbrechen; vorhandene Revisionen werden nie ersetzt. Es gibt keinen Löschbefehl.
@@ -206,6 +269,13 @@ der Quellordner, die drei Dateien und die Containergrenze des jeweiligen Modus.
 **Rückgabe- und Exitcodes:** `main(argv=None)` verwendet bei `None` die Prozessargumente. Die Funktion gibt `0` bei Erfolg oder Hilfe, `1` bei Validierungs- oder Dateifehlern und `2` bei falscher Befehlsverwendung zurück. Sie fängt das von `argparse` bei Hilfe oder Aufruffehlern ausgelöste `SystemExit` ab und gibt dessen Code zurück. Die Standardmeldungen von `argparse` sind nicht zwingend deutsch; bei Validierungs- oder Dateifehlern gibt die CLI eine eigene deutsche Fehlermeldung auf der Standardfehlerausgabe aus. Bei normal funktionierenden Ausgabekanälen sind die Rückgabewerte zugleich die Prozess-Exitcodes. Bei einer kaputten Pipe ist der Prozess-Exitcode nicht garantiert, etwa wenn der Interpreter beim Beenden noch gepufferte Ausgabe zu schreiben versucht.
 
 Jeder Revisionscontainer ist höchstens 512 KiB groß (Bedienprojekt: 5 MiB) und enthält den Originaltext oder das Dateiobjekt, dessen SHA-256 und eine zweite Prüfsumme über die übrigen Containerfelder als kanonisches UTF-8-JSON. Die Prüfsummen erkennen Beschädigungen, bestätigen aber weder Herkunft noch Authentizität und sind keine Signatur.
+
+Für die vier Archivbefehle eine beschreibbare, blockierende Standardausgabe
+verwenden. Fehlt sie oder ist der Ausgabedeskriptor nicht blockierend,
+lehnt die CLI den Befehl vor der Veröffentlichung ab. Ein späterer
+Schreib- oder Flush-Fehler kann dagegen **nach** dem Speichern oder
+Wiederherstellen auftreten. Dann das Ziel prüfen, nicht blind wiederholen.
+Auch erfolgreiche Ausgabe bestätigt nicht, dass sie gelesen wurde.
 
 Neu angelegte Archiv- und Restore-Ordner sind privat (`0700`), neu veröffentlichte Revisionsdateien und wiederhergestellte Quelldateien ebenfalls (`0600`). Lassen sich diese Modi nicht herstellen, meldet der Befehl einen Fehler statt Erfolg, auch bei einer restriktiven `umask`. Bestehende Modi und die globale `umask` werden nicht geändert.
 
