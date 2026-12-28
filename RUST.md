@@ -1024,6 +1024,53 @@ Median beim Python-Scan von 456,51 auf 504,62 µs, beim erzwungenen
 Rust-Scan von 453,64 auf 514,11 µs. Die Zusatzprüfungen dienen der
 Fehlererkennung, nicht der Beschleunigung. Kein Pi- oder Echtzeitnachweis.
 
+## Diagnoseblöcke der Aufzeichnung
+
+Der [optionale Export](PROFIBUS.md#beide-diagnoserunden-aufzeichnen)
+verwendet `RustFDL` für die Übereinstimmung der vollständigen DU mit
+dem unveränderten Empfang. `dp_recording.RustBlocks` benötigt zusätzlich
+`sentinel_dp_fault_count_v1` aus `dp_diagnosis.rs`. Fehlt eine dieser
+Funktionen, startet der Aufzeichnungsversuch nicht. Der bisherige
+Typabgleich ohne Export erfordert das neue Symbol nicht.
+
+Nach Schließen des Adapters prüft Rust die Blockgrenzen im
+[Dateiprofil](DIAGNOSE.md#erweiterte-blöcke-nach-den-sechs-standardbytes)
+und zählt gesetzte Bitmap-Bits und Kanalblöcke. Eingabe: unveränderliche
+6–244 Bytes mit expliziter Länge, kein gespeicherter Zeiger. Rückgabe
+`-1` bei Ablehnung; sonst Anzahl der Einzelmeldungen. Keine Interpretation
+von Modulen, Verdrahtung oder Herstellerdaten. Python begrenzt die Anzahl
+auf 16 384 Meldungen über beide Runden, prüft die sechs Standardbytes
+gegen den Typbericht und schreibt die Datei. Abbruchsignale, Rundenstart
+und Dateiveröffentlichung bleiben bei der bestehenden Python-Verbindungs-
+und Dateiverwaltung. Ein zweiter Besitzer dieser Ressourcen würde weder
+STOP noch Veröffentlichung atomar machen. Der Browserparser bleibt unabhängig.
+
+Offline nach dem Bau:
+
+```sh
+python3 -B -m unittest -v test_dp_recording test_dp_identify test_dp_diagnosis test_rust_fdl
+node --test dp-diagnosis.test.cjs
+MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B bench_dp_recording.py
+```
+
+Messung Linux x86-64, Python 3.14.10, rustc 1.100.1, `-O -C codegen-units=1`.
+Median aus vier Blöcken je Variante zu 2 000 vollständigen `Recording.encode`-
+Aufrufen, Reihenfolge Python/Rust/Rust/Python zweimal. Gleiche synthetische
+Doppelrunde mit drei Stationen, Vergleich der Zähler und Ausgabebytes vor
+der Messung. Nur der Blockprüfer wechselt zwischen Python-Testreferenz
+und Rust einschließlich FFI. Keine frühere Exportfunktion zum Vergleich.
+
+| DU je Antwort | Python µs | Rust µs |
+| --- | ---: | ---: |
+| 6 Bytes, nur Standard | 7,54 | 10,65 |
+| 11 Bytes, Bitmap und Kanal | 11,44 | 10,87 |
+| 244 Bytes, 238 kurze Geräteblöcke | 244,64 | 17,54 |
+| 244 Bytes, vier volle Bitmaps mit 234 Datenbytes | 123,30 | 15,67 |
+
+Bei reiner Standarddiagnose ist die Übergabe langsamer. Gemessen ist die
+Dateiaufbereitung im Speicher, nicht der Buszugriff, die Veröffentlichung,
+ein SPS-Zyklus oder die Leistung auf dem Raspberry Pi.
+
 ## DP-Standarddiagnose
 
 `dp_identify.py` und `dp_shadow.py` können unabhängig von `--rust-scan`

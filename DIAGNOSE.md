@@ -38,6 +38,36 @@ Busentwurf und umgekehrt. Anders als bei der
 können Aufzeichnungen erweiterte Blöcke enthalten. Die Dateiformate lassen
 sich nicht gegenseitig ersetzen.
 
+### Aufzeichnung aus dem Typabgleich
+
+Zum Ausprobieren ohne Bus **ET 200L · Mischprofil → Beispiel laden**,
+dann unter **Diagnoseaufzeichnung** die Datei
+[`examples/typabgleich.dpdiag`](examples/typabgleich.dpdiag) wählen und
+**Mit Mischprofil auswerten**. Das ist der unveränderte Export eines
+synthetischen Speicherbusses, kein Gerätebefund.
+
+- **0 ms**: S5 Timeout. S7 enthält zwei Meldungen zur Rohreferenz 1,
+  darunter Kanal 31 (roh), Richtung Eingang, Fehlercode 1.
+- **Vor → 85 ms**: S5 antwortet erstmals, S6 meldet `0x0015` statt
+  `0x0017`. **Verlauf anzeigen** zeigt außerdem die geänderten
+  Diagnosedaten von S7. Die 85 ms sind ein Wert der Testuhr, keine Vorgabe.
+
+Der [optionale Export](PROFIBUS.md#beide-diagnoserunden-aufzeichnen) erfasst
+genau zwei Runden in Planreihenfolge. `AT 0` ist der Beginn der ersten Runde
+nach der Ruheprüfung. Der zweite Wert ist der Abstand der **Rundenstarts**
+auf der monotonen Uhr, in ganzen Millisekunden abgerundet. Er muss zwischen
+1 und 86 400 000 liegen. Kein künstlicher Mindestabstand. Die einzelnen
+Adressen werden nacheinander abgefragt: kein simultanes Stationsbild,
+keine Zeitstempel einzelner Bytes oder Antworten, keine Uhrzeit.
+
+`RX` enthält die vollständigen, gegen den Empfang geprüften Nutzbytes
+vor der DP-Decodierung, einschließlich etwaiger Erweiterungen. `TIMEOUT`
+steht nur für ein leeres Antwortfenster. Es gibt keine `MAP`, keine
+Steckplatzableitung und keine Rekonstruktion aus der Typabgleichszeile.
+Das Format enthält keine Profilbindung, Echtheits- oder Vollständigkeitsprüfung.
+Die Dateiprüfsumme separat mit der Terminalausgabe vergleichen und das
+richtige Sollprofil selbst auswählen.
+
 ## Dateiformat `.dpdiag`, Version 1
 
 - Höchstens **262 144 Bytes** UTF-8 einschließlich eines optionalen führenden BOM. Zeilenenden: LF, CRLF oder CR. Leerzeilen und ganze Kommentarzeilen mit `;` am Anfang (ggf. nach Leerzeichen oder Tabs) werden ignoriert. Keine Zeilenendkommentare. Leerzeichen und Tabs am Zeilenrand werden ignoriert und trennen Felder; die Kopfzeile selbst muss exakt `SENTINEL-DP-DIAG 1` lauten und die erste Inhaltszeile sein. Schlüsselwörter sind großgeschrieben.

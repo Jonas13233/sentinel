@@ -9,6 +9,7 @@ import signal
 import sys
 from typing import NamedTuple
 
+from console_output import check_output, write_line
 from dp_diagnosis import MixedDiagnosticLink, RustDiagnosis, standard
 from dp_profile import MAX_BYTES, ProfileScan
 from live_wire import _pinned_port, _Stop, WireError
@@ -44,6 +45,18 @@ class _ProfileLink(MixedDiagnosticLink):
     def __init__(self, port, plan):
         super().__init__(port, plan)
         self._used = False
+        self.recording = None
+
+    def _decode_diag(self, address, f):
+        if self.recording is None:
+            return super()._decode_diag(address, f)
+        # _frames hat die unveränderlichen Bytes gegen den Empfang geprüft.
+        du = f.du
+        if self.fdl_check is not self.recording.fdl or type(du) is not bytes:
+            raise WireError(f"S{address}: Keine gesicherte Diagnosekopie.")
+        result = super()._decode_diag(address, f)
+        self.recording.observe(address, du)
+        return result
 
     def identify(self, cancel):
         with self._exclusive():
@@ -55,10 +68,14 @@ class _ProfileLink(MixedDiagnosticLink):
                 self._start(cancel)
                 seen = {a: [] for a in self._plan.addresses}
                 for _ in range(2):
+                    if self.recording is not None:
+                        self.recording.begin()
                     for address in seen:
                         self._stop(cancel)
                         diag = self._diag(address)
                         self._stop(cancel)
+                        if diag is None and self.recording is not None:
+                            self.recording.observe(address, None)
                         seen[address].append(diag)
                 return tuple(Observation(a, layout.ident, tuple(seen[a]))
                              for a, layout in self._plan.stations)
@@ -118,17 +135,17 @@ def replay(raw, record, check=None):
     return source == fields[2], tuple(rows)
 
 
-def _report(raw, rows, *, historical=False):
+def _report(raw, rows, *, historical=False, emit=print):
     for row in rows:
         readings = " / ".join(map(_describe, row.seen))
-        print(f"S{row.address} erwartet 0x{row.expected:04X}: {readings} · {row.result()}")
-    print("Nur Typabgleich. Kein Nachweis für Betriebsbereitschaft, eindeutige Belegung oder sichere Ausgänge.")
-    print("Verspätete doppelte Antworten sind nicht sicher unterscheidbar.")
+        emit(f"S{row.address} erwartet 0x{row.expected:04X}: {readings} · {row.result()}")
+    emit("Nur Typabgleich. Kein Nachweis für Betriebsbereitschaft, eindeutige Belegung oder sichere Ausgänge.")
+    emit("Verspätete doppelte Antworten sind nicht sicher unterscheidbar.")
     if not historical:
-        print(_comparison_line(raw, rows))
+        emit(_comparison_line(raw, rows))
 
 
-def _probe(port, plan, *, check=None, fdl=None, diag_request=None):
+def _probe(port, plan, *, check=None, fdl=None, diag_request=None, recording=None):
     stopped = False
 
     def stop(signum, frame):
@@ -149,7 +166,8 @@ def _probe(port, plan, *, check=None, fdl=None, diag_request=None):
                 raise _Stop()
             link = _ProfileLink(pinned, plan)
             link.diagnosis_check = check
-            link.fdl_check = fdl
+            link.recording = recording
+            link.fdl_check = recording.fdl if recording is not None else fdl
             link.diag_request_check = diag_request
             link._open_cancel = cancelled
             with link:
@@ -168,19 +186,33 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--port", type=Path, action="append", help="Aktive Diagnose nach Bestätigung am Terminal")
     mode.add_argument("--replay", type=Path, action="append", help="Historische Vergleichszeile offline prüfen")
+    parser.add_argument("--dpdiag", type=Path, action="append", metavar="ORDNER",
+                        help="Mit --port beide Runden als typabgleich.dpdiag sichern (Rust-FDL und Blockprüfung)")
     parser.add_argument("--rust-diagnosis", action="store_true", help="Standarddiagnose zusätzlich mit Rust prüfen")
     parser.add_argument("--rust-fdl", action="store_true", help="FDL-Antworten zusätzlich mit Rust prüfen")
     parser.add_argument("--rust-diag-request", action="store_true",
                         help="Serialisierte Slave_Diag-Anfragen zusätzlich mit Rust prüfen")
     args = parser.parse_args(argv)
+    if args.dpdiag is not None and (len(args.dpdiag) != 1 or args.port is None):
+        parser.error("--dpdiag genau einmal und nur mit --port angeben.")
     if args.rust_fdl and args.replay is not None:
         parser.error("--replay enthält keine FDL-Rahmen für --rust-fdl.")
     if args.rust_diag_request and args.replay is not None:
         parser.error("--replay enthält keine Diagnoseanforderungen für --rust-diag-request.")
+    output = sys.stdout
+
+    def emit(text):
+        if args.dpdiag is None:
+            print(text)
+        else:
+            write_line(output, text)
+
     try:
+        if args.dpdiag is not None:
+            check_output(output)
         raw = read_regular_file(args.profile, MAX_BYTES)
         fdl = None
-        if args.rust_fdl:
+        if args.rust_fdl and args.dpdiag is None:
             from rust_fdl import RustFDL
             fdl = RustFDL()
             print("Rust-FDL-Prüfung geladen.")
@@ -188,10 +220,10 @@ def main(argv=None):
         if args.rust_diag_request:
             from rust_fdl import RustDiagRequest
             diag_request = RustDiagRequest()
-            print("Rust-Prüfung der Diagnoseanforderungen geladen.")
+            emit("Rust-Prüfung der Diagnoseanforderungen geladen.")
         check = RustDiagnosis() if args.rust_diagnosis else None
         if check is not None:
-            print("Rust-Gegenprüfung der Standarddiagnose gewählt.")
+            emit("Rust-Gegenprüfung der Standarddiagnose gewählt.")
         if args.replay is not None:
             if len(args.replay) != 1:
                 parser.error("Genau eine Vergleichsdatei erforderlich.")
@@ -201,28 +233,56 @@ def main(argv=None):
             _report(raw, rows, historical=True)
             return 0 if all(row.matches() for row in rows) else 1
         plan = ProfileScan(raw).plan
-        print(f"Sollplan · Master {plan.master} · 19200 Baud 8E1")
+        emit(f"Sollplan · Master {plan.master} · 19200 Baud 8E1")
         for a, layout in plan.stations:
-            print(f"S{a} erwartet 0x{layout.ident:04X}")
+            emit(f"S{a} erwartet 0x{layout.ident:04X}")
         if args.port is None:
             print("Nur Plananzeige. Kein Adapter geöffnet, keine Station abgefragt.")
             return 0
         if len(args.port) != 1 or not args.port[0].is_absolute():
             parser.error("Genau ein absoluter Adapterpfad erforderlich.")
         port = args.port[0]
-        if not sys.stdin.isatty() or not sys.stdout.isatty():
+        if sys.stdin is None or not sys.stdin.isatty() or output is None or not output.isatty():
             parser.error("Die aktive Diagnose benötigt eine lokale Terminalbestätigung.")
-        print(f"Adapter: {str(port)!r}")
-        print("AKTIVER BUSZUGRIFF: zweimal Slave_Diag pro Planadresse. Keine Parametrierung oder E/A.")
-        print("Nur mit Freigabe, bestätigtem Adapter, isoliertem Prüfstand, freier Masteradresse,")
-        print("getrennten Lasten, unabhängiger Abschaltung und ohne weiteren Master oder Live-Dienst.")
+        recording = None
+        if args.dpdiag is not None:
+            from dp_recording import Recording
+            recording = Recording(args.dpdiag[0])
+            emit(f"Aufzeichnung mit Rust-FDL und Blockprüfung: {str(recording.path)!r}")
+            emit("Export auch bei Timeout oder Typabweichung. Nicht unterstützte Diagnoseblöcke oder")
+            emit("mehr als 16384 Einzelmeldungen verhindern den Export. Abschluss und Exitcode prüfen.")
+        emit(f"Adapter: {str(port)!r}")
+        emit("AKTIVER BUSZUGRIFF: zweimal Slave_Diag pro Planadresse. Keine Parametrierung oder E/A.")
+        emit("Nur mit Freigabe, bestätigtem Adapter, isoliertem Prüfstand, freier Masteradresse,")
+        emit("getrennten Lasten, unabhängiger Abschaltung und ohne weiteren Master oder Live-Dienst.")
         # Frischer Dialog pro Aufruf für den angezeigten, nicht erneut geladenen Plan und Port.
         confirmation = f"DIAGNOSE M{plan.master} " + " ".join(f"S{a}" for a in plan.addresses)
+        if recording is not None:
+            confirmation += " DPDIAG"
         confirmation += " " + secrets.token_hex(4)
-        if input(f"Zum Bestätigen exakt eingeben: {confirmation}\n") != confirmation:
+        prompt = f"Zum Bestätigen exakt eingeben: {confirmation}"
+        if recording is not None:
+            emit(prompt)
+            answer = input()
+        else:
+            answer = input(prompt + "\n")
+        if answer != confirmation:
             print("Abgebrochen. Kein Adapter geöffnet.", file=sys.stderr)
             return 1
-        rows = _probe(port, plan, check=check, fdl=fdl, diag_request=diag_request)
+        if recording is not None:
+            recording.prepare()
+        rows = _probe(port, plan, check=check, fdl=fdl, diag_request=diag_request, recording=recording)
+        if recording is not None:
+            _report(raw, rows, emit=emit)
+            matched = all(row.matches() for row in rows)
+            try:
+                data = recording.encode(plan, rows)
+                recording.publish(data)
+                emit(f"Aufzeichnung gespeichert: {recording.name} · SHA-256 {sha256(data).hexdigest()}")
+            except (OSError, ValueError, KeyboardInterrupt) as exc:
+                print(f"Aufzeichnung nicht bestätigt. Ziel vor erneutem Versuch prüfen. {exc}", file=sys.stderr)
+                return 1
+            return 0 if matched else 3
     except (KeyboardInterrupt, EOFError, _Stop):
         print("Diagnose abgebrochen, kein vollständiger Befund.", file=sys.stderr)
         return 1

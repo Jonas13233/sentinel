@@ -645,6 +645,11 @@ reicht dafür nicht. Nach einem Update die Rust-Bibliothek neu bauen.
 Typabgleich und Mischprofil prüfen [ausgehende Diagnoseanforderungen](PROFIBUS.md#diagnoseanforderungen-vor-dem-schreiben-prüfen)
 immer vor der Treiberübergabe, mit `--rust-diag-request` zusätzlich in Rust.
 
+Die beiden Diagnoserunden lassen sich [mit `--dpdiag ORDNER` aufzeichnen](PROFIBUS.md#beide-diagnoserunden-aufzeichnen)
+(Rust erforderlich). Zum [Ausprobieren ohne Bus](DIAGNOSE.md#aufzeichnung-aus-dem-typabgleich)
+das Mischprofil-Beispiel laden und `examples/typabgleich.dpdiag` mit dem
+Mischprofil auswerten. Erweiterte Diagnosen bleiben Rohreferenzen.
+
 `python3 -B dp_shadow.py examples/mischprofil.shadow.json` zeigt offline
 den Plan, den Datei-Hash und das Rechenergebnis für Eingänge null.
 Im Mischprofil werden die [serialisierten Nullanforderungen](PROFIBUS.md#nullanforderungen-im-mischprofil-prüfen)

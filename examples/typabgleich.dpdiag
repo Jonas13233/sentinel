@@ -1,0 +1,10 @@
+SENTINEL-DP-DIAG 1
+; AT = Rundenstart in ms seit Beginn der ersten Diagnoserunde
+AT 0
+5 TIMEOUT
+6 RX 00 04 00 FF 00 17
+7 RX 08 04 00 00 00 15 42 02 81 5F 21
+AT 85
+5 RX 00 04 00 FF 00 17
+6 RX 00 04 00 FF 00 15
+7 RX 00 04 00 FF 00 15

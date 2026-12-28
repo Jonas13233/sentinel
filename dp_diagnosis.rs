@@ -25,9 +25,88 @@ pub extern "C" fn sentinel_dp_diagnosis_v1(data: u64, master: u32) -> u32 {
     (u32::from(ident) << 8) | class
 }
 
+/// Anzahl der Einzelmeldungen im SENTINEL-Aufzeichnungsprofil, -1 bei Fehler.
+/// Nur Blockgrenzen und Budget, keine Hersteller- oder Kanalzuordnung.
+fn faults(du: &[u8]) -> Option<i32> {
+    let mut rest = du.get(6..)?;
+    let mut count = 0;
+    while let Some(&head) = rest.first() {
+        let size = usize::from(head & 63);
+        match head >> 6 {
+            0 if size >= 1 => rest = rest.get(size..)?,
+            1 if size >= 2 => {
+                for byte in rest.get(1..size)? {
+                    count += byte.count_ones() as i32;
+                }
+                rest = &rest[size..];
+            }
+            2 => {
+                rest = rest.get(3..)?;
+                count += 1;
+            }
+            _ => return None,
+        }
+    }
+    Some(count)
+}
+
+/// Prüft den erweiterten Teil einer bereits geprüften Standarddiagnose.
+///
+/// # Safety
+/// Bei 6..=244 Bytes muss der Zeiger auf entsprechend viele während
+/// des Aufrufs lesbare und unveränderte Bytes zeigen.
+#[no_mangle]
+pub unsafe extern "C" fn sentinel_dp_fault_count_v1(du: *const u8, len: usize) -> i32 {
+    if du.is_null() || !(6..=244).contains(&len) {
+        return -1;
+    }
+    faults(unsafe { std::slice::from_raw_parts(du, len) }).unwrap_or(-1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::sentinel_dp_diagnosis_v1 as check;
+
+    #[test]
+    fn diagnostic_blocks_and_truncation() {
+        let count_faults =
+            |du: &[u8]| unsafe { super::sentinel_dp_fault_count_v1(du.as_ptr(), du.len()) };
+        assert_eq!(
+            unsafe { super::sentinel_dp_fault_count_v1(std::ptr::null(), 6) },
+            -1
+        );
+        assert_eq!(count_faults(&[0; 5]), -1);
+        assert_eq!(count_faults(&[0; 6]), 0);
+        assert_eq!(count_faults(&[1; 244]), 0);
+        assert_eq!(count_faults(&[1; 245]), -1);
+        for head in 0..=255_u8 {
+            let mut du = vec![0; 6];
+            du.push(head);
+            let len = match head {
+                1..=63 => head,
+                66..=127 => head - 64,
+                128..=191 => 3,
+                _ => {
+                    assert_eq!(count_faults(&du), -1);
+                    continue;
+                }
+            };
+            while du.len() < 6 + usize::from(len) {
+                assert_eq!(count_faults(&du), -1);
+                du.push(255);
+            }
+            let count = match head >> 6 {
+                0 => 0,
+                1 => i32::from(len - 1) * 8,
+                _ => 1,
+            };
+            assert_eq!(count_faults(&du), count);
+            du.extend([0x42, 0x81, 0xbf, 0, 0]);
+            assert_eq!(count_faults(&du), count + 3);
+            du.push(0xc0);
+            assert_eq!(count_faults(&du), -1);
+        }
+    }
 
     #[test]
     fn exact_status_combinations_and_ident_byte_order() {

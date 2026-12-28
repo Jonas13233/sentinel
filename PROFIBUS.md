@@ -261,6 +261,48 @@ Die separaten Werkzeuge für [aufgezeichnete Diagnosen](DIAGNOSE.md)
 bleiben rein offline. Der neue Transportpfad ist bislang nur mit
 synthetischen Codec- und seriellen Testdoubles geprüft.
 
+### Beide Diagnoserunden aufzeichnen
+
+Für den **separat freigegebenen aktiven Typabgleich** kann man zusätzlich
+`--dpdiag ORDNER` angeben. Ohne diese Option bleibt der Ablauf unverändert.
+Nur mit `--port`, nicht bei Plananzeige oder `--replay`. Keine zusätzliche
+Anfrage, kein weiterer Teilnehmer und kein Zugriff auf Prozessdaten.
+Vorher die [Rust-Bibliothek bauen](RUST.md): Die Aufzeichnung schaltet
+die FDL-Gegenprüfung einschließlich der Empfangslängen ein und benötigt
+die [Blockprüfung](RUST.md#diagnoseblöcke-der-aufzeichnung). Die Optionen
+`--rust-diagnosis` und `--rust-diag-request` bleiben davon unabhängig.
+
+1. Einen eigenen lokalen Ordner (Modus `0700`) mit absolutem Pfad angeben.
+   Der Name `typabgleich.dpdiag` muss frei sein. Linux mit echtem procfs,
+   `O_TMPFILE` und Hardlinks sowie vertrauenswürdige, unveränderte Pfade
+   ohne konkurrierende Schreiber sind erforderlich. Die Datei enthält
+   potentiell vertrauliche Gerätedaten. Nicht hochladen.
+2. Zielpfad und Prüfaufbau kontrollieren. Die Bestätigungszeile enthält
+   zusätzlich **DPDIAG** vor dem Zufallswert. Nach der Bestätigung wird
+   vor dem Adapterzugriff eine unbenannte leere Datei probeweise geöffnet
+   und geschlossen. Das garantiert noch keine spätere Veröffentlichung.
+3. Beide Runden werden im Speicher gesammelt. Erst nach dem Schließen des
+   Adapters, Freigabe des Portdeskriptors und abschließender Abbruchprüfung
+   folgt der Typbericht. Die Zeile `SENTINEL-MISCHDIAG` bestätigt **nicht**
+   den Export. Danach prüft das Programm die Aufzeichnung gegen den Bericht
+   und die Formatgrenzen und veröffentlicht die vollständige Datei über
+   einen Hardlink ohne Ersetzen (Modus `0600`, Synchronisation und Rücklesen).
+4. **Speicherbestätigung, SHA-256 der Datei und Prozessende** kontrollieren.
+   Mit `--dpdiag` gilt: **0** = gespeichert und alle Typ-IDs in beiden Runden
+   passend, **3** = gespeichert, aber Typabgleich negativ (auch bei Timeout),
+   **1** = Fehler oder Abbruch, **2** = Aufruffehler. Ohne Export bleibt ein
+   negativer Typabgleich bei Code 1. Kein anderer oder fehlender Abschluss
+   bestätigt eine Datei. Nicht allein aufgrund einer sichtbaren Zeile oder
+   Datei von Erfolg ausgehen. Nach dem Verlinken kann trotz Fehler oder
+   Abbruch die Datei bereits vorliegen. Ziel vor jedem neuen Versuch prüfen.
+   Ein erneuter aktiver Versuch erfordert erneut eine Freigabe.
+
+Bei uneindeutiger Antwort, Fremdbindung, widersprüchlichem Decoder,
+Abbruch während der Diagnose oder Schließfehler gibt es keinen Teilexport.
+Ein gültiger Typbericht kann dagegen vorliegen, obwohl z. B. ein unbekannter
+Erweiterungsblock den Export verhindert. Es werden weder Bytes entfernt noch
+ersatzweise `INVALID`-Zeilen erzeugt. [Offline im Engineering auswerten](DIAGNOSE.md#aufzeichnung-aus-dem-typabgleich).
+
 ### Stationsbefund vor der Übernahme im Editor prüfen
 
 Der Vergleich funktioniert ohne Bus. Für das **synthetische Beispiel** im
@@ -278,7 +320,8 @@ WebCrypto benötigt. Weder der Entwurf noch die Diagnose werden gesendet.
   Ein Timeout beweist nicht, dass die Station fehlt.
 
 Nur ein vollständig abgeschlossener Typabgleich mit `dp_identify.py`
-liefert die zusätzliche Schlusszeile, auch bei Abweichungen mit Exitcode 1.
+liefert die Vergleichszeile, auch bei Typabweichungen (ohne Export
+Exitcode 1, mit bestätigtem Export Exitcode 3).
 Die reine Plananzeige und abgebrochene Versuche liefern keine Zeile.
 
 ```text
