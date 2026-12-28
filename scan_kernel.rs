@@ -2,6 +2,7 @@
 //! Keine E/A, keine Heap-Allokation, keine Zeiger über die Aufrufgrenze hinweg.
 
 mod dp_diagnosis;
+mod kop_codec;
 mod modbus_codec;
 mod mqtt_codec;
 mod scan_analog;

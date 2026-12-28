@@ -45,7 +45,8 @@ BOOL-Bausteine verwenden weiterhin die bisherigen Schnittstellen.
 Für eigene Definitionen mit Skalierer oder PID, auch zusammen mit
 Standard-FBs, gilt dasselbe für `sentinel_pou_analog_scan_v1`.
 `scan_kernel.rs` bindet `scan_blocks.rs`, `scan_analog.rs`, `scan_dp.rs`, `scan_sfc.rs`, `modbus_codec.rs`,
-`mqtt_codec.rs`, `dp_diagnosis.rs`, `station_image.rs` und `trace_codec.rs` aus demselben Verzeichnis ein.
+`mqtt_codec.rs`, `dp_diagnosis.rs`, `station_image.rs`, `kop_codec.rs` und
+`trace_codec.rs` aus demselben Verzeichnis ein.
 Nur der [Modbus-Codec](MODBUS.md#optionaler-rust-codec) benötigt zusätzlich
 `sentinel_modbus_reply_v1`, nur der [MQTT-Encoder](MQTT.md#optionaler-rust-encoder)
 `sentinel_mqtt_publish_v1`. Sie teilen sich das Format für die Übergabe der
@@ -84,15 +85,15 @@ Scans ändern kann. Ausgabeabbild, lokale Zustände, Graph, Plan und
 Beobachtung werden intern nur ersetzt, nicht weiterbearbeitet. Das ist
 Voraussetzung für die Aufbereitung ohne Sperre.
 
-Die HTTP-Prüfungen und die gemeinsame Projektion bleiben hier in Python:
+Die HTTP-Prüfungen und die gemeinsame Hülle bleiben hier in Python:
 Sie benötigen die Identität der laufenden Runtime, den vorhandenen Projekt-
 und Symbolplan sowie die lokalen Berechtigungen. Die komplette Antwort an
 einen zweiten Encoder zu übergeben würde die variablen ST-, Grafik- und
 Optionsstrukturen nochmals in ein ABI übersetzen. Anders als bei der
 [Zeitreihe](#signalaufzeichnung-als-json) gibt es dafür kein einzelnes
-festes Zeilenformat. Ein separater, begrenzter Encoder etwa für große
-KOP-Proben ist damit nicht ausgeschlossen. **Kein Rust-Geschwindigkeitsgewinn
-für die Statusaufbereitung behauptet.**
+festes Zeilenformat. Für die begrenzte Stromflussliste großer KOP-Proben
+gibt es inzwischen einen [separaten Encoder](#kop-stromfluss-als-json).
+Die folgende Messung zur Sperre verwendet ihn nicht.
 
 Nach dem lokalen Bau wie oben, auf einem verfügbaren Kern (hier CPU 3):
 
@@ -131,6 +132,92 @@ dauerte die Sperrenübernahme einschließlich `set_mode("STOP")` im Median
 von neun Versuchen 21.082,24 → 5,08 µs. Alle Sollausgänge danach null;
 der unterbrochene GET lieferte früher 200, jetzt 409. Dies misst nicht
 die Dauer eines STOP-POSTs. Keine Messung am Pi oder Bus, keine Zeitgarantie.
+
+## KOP-Stromfluss als JSON
+
+Nach dem lokalen Bau ist `python3 server.py --rust-kop-flow` die optionale
+Startform für den Simulator **mit HTTP-Listener**. Wie bisher einen eigenen
+Simulator ohne Anschluss an Geräte verwenden. Im Engineering einen
+Kontaktplan mit mindestens 128 Kontakten übernehmen, RUN starten und
+[den Stromfluss beobachten](STROMFLUSS.md). Kein weiterer Schalter im
+Browser. Für einen nativen Scan zusätzlich `--rust-scan` wählen. Der Encoder
+ist standardmäßig aus und benötigt kein natives Scanprogramm. Er gilt nur
+für eine gültige KOP-Probe im Engineering-GET, nicht für POST, STOP, ST,
+FUP, SFC, den getrennten HMI-Dienst oder den Prüfstand. Das kleine
+`examples/kontaktplan.json` bleibt beim Python-Encoder.
+
+Der neue Einstiegspunkt `sentinel_kop_json_v1` ist **nur bei ausdrücklicher
+Auswahl** Pflicht. Fehlt er, bricht der Simulator vor dem Listenerstart ab.
+Auch hier gilt: Nur selbst gebaute, vertrauenswürdige Bibliothek am festen
+Pfad neben `rust_scan.py` verwenden. Der Lader prüft weder Herkunft noch
+Dateibesitzer oder Symlinkziele. Bibliothek und Verzeichnis vor fremden
+Schreibzugriffen schützen. Die Antwortprüfung ersetzt dieses Vertrauen nicht.
+
+- `runtime.py` liefert aus der bereits aufgenommenen Probe den zugehörigen
+  Plan und die unveränderten Kontaktwerte. `rust_kop_flow.py` übergibt zwei
+  private Bytefolgen: die Anzahlen der Netzwerke, Abschnitte, Zweige und
+  Kontakte in Planreihenfolge (maximal 1297 Bytes) sowie pro Kontakt Rohwert
+  und Durchgang, pro Abschnitt den Sammelpunkt (maximal 2304 Bytes, 0/1).
+  Die verschachtelte Python-Probe wird dafür abgeflacht. Die flache
+  Rust-Probe hat schon die richtige Reihenfolge.
+- `kop_codec.rs` prüft die Grenzen (16 Netzwerke, je 16 Abschnitte,
+  acht Zweige, acht Kontakte je Zweig und höchstens 64 pro Netzwerk)
+  sowie beide Längen und die BOOL-Kodierung. Keine Adressen, Operanden,
+  neuen Eingangswerte oder E/A-Zugriffe. Der letzte Sammelpunkt ist die
+  Spule. Nur die Liste `observation.rungs` entsteht in Rust, in einem
+  getrennten 64-KiB-Puffer. Rückgabe: positive Bytezahl, −1 bei
+  Pufferfehler, −2 bei ungültigem Bild. Keine Teilausgabe bei Fehlern.
+- Bei neuer Struktur vergleicht der Adapter die Liste einmal bytegenau
+  mit der Python-Referenz. Er behält genau eine Struktur mit auf
+  `false` vereinheitlichten BOOL-Werten, keine Messwerte. Für Folgeproben
+  prüft er damit das komplette JSON-Gerüst einschließlich der BOOL-Syntax,
+  nicht jeden Wert ein zweites Mal. Der Browser prüft die Durchgänge und
+  Sollausgänge weiterhin selbst. Kein stiller zweiter Versuch bei Fehlern:
+  HTTP 503 ohne Prozesswerte. Nach der gesamten Aufbereitung gilt dieselbe
+  [Schlussprüfung vor dem Versand](STROMFLUSS.md#statusaufnahme-und-stop).
+  Sie kann einen bereits gestarteten Versand nicht zurücknehmen.
+
+### Kosten der KOP-Ausgabe
+
+Offline nach dem Bau, ohne Listener:
+
+    python3 -B -m unittest -v test_rust_kop_flow test_state_poll test_rust_flow
+    taskset -c 3 python3 -B bench_rust_kop_flow.py
+
+Lokales Beispiel x86-64, µs pro **vollständigem Statuszweig** inklusive
+Aufnahme, Graph, Übergabe, JSON und Schlussprüfung, ohne HTTP-Transport,
+Alarm-/Rezeptoption, Browser oder Scanzeit. Der Scan ist jeweils schon
+übernommen. Innerhalb einer Zeile dasselbe eingefrorene Abbild und
+bytegleiche Antworten. Median aus sechs wechselnden Blockreihenfolgen,
+je 1024 Aufrufe bei 1/8 Kontakten, sonst 128. Für „neue Form“ wird
+vor jeder Abfrage das Vergleichsmuster verworfen. Unter 128 Kontakten
+ist die Rust-Ausgabe nur für die Messung erzwungen. Die Scanquelle Rust
+ist ebenfalls für den Vergleich erzwungen.
+
+| Kontakte / Stationen | Scanquelle | Python | Rust neue Form | Rust gleiche Form |
+|---|---|---:|---:|---:|
+| 1 / 1 | Python | 10,02 | 22,60 | 19,73 |
+| 1 / 1 | Rust | 10,12 | 22,42 | 18,38 |
+| 8 / 1 | Python | 13,26 | 28,84 | 23,06 |
+| 8 / 1 | Rust | 13,59 | 27,53 | 21,25 |
+| 64 / 1 | Python | 44,31 | 69,33 | 47,93 |
+| 64 / 1 | Rust | 45,94 | 65,33 | 43,61 |
+| 128 / 1 | Python | 78,67 | 115,71 | 76,61 |
+| 128 / 1 | Rust | 81,70 | 108,24 | 69,79 |
+| 256 / 1 | Python | 146,60 | 199,68 | 128,65 |
+| 256 / 1 | Rust | 152,93 | 187,78 | 112,02 |
+| 1024 / 1 | Python | 633,21 | 786,80 | 446,47 |
+| 1024 / 1 | Rust | 676,62 | 775,22 | 392,44 |
+| 1024 / 125 | Python | 686,55 | 862,61 | 493,75 |
+| 1024 / 125 | Rust | 712,22 | 808,27 | 435,21 |
+| 1024 / 125, parallel | Python | 1060,13 | 1285,21 | 815,02 |
+| 1024 / 125, parallel | Rust | 1105,21 | 1243,00 | 712,85 |
+
+Die Erstprüfung war in allen Fällen langsamer. Die Schwelle zielt auf
+wiederholte Abfragen desselben Plans: Bei 64 Kontakten war nur die flache
+Probe knapp im Vorteil, bei 128 beide Formen. „Parallel“ bedeutet hier
+vier parallele Einzelkontakte in jedem der 256 Abschnitte, keine parallelen
+Threads. Keine Aussage zu Pi, Bus, Reaktionszeit oder Echtzeit.
 
 ## Signalaufzeichnung als JSON
 

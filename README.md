@@ -28,6 +28,9 @@ bleiben bei Python. Die Auswahl ändert weder den Simulatortakt noch den Bus.
 Unabhängig davon kann `--rust-trace` den
 [JSON-Abruf der Signalaufzeichnung](AUFZEICHNUNG.md#aufbereitung-und-stop)
 beschleunigen. Der Ring bleibt auch ohne diese Option aktiv.
+Für wiederholte Statusabfragen großer Kontaktpläne gibt es außerdem
+[`--rust-kop-flow`](RUST.md#kop-stromfluss-als-json). Das betrifft nur
+die Anzeige ab 128 Kontakten, nicht die Ausführung oder die Ausgänge.
 
 Für eine getrennte, rollenbeschränkte Bedienung eines festen V2-Projekts
 gibt es den [lokalen HMI-Simulator](HMI-DIENST.md). Er hat eine eigene

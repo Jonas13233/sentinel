@@ -351,9 +351,11 @@ class Simulator(ThreadingHTTPServer):
         return load_project(self._checkpoint_project)
 
     def __init__(self, port=_WEB_PORT, bind=None, project=None, hardware_status=None, *,
-                 local_alarms=False, local_recipes=False, rust_backend=None, trace_encoder=None):
+                 local_alarms=False, local_recipes=False, rust_backend=None, trace_encoder=None,
+                 kop_encoder=None):
         self.rust_backend = rust_backend
         self.trace_encoder = trace_encoder
+        self.kop_encoder = kop_encoder
         self.local_recipes = bool(local_recipes)
         if self.local_recipes and bind != "127.0.0.1":
             raise ValueError("--local-recipes erfordert ein explizites --bind 127.0.0.1.")
@@ -511,11 +513,28 @@ class Simulator(ThreadingHTTPServer):
                         os.close(self._project_lease)
 
 
-class _TraceJSON:
-    """Nur intern erzeugte Trace-Antworten liegen bereits als JSON-Bytes vor."""
+_STATE_ERROR = b'{"error": "Simulatorzustand nicht darstellbar."}'
+
+
+class _EncodedJSON:
+    """Nur intern kodierte Antworten, keine ungeprüften Eingabebytes."""
 
     def __init__(self, data):
         self.data = data
+
+
+def _kop_json(parts, encoder, epoch, extras):
+    base, observation, sample, plan = parts
+    rungs = encoder(sample, plan)
+    if type(rungs) is not bytes or not rungs.startswith(b'[{"coil": ') or not rungs.endswith(b"]}]}]"):
+        raise ValueError("Keine KOP-Stromflussliste.")
+    # Nur die äußeren Klammern nichtleerer Objekte entfernen. Keine
+    # Platzhaltersuche in frei wählbaren Projektdaten oder Alarmfeldern.
+    prefix = json.dumps(base, allow_nan=False).encode()
+    header = json.dumps(observation, allow_nan=False).encode()
+    suffix = json.dumps({"run_epoch": epoch, **extras}, allow_nan=False).encode()
+    return _EncodedJSON(b"".join((prefix[:-1], b', "observation": ', header[:-1],
+                                  b', "rungs": ', rungs, b'}, ', suffix[1:])))
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -528,12 +547,12 @@ class Handler(BaseHTTPRequestHandler):
     def send(self, code, body, mime="application/json", *, event_project=None):
         if mime == "application/json":
             try:
-                body = body.data if type(body) is _TraceJSON else json.dumps(body, allow_nan=False).encode()
+                body = body.data if type(body) is _EncodedJSON else json.dumps(body, allow_nan=False).encode()
             except Exception:
                 if getattr(self, "_state_poll", None) is None:
                     raise
                 code, event_project = 503, None
-                body = b'{"error": "Simulatorzustand nicht darstellbar."}'
+                body = _STATE_ERROR
         self._send_bytes(code, body, mime, event_project=event_project)
 
     def _send_bytes(self, code, body, mime, *, event_project=None):
@@ -845,13 +864,18 @@ class Handler(BaseHTTPRequestHandler):
                 token = self._recipe_token_locked(epoch)
                 if token is not None:
                     extras["recipe_token"] = token
-            state = image.render()
-            state["run_epoch"] = epoch
-            if stamp is not None:
-                state["sfc_scan" if "sfc" in state else "local_scan"] = stamp
-            state.update(extras)
+            encoder = getattr(server, "kop_encoder", None)
+            parts = image.kop_parts(encoder.accepts) if encoder is not None else None
+            if parts is not None:
+                state = _kop_json(parts, encoder, epoch, extras)
+            else:
+                state = image.render()
+                state["run_epoch"] = epoch
+                if stamp is not None:
+                    state["sfc_scan" if "sfc" in state else "local_scan"] = stamp
+                state.update(extras)
         except Exception:
-            return self.send(503, {"error": "Simulatorzustand nicht darstellbar."})
+            return self.send(503, _EncodedJSON(_STATE_ERROR))
         # Nur dieser GET wird nach der JSON-Kodierung noch einmal geprüft.
         # Kein zweiter Scan, keine neue Bestätigung, kein Versand unter der Sperre.
         self._state_poll = runtime, epoch, image, token, alarms
@@ -900,7 +924,7 @@ class Handler(BaseHTTPRequestHandler):
         del window, trace  # Während der Ausgabe keine alten Stationsbilder festhalten.
         if type(response) is not bytes:
             return self.send(503, {"error": "Signalaufzeichnung konnte nicht aufbereitet werden."})
-        return self.send(200, _TraceJSON(response))
+        return self.send(200, _EncodedJSON(response))
 
     def _events(self):
         try:
@@ -1260,6 +1284,8 @@ def main(argv=None):
                         help="Lokal gebauten Rust-Kern für größere BOOL-, KOP-, FUP-, Analog- und PID-Programme nutzen")
     parser.add_argument("--rust-trace", action="store_true",
                         help="JSON der Simulator-Signalaufzeichnung in Rust bilden")
+    parser.add_argument("--rust-kop-flow", action="store_true",
+                        help="KOP-Stromfluss ab 128 Kontakten im Simulator-Status mit Rust als JSON ausgeben")
     parser.add_argument("--local-alarms", action="store_true", help="Alarmanzeige nur auf 127.0.0.1 freischalten")
     parser.add_argument("--local-recipes", action="store_true", help="Rezeptübernahme nur auf 127.0.0.1 freischalten")
     parser.add_argument("--local-modbus-port", type=int, metavar="PORT",
@@ -1362,6 +1388,14 @@ def main(argv=None):
         except (ImportError, ValueError) as exc:
             parser.exit(1, f"SENTINEL Simulator: Trace-Codec nicht geladen: {exc}\n")
 
+    kop_encoder = None
+    if args.rust_kop_flow:
+        try:
+            from rust_kop_flow import RustKopFlow
+            kop_encoder = RustKopFlow()
+        except (ImportError, ValueError) as exc:
+            parser.exit(1, f"SENTINEL Simulator: KOP-Encoder nicht geladen: {exc}\n")
+
     rust_backend = None
     if args.rust_scan:
         try:
@@ -1382,7 +1416,8 @@ def main(argv=None):
             previous[sig] = signal.signal(sig, request_stop)
         with Simulator(bind=bind, project=args.project, hardware_status=args.hardware_status,
                        local_alarms=args.local_alarms, local_recipes=args.local_recipes,
-                       rust_backend=rust_backend, trace_encoder=trace_encoder) as server:
+                       rust_backend=rust_backend, trace_encoder=trace_encoder,
+                       kop_encoder=kop_encoder) as server:
             print(f"SENTINEL Simulator: http://{server.server_address[0]}:{server.server_port}", flush=True)
             if rust_backend is not None:
                 print("Rust-Kern geladen · automatische Auswahl für BOOL, KOP, FUP, Analog und PID.", flush=True)

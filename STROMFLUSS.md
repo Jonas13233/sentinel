@@ -76,6 +76,13 @@ eigene Abläufe. Weder der Python-Interpreter noch andere Sperren oder
 der Netzwerkweg haben eine garantierte Reaktionszeit. Siehe
 [Messungen und Grenzen](RUST.md#statusabfrage-und-stop).
 
+Optional kann der Simulator mit [`--rust-kop-flow`](RUST.md#kop-stromfluss-als-json)
+die Liste `observation.rungs` ab 128 Kontakten in Rust kodieren. Bedienung,
+Format, Alter und Prüfung bleiben gleich. Auch bei einer Änderung der
+Eingänge zwischen zwei Scans zeigt der Stromfluss die **übernommene**
+Probe, nicht eine neue Auswertung. Ein Encoderfehler verwirft den GET
+(503), nicht den Scan. STOP benötigt diesen Encoder nicht.
+
 ## Wann der Browser eine Probe zeigt
 
 - Nur ein frisches `GET /api/state` kann bestätigen: sichtbare Seite, erreichbarer Simulator, `RUN` mit `run_epoch` und ohne Scanfehler, exakt übereinstimmender Serverstand, bestätigter Basisstand und Entwurf. Kein Import, Schreibauftrag, offener Operand, ungespeicherte Änderung oder Projektkonflikt. Der Browser prüft Struktur und Konsistenz gegen den Graphen und das tatsächliche **Sollausgangsabbild** der Antwort, nicht gegen deren möglicherweise neuere Eingangswörter. Dargestellt werden nur die bestätigten Probenwerte.

@@ -985,6 +985,10 @@ def compile_bench_program(source) -> _BenchProgram:
     return _BenchProgram(source, instructions)
 
 
+def _observation_header(scan_seq, age, language):
+    return {"language": language, "scan_seq": scan_seq, "age_ms": age}
+
+
 def _render_state(source, sample):
     """Gemeinsame Ausgabe für den direkten Zugriff und die abgelöste GET-Probe."""
     state = {
@@ -1035,7 +1039,7 @@ def _render_state(source, sample):
         state["scan_error"] = source._scan_error
     if sample is not None:
         scan_seq, age, language, data = sample
-        observation = {"language": language, "scan_seq": scan_seq, "age_ms": age}
+        observation = _observation_header(scan_seq, age, language)
         if language == "FUP":
             observation["nodes"] = fup_observation(source._graph[1], data)
         else:
@@ -1067,6 +1071,15 @@ class _StateImage:
 
     def render(self):
         return _render_state(self, self._sample)
+
+    def kop_parts(self, accepts):
+        """Nur beim KOP-GET mit Probe: Hülle und zugehörige Rohprobe getrennt."""
+        if (self._sample is None or self._sample[2] != "KOP"
+                or not accepts(self._instructions)):
+            return None
+        seq, age, language, data = self._sample
+        return (_render_state(self, None), _observation_header(seq, age, language),
+                data, self._instructions)
 
     def matches(self, runtime):
         """Unter derselben Sperre prüfen. Ein weiterer regulärer Takt ist zulässig."""
