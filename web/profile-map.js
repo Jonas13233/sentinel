@@ -32,12 +32,21 @@
     return {...snapshot, text, digest: await hash(text, subtle)};
   }
 
-  async function kopSource(raw, subtle, reader) {
-    if (!reader?.read) throw Error("KOP-Projektleser nicht verfügbar.");
+  const kop = {language: "KOP", label: "KOP V3", option: "--kop", file: "kontaktplan.kanaele.json"};
+  const fup = {language: "FUP", label: "FUP V4", option: "--fup", file: "funktionsplan.kanaele.json"};
+
+  async function graphSource(raw, subtle, reader, format) {
+    if (!reader?.read) throw Error(format.language + "-Projektleser nicht verfügbar.");
     if (!raw.byteLength || raw.byteLength > maxBytes) throw Error(sizeMessage);
     const text = new TextDecoder("utf-8", {fatal:true, ignoreBOM:true}).decode(raw);
-    const {symbols, inputs} = reader.read(text);
-    return {kop: true, symbols, inputs, text, digest: await hash(text, subtle)};
+    const {symbols, inputs, connections} = reader.read(text);
+    const result = {symbols, inputs, text, digest: await hash(text, subtle)};
+    if (format === fup) result.connections = connections;
+    return result;
+  }
+
+  async function kopSource(raw, subtle, reader) {
+    return {kop: true, ...await graphSource(raw, subtle, reader, kop)};
   }
 
   function mapping(raw, src, plan) {
@@ -267,7 +276,7 @@
       return node;
     };
     const station = get("station"), symbol = get("symbol"), status = get("status");
-    let src, plan, links = [], text, generation = 0, dirty = false, reading = false;
+    let src, plan, links = [], text, generation = 0, dirty = false, reading = false, reviewed = false;
     const say = (message, error = false) => {
       status.dataset.error = String(error);
       status.textContent = message;
@@ -276,28 +285,38 @@
       try { return !!plan && planKey(plan) === planKey(draft.getPlan()); }
       catch { return false; }
     }
-    const resetProbe = probePanel(get, el, browser, current);
-    const resetPackage = packagePanel(get, browser, current);
-    function clear() {
+    const available = () => !reading && current();
+    const resetProbe = probePanel(get, el, browser, available);
+    const resetPackage = packagePanel(get, browser, available);
+    const draftOnly = () => src?.graphic === fup && src.inputs.length > 12;
+    function clear(keepReview = false) {
       generation++;
       reading = false;
-      resetProbe();
-      resetPackage();
-      get("review").hidden = true;
-      for (const id of ["program", "zero", "hashes"]) get(id).textContent = "";
       const active = current();
+      // Nur eine abgeschlossene V2-Vorschau darf bei abgelehntem
+      // Grafikwechsel zurückkehren, nie ein laufender Vergleich.
+      reviewed = reviewed && keepReview && active && !src.graphic && !get("run-probe").disabled
+        && (!get("package-line").value || !get("package-check").disabled);
+      if (!reviewed) {
+        resetProbe();
+        resetPackage();
+        for (const id of ["program", "zero", "hashes"]) get(id).textContent = "";
+      }
+      get("review").hidden = !reviewed;
       get("edit").hidden = get("load").disabled = get("save").disabled = !active;
-      get("check").hidden = !!src?.kop;
-      get("check").disabled = !active || !!src?.kop;
+      get("check").hidden = !!src?.graphic;
+      get("check").disabled = !active || !!src?.graphic;
       return active;
     }
     draft.onChange(change => {
-      // Prüfbytes und direktes ST gehören nicht zur Kanalzuordnung.
-      if ((change === "sample" || change === "program") &&
+      // Prüfbytes, direktes ST und dessen Download oder Prüfung ändern den Plan nicht.
+      if ((change === "sample" || change === "program" || change === "profile") &&
           (reading || (current() && !get("edit").hidden))) return;
       if (!src) { clear(); say("Noch kein Projekt gewählt."); return; }
-      if (clear()) say(src.kop ? "Plan passt · KOP-Prüfung am Terminal." : "Plan passt · Übersetzung erneut prüfen.");
-      else say("Plan nicht bestätigt. Gebundenen Plan wiederherstellen oder Projekt neu wählen.", true);
+      if (!clear()) return say("Plan nicht bestätigt. Gebundenen Plan wiederherstellen oder Projekt neu wählen.", true);
+      if (draftOnly()) return say("Plan passt · FUP nur als Kanalentwurf, nicht prüfbar.");
+      say(src.graphic ? "Plan passt · " + src.graphic.language + "-Prüfung am Terminal."
+        : "Plan passt · Übersetzung erneut prüfen.");
     });
     function options(select, label, rows) {
       select.replaceChildren(...[["", label], ...rows].map(([value, name]) => {
@@ -310,6 +329,9 @@
     function selectSymbol() {
       get("bits").replaceChildren();
       const entry = src.symbols.find(row => row.name === symbol.value);
+      const pins = get("pins");
+      pins.textContent = entry && src.connections ? src.connections.get(channel(entry)) : "";
+      pins.hidden = !pins.textContent;
       const choices = !entry ? [] : plan.stations.filter(row => width(row.ident, entry.port))
         .map(row => [row.address, "S" + row.address + " · " + (row.ident === 21 ? "32 DI" : "16 DI/DO")]);
       options(station, entry && !choices.length ? "Keine passende Station" : "Station wählen", choices);
@@ -321,34 +343,42 @@
       symbol.disabled = links.length === src.symbols.length;
       selectSymbol();
       get("count").textContent = links.length + " von " + src.symbols.length + " Symbolen verbunden";
-      get("kop").hidden = !src.kop;
-      get("save").textContent = src.kop && !symbol.disabled ? "Kanalentwurf herunterladen" : "Kanaldatei herunterladen";
-      if (src.kop) {
+      const format = src.graphic;
+      get("kop").hidden = !format;
+      const ready = format && symbol.disabled && !draftOnly();
+      get("save").textContent = format && !ready ? "Kanalentwurf herunterladen" : "Kanaldatei herunterladen";
+      get("command").textContent = ready
+        ? "python3 -B profile_map.py " + format.option + " PROJEKT.json " + format.file : "";
+      if (format) {
         const missing = src.symbols.filter(s => !links.some(l => l.symbol === s.name));
         get("kop-state").textContent = missing.length ? "Noch offen: " + missing.map(s => s.name).join(", ")
           : "Alle verwendeten Signale verbunden · noch nicht geprüft";
-        get("kop-inputs").textContent = "Maskenbits ab Bit 0: " + src.inputs.join(", ") +
-          " · " + (2 ** src.inputs.length) + " Eingangsbilder";
-        get("kop-next").hidden = !!missing.length;
+        get("kop-inputs").textContent = draftOnly()
+          ? src.inputs.length + " Eingänge · nur Entwurf. Der FUP-Vergleich erlaubt höchstens 12."
+          : "Maskenbits ab Bit 0: " + src.inputs.join(", ") + " · " + (2 ** src.inputs.length) + " Eingangsbilder";
+        get("kop-next").hidden = !ready;
       } else {
         get("kop-state").textContent = get("kop-inputs").textContent = "";
         get("kop-next").hidden = true;
       }
       get("links").replaceChildren(...links.map(link => {
         const row = el("div");
-        const label = link.symbol + " · " + channel(src.symbols.find(s => s.name === link.symbol)) + " → " + channel(link);
+        const from = channel(src.symbols.find(s => s.name === link.symbol));
+        const label = link.symbol + " · " + from + " → " + channel(link);
         const remove = el("button", "Lösen");
         remove.type = "button";
         remove.setAttribute("aria-label", label + " lösen");
         remove.addEventListener("click", () => {
           if (current() && links.includes(link)) change(links.filter(item => item !== link));
         });
-        row.append(el("span", label), remove);
+        const description = el("span", label);
+        if (src.connections) description.append(el("small", src.connections.get(from)));
+        row.append(description, remove);
         return row;
       }));
     }
     function focusNext() {
-      (symbol.disabled ? get(src.kop ? "save" : "check") : symbol).focus();
+      (symbol.disabled ? get(src.graphic ? "save" : "check") : symbol).focus();
     }
     function change(next) {
       clear();
@@ -385,14 +415,14 @@
       }
     });
 
-    function picker(trigger, id, kind) {
-      const project = kind !== "mapping";
+    function picker(trigger, id, readProject, graphic = null) {
+      const project = !!readProject;
       const file = get(id);
       get(trigger).addEventListener("click", () => {
-        // Ein nur geöffneter KOP-Dialog ersetzt noch keine geprüfte V2-Datei.
+        // Der Grafikdialog ersetzt noch keine geprüfte V2-Datei.
         // Eine bereits laufende Dateilesung dagegen immer entwerten.
-        if (kind !== "kop" || reading) {
-          clear();
+        if (!graphic || reading) {
+          clear(!!graphic);
           say("Datei wählen. Bisherige Zuordnung bleibt bis zur Bestätigung erhalten.");
         }
         file.value = "";
@@ -401,12 +431,12 @@
       file.addEventListener("change", async () => {
         const item = file.files?.[0];
         if (!item) return;
-        clear();
+        clear(!!graphic);
         const start = generation;
         // Während des Einlesens nicht versehentlich den alten Entwurf
         // herunterladen oder zur Vorprüfung an den Server senden.
         reading = true;
-        get("edit").hidden = get("save").disabled = get("check").disabled = true;
+        get("review").hidden = get("edit").hidden = get("save").disabled = get("check").disabled = true;
         try {
           const selected = draft.getPlan();
           if (!project && !current()) throw Error("Gebundener Plan fehlt.");
@@ -414,13 +444,13 @@
           say("Datei wird gelesen …");
           const raw = new Uint8Array(await item.arrayBuffer());
           if (start !== generation) return;
-          const next = kind === "kop" ? await kopSource(raw, browser.crypto?.subtle, browser.SentinelKopSource)
-            : project ? await source(raw, browser.crypto?.subtle) : src;
+          const next = project ? await readProject(raw, browser.crypto?.subtle) : src;
+          if (graphic) next.graphic = graphic;
           const rows = project ? [] : mapping(raw, next, selected);
           if (start !== generation) return;
           const label = "Master " + selected.master + " · " + selected.stations.map(row =>
             "S" + row.address + (row.ident === 21 ? " (32 DI)" : " (16 DI/DO)")).join(", ");
-          const type = next.kop ? "KOP V3" : "V2-Projekt";
+          const type = next.graphic?.label ?? "V2-Projekt";
           const accept = browser.confirm((project ? type + " öffnen und Zuordnung leeren?"
             : "Zuordnung durch " + rows.length + " Dateiverbindungen ersetzen?") + "\n" + label +
             "\n" + type + " · SHA-256: " + next.digest);
@@ -434,41 +464,45 @@
             : new TextDecoder("utf-8", {fatal:true, ignoreBOM:true}).decode(raw);
           dirty = false;
           get("bound").textContent = type + " · " + label + " · Projekt-SHA-256: " + src.digest.slice(0, 12) + "…";
-          get("original").textContent = (src.kop ? src.text : src.program) + "\nSHA-256: " + src.digest;
+          get("original").textContent = (src.graphic ? src.text : src.program) + "\nSHA-256: " + src.digest;
           clear();
           render();
-          say(src.kop ? "KOP lokal geladen · nur verwendete Symbole. Keine Übernahme." : "Lokal geladen · noch nicht übersetzt.");
+          say(src.graphic ? src.graphic.language + " lokal geladen · nur verwendete Symbole. Keine Übernahme."
+            : "Lokal geladen · noch nicht übersetzt.");
           focusNext();
         } catch (error) {
           if (start === generation) say("Nicht übernommen: " + error.message, true);
         } finally {
-          if (start === generation) clear();
+          if (start === generation) clear(!!graphic);
         }
       });
     }
-    picker("open", "source", "st");
-    picker("open-kop", "source-kop", "kop");
-    picker("load", "file", "mapping");
+    picker("open", "source", source);
+    picker("open-kop", "source-kop", (raw, subtle) => kopSource(raw, subtle, browser.SentinelKopSource), kop);
+    picker("open-fup", "source-fup", (raw, subtle) => graphSource(raw, subtle, browser.SentinelFupSource, fup), fup);
+    picker("load", "file");
     get("open").disabled = false;
     get("open-kop").disabled = !browser.SentinelKopSource?.read;
+    get("open-fup").disabled = !browser.SentinelFupSource?.read;
     browser.addEventListener("beforeunload", event => {
       if (dirty) { event.preventDefault(); event.returnValue = ""; }
     });
     get("save").addEventListener("click", () => {
       if (get("save").disabled || !current()) return;
       const a = el("a");
-      a.download = src.kop ? "kontaktplan.kanaele.json" : "mischprofil.kanaele.json";
+      a.download = src.graphic?.file ?? "mischprofil.kanaele.json";
       try {
         const url = browser.URL.createObjectURL(new browser.Blob([text], {type:"application/json"}));
         a.href = url;
         try { a.click(); }
         finally { browser.setTimeout(() => browser.URL.revokeObjectURL(url), 30000); }
-        say(src.kop && !symbol.disabled ? "Unvollständiger Entwurf angefordert · fehlende Signale ergänzen."
+        if (draftOnly()) return say("Kanalentwurf angefordert · mit mehr als 12 Eingängen nicht prüfbar.");
+        say(src.graphic && !symbol.disabled ? "Unvollständiger Entwurf angefordert · fehlende Signale ergänzen."
           : "Kanaldatei angefordert · Speicherung prüfen. Kein Export des Zielprogramms.");
       } catch { say("Download fehlgeschlagen.", true); }
     });
     get("check").addEventListener("click", async () => {
-      if (src?.kop || get("check").disabled || !clear()) return;
+      if (src?.graphic || get("check").disabled || !clear()) return;
       const start = generation;
       const valid = () => start === generation && current();
       try {
@@ -493,6 +527,7 @@
           proof.targetHash + "\nPrüfsumme für Export: " + proof.review;
         resetPackage(proof);
         resetProbe({source: src.text, mapping: text, review: proof.review, zero: proof.zero, plan, links});
+        reviewed = true;
         get("review").hidden = false;
         say(proof.warning ? "Warnung: Bei Eingängen 0 wären Ausgänge EIN." : "Übersetzung und Nullbild geprüft.", proof.warning);
       } catch (error) {

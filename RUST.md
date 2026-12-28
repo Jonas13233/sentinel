@@ -254,6 +254,12 @@ Keine Messung am Pi, am Bus oder unter Echtzeitbedingungen.
 
 ## FUP und Mischprofil vergleichen
 
+Die grafische Zuordnung nutzt in JavaScript den V4-Leser und die Pinprüfung
+des Editors, DOM, Datei-API und WebCrypto. Die Anzeige verfolgt Leitungen
+mit einer Besuchsmenge je IN-Block, ohne Verzweigungen in Ausdrücke zu
+kopieren. Sie führt keine Scans aus. Ein zusätzlicher Browserkern in Rust
+würde die Dateiprüfung duplizieren und den Scanpfad nicht verkürzen.
+
 Bei der [V4-Prüfung](PROFIBUS.md#funktionsplan-als-mischprofil-prüfen)
 bleiben Parser, Bytebindung und begrenzte Übersetzung in Python. Vor der
 Übersetzung prüft `_check_fup_plan` Blöcke, Pinverbindungen, Reihenfolge

@@ -675,7 +675,7 @@
       }
     });
     save.addEventListener("click", () => {
-      clear();
+      clear(false, "profile");
       try {
         const { profile } = snapshot();
         const link = el("a");
@@ -689,7 +689,7 @@
     });
     check.addEventListener("click", async () => {
       if (confirming || check.disabled) return;
-      clear();
+      clear(false, "profile");
       const start = generation;
       try {
         const { doc, profile, inputs } = snapshot();

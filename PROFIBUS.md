@@ -511,7 +511,7 @@ für einen aktiven Versuch.
 1. Im Projektbaum **ET 200L · Mischprofil → Beispiel laden** wählen und
    den Ersatz des lokalen Entwurfs bestätigen. Prüfen: Master 0, S5 und S6
    mit je 16 DI/16 DO, danach S7 mit 32 DI. Das ist ein synthetischer Plan.
-2. **ST- und KOP-Symbole auf Mischprofilkanäle legen → V2-Projekt öffnen**.
+2. **ST-, KOP- und FUP-Symbole auf Mischprofilkanäle legen → V2-Projekt öffnen**.
    [symbolik.json](examples/symbolik.json) wählen. Die Bestätigung bindet
    die Originaldatei an diesen Plan und leert die bisherige Zuordnung.
    Weder der aktuelle ST-Editor noch der Text unter der Zuordnung ist die Quelle.
@@ -604,7 +604,7 @@ für den Bus. Es wird nichts installiert oder gesendet.
 
 1. Unter **ET 200L · Mischprofil → Beispiel laden** den synthetischen
    Plan bestätigen: Master 0, S5 und S6 mit je 16 DI/16 DO, S7 mit 32 DI.
-   **ST- und KOP-Symbole auf Mischprofilkanäle legen → KOP V3 öffnen**
+   **ST-, KOP- und FUP-Symbole auf Mischprofilkanäle legen → KOP V3 öffnen**
    wählen und [kontaktplan.json](examples/kontaktplan.json) bestätigen.
    Maßgeblich ist diese Datei, nicht der aktuelle Editor oder das direkte ST.
    Eine neue Projektauswahl leert nach Bestätigung die Zuordnung.
@@ -715,8 +715,9 @@ nach dem Vergleich in STOP. Fehler oder Abweichungen verhindern den Export.
 
 ## Funktionsplan als Mischprofil prüfen
 
-`--fup` liest **nur am Terminal** einen vollständigen FUP V4 mit eigener
-Kanaldatei. Wie bei [KOP](#kontaktplan-als-mischprofil-prüfen) entsteht
+Das Engineering erstellt die Kanaldatei lokal. Erst `--fup` am Terminal
+vergleicht den vollständigen Funktionsplan mit dem übersetzten Ziel.
+Wie bei [KOP](#kontaktplan-als-mischprofil-prüfen) entsteht
 ein separates, zustandsloses ST-Profil. Der Funktionsplan bleibt unverändert.
 Kein Port, keine Installation und keine Freigabe. Die Webvorschau und die
 Paketfunktionen für V2 akzeptieren keine V4-Quelle.
@@ -733,8 +734,34 @@ Paketfunktionen für V2 akzeptieren keine V4-Quelle.
    | 2 | Rechts | S5.I2 | S7.I16 |
    | – | Lampe | S5.Q0 | S6.Q15 |
 
+   **Kanaldatei selbst erstellen:** Unter **ET 200L · Mischprofil → Beispiel
+   laden** den Plan bestätigen. Dann **ST-, KOP- und FUP-Symbole auf
+   Mischprofilkanäle legen → FUP V4 öffnen** wählen. Die Originaldatei
+   `funktionsplan.json` öffnen und Master, Stationen und Dateihash prüfen.
+   Nur die gewählte Datei zählt, nicht der Editor oder das direkte ST.
+   Ein unfertiger Plan mit offenem Pin lässt sich im FUP-Editor nacharbeiten,
+   aber hier nicht zuordnen.
+
+   Für jede Zeile der Tabelle erst das Symbol und die Zielstation wählen,
+   dann das freie Bit anklicken. Bei `Wahl` zeigt die Oberfläche **IN #1**
+   mit Pin 0 an #4 und #5 und dem erreichbaren **OUT #8**. Die Anzeige
+   beschreibt Leitungswege, keine Messwerte. Für `Lampe` steht S7 nicht zur
+   Wahl. **Lösen** gibt ein Bit wieder frei. **Kanalentwurf herunterladen**
+   und **Kanaldatei öffnen** erlauben eine Pause; der Entwurf passt nur
+   zur bytegleichen Quelle und zum selben geordneten Plan.
+
+   Nach der vierten Verbindung **Kanaldatei herunterladen** wählen.
+   „Noch nicht geprüft“ bedeutet: Die Zuordnung ist vollständig, die
+   Übersetzung und die Signalbilder sind noch offen. Bei mehr als zwölf
+   verwendeten Eingängen ist nur ein Entwurf möglich, keine Prüfung.
+   Die FUP-Dateien werden nicht zur V2-Vorschau gesendet. SHA-256 erfordert
+   WebCrypto in einem sicheren Browserkontext.
+
 2. Beide Dateien vorprüfen. Die vier Verbindungen sind ausdrücklich
    vorgegeben. Der Abzweig von `Wahl` braucht nur **eine** Zuordnung.
+   Bei eigener Zuordnung hier und beim Export in Schritt 3 den Pfad zur
+   heruntergeladenen `funktionsplan.kanaele.json` einsetzen. Auch bloß
+   andere Leerzeichen ändern die Prüfsumme für den Export.
 
    ```sh
    python3 -B profile_map.py --fup examples/funktionsplan.json examples/funktionsplan.kanaele.json
@@ -1001,7 +1028,7 @@ Kanaldatei deren Hash, aber nicht die Zuordnung oder das erzeugte ST.
    Paketübernahme `stand` eingeben. Die vollständige Zeile **SENTINEL-MISCHPAKET**
    kopieren, nicht die letzte Zeile **SENTINEL-MISCHSTAND**. Bei einer
    Einzeldatei gibt es keine Paketzeile.
-2. Im Simulator unter **ET 200L · Mischprofil → ST- und KOP-Symbole auf
+2. Im Simulator unter **ET 200L · Mischprofil → ST-, KOP- und FUP-Symbole auf
    Mischprofilkanäle legen** den [passenden Plan, das V2-Projekt und die
    Kanaldatei](#v2-symbole-im-mischprofil-zuordnen) wählen. **Übersetzung
    vorprüfen** sendet nach Bestätigung die beiden Dateitexte an den

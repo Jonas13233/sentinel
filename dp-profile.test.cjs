@@ -928,6 +928,35 @@ function previewReply(text = channelFile, source = v2File, program = "S6.Q15 := 
   return {target, review, at_zero, zero_sha256:mapHash("sentinel-profile-zero-v1\n" + review + "\n" + JSON.stringify(at_zero))};
 }
 
+test("FUP-Kanaldatei: separater Download oder ST-Prüfung ändert den Plan nicht", async () => {
+  const text = fs.readFileSync(__dirname + "/examples/funktionsplan.json", "utf8");
+  for (const action of ["save","check"]) {
+    const f = fixture();
+    f.win.SentinelFupSource = {read(raw) {
+      assert.equal(raw,text);
+      return {symbols:JSON.parse(raw).symbols,inputs:["Wahl","Links","Rechts"],connections:new Map()};
+    }};
+    f.win.crypto = {subtle:{digest: (_, data) => createHash("sha256").update(data).digest()}};
+    pm.mount(f.get("map"), f.draft, f.win);
+    f.sample();
+    const field = id => f.document.getElementById("pm-" + id);
+    let deliver;
+    field("source-fup").files = [{size:text.length,arrayBuffer:()=>new Promise(r=>{deliver=r;})}];
+    field("source-fup").dispatchEvent(new Event("change"));
+    f.click(action);
+    if (action==="check") {
+      assert.equal(f.calls[0].url,"/api/profile-check");
+      assert.ok(!f.calls[0].options.body.includes("Wahl"));
+      f.calls[0].answer(data());
+    }
+    deliver(Buffer.from(text));
+    await flush();
+    assert.match(field("bound").textContent,/FUP V4/,action);
+    assert.ok(field("check").hidden);
+    assert.equal(f.calls.length,action==="check"?1:0);
+  }
+});
+
 async function mappingFixture() {
   const f = fixture();
   const field = id => f.document.getElementById("pm-" + id);

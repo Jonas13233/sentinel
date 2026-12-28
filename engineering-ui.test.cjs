@@ -3695,8 +3695,8 @@ test("KOP-Kanaldatei: Dateifehler, direkte Kanäle ohne Alias und 13 Eingänge a
   assert.deepEqual(f.posts(), []);
 });
 
-async function kopMappingPanel() {
-  const f = await kopFixture();
+async function kopMappingPanel({fup = false} = {}) {
+  const f = fup ? await fupFixture() : await kopFixture();
   const {htmlDocument} = require("./test-support/offline-dom.cjs");
   const pm = require("./web/profile-map.js");
   const {createHash} = require("node:crypto");
@@ -3705,7 +3705,8 @@ async function kopMappingPanel() {
     name=>()=>assert.fail(name), a=>files.push(a.download));
   const field = name=>document.getElementById("pm-"+name);
   const browser = Object.assign(new EventTarget(), {
-    SentinelKopSource:f.window.SentinelKopSource, yes:true, Blob, AbortSignal,
+    SentinelKopSource:f.window.SentinelKopSource, SentinelFupSource:f.window.SentinelFupSource,
+    yes:true, Blob, AbortSignal,
     confirm(text){ dialogs.push(text); return this.yes; },
     URL:{createObjectURL(blob){ browser.saved=blob; return "blob:test"; }, revokeObjectURL(){}},
     setTimeout(){},
@@ -3888,6 +3889,277 @@ test("KOP-Kanaldatei: spätes V2-Ergebnis, überholte Dateilesung und SHA-Berech
   assert.match(field("status").textContent,/SHA-256 fehlt/);
   assert.equal(requests.length,1);
   assert.ok(field("review").hidden && field("check").disabled);
+});
+
+const fupMapExample = readFileSync(join(__dirname, "examples", "funktionsplan.json"), "utf8");
+const fupMapChannels = readFileSync(join(__dirname, "examples", "funktionsplan.kanaele.json"), "utf8");
+const fupMappingPanel = () => kopMappingPanel({fup:true});
+
+function fupInputs(count) {
+  const draft = v4(structuredClone(FUP));
+  const {nodes, wires} = draft.graph;
+  nodes.length = wires.length = 0;
+  let previous;
+  const add = (type,operand) => {
+    const id = nodes.length + 1;
+    nodes.push({id,type,x:id%16,y:Math.floor(id/16),operand});
+    return id;
+  };
+  for (let bit=0; bit<count; bit++) {
+    const name = "Sensor"+bit;
+    draft.symbols.push({name,address:5,port:"I",bit});
+    const input = add("IN",name);
+    if (!bit) previous = input;
+    else {
+      const to = add("AND");
+      wires.push({from:previous,to,pin:0},{from:input,to,pin:1});
+      previous = to;
+    }
+  }
+  draft.symbols.push({name:"Lampe",address:5,port:"Q",bit:0});
+  wires.push({from:previous,to:add("OUT","Lampe"),pin:0});
+  return JSON.stringify(draft);
+}
+
+test("FUP-Kanaldatei: abgelehnte Übernahme bewahrt abgeschlossene V2-Vorschau ohne erneuten Versand", async () => {
+  const panel = await fupMappingPanel();
+  const {field, pick, browser, requests} = panel;
+  const answer = await openV2Mapping(panel);
+  await answer();
+  assert.equal(field("review").hidden,false);
+  const proof = field("hashes").textContent;
+  field("inputs").children[0].click();
+  browser.yes=false;
+  await pick("source-fup",fupMapExample);
+  assert.match(field("status").textContent,/Nicht übernommen/);
+  assert.equal(field("review").hidden,false);
+  assert.equal(field("hashes").textContent,proof);
+  assert.equal(field("inputs").children[0].getAttribute("aria-pressed"),"true");
+  assert.equal(requests.length,1);
+});
+
+test("FUP-Kanaldatei: 12 Eingänge prüfbar, 13 nur als gekennzeichneter Entwurf", async () => {
+  const {field, pick, browser, edit, files, requests} = await fupMappingPanel();
+  await pick("source-fup",fupInputs(12));
+  assert.match(field("kop-inputs").textContent,/4096 Eingangsbilder/);
+  await pick("source-fup",fupInputs(13));
+  assert.match(field("kop-inputs").textContent,/13 Eingänge.*höchstens 12/);
+  for (let bit=0; bit<=13; bit++) {
+    edit("symbol",bit===13?"Lampe":"Sensor"+bit);
+    edit("station","5");
+    field("bits").children[bit].click();
+  }
+  assert.equal(field("links").children.length,14);
+  assert.ok(field("kop-next").hidden && field("check").disabled);
+  assert.equal(field("command").textContent,"");
+  assert.equal(field("save").textContent,"Kanalentwurf herunterladen");
+  field("save").click();
+  assert.deepEqual(files,["funktionsplan.kanaele.json"]);
+  assert.match(field("status").textContent,/nicht prüfbar/);
+  assert.equal(JSON.parse(await browser.saved.text()).links.length,14);
+  assert.deepEqual(requests,[]);
+});
+
+test("FUP-Kanaldatei: Abzweig hinter NOT zeigt beide erreichbaren Ausgänge", async () => {
+  const {field, pick, edit} = await fupMappingPanel();
+  const draft = JSON.parse(fupMapExample);
+  draft.symbols.push({name:"Anzeige",address:5,port:"Q",bit:1});
+  draft.graph.nodes = [draft.graph.nodes[0],draft.graph.nodes[3],draft.graph.nodes[7],
+    {id:9,type:"OUT",x:4,y:3,operand:"Anzeige"}];
+  draft.graph.wires = [{from:1,to:4,pin:0},{from:4,to:8,pin:0},{from:4,to:9,pin:0}];
+  await pick("source-fup",JSON.stringify(draft));
+  edit("symbol","Wahl");
+  assert.match(field("pins").textContent,/IN #1 → #4 · Pin 0.*OUT #8, #9/);
+});
+
+test("FUP-Kanaldatei: nur benutzte Signale in Maskenreihenfolge, Original und RUN unverändert", async () => {
+  const f = await fupFixture(fupState(FUP,{mode:"RUN"}));
+  const read = f.window.SentinelFupSource.read;
+  const before = await exportedProject(f);
+  const doc = JSON.parse(fupMapExample);
+  doc.graph.nodes[0].operand = "s5.i0";
+  doc.graph.nodes[1].operand = "wAhL";
+  doc.graph.nodes[2].operand = "s9.i15";
+  doc.graph.nodes[7].operand = "lampe";
+  doc.graph.nodes.reverse();
+  doc.graph.wires.reverse();
+  doc.addresses.unshift(9);
+  doc.symbols.push({name:"Hand",address:9,port:"I",bit:15});
+  doc.addresses.push(...Array.from({length:16}, (_,i) => 10+i));
+  for (let i=0; i<252; i++) doc.symbols.push({name:"Frei"+i, address:10+(i>>4), port:"I", bit:i%16});
+  doc.symbols.reverse();
+  const text = JSON.stringify(doc);
+  const result = read(text.padEnd(65536));
+  assert.deepEqual([...result.inputs],["Wahl","Hand"]);
+  assert.deepEqual(Array.from(result.symbols,s=>s.name),["Wahl","Hand","Lampe"]);
+  assert.match(result.connections.get("S5.I0"),/IN #2.*IN #1/);
+  assert.throws(()=>read(text.padEnd(65537)),/64 KiB/);
+  assert.deepEqual(await exportedProject(f),before);
+  assert.deepEqual(f.posts(),[]);
+});
+
+test("FUP-Kanaldatei: vollständige Verdrahtung und Aliase verlangen, Entwurf im Editor weiter öffnen", async () => {
+  const f = await fupFixture();
+  const read = f.window.SentinelFupSource.read;
+  for (const text of [kopMapExample, "\ufeff"+fupMapExample, fupMapExample.replace('"id":1','"id":1.0'),
+    fupMapExample.replace('"id":1','"id":1,"id":1'), JSON.stringify(v4())]) {
+    assert.throws(()=>read(text));
+  }
+  for (const mutate of [
+    d=>d.graph.wires.pop(),
+    d=>d.graph.nodes.push({id:9,type:"IN",x:7,y:2,operand:"Wahl"}),
+    d=>d.graph.wires[0].pin=1,
+    d=>d.graph.wires[0].from=7,
+    d=>d.graph.wires.push(d.graph.wires[0]),
+    d=>d.graph.nodes[0].operand="Lampe",
+    d=>d.graph.nodes[0].operand="S5.I4",
+    d=>d.symbols.push({name:"Reserviert",address:6,port:"I",bit:3}),
+    d=>{d.graph.nodes.push({id:9,type:"OUT",x:7,y:2,operand:"S5.Q0"});
+        d.graph.wires.push({from:7,to:9,pin:0});},
+  ]) {
+    const doc = JSON.parse(fupMapExample);
+    mutate(doc);
+    assert.throws(()=>read(JSON.stringify(doc)));
+  }
+  const draft = JSON.parse(fupMapExample);
+  draft.graph.wires.pop();
+  assert.throws(()=>read(JSON.stringify(draft)),/Block 8, Pin 0/);
+  await f.importProject(draft);
+  assert.match(f.$("fup-editor").textContent,/Unfertiger Entwurf/);
+  assert.deepEqual(await exportedProject(f),draft);
+  assert.deepEqual(f.posts(),[]);
+});
+
+test("FUP-Kanaldatei: explizite Verbindung, Teilentwurf und erneute Freigabe von I31", async () => {
+  const {field, document, pick, browser, edit, requests} = await fupMappingPanel();
+  await pick("source-fup",fupMapExample);
+  const channels = JSON.parse(fupMapChannels);
+  assert.equal(document.activeElement,field("symbol"));
+  assert.match(field("kop-state").textContent,/Noch offen: Wahl, Links, Rechts, Lampe/);
+  assert.equal(field("command").textContent,"");
+  for (const {symbol,address,port,bit} of channels.links) {
+    edit("symbol",symbol);
+    assert.equal(field("station").value,"");
+    if (port==="Q") assert.ok(!field("station").children.some(row=>row.value==="7"));
+    edit("station",String(address));
+    const bits = field("bits").children;
+    if (symbol==="Rechts") assert.ok(bits[31].disabled);
+    if (symbol==="Wahl") assert.match(field("pins").textContent,/#4 · Pin 0, #5 · Pin 0/);
+    bits[bit].click();
+    if (symbol==="Wahl") {
+      field("save").click();
+      const draft = await browser.saved.text();
+      assert.deepEqual(JSON.parse(draft), {...channels, links:channels.links.slice(0,1)});
+      field("links").querySelector("button").click();
+      edit("symbol","Wahl");
+      edit("station","7");
+      assert.ok(!field("bits").children[31].disabled);
+      await pick("file",draft);
+    }
+  }
+  assert.equal(document.activeElement,field("save"));
+  assert.match(field("command").textContent,/--fup PROJEKT.json funktionsplan.kanaele.json$/);
+  assert.match(field("kop-state").textContent,/noch nicht geprüft/);
+  field("save").click();
+  assert.deepEqual(JSON.parse(await browser.saved.text()),channels);
+  field("check").dispatchEvent(new Event("click"));
+  field("run-probe").dispatchEvent(new Event("click"));
+  assert.deepEqual(requests,[]);
+});
+
+test("FUP-Kanaldatei: exakte Datei und Reihenfolge, ungültige Zuordnungen ersetzen keine Links", async () => {
+  const {field,pick,browser,plan,notify,requests} = await fupMappingPanel();
+  await pick("source-fup",fupMapExample);
+  await pick("file",fupMapChannels);
+  for (const mutate of [
+    m=>m.stations.reverse(), m=>m.stations[2].ident=23, m=>m.master=1,
+    m=>m.links[0].bit=32, m=>m.links.at(-1).address=7, m=>m.links.at(-1).port="I",
+    m=>m.links[1].symbol="Wahl", m=>m.links[2].bit=31, m=>m.links[0].symbol="wahl",
+    m=>m.links.push({symbol:"Unbenutzt",address:7,port:"I",bit:1}),
+  ]) {
+    const map = JSON.parse(fupMapChannels);
+    mutate(map);
+    await pick("file",JSON.stringify(map));
+    assert.equal(field("status").dataset.error,"true");
+    field("save").click();
+    assert.equal(await browser.saved.text(),fupMapChannels);
+  }
+  plan.stations.reverse();
+  notify();
+  assert.ok(field("edit").hidden && field("save").disabled);
+  plan.stations.reverse();
+  notify();
+  assert.match(field("status").textContent,/FUP-Prüfung am Terminal/);
+  await pick("source-fup",fupMapExample+" ");
+  await pick("file",fupMapChannels);
+  assert.match(field("status").textContent,/exakten Projektdatei/);
+  assert.equal(field("links").children.length,0);
+  assert.deepEqual(requests,[]);
+});
+
+test("FUP-Kanaldatei: V2-Probe, Datei und SHA überholt, Wechsel FUP → KOP → V2", async () => {
+  const panel = await fupMappingPanel();
+  const {field,pick,browser,requests,notify,plan} = panel;
+  const answer = await openV2Mapping(panel);
+  await answer();
+  field("open-fup").click();
+  field("source-fup").dispatchEvent(new Event("cancel"));
+  assert.ok(!field("review").hidden);
+  field("run-probe").click();
+  assert.equal(requests[1].url,"/api/profile-map-probe");
+  let deliver;
+  await pick("source-fup",{size:1,arrayBuffer:()=>new Promise(resolve=>{deliver=resolve;})});
+  requests[1].resolve({ok:false,json:async()=>({error:"veraltet"})});
+  await pick("source-fup",fupMapExample);
+  await pick("file",fupMapChannels);
+  deliver(Buffer.from(fupMapExample+" "));
+  await flush();
+  assert.equal(field("links").children.length,4);
+  assert.equal(field("probe-status").textContent,"");
+  assert.ok(field("review").hidden && field("check").disabled);
+  const crypto = browser.crypto;
+  browser.crypto={subtle:{digest:()=>new Promise(resolve=>{deliver=resolve;})}};
+  await pick("source-fup",fupMapExample);
+  plan.master=1;
+  notify();
+  deliver(new Uint8Array(32));
+  await flush();
+  plan.master=0;
+  notify();
+  assert.equal(field("links").children.length,4);
+  browser.crypto={};
+  await pick("source-fup",fupMapExample);
+  assert.match(field("status").textContent,/SHA-256 fehlt/);
+  browser.crypto=crypto;
+  await pick("source-kop",kopMapExample);
+  await pick("file",kopMapChannels);
+  assert.match(field("command").textContent,/--kop /);
+  assert.equal(field("links").querySelector("small"),null);
+  const later = await openV2Mapping(panel);
+  await pick("source-fup",fupMapExample);
+  await later();
+  assert.ok(field("review").hidden && field("check").disabled);
+  assert.equal(field("hashes").textContent,"");
+  assert.equal(requests.length,3);
+  assert.ok(requests.every(r=>JSON.parse(JSON.parse(r.options.body).source).version===2));
+});
+
+test("FUP-Kanaldatei: zweiter abgebrochener Grafikdialog beendet nur die Lesung", async () => {
+  const panel = await fupMappingPanel();
+  const {field,pick,requests} = panel;
+  const answer = await openV2Mapping(panel);
+  await answer();
+  const proof = field("hashes").textContent;
+  let deliver;
+  await pick("source-fup",{size:1,arrayBuffer:()=>new Promise(resolve=>{deliver=resolve;})});
+  assert.equal(field("review").hidden,true);
+  field("open-fup").click();
+  field("source-fup").dispatchEvent(new Event("cancel"));
+  deliver(Buffer.from(fupMapExample));
+  await flush();
+  assert.equal(field("review").hidden,false);
+  assert.equal(field("hashes").textContent,proof);
+  assert.equal(requests.length,1);
 });
 
 function flipContact(project = KOP, section = 0) {

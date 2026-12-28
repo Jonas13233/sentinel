@@ -84,6 +84,15 @@
 .simulator #pm-review, .simulator #pm-kop { padding: .6rem; color: #162f47; background: #eef5fb; }
 .simulator #pm-kop { margin-block: .6rem; border-left: .25rem solid #31718b; }
 .simulator #pm-kop pre { margin: 0; user-select: all; }
+.simulator #pm-links > div:has(small) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.simulator #pm-pins, .simulator #pm-links small {
+  display: block;
+  color: #284f6c;
+  font: .85rem/1.5 var(--mono);
+}
 .simulator #pm-probe, .simulator #pm-package {
   border-top: 1px solid #647c93;
   padding-top: .65rem;

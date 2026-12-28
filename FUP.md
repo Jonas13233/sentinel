@@ -67,6 +67,15 @@ STOP-Probe: Bei Maske 7 **STOP** wählen. `Q0` und alle übrigen Sollausgänge s
 
 ## Getrennter Offline-Vergleich mit dem Mischprofil
 
+Unter **ET 200L · Mischprofil → ST-, KOP- und FUP-Symbole auf
+Mischprofilkanäle legen → FUP V4 öffnen** eine vollständige V4-Datei
+auswählen. Die [Schrittfolge zum Beispiel](PROFIBUS.md#funktionsplan-als-mischprofil-prüfen)
+zeigt die Bitwahl für Wahl, Links, Rechts und Lampe. Auch direkte Operanden
+benötigen ein Symbol. Die Anzeige nennt je Eingang die angeschlossenen
+Pins und die über Leitungen erreichbaren OUT-Blöcke. Mehrere IN-Blöcke
+derselben Adresse teilen sich eine Zuordnung. Der normale Import im
+Editor bleibt davon unabhängig und erlaubt weiterhin unfertige Entwürfe.
+
 `python3 -B profile_map.py --fup examples/funktionsplan.json examples/funktionsplan.kanaele.json`
 prüft am Terminal alle acht Eingangsbilder des Beispiels. Die Lampe ist
 bei den Masken 3, 4, 6 und 7 EIN. Der Abzweig von `Wahl` verwendet dieselbe

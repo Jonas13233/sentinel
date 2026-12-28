@@ -694,15 +694,18 @@ S5.Q0 := M.Aktiv;</code></pre>
         <p id="mp-usage-status" role="status" aria-atomic="true" tabindex="-1"></p>
         <div id="mp-usage-list" hidden></div>
         <details id="mp-map">
-          <summary>ST- und KOP-Symbole auf Mischprofilkanäle legen</summary>
+          <summary>ST-, KOP- und FUP-Symbole auf Mischprofilkanäle legen</summary>
           <p>Erst Master und Stationen festlegen, dann eine eigene Projektdatei wählen.
             Diese Zuordnung nutzt nur den Plan oben, nicht die Prüfbytes oder das direkte ST unten.
-            KOP bleibt lokal. Die vollständige KOP-Prüfung erfolgt am Terminal.</p>
+            KOP und FUP bleiben lokal. Nur vollständige Pläne wählen.
+            Der Vergleich aller Eingangsbilder erfolgt am Terminal.</p>
           <div class="actions">
             <button type="button" id="pm-open" disabled>V2-Projekt öffnen</button>
             <input id="pm-source" type="file" accept=".json,application/json" hidden>
             <button type="button" id="pm-open-kop" disabled>KOP V3 öffnen</button>
             <input id="pm-source-kop" type="file" accept=".json,application/json" hidden>
+            <button type="button" id="pm-open-fup" disabled>FUP V4 öffnen</button>
+            <input id="pm-source-fup" type="file" accept=".json,application/json" hidden>
             <button type="button" id="pm-load" disabled>Kanaldatei öffnen</button>
             <input id="pm-file" type="file" accept=".json,application/json" hidden>
           </div>
@@ -714,6 +717,7 @@ S5.Q0 := M.Aktiv;</code></pre>
               <label>Zielstation<select id="pm-station"></select></label>
             </div>
             <p>Ein freies Bit anklicken, um das Symbol zu verbinden. Zum Ändern zuerst die Verbindung lösen.</p>
+            <p id="pm-pins" role="status" hidden></p>
             <div class="mp-bits" id="pm-bits"></div>
             <p id="pm-count"></p>
             <div id="pm-links"></div>
@@ -722,7 +726,7 @@ S5.Q0 := M.Aktiv;</code></pre>
               <p id="pm-kop-inputs"></p>
               <div id="pm-kop-next" hidden>
                 <p>Kanaldatei herunterladen. Am Terminal beide Dateinamen anpassen und alle Eingangsbilder prüfen:</p>
-                <pre>python3 -B profile_map.py --kop PROJEKT.json kontaktplan.kanaele.json</pre>
+                <pre id="pm-command"></pre>
               </div>
             </div>
             <div class="actions">

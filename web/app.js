@@ -2324,7 +2324,7 @@ function checkKOPReferences({ graph, addresses, symbols }, used) {
 
 // Structural failures are rejected by normalize. These errors describe a plan that
 // can remain open, be corrected or exported, but is not yet a server project.
-function fupDraftProblem({ graph, addresses, symbols }) {
+function fupDraftProblem({ graph, addresses, symbols }, onSignal) {
   if (graph?.language !== "FUP" || typeof graphEditors.FUP.api?.normalize !== "function") return null;
   const problem = (message) => ({ field: "graph", message });
   const { nodes, wires } = graph;
@@ -2355,6 +2355,7 @@ function fupDraftProblem({ graph, addresses, symbols }) {
       if (type !== "IN" && type !== "OUT") continue;
       const where = `Block ${id}`;
       const signal = resolve(operand, type === "IN" ? "I" : "Q", where);
+      onSignal?.(signal, type, id);
       if (type === "OUT") {
         if (coils.has(signal)) return problem(`${where}: Ausgang ${signal} ist bereits als Spule belegt.`);
         coils.add(signal);
@@ -2374,7 +2375,7 @@ function graphDraftProblem(draft, tooLarge) {
   return api.problem(draft.graph, draft.addresses, draft.symbols);
 }
 
-function parseProjectFile(text, kopSignals) {
+function parseProjectFile(text, mappingSignals) {
   // Only legacy ST imports allow a UTF-8 BOM.
   const bom = text.startsWith("\ufeff");
   const json = bom ? text.slice(1) : text;
@@ -2401,39 +2402,74 @@ function parseProjectFile(text, kopSignals) {
     throw new Error(`Version ${version} benötigt ${name}, eine Symbolliste und einen leeren Programmtext.`);
   }
   const symbols = project.symbols ?? [];
-  const problem = symbolProblem(symbols, addresses, { allowOrphans: allowsOrphanSymbols(kind) });
+  const problem = symbolProblem(symbols, addresses, { allowOrphans: !mappingSignals && allowsOrphanSymbols(kind) });
   if (problem) throw new Error(problem.message);
   const draft = { addresses, program, symbols };
   if (graphical) {
     const { api, view, label } = graphEditors[kind];
     if (!view) throw new Error(`${label}-Editor für den Import nicht verfügbar.`);
     draft.graph = api.normalize(project.graph);
-    if (kind === "KOP") checkKOPReferences(draft, kopSignals);
+    if (kind === "KOP") checkKOPReferences(draft, mappingSignals);
   }
   return draft;
+}
+
+// Verbindungen statt logischer Abhängigkeiten: eine Leitung kann auch
+// zu einem durch andere Signale gesperrten Ausgang führen. Je IN jeden
+// Block höchstens einmal verfolgen, auch bei erneut vereinten Zweigen.
+function fupConnections({nodes, wires}) {
+  const edges = new Map(nodes.map(n => [n.id, []]));
+  const outputs = new Set(nodes.filter(n => n.type === "OUT").map(n => n.id));
+  for (const wire of wires) edges.get(wire.from).push(wire);
+  return (type, id) => {
+    if (type === "OUT") return `OUT #${id} ← #${wires.find(w => w.to === id).from}`;
+    const pins = edges.get(id).map(w => `#${w.to} · Pin ${w.pin}`);
+    const seen = new Set([id]);
+    for (const block of seen) {
+      for (const wire of edges.get(block)) seen.add(wire.to);
+    }
+    const ends = [...outputs].filter(block => seen.has(block)).map(block => "#" + block);
+    return `IN #${id} → ${pins.join(", ")} · bis OUT ${ends.join(", ")}`;
+  };
 }
 
 // Nur die ausdrücklich gewählte Datei auflösen, weder den Editor noch das
 // laufende Projekt lesen oder verändern. Auch direkte Operanden brauchen
 // für die Kanaldatei ein eindeutiges Symbol.
-window.SentinelKopSource = Object.freeze({
-  read(text) {
-    if (typeof text !== "string" || text.length > maxProjectBytes || new Blob([text]).size > maxProjectBytes)
-      throw new Error(projectTooLargeMessage);
-    const used = new Set();
-    const {graph, symbols} = parseProjectFile(text, used);
-    if (graph?.language !== "KOP") throw new Error("KOP-Projekt Version 3 erforderlich.");
-    const byChannel = new Map(symbols.map(s => [`S${s.address}.${s.port}${s.bit}`, s]));
-    const selected = Array.from(used, name => {
-      if (!byChannel.has(name)) throw new Error(`Für ${name} fehlt ein Symbol. Im Kontaktplan ergänzen.`);
-      return byChannel.get(name);
+function graphChannels(text, language) {
+  if (typeof text !== "string" || text.length > maxProjectBytes || new Blob([text]).size > maxProjectBytes)
+    throw new Error(projectTooLargeMessage);
+  const used = new Set();
+  const draft = parseProjectFile(text, used);
+  const editor = graphEditors[language];
+  if (draft.graph?.language !== language) throw new Error(`${language}-Projekt Version ${editor.version} erforderlich.`);
+  const connections = new Map();
+  if (language === "FUP") {
+    // Der normale Editor darf unfertige Entwürfe laden. Die Kanaldatei
+    // dagegen benötigt einen ausführbaren Plan, nicht nur gültige JSON-Struktur.
+    const describe = fupConnections(draft.graph);
+    const problem = fupDraftProblem(draft, (signal, type, id) => {
+      used.add(signal);
+      const path = describe(type, id);
+      const previous = connections.get(signal);
+      connections.set(signal, previous ? previous + "; " + path : path);
     });
-    selected.sort((a, b) => a.port === b.port ? a.address - b.address || a.bit - b.bit : a.port === "I" ? -1 : 1);
-    const inputs = selected.filter(s => s.port === "I").map(s => s.name);
-    if (inputs.length > 12) throw new Error("KOP-Vergleich: höchstens 12 verschiedene benutzte Eingänge.");
-    return {symbols: selected, inputs};
-  },
-});
+    if (problem) throw new Error(problem.message);
+  }
+  const byChannel = new Map(draft.symbols.map(s => [`S${s.address}.${s.port}${s.bit}`, s]));
+  const selected = Array.from(used, name => {
+    if (!byChannel.has(name)) throw new Error(`Für ${name} fehlt ein Symbol. Im ${editor.label} ergänzen.`);
+    return byChannel.get(name);
+  });
+  selected.sort((a, b) => a.port === b.port ? a.address - b.address || a.bit - b.bit : a.port === "I" ? -1 : 1);
+  const inputs = selected.filter(s => s.port === "I").map(s => s.name);
+  if (language === "KOP" && inputs.length > 12)
+    throw new Error("KOP-Vergleich: höchstens 12 verschiedene benutzte Eingänge.");
+  return language === "FUP" ? {symbols: selected, inputs, connections} : {symbols: selected, inputs};
+}
+
+window.SentinelKopSource = Object.freeze({read: text => graphChannels(text, "KOP")});
+window.SentinelFupSource = Object.freeze({read: text => graphChannels(text, "FUP")});
 
 async function readProjectFile(file) {
   if (file.size > maxProjectBytes) throw new Error(projectTooLargeMessage);
