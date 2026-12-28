@@ -108,8 +108,45 @@
     return {installation, sameProject, sameMap, sameTarget: target === proof.targetHash};
   }
 
-  function packagePanel(get, browser, current) {
-    const line = get("package-line"), button = get("package-check"), status = get("package-status");
+  async function compareGraph(text, proof, subtle) {
+    const fields = typeof text === "string" && text.length <= 480
+      ? text.replace(/\r?\n$/, "").split(" ") : [];
+    const [tag, version, language, installation, project, mapping, generated, profile, target, checksum] = fields;
+    if (fields.length !== 10 || tag !== "SENTINEL-GRAFIKZIEL" || version !== "1" ||
+        !["KOP", "FUP"].includes(language) || !/^[0-9a-f]{32}$/.test(installation) ||
+        !fields.slice(4).every(value => /^[0-9a-f]{64}$/.test(value)))
+      throw Error("Genau eine vollständige SENTINEL-GRAFIKZIEL-Zeile erforderlich.");
+    if (checksum !== await hash(fields.slice(0, -1).join(" "), subtle))
+      throw Error("Prüfsumme der Grafikzeile stimmt nicht. Zeile erneut kopieren.");
+    if (language !== proof.language) throw Error("Die Kopie gehört nicht zur gewählten Grafiksprache.");
+    if (project !== proof.projectHash) throw Error("Die Kopie gehört zu anderen Projektbytes. Projektdatei prüfen.");
+    if (mapping !== await hash(proof.mapping, subtle))
+      throw Error("Kanaldatei weicht von der Kopie ab. Auch Leerzeichen und Reihenfolge zählen.");
+    // Der neu erzeugte Export ist bereits kanonisch. Bytegleichheit
+    // schließt daher einen abweichenden Plan oder ST-Text aus.
+    if (generated === profile && generated !== target) throw Error("Widersprüchliche Zielhashes in der Kopie.");
+    return {installation, sameBytes: generated === profile, sameTarget: generated === target};
+  }
+
+  function graphMessage({installation, sameBytes, sameTarget}) {
+    const label = same => same ? "gleich" : "abweichend";
+    const text = ["Projekt und Kanaldatei passen zur Kopie.",
+      "Übersetzung gegenüber dem damaligen RAM-Stand:",
+      "Profilbytes: " + label(sameBytes), "Plan und ST: " + label(sameTarget),
+      "RAM-ID der Kopie: " + installation, "Keine Live-Abfrage oder Freigabe."];
+    return [text.join("\n"), !sameTarget];
+  }
+
+  function packageMessage({installation, sameProject, sameMap, sameTarget}) {
+    const equal = sameProject && sameMap && sameTarget;
+    const label = same => same ? "gleich" : "abweichend";
+    return [[equal ? "Alle drei Dateihashes stimmen überein." : "Paket weicht ab.",
+      "V2-Projekt: " + label(sameProject), "Kanaldatei: " + label(sameMap),
+      "Zielprofil: " + label(sameTarget), "RAM-ID der Kopie: " + installation].join("\n"), !equal];
+  }
+
+  function copyPanel(get, browser, current, prefix, compare, describe) {
+    const line = get(prefix + "-line"), button = get(prefix + "-check"), status = get(prefix + "-status");
     let proof, revision = 0;
     function say(message, error = false) {
       status.dataset.error = String(error);
@@ -126,19 +163,13 @@
       const start = ++revision, text = line.value;
       const valid = () => revision === start && line.value === text && current();
       button.disabled = true;
-      say("Paketzeile wird geprüft …");
+      say(prefix === "package" ? "Paketzeile wird geprüft …" : "Grafikzeile wird geprüft …");
       status.focus();
       try {
-        const result = await comparePackage(text, proof, browser.crypto?.subtle);
-        if (!valid()) return;
-        const {installation, sameProject, sameMap, sameTarget} = result;
-        const equal = sameProject && sameMap && sameTarget;
-        const label = same => same ? "gleich" : "abweichend";
-        say([equal ? "Alle drei Dateihashes stimmen überein." : "Paket weicht ab.",
-          "V2-Projekt: " + label(sameProject), "Kanaldatei: " + label(sameMap),
-          "Zielprofil: " + label(sameTarget), "RAM-ID der Kopie: " + installation].join("\n"), !equal);
+        const result = await compare(text, proof, browser.crypto?.subtle);
+        if (valid()) say(...describe(result));
       } catch (error) {
-        if (valid()) say(error.message || "Paketvergleich fehlgeschlagen.", true);
+        if (valid()) say(error.message || "Vergleich fehlgeschlagen.", true);
       } finally {
         if (revision === start) {
           if (valid()) button.disabled = false;
@@ -146,10 +177,15 @@
         }
       }
     });
-    return next => {
-      proof = next;
-      line.value = "";
-      invalidate();
+    return {
+      reset(next) {
+        proof = next;
+        line.value = "";
+        invalidate();
+      },
+      cancelPending() {
+        if (button.disabled && line.value) invalidate();
+      },
     };
   }
 
@@ -264,7 +300,7 @@
         if (start === revision) button.disabled = !current();
       }
     });
-    return reset;
+    return {reset, cancelPending() { if (button.disabled) invalidate(); }};
   }
 
   function mount(root, draft, browser) {
@@ -286,22 +322,35 @@
       catch { return false; }
     }
     const available = () => !reading && current();
-    const resetProbe = probePanel(get, el, browser, available);
-    const resetPackage = packagePanel(get, browser, available);
+    const probe = probePanel(get, el, browser, available);
+    const packageCopy = copyPanel(get, browser, available, "package", comparePackage, packageMessage);
+    const graphCopy = copyPanel(get, browser, available, "graph", compareGraph, graphMessage);
     const draftOnly = () => src?.graphic === fup && src.inputs.length > 12;
+    const graphReady = () => !!src?.graphic && links.length === src.symbols.length && !draftOnly();
+    function bindGraph(active) {
+      const ready = active && graphReady();
+      get("graph").hidden = !ready;
+      get("graph-command").textContent = ready
+        ? src.graphic.language.toLowerCase() + "-vergleichen ID ORDNER · " +
+          (src.graphic === kop ? "kontaktplan.json" : "funktionsplan.json") + " und " + src.graphic.file : "";
+      graphCopy.reset(ready ? {language: src.graphic.language, projectHash: src.digest, mapping: text} : null);
+    }
     function clear(keepReview = false) {
       generation++;
       reading = false;
       const active = current();
       // Nur eine abgeschlossene V2-Vorschau darf bei abgelehntem
       // Grafikwechsel zurückkehren, nie ein laufender Vergleich.
-      reviewed = reviewed && keepReview && active && !src.graphic && !get("run-probe").disabled
-        && (!get("package-line").value || !get("package-check").disabled);
-      if (!reviewed) {
-        resetProbe();
-        resetPackage();
+      reviewed = reviewed && keepReview && active && !src.graphic;
+      if (reviewed) {
+        probe.cancelPending();
+        packageCopy.cancelPending();
+      } else {
+        probe.reset();
+        packageCopy.reset();
         for (const id of ["program", "zero", "hashes"]) get(id).textContent = "";
       }
+      bindGraph(active);
       get("review").hidden = !reviewed;
       get("edit").hidden = get("load").disabled = get("save").disabled = !active;
       get("check").hidden = !!src?.graphic;
@@ -345,7 +394,8 @@
       get("count").textContent = links.length + " von " + src.symbols.length + " Symbolen verbunden";
       const format = src.graphic;
       get("kop").hidden = !format;
-      const ready = format && symbol.disabled && !draftOnly();
+      const ready = graphReady();
+      bindGraph(current());
       get("save").textContent = format && !ready ? "Kanalentwurf herunterladen" : "Kanaldatei herunterladen";
       get("command").textContent = ready
         ? "python3 -B profile_map.py " + format.option + " PROJEKT.json " + format.file : "";
@@ -436,6 +486,7 @@
         // Während des Einlesens nicht versehentlich den alten Entwurf
         // herunterladen oder zur Vorprüfung an den Server senden.
         reading = true;
+        bindGraph(false);
         get("review").hidden = get("edit").hidden = get("save").disabled = get("check").disabled = true;
         try {
           const selected = draft.getPlan();
@@ -525,8 +576,8 @@
           "Alle Eingänge 0 · berechnete Ausgangswörter · " + proof.words.join(" · ");
         get("hashes").textContent = "Kanaldatei SHA-256: " + proof.mapHash + "\nZieldatei SHA-256: " +
           proof.targetHash + "\nPrüfsumme für Export: " + proof.review;
-        resetPackage(proof);
-        resetProbe({source: src.text, mapping: text, review: proof.review, zero: proof.zero, plan, links});
+        packageCopy.reset(proof);
+        probe.reset({source: src.text, mapping: text, review: proof.review, zero: proof.zero, plan, links});
         reviewed = true;
         get("review").hidden = false;
         say(proof.warning ? "Warnung: Bei Eingängen 0 wären Ausgänge EIN." : "Übersetzung und Nullbild geprüft.", proof.warning);
@@ -538,7 +589,7 @@
     });
   }
 
-  if (common) module.exports = {source, kopSource, mapping, verify, comparePackage, mount};
+  if (common) module.exports = {source, kopSource, mapping, verify, comparePackage, compareGraph, mount};
   else {
     const root = document.getElementById("mp-map");
     if (root) mount(root, window.SentinelMixedDraft, window);

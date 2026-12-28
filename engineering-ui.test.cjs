@@ -3950,6 +3950,7 @@ test("FUP-Kanaldatei: 12 Eingänge prüfbar, 13 nur als gekennzeichneter Entwurf
     field("bits").children[bit].click();
   }
   assert.equal(field("links").children.length,14);
+  assert.ok(field("graph").hidden && field("graph-check").disabled);
   assert.ok(field("kop-next").hidden && field("check").disabled);
   assert.equal(field("command").textContent,"");
   assert.equal(field("save").textContent,"Kanalentwurf herunterladen");
@@ -4160,6 +4161,199 @@ test("FUP-Kanaldatei: zweiter abgebrochener Grafikdialog beendet nur die Lesung"
   assert.equal(field("review").hidden,false);
   assert.equal(field("hashes").textContent,proof);
   assert.equal(requests.length,1);
+});
+
+test("Grafikziel: abgelehnter Wechsel beendet laufende Paketprüfung, nicht die V2-Vorschau", async () => {
+  const panel = await fupMappingPanel();
+  const {field, browser, pick, requests} = panel;
+  const answer = await openV2Mapping(panel);
+  await answer();
+  const hashes = field("hashes").textContent;
+  const digest = browser.crypto.subtle.digest;
+  let finish;
+  browser.crypto.subtle.digest = (...args) => new Promise(resolve=>{finish=()=>resolve(digest(...args));});
+  const line = field("package-line");
+  line.value = ["SENTINEL-MISCHPAKET 1","b".repeat(32),...Array(4).fill("a".repeat(64))].join(" ");
+  line.dispatchEvent(new Event("input"));
+  field("package-check").click();
+  assert.ok(field("package-check").disabled);
+  browser.crypto.subtle.digest = digest;
+  browser.yes = false;
+  await pick("source-kop",kopMapExample);
+  finish();
+  await flush();
+  assert.equal(field("review").hidden,false);
+  assert.equal(field("hashes").textContent,hashes);
+  assert.equal(field("package-status").textContent,"");
+  assert.ok(!field("package-check").disabled);
+  assert.equal(requests.length,1);
+});
+
+const graphDigest = data => require("node:crypto").createHash("sha256").update(data).digest("hex");
+function graphLine({language="FUP", id="a".repeat(32), project=fupMapExample, mapping=fupMapChannels,
+                    generated="neu", profile=generated, target=generated}={}) {
+  const values = [project,mapping,generated,profile,target].map(graphDigest);
+  const text = ["SENTINEL-GRAFIKZIEL 1",language,id,...values].join(" ");
+  return text+" "+graphDigest(text);
+}
+
+test("Grafikziel: genaue Dateibytes und Sprache, Zeilenformat, Prüfsumme und Widersprüche", async () => {
+  const {compareGraph} = require("./web/profile-map.js");
+  const {subtle} = require("node:crypto").webcrypto;
+  const proof = {language:"FUP",projectHash:graphDigest(fupMapExample),mapping:fupMapChannels};
+  const check = text=>compareGraph(text,proof,subtle);
+  const line = graphLine(), expected = {installation:"a".repeat(32),sameBytes:true,sameTarget:true};
+  for (const suffix of ["","\n","\r\n"]) assert.deepEqual(await check(line+suffix),expected);
+  assert.deepEqual(await check(graphLine({profile:"anders eingerückt"})),{...expected,sameBytes:false});
+  assert.deepEqual(await check(graphLine({profile:"alt",target:"alt"})),
+    {...expected,sameBytes:false,sameTarget:false});
+  for (const bad of [false,null,{},line+"\r",line+"\n\n",line.repeat(2)," "+line,line+" ",line.slice(0,-1),
+    line.replace(" 1 "," 2 "),line.replace(" 1 ","  1 "),line.replace(" FUP "," SFC "),
+    line.replace(" FUP a"," FUP A"),line.replace("FUP","KOP"),line.replace(" a"," b"),
+    line.replace(graphDigest("neu"),graphDigest("modifiziert")),graphLine({id:"a".repeat(31)}),
+    line.replace("GRAFIKZIEL","MISCHPAKET"),"x".repeat(481)]) {
+    await assert.rejects(check(bad),/GRAFIKZIEL|Prüfsumme/);
+  }
+  await assert.rejects(check(graphLine({target:"anders"})),/Widersprüchliche/);
+  await assert.rejects(check(graphLine({language:"KOP"})),/Grafiksprache/);
+  await assert.rejects(check(graphLine({project:fupMapExample+" "})),/Projektbytes/);
+  await assert.rejects(check(graphLine({mapping:fupMapChannels+"\n"})),/Kanaldatei/);
+  await assert.rejects(compareGraph(line,proof,null),/SHA-256 fehlt/);
+  await assert.rejects(compareGraph(line,proof,{digest:()=>new Uint8Array(31)}),/berechnet/);
+});
+
+function pasted(panel, value) {
+  const line = panel.field("graph-line");
+  line.value=value;
+  line.dispatchEvent(new Event("input"));
+}
+
+test("Grafikziel: vollständige KOP- und FUP-Zuordnung, nur lokale Kopie und keine Übernahme", async () => {
+  const panel = await fupMappingPanel();
+  const {field, document, pick, browser, requests, dialogs} = panel;
+  const button = field("graph-check"), result = field("graph-status");
+  for (const [language,project,mapping] of [["KOP",kopMapExample,kopMapChannels],["FUP",fupMapExample,fupMapChannels]]) {
+    await pick("source-"+language.toLowerCase(),project);
+    assert.ok(field("graph").hidden && button.disabled);
+    const args = {language,project,mapping};
+    pasted(panel,graphLine(args));
+    button.dispatchEvent(new Event("click"));
+    assert.ok(button.disabled);
+    await pick("file",mapping);
+    assert.ok(!field("graph").hidden && button.disabled);
+    assert.ok(field("graph-command").textContent.startsWith(language.toLowerCase()+"-vergleichen ID ORDNER"));
+    assert.equal(field("graph-line").value,"");
+    const count = dialogs.length;
+    for (const [extra,bytes,target] of [[{},"gleich","gleich"],[{profile:"formatiert"},"abweichend","gleich"],
+      [{profile:"alt",target:"alt"},"abweichend","abweichend"]]) {
+      pasted(panel,graphLine({...args,...extra}));
+      assert.equal(result.textContent,"");
+      button.click();
+      await flush();
+      assert.equal(document.activeElement,result);
+      assert.ok(result.textContent.includes("Profilbytes: "+bytes+"\nPlan und ST: "+target));
+      assert.ok(result.textContent.includes("RAM-ID der Kopie: "+"a".repeat(32)));
+      assert.match(result.textContent,/Keine Live-Abfrage/);
+      assert.equal(result.dataset.error,String(target!=="gleich"));
+    }
+    for (const bad of [graphLine({...args,mapping:mapping+" "}),graphLine({...args,project:project+" "}),"x"]) {
+      pasted(panel,bad);
+      button.click();
+      await flush();
+      assert.equal(result.dataset.error,"true");
+      assert.doesNotMatch(result.textContent,/RAM-ID|Plan und ST|Profilbytes:/);
+    }
+    assert.equal(dialogs.length,count);
+    field("save").click();
+    assert.equal(await browser.saved.text(),mapping);
+    field("links").querySelector("button").click();
+    assert.ok(field("graph").hidden && button.disabled);
+    assert.equal(result.textContent,"");
+  }
+  await pick("source-fup",fupInputs(13));
+  assert.ok(field("graph").hidden && button.disabled);
+  assert.deepEqual(requests,[]);
+});
+
+test("Grafikziel: alte Ergebnisse bei Eingabe, Lösen, Plan- und Dateiwechsel verwerfen", async () => {
+  const panel = await fupMappingPanel();
+  const {field,pick,browser,plan,notify,requests} = panel;
+  const button = field("graph-check"), result = field("graph-status");
+  const hash = browser.crypto.subtle.digest;
+  const start = async slow => {
+    let finish, calls=0;
+    browser.crypto.subtle.digest=(...args)=>++calls!==slow ? hash(...args)
+      : new Promise(resolve=>{finish=()=>resolve(hash(...args));});
+    pasted(panel,graphLine());
+    button.click();
+    await flush();
+    assert.ok(button.disabled && finish);
+    browser.crypto.subtle.digest=hash;
+    return finish;
+  };
+  await pick("source-fup",fupMapExample);
+  await pick("file",fupMapChannels);
+  const first = await start(1);
+  pasted(panel,graphLine({profile:"alt",target:"alt"}));
+  button.click();
+  await flush();
+  first();
+  await flush();
+  assert.match(result.textContent,/Plan und ST: abweichend/);
+  const second = await start(2);
+  plan.stations.reverse();
+  notify();
+  assert.ok(field("graph").hidden);
+  plan.stations.reverse();
+  notify();
+  second();
+  await flush();
+  assert.ok(!field("graph").hidden && button.disabled);
+  assert.equal(result.textContent,"");
+  const third = await start(2);
+  field("links").querySelector("button").click();
+  await pick("file",fupMapChannels);
+  third();
+  await flush();
+  assert.equal(result.textContent,"");
+  const fourth = await start(1);
+  let deliver;
+  await pick("source-kop",{size:1,arrayBuffer:()=>new Promise(resolve=>{deliver=resolve;})});
+  assert.ok(field("graph").hidden && button.disabled);
+  fourth();
+  deliver(Buffer.from(kopMapExample));
+  await flush();
+  assert.equal(result.textContent,"");
+  assert.equal(field("graph-line").value,"");
+  assert.deepEqual(requests,[]);
+  const answer = await openV2Mapping(panel);
+  await answer();
+  assert.ok(field("graph").hidden && !field("review").hidden);
+  pasted(panel,graphLine());
+  button.dispatchEvent(new Event("click"));
+  assert.equal(result.textContent,"");
+  assert.equal(requests.length,1);
+});
+
+test("Grafikziel: abgebrochener Wechsel entwertet die offene Signalprobe, nicht deren Eingänge", async () => {
+  const panel = await fupMappingPanel();
+  const {field, browser, pick, requests} = panel;
+  const answer = await openV2Mapping(panel);
+  await answer();
+  const start = field("inputs").children[0];
+  start.click();
+  field("run-probe").click();
+  assert.equal(requests[1].url,"/api/profile-map-probe");
+  browser.yes=false;
+  await pick("source-fup",fupMapExample);
+  requests[1].resolve({ok:false,json:async()=>({error:"veraltet"})});
+  await flush();
+  assert.ok(!field("review").hidden && !field("run-probe").disabled);
+  assert.equal(start.getAttribute("aria-pressed"),"true");
+  assert.equal(field("inputs").children[0],start);
+  assert.ok(field("values").hidden);
+  assert.doesNotMatch(field("probe-status").textContent,/veraltet/);
+  assert.equal(requests.length,2);
 });
 
 function flipContact(project = KOP, section = 0) {

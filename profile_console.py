@@ -177,14 +177,22 @@ def _graph_file(fd, name, limit):
         raise ValueError(f"{name}: {exc}") from exc
 
 
+def _graph_line(language, job, project, channels, raw):
+    # Die ersten drei Hashes gehören zur neuen Übersetzung, nur die
+    # letzten beiden zum installierten Stand. Keine Grafik im RAM nötig.
+    hashes = " ".join(sha256(data).hexdigest() for data in (project, channels, raw, job.source, job.target))
+    line = f"SENTINEL-GRAFIKZIEL 1 {language} {job.installation} {hashes}"
+    return f"{line} {sha256(line.encode('ascii')).hexdigest()}"
+
+
 def _compare_graph(station, command, arg, rust_backend):
     installation, _, directory = arg.partition(" ")
     job = station.select(installation)
     if not directory or directory != directory.strip() or not directory.isprintable():
         raise ValueError("Quellordner ohne führende oder abschließende Leerzeichen angeben.")
-    stem, preview = {
-        "kop-vergleichen": ("kontaktplan", profile_map.preview_kop),
-        "fup-vergleichen": ("funktionsplan", profile_map.preview_fup),
+    language, stem, preview = {
+        "kop-vergleichen": ("KOP", "kontaktplan", profile_map.preview_kop),
+        "fup-vergleichen": ("FUP", "funktionsplan", profile_map.preview_fup),
     }[command]
     # Das tatsächliche RAM-Profil neu dekodieren, nicht seine frühere Datei.
     installed = ProfileScan(job.source).document()
@@ -207,19 +215,23 @@ def _compare_graph(station, command, arg, rust_backend):
     verdict = _comparison(raw == job.source, raw == job.target, label="Profilbytes")
     if different:
         verdict += "\nAbweichung: " + ", ".join(different)
-    return ("Nur Zielvergleich · keine Aussage zur Herkunft, keine Übernahme oder Freigabe.\n"
-            f"{_status(job)}\n{verdict}\n"
-            "Signalbildprüfung nur für die neue Übersetzung, nicht für den RAM-Stand:\n"
-            f"{report}\nPrüfsumme für Export: {review}\n"
-            f"Ende Zielvergleich · RAM-Stand {job.installation}")
+    message = ("Nur Zielvergleich · keine Aussage zur Herkunft, keine Übernahme oder Freigabe.\n"
+               f"{_status(job)}\n{verdict}\n"
+               "Signalbildprüfung nur für die neue Übersetzung, nicht für den RAM-Stand:\n"
+               f"{report}\nPrüfsumme für Export: {review}\n"
+               f"Ende Zielvergleich · RAM-Stand {job.installation}")
+    return message, _graph_line(language, job, project, channels, raw)
 
 
-def _command(station, line, rust_backend=None):
+def _command(station, line, rust_backend=None, *, copies=None):
     command, _, arg = line.partition(" ")
     if command == "uebernehmen":
         return _status(station.install(arg))
     if command in ("kop-vergleichen", "fup-vergleichen"):
-        return _compare_graph(station, command, arg, rust_backend)
+        message, copy = _compare_graph(station, command, arg, rust_backend)
+        if copies is not None:
+            copies.append(copy)
+        return message
     station.stop()
     if command == "paket-pruefen" and arg:
         offer = station.prepare_package(arg)
@@ -278,12 +290,16 @@ def select_profile(reader, writer, *, allow_shadow=False, rust_backend=None):
         line = line.removesuffix("\n").removesuffix("\r")
         if line == "ende":
             return None
+        copies = []
         try:
             if allow_shadow and line.startswith("nulllauf "):
                 return station.select(line.partition(" ")[2])
-            message = _command(station, line, rust_backend)
+            message = _command(station, line, rust_backend, copies=copies)
         except OSError:
             message = "Abgelehnt: Lokale Profildatei oder Paket nicht lesbar."
         except (ValueError, ScanError) as exc:
             message = "Abgelehnt: " + "".join(c if c.isprintable() else "?" for c in str(exc)[:400])
         _write(writer, message)
+        # Erst nach vollständigem Schreiben und Flush des Berichts.
+        for copy in copies:
+            _write(writer, "Kopierzeile für das Engineering · kein Live-Stand:\n" + copy)

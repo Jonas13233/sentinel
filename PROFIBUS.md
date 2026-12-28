@@ -1004,6 +1004,54 @@ ID auswerten. Bei erkannter kurzer oder fehlgeschlagener Konsolenausgabe
 endet die Sitzung vor dem nächsten Befehl. Eine erfolgreiche Ausgabe
 beweist nicht, dass der Bediener den Bericht gelesen hat.
 
+### Grafikziel im Engineering vergleichen
+
+Nach dem [Zielvergleich in STOP](#kop-und-fup-mit-dem-ram-ziel-vergleichen)
+kannst du die Kopie des Ergebnisses den geöffneten Dateien zuordnen.
+Dafür ist kein erneuter Export nötig.
+
+1. In der Konsole den vollständigen Bericht bis **Ende Zielvergleich** lesen.
+   Die RAM-ID mit `stand` abgleichen. Nur die anschließende Zeile
+   `SENTINEL-GRAFIKZIEL 1 …` kopieren. Sie erscheint auch bei einem
+   abweichenden Ziel, nicht bei einer abgelehnten Prüfung.
+2. Unter **ET 200L · Mischprofil → ST-, KOP- und FUP-Symbole auf
+   Mischprofilkanäle legen** denselben Master und dieselben Stationen in
+   derselben Reihenfolge verwenden. Für die Beispiele **Beispiel laden**.
+   Mit **FUP V4 öffnen** oder **KOP V3 öffnen** genau die im Quellordner
+   geprüfte Grafik wählen. Unter **Kanaldatei öffnen** die zugehörige Datei
+   laden. Ein im Browser erstellter Stand passt ebenfalls, wenn genau diese
+   heruntergeladenen Bytes in der Konsole verwendet wurden.
+3. Bei vollständiger Zuordnung mit höchstens zwölf verwendeten Eingängen
+   erscheint **Zielvergleich aus der STOP-Konsole**. Die Zeile einfügen
+   und **Kopie lokal vergleichen** wählen. WebCrypto benötigt einen
+   sicheren Browserkontext. Die Seite sendet weder die Zeile noch die
+   Grafik oder die Kanaldatei an den Server.
+4. Bei passender Sprache und bytegleichen Dateien zeigt die Seite die
+   RAM-ID der Kopie und zwei getrennte Vergleiche der damaligen Übersetzung
+   mit dem damaligen RAM-Stand. **Profilbytes: abweichend** bei **Plan
+   und ST: gleich** ist etwa bei anderer JSON-Einrückung möglich. **Plan
+   und ST: abweichend** bedeutet, dass mindestens Master, Stationsfolge,
+   Typ oder ST-Text anders war. Für Details den Terminalbericht prüfen.
+   Ein fremdes Projekt, eine anders formatierte Kanaldatei oder eine
+   beschädigte Zeile liefern **kein** Zielurteil. Änderungen an Plan oder
+   Zuordnung verwerfen das Ergebnis.
+
+**Nur eine Kopie.** Die Seite führt weder die Übersetzung noch den Scan
+erneut aus. Eine frühere ID kann inzwischen ersetzt sein. Der Vergleich
+beweist nicht, dass die Grafik die Quelle des installierten Programms war.
+Kein Live-Status, keine Start- oder Schaltfreigabe. Die Prüfsumme erkennt
+Kopierfehler, bestätigt aber nicht den Absender. Die Zeile wie die übrigen
+Projektinformationen schützen.
+
+Format: `SENTINEL-GRAFIKZIEL 1 KOP|FUP ID PROJEKT KANAL EXPORT PROFIL ZIEL SUMME`.
+Genau eine Sprache, einfache Leerzeichen, 32 kleine Hexzeichen für die
+RAM-ID, anschließend sechs SHA-256-Werte in Kleinbuchstaben. Die ersten
+drei betreffen die Projekt-, Kanal- und neu berechneten Exportbytes. Die
+nächsten zwei betreffen die übernommenen Profilbytes und das kanonische
+RAM-Ziel. Der letzte Wert prüft den ASCII-Text bis einschließlich ZIEL
+ohne nachfolgendes Leerzeichen. Ein abschließender Zeilenumbruch
+(LF oder CRLF) ist zulässig. Keine weiteren Zeilen einfügen.
+
 ### V2-Paket in der STOP-Konsole
 
 Damit die Konsole neben dem übersetzten Ziel auch den **Ursprung** kennt,

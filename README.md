@@ -588,7 +588,10 @@ testen. Der Stand gilt nur für die Sitzung und startet keinen Buszugriff.
 Mit `kop-vergleichen ID examples` oder `fup-vergleichen ID examples`
 [die Grafik neu übersetzen und mit dem RAM-Ziel vergleichen](PROFIBUS.md#kop-und-fup-mit-dem-ram-ziel-vergleichen).
 Die Signalbilder prüfen die neue Übersetzung. Ob das RAM-Ziel passt, steht
-separat unter **Profilbytes** und **Plan und ST**.
+separat unter **Profilbytes** und **Plan und ST**. Mit der anschließenden
+Zeile `SENTINEL-GRAFIKZIEL` lässt sich [die Kopie im Engineering den
+geöffneten Dateien zuordnen](PROFIBUS.md#grafikziel-im-engineering-vergleichen).
+Keine Live-Abfrage.
 Für eine gemeinsame Übernahme von V2-Projekt, Kanaldatei und exportiertem
 Zielprofil [ein Paket prüfen](PROFIBUS.md#v2-paket-in-der-stop-konsole):
 `paket-pruefen ORDNER`, nach Abgleich `uebernehmen CODE`, dann

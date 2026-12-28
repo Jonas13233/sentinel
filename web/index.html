@@ -735,6 +735,18 @@ S5.Q0 := M.Aktiv;</code></pre>
             </div>
           </div>
           <p id="pm-status" role="status" aria-atomic="true" tabindex="-1">Noch kein Projekt gewählt.</p>
+          <section id="pm-graph" hidden aria-labelledby="pm-graph-title">
+            <strong id="pm-graph-title">Zielvergleich aus der STOP-Konsole</strong>
+            <p id="pm-graph-command"></p>
+            <p>Erst den Bericht bis „Ende Zielvergleich“ mit der gewählten RAM-ID prüfen.
+              Nur die Zeile SENTINEL-GRAFIKZIEL einfügen. Die Kopie kann veraltet sein.
+              Keine Live-Abfrage, kein Herkunftsnachweis.</p>
+            <label>Kopierte Vergleichszeile
+              <textarea id="pm-graph-line" rows="4" spellcheck="false" autocomplete="off"></textarea>
+            </label>
+            <button type="button" id="pm-graph-check" disabled>Kopie lokal vergleichen</button>
+            <p id="pm-graph-status" role="status" aria-atomic="true" tabindex="-1"></p>
+          </section>
           <div id="pm-review" hidden>
             <strong>Geprüfter Zieltext · keine Übernahme</strong>
             <pre id="pm-program"></pre>

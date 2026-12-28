@@ -264,6 +264,12 @@ je Befehl, nicht im Scanpfad. Eine weitere ABI mit eigener RAM-Kopie
 würde einen zweiten abzugleichenden Stand einführen. Die folgenden
 Scanmessungen enthalten weder Ordnerzugriffe noch Terminalausgabe.
 
+Die [Kopierzeile für das Engineering](PROFIBUS.md#grafikziel-im-engineering-vergleichen)
+entsteht mit den vorhandenen SHA-256-Funktionen der Konsole. Im Browser
+vergleicht JavaScript die Zeile lokal über WebCrypto und verwirft veraltete
+Antworten bei Datei-, Plan- oder Eingabewechsel. Keine zyklische Aufgabe,
+kein zweiter Übersetzer oder weiterer Rust-Aufruf.
+
 ## FUP und Mischprofil vergleichen
 
 Die grafische Zuordnung nutzt in JavaScript den V4-Leser und die Pinprüfung

@@ -298,6 +298,69 @@ class GraphComparison(unittest.TestCase):
                 self.assertIn("Plan und ST: abweichend", output.getvalue())
                 self.assertNotIn("Ende Zielvergleich", output.getvalue())
 
+    def test_graph_line_binds_both_inputs_translation_and_actual_ram(self):
+        for graph, language, preview in ((fup, "fup", profile_map.preview_fup),
+                                         (kop, "kop", profile_map.preview_kop)):
+            project, channels = self.write(graph)
+            raw = preview(project, channels)[0]
+            modified = json.loads(raw)
+            modified["master"] = 9
+            for profile in (raw, raw + b" ", canonical_json(modified)):
+                self.path.write_bytes(profile)
+                lines = StringIO(f"pruefen {self.path}\nuebernehmen {CODE}\nstand\n"
+                                 f"{language}-vergleichen alt {self.folder}\n"
+                                 f"{language}-vergleichen {JOB} {self.folder}\nstop\nende\n")
+                output = StringIO()
+                with patch("runner_service.secrets.token_hex", side_effect=[CODE, JOB]):
+                    self.assertIsNone(select_profile(lines, output))
+                text = output.getvalue()
+                self.assertIn("Abgelehnt: RAM-Stand", text)
+                end = text.index("Ende Zielvergleich · RAM-Stand " + JOB)
+                self.assertLess(end, text.index("SENTINEL-GRAFIKZIEL"))
+                target = canonical_json(json.loads(profile))
+                data = [project, channels, raw, profile, target]
+                prefix = " ".join(["SENTINEL-GRAFIKZIEL", "1", language.upper(), JOB]
+                                  + [sha256(blob).hexdigest() for blob in data])
+                expected = prefix + " " + sha256(prefix.encode("ascii")).hexdigest()
+                self.assertLessEqual(len(expected), 480)
+                self.assertEqual([line for line in text.splitlines() if "SENTINEL-GRAFIKZIEL" in line], [expected])
+
+    def test_graph_line_only_after_complete_flushed_report(self):
+        self.path.write_bytes(profile_map.preview_fup(*self.write(fup))[0])
+        for failure in ("short", "flush"):
+            class Broken(StringIO):
+                def write(self, text):
+                    if failure == "short" and "Ende Zielvergleich" in text:
+                        return super().write(text.split("Ende Zielvergleich")[0])
+                    return super().write(text)
+
+                def flush(self):
+                    if failure == "flush" and "Ende Zielvergleich" in self.getvalue():
+                        raise OSError("flush")
+
+            lines = StringIO(f"pruefen {self.path}\nuebernehmen {CODE}\nfup-vergleichen {JOB} {self.folder}\nende\n")
+            output = Broken()
+            with patch("runner_service.secrets.token_hex", side_effect=[CODE, JOB]), self.assertRaises(OSError):
+                select_profile(lines, output)
+            self.assertNotIn("SENTINEL-GRAFIKZIEL", output.getvalue())
+            self.assertEqual(lines.read(), "ende\n")
+
+    def test_short_copy_stops_before_following_request(self):
+        class Short(StringIO):
+            def write(self, text):
+                if "SENTINEL-GRAFIKZIEL" in text:
+                    return super().write(text[:text.index("SENTINEL-GRAFIKZIEL") + 30])
+                return super().write(text)
+
+        self.path.write_bytes(profile_map.preview_kop(*self.write(kop))[0])
+        lines = StringIO(f"pruefen {self.path}\nuebernehmen {CODE}\n"
+                         f"kop-vergleichen {JOB} {self.folder}\nnulllauf {JOB}\n")
+        output = Short()
+        with patch("runner_service.secrets.token_hex", side_effect=[CODE, JOB]), self.assertRaises(OSError):
+            select_profile(lines, output, allow_shadow=True)
+        self.assertIn("Ende Zielvergleich", output.getvalue())
+        self.assertEqual(lines.read(), f"nulllauf {JOB}\n")
+
     def test_no_terminal(self):
         for reader, writer in ((None, StringIO()), (StringIO(), None)):
             with self.assertRaises(OSError):

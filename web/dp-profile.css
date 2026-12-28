@@ -93,11 +93,12 @@
   color: #284f6c;
   font: .85rem/1.5 var(--mono);
 }
-.simulator #pm-probe, .simulator #pm-package {
+.simulator #pm-probe, .simulator #pm-package, .simulator #pm-graph {
   border-top: 1px solid #647c93;
   padding-top: .65rem;
 }
-.simulator #pm-package { margin-top: .8rem; }
+.simulator #pm-package, .simulator #pm-graph { margin-top: .8rem; }
+.simulator #dp-profile #pm-graph-line,
 .simulator #dp-profile #pm-package-line {
   display: block;
   height: 7rem;
@@ -105,12 +106,15 @@
   margin: .25rem 0 .55rem;
   font: .9rem/1.4 var(--mono);
 }
-.simulator #pm-package-status {
+.simulator #pm-package-status, .simulator #pm-graph-status {
   white-space: pre-line;
   overflow-wrap: anywhere;
   line-height: 1.5;
 }
-.simulator #pm-package-status:not(:empty) { padding: .45rem; background: white; }
+.simulator #pm-package-status:not(:empty), .simulator #pm-graph-status:not(:empty) {
+  padding: .45rem;
+  background: white;
+}
 .simulator #pm-inputs {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
@@ -120,6 +124,7 @@
 .simulator #pm-inputs button[aria-pressed="true"] { background: #164b69; color: white; }
 .simulator #pm-values { padding: .5rem; background: white; font: 1rem/1.5 var(--mono); }
 .simulator #pm-values > strong { display: block; }
+.simulator #pm-graph-status[data-error="true"],
 .simulator #pm-status[data-error="true"], .simulator #pm-zero[data-error="true"],
 .simulator #pm-probe-status[data-error="true"], .simulator #pm-package-status[data-error="true"] {
   padding: .45rem;
