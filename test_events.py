@@ -8,7 +8,7 @@ from http.server import ThreadingHTTPServer
 from itertools import count
 from unittest.mock import Mock, PropertyMock, call, patch
 
-from event_store import EventStore
+from event_store import EventStore, EventWindow
 from project_store import project_of
 from runtime import Runtime
 from server import Handler, Simulator
@@ -222,21 +222,28 @@ class SimulatorEventsTest(EventAssertions):
         self.assertIn(self.request(EVENTS, data={})[0], (404, 405))
 
         encode = json.dumps
-        take_snapshot = EventStore.snapshot
+        capture = EventStore.capture
+        render = EventWindow.snapshot
 
         def encode_unlocked(*args, **kwargs):
             self.assertFalse(self.server.lock.locked(), "JSON-Konvertierung im Simulator-Lock")
             return encode(*args, **kwargs)
 
-        def snapshot_locked(store):
+        def capture_locked(store):
             self.assertTrue(self.server.lock.locked(), "Historienaufnahme ohne Simulator-Lock")
-            return take_snapshot(store)
+            return capture(store)
+
+        def render_unlocked(window):
+            self.assertFalse(self.server.lock.locked(), "Zeilenprüfung im Simulator-Lock")
+            return render(window)
 
         with (patch("server.json.dumps", side_effect=encode_unlocked),
-              patch.object(EventStore, "snapshot", autospec=True, side_effect=snapshot_locked) as snapshot,
+              patch.object(EventStore, "capture", autospec=True, side_effect=capture_locked) as snapshot,
+              patch.object(EventWindow, "snapshot", autospec=True, side_effect=render_unlocked) as projection,
               patch.object(self.runtime, "tick") as tick, patch.object(self.runtime, "state") as state):
             self.assertEqual(self.api(EVENTS), empty)
             snapshot.assert_called_once_with(self.server.events)
+            projection.assert_called_once()
             tick.assert_not_called()
             state.assert_not_called()
         self.assertEqual(set(self.api("/api/state")), set(self.runtime.state()) | {"run_epoch"})
@@ -269,7 +276,7 @@ class SimulatorEventsTest(EventAssertions):
             return values[0]
 
         with (patch.object(EventStore, "__getattribute__", check_project_id_access),
-              patch.object(EventStore, "snapshot") as snapshot, patch("server.save_project")):
+              patch.object(EventStore, "capture") as snapshot, patch("server.save_project")):
             self.assertEqual(assert_state_response("/api/state"), project_id)
             self.assertEqual(assert_state_response("/api/input", {"address": 5, "bit": 15, "value": True}),
                              project_id)

@@ -1,6 +1,7 @@
 """Flüchtige Ereignishistorie des Simulators; der Aufrufer hält den Server-Lock."""
 
 from collections import deque
+from dataclasses import dataclass
 from itertools import count
 from time import time_ns
 from uuid import uuid4
@@ -40,6 +41,41 @@ def _utc_ms():
 
 def _valid_utc_ms(value):
     return value is None or (type(value) is int and 0 <= value <= _MAX_UTC_MS)
+
+
+@dataclass(frozen=True)
+class EventWindow:
+    """Festgehaltener Ausschnitt. Gebuchte Zeilen sind Tupel aus unveränderlichen Werten."""
+
+    project_id: str
+    discarded: int
+    entries: tuple
+
+    def snapshot(self):
+        """Zeilen ohne Zugriff auf den laufenden Ring prüfen und aufbereiten."""
+        discarded = self.discarded
+        events = []
+        previous_kind = None
+        for expected, row in enumerate(self.entries, discarded + 1):
+            if type(row) is not tuple or len(row) != 5:
+                raise ValueError
+            number, utc_ms, kind, mode, message = row
+            if (type(number) is not int or number != expected or not _valid_utc_ms(utc_ms)
+                    or type(kind) is not str or type(mode) is not str or type(message) is not str
+                    or message not in _VALID_MESSAGES.get((kind, mode), ())):
+                raise ValueError
+            # Wiederholte Befehle buchen keinen zweiten Wechsel. Dagegen
+            # können im STOP mehrere unterschiedliche Scanfehler folgen.
+            if kind == previous_kind and kind != "SCAN_ERROR":
+                raise ValueError
+            if (message == _FAULT_STOP and previous_kind != "SCAN_ERROR"
+                    and not (discarded > 0 and expected == discarded + 1)):
+                raise ValueError
+            previous_kind = kind
+            events.append({"seq": number, "utc_ms": utc_ms, "kind": kind,
+                           "mode": mode, "message": message})
+        return {"version": 1, "project_id": self.project_id, "capacity": CAPACITY,
+                "discarded": discarded, "events": events}
 
 
 class EventStore:
@@ -113,8 +149,8 @@ class EventStore:
         except Exception:
             self._broken = True
 
-    def snapshot(self):
-        """Liefert eine unabhängige Momentaufnahme oder meldet den Ring als defekt."""
+    def capture(self):
+        """Unter der Sperre: Kopf prüfen und Ring festhalten, noch keine Zeilen auswerten."""
         try:
             seq = self._seq
             project_id = self._project_id
@@ -125,25 +161,18 @@ class EventStore:
                     or type(ring) is not deque or ring.maxlen != CAPACITY
                     or len(ring) != min(seq, CAPACITY)):
                 raise ValueError
-            events = []
-            discarded = seq - len(ring)
-            previous_kind = None
-            for expected, row in enumerate(ring, discarded + 1):
-                if type(row) is not tuple or len(row) != 5:
-                    raise ValueError
-                number, utc_ms, kind, mode, message = row
-                if (type(number) is not int or number != expected or not _valid_utc_ms(utc_ms)
-                        or type(kind) is not str or type(mode) is not str or type(message) is not str
-                        or message not in _VALID_MESSAGES.get((kind, mode), ())):
-                    raise ValueError
-                if (message == _FAULT_STOP and previous_kind != "SCAN_ERROR"
-                        and not (discarded > 0 and expected == discarded + 1)):
-                    raise ValueError
-                previous_kind = kind
-                events.append({"seq": number, "utc_ms": utc_ms, "kind": kind,
-                               "mode": mode, "message": message})
-            return {"version": 1, "project_id": project_id, "capacity": CAPACITY,
-                    "discarded": discarded, "events": events}
+            return EventWindow(project_id, seq - len(ring), tuple(ring))
         except Exception:
-            self._broken = True
+            self.mark_broken()
+            raise RuntimeError(_UNAVAILABLE) from None
+
+    def mark_broken(self):
+        self._broken = True
+
+    def snapshot(self):
+        """Synchroner Zugriff unter externer Sperre."""
+        try:
+            return self.capture().snapshot()
+        except Exception:
+            self.mark_broken()
             raise RuntimeError(_UNAVAILABLE) from None

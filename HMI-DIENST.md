@@ -172,6 +172,17 @@ wechselt die STOP-Generation. Bei Ablehnung (400 ungültige Daten,
 Antwort erneut lesen und prüfen, nicht automatisch wiederholen.
 Eingangsvorgabe und Sollausgang sind kein gemeinsamer Scanbeleg.
 
+**Wenn sich der Stand während des Abrufs ändert:** Nach der JSON-Kodierung
+prüft der Dienst nochmals das konkrete Angebot. Ein zweiter Abruf derselben
+Person, ein verbrauchtes Angebot oder bei einem Quittierticket ein anderer
+Alarmring, Eintragssatz oder Revisionsstand kann den ersten GET mit 409
+beenden. Auch eine Behebung im ersten erfolgreichen RUN-Takt kann dazu
+führen. Die Seite verwirft dann die ganze Anzeige bis zum nächsten gültigen
+Abruf. STOP bleibt anforderbar. Das Angebot eines neueren Abrufs wird
+dabei nicht gelöscht. Die letzte Prüfung und der tatsächliche Versand
+sind nicht atomar; jeder POST wird deshalb weiterhin separat geprüft.
+Speichertest: `python3 -B -m unittest test_ring_poll test_hmi_service`.
+
 ## Optionale BOOL-Rezepte über die HMI-API
 
 `--local-recipes` beim Start von **hmi_service.py** erlaubt **Bedienung**

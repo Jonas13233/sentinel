@@ -176,8 +176,16 @@ class HMIHandler(Handler):
         with self.server.lock:
             reply = self._status_locked(principal)
             if reply[0] == 200:
+                offer = self.server.offers.get(principal.name)
+                binding = None
+                if offer is not None and offer.alarm is not None:
+                    try:
+                        binding = self.server.alarms.binding()
+                    except Exception:
+                        self.server.alarms = None
                 self._state_stamp = (principal, self.server.watch.last, reply[1]["run_epoch"],
-                                     reply[1]["mode"], _inputs(self.server.runtime))
+                                     reply[1]["mode"], _inputs(self.server.runtime),
+                                     offer, self.server.alarms, binding)
         self.send(*reply)
 
     def _send_bytes(self, code, body, mime, *, event_project=None):
@@ -185,9 +193,11 @@ class HMIHandler(Handler):
         stamp = getattr(self, "_state_stamp", None)
         if stamp is not None:
             del self._state_stamp
-            principal, captured, epoch, mode, inputs = stamp
+            principal, captured, epoch, mode, inputs, offer, alarms, binding = stamp
             server = self.server
             with server.lock:
+                # Auch die Prüfung des Angebots zählt zur Gültigkeitsdauer.
+                current = code == 200 and (offer is None or self._current_offer_locked(offer, alarms, binding))
                 problem = None
                 if server.done.is_set() or server.stop_requested():
                     problem = _STOPPING
@@ -195,12 +205,32 @@ class HMIHandler(Handler):
                     problem = _DENIED
                 elif not server.watch.check(server):
                     problem = _STALLED
-                elif (server.watch.seen - captured >= _CYCLE_LIMIT_NS or self._run_epoch_locked() != epoch
+                elif (not current or server.watch.seen - captured >= _CYCLE_LIMIT_NS or self._run_epoch_locked() != epoch
                       or server.runtime.mode != mode or _inputs(server.runtime) != inputs):
                     problem = _CONFLICT
-            if problem:
+                if problem and offer is not None and server.offers.get(principal.name) is offer:
+                    # Eine verspätete Antwort darf niemals ein neueres Angebot löschen.
+                    del server.offers[principal.name]
+            if problem and code == 200:
                 return self.send(*problem)
         super()._send_bytes(code, body, mime, event_project=event_project)
+
+    def _current_offer_locked(self, offer, alarms, binding):
+        server = self.server
+        if server.offers.get(offer.owner.name) is not offer:
+            return False
+        if offer.recipe is not None and (not server.local_recipes or not server.runtime.input_recipe_available):
+            return False
+        if offer.alarm is not None:
+            if not server.local_alarms or alarms is None or server.alarms is not alarms:
+                return False
+            try:
+                if alarms.matches(binding, offer.alarm.project_id, offer.alarm.revision) is not True:
+                    return False
+            except Exception:
+                server.alarms = None
+                return False
+        return 0 <= time.monotonic_ns() - offer.issued < _LIFETIME_NS
 
     def _status_locked(self, principal):
         server = self.server

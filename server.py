@@ -308,8 +308,11 @@ def _safe_counter(value):
 
 
 def _alarm_snapshot(store):
+    return _validate_alarms(store.snapshot())
+
+
+def _validate_alarms(snapshot):
     # Reject a malformed producer before it can break serialization of /api/state.
-    snapshot = store.snapshot()
     if (type(snapshot) is not dict
             or snapshot.keys() != {"version", "project_id", "capacity", "discarded", "revision", "alarms"}
             or not _hex_id(snapshot["project_id"])
@@ -549,10 +552,15 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 body = body.data if type(body) is _EncodedJSON else json.dumps(body, allow_nan=False).encode()
             except Exception:
-                if getattr(self, "_state_poll", None) is None:
+                # Nur lesende Status-/Historienantworten. Keine Aussage über
+                # den Erfolg einer bereits durchgeführten Änderung ableiten.
+                if getattr(self, "_state_poll", None) is not None:
+                    body = _STATE_ERROR
+                elif code == 200 and getattr(self, "path", None) in ("/api/events", "/api/hmi/state"):
+                    body = b'{"error": "Anzeige nicht darstellbar."}'
+                else:
                     raise
                 code, event_project = 503, None
-                body = _STATE_ERROR
         self._send_bytes(code, body, mime, event_project=event_project)
 
     def _send_bytes(self, code, body, mime, *, event_project=None):
@@ -605,11 +613,11 @@ class Handler(BaseHTTPRequestHandler):
         host = self._single_header("Host") if self._recipes_allowed() else None
         return bool(host and self._single_header("Origin") == "http://" + host)
 
-    def _alarm_snapshot_locked(self):
+    def _alarm_snapshot_locked(self, *, defer_validation=False):
         alarms = getattr(self.server, "alarms", None)
         if alarms is not None:
             try:
-                return _alarm_snapshot(alarms)
+                return alarms.snapshot() if defer_validation else _alarm_snapshot(alarms)
             except Exception:
                 self.server.alarms = None
         return None
@@ -859,11 +867,21 @@ class Handler(BaseHTTPRequestHandler):
                 extras = {}
                 alarms = None
                 if self._alarms_allowed():
-                    extras["alarm_status"] = self._alarm_snapshot_locked()
+                    extras["alarm_status"] = self._alarm_snapshot_locked(defer_validation=True)
                     alarms = getattr(server, "alarms", None)
                 token = self._recipe_token_locked(epoch)
                 if token is not None:
                     extras["recipe_token"] = token
+            if alarms is not None:
+                # Nur die Engineering-Anzeige: keine Quittierung und kein
+                # HMI-Angebot auf Grundlage einer noch ungeprüften Kopie.
+                try:
+                    extras["alarm_status"] = _validate_alarms(extras["alarm_status"])
+                except Exception:
+                    with server.lock:
+                        if server.alarms is alarms:
+                            server.alarms = None
+                    alarms = extras["alarm_status"] = None
             encoder = getattr(server, "kop_encoder", None)
             parts = image.kop_parts(encoder.accepts) if encoder is not None else None
             if parts is not None:
@@ -927,11 +945,21 @@ class Handler(BaseHTTPRequestHandler):
         return self.send(200, _EncodedJSON(response))
 
     def _events(self):
+        events = None
         try:
             with self.server.lock:
                 events = getattr(self.server, "events", None)
-                snapshot = events.snapshot() if events is not None else None
-        except RuntimeError:
+                window = events.capture() if events is not None else None
+            snapshot = window.snapshot() if window is not None else None
+        except Exception:
+            # Dauerhafte Lücke nur im betroffenen Ring, nie im Nachfolgeprojekt.
+            if events is not None:
+                with self.server.lock:
+                    if self.server.events is events:
+                        if isinstance(events, EventStore):
+                            events.mark_broken()
+                        else:
+                            self.server.events = None
             snapshot = None
         if snapshot is None:
             return self.send(503, {"error": "Fehlerhistorie wegen eines internen Fehlers nicht verfügbar."})

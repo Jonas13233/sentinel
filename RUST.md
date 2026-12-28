@@ -133,6 +133,60 @@ von neun Versuchen 21.082,24 → 5,08 µs. Alle Sollausgänge danach null;
 der unterbrochene GET lieferte früher 200, jetzt 409. Dies misst nicht
 die Dauer eines STOP-POSTs. Keine Messung am Pi oder Bus, keine Zeitgarantie.
 
+## Ereignis- und Alarmringe
+
+Die Sperrzeit beim Abruf und die gesamte Antwortzeit sind unterschiedliche
+Messgrößen. Für die manuell angeforderte [Fehlerhistorie](FEHLERHISTORIE.md)
+genügt es, einen Kopf und bis zu 128 unveränderliche Zeilen festzuhalten.
+Im Engineering-Status reichen bis zu 32 kopierte [Alarmzeilen](ALARME.md).
+Beide Prüfungen laufen danach außerhalb der Simulatorsperre. Die separate
+[Bedien-HMI](HMI-DIENST.md) prüft dagegen die Alarme **vor** der Vergabe
+eines Angebots unter dieser Sperre und kontrolliert nach der JSON-Kodierung
+auch, ob das Angebot noch gilt. Ein unveränderliches Tupel dient hier als
+Identitätsmerkmal. Öffnen, Quittieren und Beheben ersetzen das Tupel;
+normale Ticks ohne Alarmänderung nicht.
+
+Diese beiden Ringe bleiben in Python. Ein zweiter Zustand in Rust müsste
+mit Projektwechsel, STOP, Quittierung und der serverseitigen Rechtevergabe
+synchron gehalten werden. Ein reiner JSON-Encoder würde keine dieser Aufgaben
+übernehmen: Die Ereignistexte kommen nur auf Knopfdruck, der Alarmteil ist
+klein und Teil unterschiedlicher Statusantworten. Keine neue ABI, kein
+gemessener Rust-Vergleich und keine Behauptung, Python sei schneller.
+
+### Messung mit Speicherantworten
+
+`taskset -c 3 python3 -B bench_ring_poll.py` auf x86-64, Python 3.14.
+Zum Vergleich dieselbe Datei auch in einer separaten Kopie von `1c27fc3`
+ausführen. Reihenfolge alt/neu/neu/alt; je Lauf Median aus sechs Blöcken zu
+512 Abrufen, Tabelle: Mittel der zwei Mediane je Stand, µs. Gleiche
+synthetische Uhrzeiten, eine Station, je Vorkommnis vier Ereignisse und
+ein behobener, nicht quittierter Alarm. Die zwölf SHA-256-Werte der
+Antwortkörper bei festen Testkennungen stimmten überein. Zeitmessung mit
+normaler Angebotserzeugung, Sperrsumme ohne Wartezeit, Gesamtzeit inklusive
+Sperren, Prüfung und JSON. Keine TLS-, Socket-, Browser- oder Scanzeit.
+
+| Vorkommnisse | Abruf | Sperrsumme alt → neu | Gesamt alt → neu |
+| ---: | --- | ---: | ---: |
+| 0 | Ereignisse | 1,25 → 1,35 | 3,65 → 3,98 |
+| 0 | Engineering-Status | 4,54 → 3,09 | 9,14 → 8,91 |
+| 0 | HMI | 9,20 → 9,75 | 16,51 → 16,98 |
+| 1 | Ereignisse | 2,71 → 1,65 | 7,20 → 8,68 |
+| 1 | Engineering-Status | 6,22 → 3,67 | 12,09 → 12,15 |
+| 1 | HMI | 12,01 → 13,82 | 20,50 → 22,55 |
+| 32 | Ereignisse | 38,11 → 2,17 | 94,25 → 96,31 |
+| 32 | Engineering-Status | 33,63 → 5,56 | 53,95 → 54,98 |
+| 32 | HMI | 39,95 → 42,22 | 62,78 → 64,74 |
+| 70 | Ereignisse | 38,34 → 2,21 | 94,50 → 96,42 |
+| 70 | Engineering-Status | 33,89 → 5,54 | 55,17 → 54,61 |
+| 70 | HMI | 39,63 → 42,55 | 62,38 → 65,88 |
+
+Der Gewinn betrifft die Sperrzeit im Engineering, nicht generell die
+Antwortzeit. Die zusätzliche HMI-Prüfung kostet Zeit. Auch ein vollständiger
+Alarmwechsel (Öffnen, Quittieren des neuesten Eintrags und Beheben bei
+vollem Ring; sechs Blöcke zu 4.096 Folgen) wurde durch den unveränderlichen
+Stand teurer: rund 1,7 → 3,2 µs. Kein Nachweis einer STOP-Frist, eines
+Pi-Zyklustakts oder von Echtzeitverhalten.
+
 ## KOP-Stromfluss als JSON
 
 Nach dem lokalen Bau ist `python3 server.py --rust-kop-flow` die optionale

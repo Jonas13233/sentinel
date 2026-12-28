@@ -35,6 +35,18 @@ Der Snapshot enthält genau `version` (`1`), `project_id` (32 kleine Hexzeichen)
 
 `POST /api/alarms/ack` hat keine Query und verlangt zusätzlich einen zum Host passenden `Origin`. Der Body besteht aus höchstens 256 Bytes UTF-8-JSON (`application/json`, optional `charset=utf-8`) mit passender `Content-Length` und genau `project_id` und `seq` ohne doppelte Schlüssel; `seq` ist eine sichere positive Ganzzahl, kein Boolean. `200` bestätigt exakt `{project_id, seq, acknowledged: true, revision}` für dieses Vorkommnis. Wiederholtes Quittieren eines noch vorhandenen Eintrags ändert weder Zeit noch Revision. `400` bedeutet ungültige Anfrage, `403` nicht zugelassen, `409` falsche Instanz oder unbekannte bzw. verdrängte Nummer und `503` nicht verfügbar.
 
+## Gleichzeitiger Abruf und Quittierung
+
+Der Engineering-GET kopiert die Alarmzeilen zusammen mit dem Simulatorstand.
+Er prüft die Kopie danach ohne Simulatorsperre. Eine zwischenzeitliche
+Quittierung, Behebung oder Verdrängung erscheint erst im nächsten Abruf:
+Die angezeigte Revision gehört immer zu den kopierten Zeilen. STOP,
+Projektwechsel und Entzug der Freigabe können den laufenden Statusabruf
+verwerfen (409). Ein Defekt der alten Kopie deaktiviert keinen neuen Ring.
+Die Quittierung selbst prüft weiterhin unter der Sperre den aktuellen Stand.
+Für die [separate Bedien-HMI](HMI-DIENST.md) gelten strengere Regeln,
+weil ihr Abruf ein einmaliges Quittierangebot enthalten kann.
+
 ## Kontrollierter Nachweis ohne Listener oder Geräte
 
 Im Projektverzeichnis ausführen:

@@ -137,6 +137,22 @@ Scanfehler“ muss direkt auf `SCAN_ERROR` folgen. Er darf nur dann ohne
 sichtbaren Vorgänger am Anfang der Antwort stehen, wenn `discarded > 0`
 anzeigt, dass ältere Ereignisse bereits verworfen wurden.
 
+## Gleichzeitiger STOP oder Projektwechsel
+
+Der Server hält die Historien-ID, den Überlaufzähler und die unveränderlichen
+Zeilen gemeinsam fest. Prüfung und JSON-Aufbereitung halten die Simulatorsperre
+nicht. STOP, neue Einträge und ein Projektwechsel können währenddessen
+fortschreiten. Die Antwort bleibt eine **historische Kopie** mit ihrer alten
+ID, keine Bestätigung des aktuellen Projekts. Ein Defekt dieser Kopie darf
+den neuen Ring nicht abschalten.
+
+Zwei unmittelbar aufeinanderfolgende RUN-Einträge, STOP-Einträge oder
+Wiederkehrmeldungen sind keine gültigen Wechsel. Sie sperren die betroffene
+Historie (503). Mehrere Scanfehler hintereinander sind möglich. Eine reine
+Störung der JSON-Ausgabe liefert ebenfalls 503, beschädigt den Ring aber nicht.
+Nachweise: `python3 -B -m unittest test_events test_ring_poll` und
+[lokale Messung](RUST.md#ereignis--und-alarmringe).
+
 ## Beispiel: Wiederkehr nach einem Scanfehler
 
 Die Tabelle zeigt neu gebuchte Ereignisse in API-Reihenfolge:
