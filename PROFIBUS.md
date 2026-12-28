@@ -2517,6 +2517,16 @@ Nachrechnung bestehen. Geprüft wird die Konsistenz mit der heutigen
 Python-Auswertung, nicht die Herkunft der Daten, ein tatsächlicher
 Busbefehl oder die Stellung eines Kontakts.
 
+### Eingänge für eine getrennte SFC-Probe verwenden
+
+Mit [`sfc_profile.py --verlauf ST-PROFIL VERLAUF`](SFC.md#historische-eingänge-mit-einer-schrittkette-erproben)
+lassen sich dieselben Eingangsbytes und Rundenstarts für ein separat
+zugeordnetes V5-Projekt verwenden. Hier sind V2-Rundenprüfsumme, exakte
+ST-Profildatei, vollständige Übereinstimmung der nachgerechneten Wörter
+und identischer geordneter Stationsplan Pflicht. Nur die neuen SFC-Werte
+tragen das Präfix `SFC #`. Keine Übernahme und kein Beleg dafür, dass die
+Kette auf der Anlage ausgeführt wurde.
+
 ### Rückmeldeeingang mit der Nullvorgabe vergleichen
 
 Im Mischprofil-Prüfbetrieb ist die Vorgabe für alle Ausgänge **Null**.

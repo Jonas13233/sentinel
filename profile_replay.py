@@ -7,7 +7,7 @@ import sys
 from typing import NamedTuple, Optional
 
 from console_output import check_output, write_line
-from dp_profile import MAX_BYTES, ProfileScan
+from dp_profile import MAX_BYTES, Plan, ProfileScan
 from project_store import parse_project_json
 from project_versions import read_regular_file
 from runner_service import canonical_json
@@ -207,20 +207,73 @@ def _compare(raw, receipt, samples, calculate, channels):
     return summary
 
 
+class CheckedInputs(NamedTuple):
+    """Erst nach ST-Vergleich und STOP verfügbar. Keine historischen Q-Wörter."""
+
+    summary: Result
+    plan: Plan
+    starts: tuple
+    images: tuple  # je Runde geordnete (Adresse, unveränderliche Bytes)-Paare
+
+
+def checked_inputs(raw, history):
+    """Nur die bytegleiche ST-Datei und einen vollständigen, widerspruchsfreien V2-Verlauf zulassen."""
+    return _replay(raw, history, require_checksum=True, feedback=None, capture=True)
+
+
+def _checked_scan(scan):
+    from profile_map import _same_words
+
+    generation = scan.stop_generation
+
+    def calculate(replies, *, now_ns):
+        # Den Bericht nicht an einen veränderlichen Eingabepuffer binden.
+        expected = {a: int.from_bytes(data, "little") for a, data in replies.items()}
+        actual, result = scan.evaluate(replies.copy(), now_ns=now_ns, with_inputs=True)
+        if (scan.mode != "RUN" or scan.stop_generation != generation
+                or not _same_words(actual, expected)):
+            raise ScanError("Eingangsübernahme bei der ST-Nachrechnung nicht bestätigt.")
+        if type(result) is not dict or any(type(a) is not int or type(q) is not int for a, q in result.items()):
+            raise ScanError("Ungültige Ausgangswörter bei der ST-Nachrechnung.")
+        return result
+
+    return calculate
+
+
 def replay(raw, history, *, require_checksum=False, feedback=None):
     """Alle Rechenwörter vergleichen; optional FeedbackResult für ein (Q, I)-Paar."""
+    return _replay(raw, history, require_checksum=require_checksum, feedback=feedback, capture=False)
+
+
+def _replay(raw, history, *, require_checksum, feedback, capture):
     lines, receipt, _ = _history(history, require_checksum=require_checksum or feedback is not None)
     scan = ProfileScan(raw)
+    generation = scan.stop_generation
     try:
         target = canonical_json(parse_project_json(raw.decode("utf-8")))
         if sha256(target).hexdigest() != receipt["target"]:
             raise ValueError("Plan oder ST passen nicht zur Vergleichszeile.")
-        result = _compare(raw, receipt, _samples(lines, scan.plan), scan.evaluate, _channels(scan, feedback))
+        if capture and (sha256(raw).hexdigest() != receipt["file"]
+                        or canonical_json(scan.document()) != target):
+            raise ValueError("Für die Bildfolge ist die Originaldatei des ST-Mischprofils erforderlich.")
+        samples = _samples(lines, scan.plan)
+        calculate = _checked_scan(scan) if capture else scan.evaluate
+        result = _compare(raw, receipt, samples, calculate, _channels(scan, feedback))
     finally:
-        scan.stop()
-    if scan.mode != "STOP":
+        try:
+            scan.stop()
+        except KeyboardInterrupt:
+            # Auch bei Abbruch im STOP selbst nur das Rücksetzen nachholen.
+            scan.stop()
+            raise
+    if scan.mode != "STOP" or (capture and not scan.stopped_at_zero(generation)):
         raise ScanError("STOP nach ST-Nachrechnung nicht bestätigt.")
-    return result
+    if not capture:
+        return result
+    if result.differences:
+        raise ValueError("ST-Nachrechnung abweichend: " + result.first)
+    return CheckedInputs(result, scan.plan, tuple(ns for ns, _, _ in samples),
+                         tuple(tuple(replies.items()) for _, replies, _ in samples))
 
 
 def _bit(words, key):

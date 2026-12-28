@@ -1,4 +1,4 @@
-"""SFC V5 mit manuellen Mischprofil-Eingangsbildern prüfen. Kein Bus oder Export."""
+"""SFC V5 mit manuellen oder historischen Eingangsfolgen prüfen. Kein Bus oder Export."""
 
 import argparse
 from pathlib import Path
@@ -115,7 +115,7 @@ class _Probe:
         if self.core.mode != "RUN" or self.core.stop_generation != self.generation:
             raise ScanError("STOP während der SFC-Probe.")
 
-    def _scan(self, words, active, index):
+    def _scan(self, words, active, index, now_ns):
         self._running()
         inputs = dict.fromkeys(self.core.addresses, 0)
         for address, bit, src, mask in self.inputs:
@@ -134,14 +134,12 @@ class _Probe:
         if action is not None:
             expected[action[0]] = action[2]
 
-        outputs = self.core.scan(inputs.copy(), now_ns=index)
+        outputs = self.core.scan(inputs.copy(), now_ns=now_ns)
         self._running()
         position = self.core.sfc_position()
         if position != (following, active) or any(type(v) is not int for v in position):
             raise ScanError(f"Bild {index + 1}: SFC-Schrittfolge nicht bestätigt.")
-        held = self.core.station_words()
-        if (not _same_words({a: iw for a, iw, _ in held}, inputs)
-                or not _same_words(outputs, {a: qw for a, _, qw in held})):
+        if outputs is None or not self.core.confirms_words(inputs=inputs, outputs=outputs):
             raise ScanError(f"Bild {index + 1}: SFC-Prozessabbild nicht bestätigt.")
         # Vor dem Weglassen unbenutzter Bits auch das gesamte Quell-Q prüfen.
         calculated = self.zeros.copy()
@@ -154,17 +152,27 @@ class _Probe:
             raise ScanError(f"Bild {index + 1}: SFC-Ausgangsaktion nicht bestätigt.")
         return Sample(active, following, tuple((a, words[a], calculated.get(a)) for a in self.plan.addresses))
 
-    def run(self, images):
+    def run(self, images, *, starts=None):
         if type(images) not in (tuple, list) or not 1 <= len(images) <= 256:
             raise ValueError("1 bis 256 vollständige Eingangsbilder erforderlich.")
         # Alle Bilder vor RUN in eigene Wörter übernehmen. Keine implizite Nullrunde.
-        snapshots = [self.plan.words(image) for image in images]
+        if starts is None:
+            snapshots = [self.plan.words(image) for image in images]
+            starts = range(len(images))
+        else:
+            # Separater Puffer für den Decoder: den historischen Bezug
+            # auch dann nicht verschieben, wenn der Decoder sein Abbild ändert.
+            snapshots = [self.plan.words(image.copy()) for image in images]
+            if len(starts) != len(images) or any(
+                    not _same_words(words, {a: int.from_bytes(data, "little") for a, data in image.items()})
+                    for words, image in zip(snapshots, images)):
+                raise ValueError("Historische Eingangsfolge nicht vollständig übernommen.")
         active = self.initial
         samples = []
         try:
             self.core.set_mode("RUN", expected_stop_generation=self.generation)
             for index, words in enumerate(snapshots):
-                sample = self._scan(words, active, index)
+                sample = self._scan(words, active, index, starts[index])
                 samples.append(sample)
                 active = sample.following
             self._running()
@@ -177,7 +185,7 @@ class _Probe:
                 self.core.set_mode("STOP")
                 raise
             if (self.core.mode != "STOP" or self.core.sfc_position() != (self.initial, None)
-                    or any(qw for _, _, qw in self.core.station_words())):
+                    or not self.core.confirms_words()):
                 raise ScanError("STOP nach SFC-Probe nicht bestätigt.")
         if self.core.stop_generation != self.generation + 1:
             raise ScanError("Zusätzlicher STOP während der SFC-Probe.")
@@ -189,7 +197,7 @@ def probe(source, mapping, images, *, rust_backend=None):
     return _Probe(source, mapping, rust_backend).run(images)
 
 
-def _report(job, samples, source, mapping):
+def _report(job, samples, source, mapping, *, starts=None):
     lines = [f"SFC V5 · Offline-Probe · Master {job.plan.master} · kein Buszugriff",
              "Schrittauswertung: " + ("in STOP geprüfte Rust-Tabelle" if job.core.native_scan_bound else "Python"),
              f"Projekt SHA-256: {_digest(source)}", f"Kanaldatei SHA-256: {_digest(mapping)}",
@@ -197,19 +205,49 @@ def _report(job, samples, source, mapping):
     for number, sample in enumerate(samples, 1):
         words = [f"S{a} IW={iw} " + ("ohne Q" if qw is None else f"Soll-QW={qw}")
                  for a, iw, qw in sample.stations]
-        lines.append(f"#{number} Schritt {sample.executed} → {sample.following} · " + " · ".join(words))
+        label = f"#{number}"
+        if starts is not None:
+            ms, fraction = divmod(starts[number - 1], 1_000_000)
+            label = f"SFC #{number} +{ms}.{fraction:06d} ms"
+        lines.append(f"{label} Schritt {sample.executed} → {sample.following} · " + " · ".join(words))
     lines.append(f"STOP · zurück auf Schritt {job.initial} · alle berechneten Ausgänge 0.")
     return "\n".join(lines)
+
+
+def _historical(source, mapping, raw, history, backend):
+    from profile_replay import checked_inputs
+
+    checked = checked_inputs(raw, history)
+    job = _Probe(source, mapping, backend)
+    if job.plan != checked.plan:
+        raise ValueError("Master, Stationen, Reihenfolge oder Typen weichen vom historischen Plan ab.")
+    samples = job.run([dict(image) for image in checked.images], starts=checked.starts)
+    return "\n".join([
+        "Historischer ST-Verlauf · Prüfung der Kopie",
+        checked.summary.report(),
+        f"ST-Mischprofil SHA-256: {_digest(raw)}",
+        f"Verlaufsdatei SHA-256: {_digest(history)}",
+        "ST-Nachrechnung in STOP beendet.",
+        "",
+        "Getrennte SFC-Probe · Nur die Eingänge und Startzeiten stammen aus dem Bericht.",
+        "Kein Nachweis einer damaligen SFC-Ausführung. Soll-QW sind neue Rechenwerte.",
+        _report(job, samples, source, mapping, starts=checked.starts),
+    ])
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("project", type=Path, help="SFC-Projekt V5")
     parser.add_argument("channels", type=Path, help="Zugehörige Kanaldatei sentinel-profile-map V1")
-    parser.add_argument("--bild", action="append", nargs="+", required=True, metavar="S5:HEX",
+    inputs = parser.add_mutually_exclusive_group(required=True)
+    inputs.add_argument("--bild", action="append", nargs="+", metavar="S5:HEX",
                         help="Einmal je Scan: vollständige Eingangsbytes in Empfangsreihenfolge")
+    inputs.add_argument("--verlauf", action="append", nargs=2, type=Path, metavar=("ST-PROFIL", "VERLAUF"),
+                        help="Eingänge und Zeiten einer geprüften V2-Kopie statt manueller Bilder")
     parser.add_argument("--rust-scan", action="store_true", help="Rust-SFC-Schritttabelle verlangen")
     args = parser.parse_args(argv)
+    if args.verlauf and len(args.verlauf) != 1:
+        parser.error("--verlauf nur einmal angeben.")
     output = sys.stdout
     try:
         check_output(output)
@@ -219,12 +257,19 @@ def main(argv=None):
         if args.rust_scan:
             from rust_scan import RustScan
             backend = RustScan()
-        job = _Probe(source, mapping, backend)
-        if len(args.bild) > 256 or any(len(row) != len(job.plan.stations) for row in args.bild):
-            raise ValueError("1 bis 256 Bilder mit genau einer Angabe je Station erforderlich.")
-        images = [_inputs(row, job.plan) for row in args.bild]
-        samples = job.run(images)
-        write_line(output, _report(job, samples, source, mapping))
+        if args.verlauf:
+            profile, history = args.verlauf[0]
+            report = _historical(source, mapping, read_regular_file(profile, MAX_BYTES),
+                                 read_regular_file(history, MAX_BYTES), backend)
+        else:
+            job = _Probe(source, mapping, backend)
+            if len(args.bild) > 256 or any(len(row) != len(job.plan.stations) for row in args.bild):
+                raise ValueError("1 bis 256 Bilder mit genau einer Angabe je Station erforderlich.")
+            images = [_inputs(row, job.plan) for row in args.bild]
+            report = _report(job, job.run(images), source, mapping)
+        if output is not sys.stdout:
+            raise OSError("Standardausgabe gewechselt.")
+        write_line(output, report)
     except (OSError, ValueError, ScanError, KeyboardInterrupt) as exc:
         try:
             if sys.stderr is not None:

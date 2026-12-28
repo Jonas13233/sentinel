@@ -1612,6 +1612,25 @@ class Runtime:
         return tuple((address, self._inputs[address], self._outputs[address])
                      for address in self._addresses)
 
+    def confirms_words(self, *, inputs=None, outputs=None):
+        """Geordnete Kopie prüfen; ohne IW-Vorgabe nur Form, ohne Q-Vorgabe überall 0."""
+        for image in (inputs, outputs):
+            if image is not None and (type(image) is not dict or len(image) != len(self._addresses)
+                                      or any(type(a) is not int or type(v) is not int for a, v in image.items())):
+                return False
+        rows = self.station_words()
+        if type(rows) is not tuple or len(rows) != len(self._addresses):
+            return False
+        for address, row in zip(self._addresses, rows):
+            if type(row) is not tuple or len(row) != 3:
+                return False
+            a, iw, qw = row
+            if (type(a) is not int or a != address or type(iw) is not int or type(qw) is not int
+                    or (inputs is not None and iw != inputs.get(address))
+                    or qw != (0 if outputs is None else outputs.get(address))):
+                return False
+        return True
+
     @property
     def scan_error(self) -> str | None:
         """Letzte Scandiagnose, ohne eine Zustandsprobe oder Uhrabfrage auszulösen."""

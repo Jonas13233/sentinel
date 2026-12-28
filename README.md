@@ -623,6 +623,8 @@ Mit [**SFC V5 öffnen**](SFC.md#kanaldatei-im-browser-erstellen) zeigt die
 Zuordnung die Schrittaktionen und Übergänge mit ihrem Eingangspegel.
 Die Schrittkette bleibt ein V5-Projekt. Die Eingangsfolge lässt sich
 mit `sfc_profile.py` offline prüfen, ohne ST-Export oder Transfer.
+Auch die [historischen Eingänge einer V2-Verlaufskopie](SFC.md#historische-eingänge-mit-einer-schrittkette-erproben)
+sind nach erfolgreicher ST-Nachrechnung für eine separate SFC-Probe nutzbar.
 
 Für symbolisches ST im selben Bereich **V2-Projekt öffnen** wählen.
 Die [Schrittfolge zum Beispiel](PROFIBUS.md#v2-symbole-im-mischprofil-zuordnen)

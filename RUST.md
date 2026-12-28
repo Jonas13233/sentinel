@@ -1691,6 +1691,38 @@ hier bei kleinen Abbildungen etwas Zeit je Bild, im großen Fall nicht.
 **Gesamt war Rust in allen drei Fällen langsamer.** Keine Aussage zu
 Raspberry Pi, Feldbus oder Echtzeit.
 
+### Verlaufsprobe und vollständige STOP-Abbilder
+
+Bei [`sfc_profile.py --verlauf`](SFC.md#historische-eingänge-mit-einer-schrittkette-erproben)
+bleibt die ST-Nachrechnung die unabhängige Python-Referenz. Erst nach
+Prüfung der Eingangsübernahme, aller historischen ST-Wörter und des
+abschließenden STOP werden unveränderliche Eingangsbytes und relative
+Startzeiten weitergegeben. Der V5-Kern kann wieder die Rust-Tabelle nutzen.
+Datei-, Vergleichs- und STOP-Prüfungen bleiben beim Python-Eigentümer
+der beiden Kerne. Dafür gibt es keinen zusätzlichen FFI-Aufruf.
+
+Messung wie oben mit `bench_sfc_profile.py --verlauf`, einschließlich
+beider vollständiger Scanfolgen, Prüfung und Berichtstext im RAM. Je vier
+Blöcke, Python/Rust/Rust/Python zweimal. Sieben Beispielbilder (100 Folgen
+pro Block): Python **594,18 µs**, Rust-Tabelle **645,36 µs**. 256 Nullbilder
+mit 39 ms Startabstand (20 Folgen): **5 721,81 / 5 737,04 µs**. Die Tabelle
+war insgesamt nicht schneller. Für diesen kombinierten Pfad gab es keinen
+Vorgänger.
+
+Die manuelle Probe prüft nun auch Reihenfolge, Typen und Vollständigkeit
+der gehaltenen Stationszeilen und das Nullabbild in STOP. Vergleich mit
+`4817111` auf derselben CPU mit identischer Bibliothek und demselben
+Benchmark, je ein Prozess vorher und nachher. Gesamtzeit je Folge in µs:
+
+| Manuelle Folge | Python vorher → nachher | Rust-Tabelle vorher → nachher |
+| --- | ---: | ---: |
+| 7 Bilder | 197,14 → 277,96 | 232,53 → 323,08 |
+| 256 Bilder | 1 724,21 → 2 138,22 | 1 677,51 → 2 135,74 |
+| 32 Schritte, 125 virtuelle Stationen, 256 Bilder | 21 178,91 → 23 698,32 | 20 574,54 → 23 756,17 |
+
+Die neue Kontrolle kostet Zeit. Das sind lokale Vergleichsläufe, keine
+isolierte Messung einzelner Prüfungen und kein Pi- oder Feldbusnachweis.
+
 ## SFC-Schritttabelle
 
 Im [SFC-Simulatorprofil V5](SFC.md) hat ein Schritt höchstens eine Aktion

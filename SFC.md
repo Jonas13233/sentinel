@@ -173,6 +173,59 @@ Prüfungen: `python3 -B -m unittest test_sfc_profile` (native Fälle benötigen
 die Bibliothek). Die Probe prüft nur die eingegebene Folge, nicht alle
 möglichen Zustandsfolgen. Sie erstellt kein installierbares Mischprofil.
 
+## Historische Eingänge mit einer Schrittkette erproben
+
+**Wie hätte die Kette auf dieselbe Eingangsfolge reagiert?** Dafür eine
+Kopie der Rechenrunden eines **abgeschlossenen** Mischprofilversuchs mit
+V2-Rundenprüfsumme verwenden. Die Kette startet neu im Initialschritt. Sie
+ersetzt weder das damalige ST-Programm noch dessen Nachrechnung.
+
+Synthetisches Beispiel ohne Buszugriff:
+
+```sh
+python3 -B sfc_profile.py examples/schrittkette.json examples/schrittkette.kanaele.json \
+  --verlauf examples/mischprofil.shadow.json examples/schrittkette.verlauf-v2.txt
+```
+
+1. **Historischer ST-Verlauf:** Prüfsumme, exakte Originaldatei, Plan mit ST,
+   alle Runden und alle Rechenwörter prüfen. Erwartet: Lauf
+   `0000000000000004`, **7 Rechenrunden · 14 Ausgangswörter · 0 abweichend**,
+   anschließend STOP. Schon anders formatierte Profilbytes verhindern die
+   Übergabe, auch wenn sie in der [einfachen ST-Nachrechnung](PROFIBUS.md#signalverlauf-im-mischprofil)
+   noch vergleichbar sind.
+2. **Getrennte SFC-Probe:** Master, Stationstypen, Adressen und Reihenfolge
+   der Kanaldatei müssen zum historischen Plan passen. Pro Zeile genau ein
+   Scan mit den vollständigen Eingängen zum angegebenen relativen Start.
+   Die Zeiten werden an den Kern übergeben, nicht in Echtzeit abgewartet.
+   Keine zusätzliche Nullrunde, kein Auffüllen oder Interpolieren.
+3. **Ergebnisse lesen:** `SFC #` zeigt den ausgeführten und den folgenden
+   Schritt sowie neue Rechenwerte. Die sieben Schritte entsprechen der
+   [manuellen Probe](#sfc-mit-mischprofilkanälen-erproben). In Runde 1
+   berechnete das ST-Beispiel S5.QW **32768** und S6.QW **1**. Die Kette
+   dagegen wählt bei S7.I31 den Linksweg, berechnet aber noch **0 und 0**.
+   Erst in Runde 2 bei +40,000001 ms wird S6.QW **32768**. Der Reset in
+   Runde 4 gilt ab Runde 5. In Runde 6 liegen Wahl, Weiter und Reset
+   zugleich an; nur der Übergang 3 → 4 wird ausgeführt. Abschließend muss
+   die Kette in STOP mit Schritt 1 und Nullausgängen stehen.
+
+Für eigene Daten nur die exakten Profilbytes und die Zeilen von `#1` bis
+einschließlich `SENTINEL-MISCHLAUF 2 …` verwenden. **Vorher** erfolgreichen
+Abschlussbericht, Adapterschluss, Sperrfreigabe und Exit 0 des ursprünglichen
+Versuchs separat prüfen. Die Kopie allein beweist weder Abschluss noch Herkunft.
+Sie bestätigt keine damalige SFC-Ausführung, tatsächlichen Busbefehle oder
+physischen Rückmeldungen. Betriebsdaten außerhalb des Repositorys halten.
+
+Je Datei höchstens 64 KiB, reguläre lokale Dateien ohne Symlink am Ende,
+1–3 Stationen, 1–256 Runden. Genau einmal `--verlauf`, nicht zusammen mit
+`--bild`. Optional `--rust-scan` nur für die SFC-Tabelle. Fehlerprobe:
+`examples/mischprofil.verlauf.txt` statt der V2-Datei wählen. Erwartet:
+Exit 1, keine SFC-Probe. Auch eine ST-Abweichung blockiert hier die gesamte
+Probe mit Exit 1. Für die isolierte Abweichungssuche `profile_replay.py`
+verwenden. Bei Syntaxfehler Exit 2. Nur vollständige Ausgabe mit Exit 0
+verwenden, Teilberichte verwerfen.
+
+Offline-Tests: `python3 -B -m unittest test_sfc_replay test_sfc_profile test_profile_replay test_round_checksum`.
+
 ## Scan, Laufzustand und Fristen
 
 - Ein RUN-Scan nimmt ein vollständiges Eingangsabbild. Er beginnt mit einem genullten Ausgangsabbild, wertet die Aktion des Schritts zu Scanbeginn aus und schaltet danach höchstens eine Transition. Erst beim erfolgreichen Commit nach Zeit- und STOP-Generationsprüfung werden E/A und Folgeschritt gemeinsam übernommen. Ein Schritt ohne Nachfolger bleibt aktiv. Bei einem Scanfehler wird das neue Abbild verworfen, die bisherigen Eingänge bleiben erhalten, alle Sollausgänge gehen sofort auf 0 und die Kette geht in STOP zum Initialschritt zurück. Die Meldung `scan_error` bleibt bis zu explizitem RUN oder erfolgreichem Projektersatz erhalten.

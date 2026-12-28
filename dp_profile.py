@@ -174,6 +174,11 @@ class ProfileScan:
             self.stop()
             raise
 
+    def stopped_at_zero(self, generation):
+        """Abschluss einer ununterbrochenen Nachrechnung, keine physische Rückmeldung."""
+        return (self._ended and self.mode == "STOP" and self._core.confirms_words()
+                and self.stop_generation == generation + 1)
+
     def stop(self):
         with self._start_stop:
             self._ended = True
