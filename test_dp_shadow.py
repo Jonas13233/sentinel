@@ -322,6 +322,8 @@ class ShadowTests(unittest.TestCase):
             if failure:
                 self.assertNotIn(" IW=", out + err)
                 self.assertNotIn(3, self.bus.configured)
+                self.assertNotIn("Bereitschaft bestätigt · S2", err)
+                self.assertEqual("Keine Lauffreigabe" in err, failure != "reject")
             self.assertEqual(self.bus.dx, 18 if not failure else 2 if failure == "reject" else 4)
             self.assertTrue(all(not any(r.du) for r in self.bus.requests if r.kind == "dx"))
 
@@ -456,12 +458,43 @@ class ShadowTests(unittest.TestCase):
         self.assertEqual(record.call_count, 1)
         self.assertEqual(self.bus.dx, 10 + 6)
 
+    def test_shutdown_deadline_includes_stop_and_last_response(self):
+        for stage, delta in (("stop", 0), ("reply", -1), ("reply", 0)):
+            self.bus = Bus()
+            now = 0
+
+            def hook(scan):
+                stop = scan.stop
+
+                def delayed():
+                    nonlocal now
+                    stop()
+                    if stage == "stop":
+                        now += 600_000_000
+
+                scan.stop = delayed
+
+            def delay_reply(req):
+                nonlocal now
+                if self.bus.dx == 17:
+                    now += 600_000_000 + delta
+
+            self.bus.before_reply = delay_reply
+            with patch.object(cli, "monotonic_ns", lambda: now):
+                if delta < 0:
+                    self.assertEqual(self.drive(hook=hook).count, 2)
+                else:
+                    with self.assertRaisesRegex(cli.WireError, "Abschluss-Nulltransfer.*Zeitgrenze"):
+                        self.drive(hook=hook)
+            self.assertEqual(self.bus.dx, 12 if stage == "stop" else 18)
+
     def test_shutdown_missing_response_and_time_budget_are_not_success(self):
         def lose(req):
             self.bus.lost = self.bus.dx >= 12
         self.bus.before_reply = lose
         with self.assertRaisesRegex(cli.WireError, "Abschluss-Nulltransfer"):
             self.drive()
+        self.assertEqual(self.bus.dx, 13)  # Kein weiterer Request nach ungeklärter Abschlussantwort.
         self.bus = Bus()
         with self.assertRaisesRegex(cli.WireError, "Zeitgrenze"):
             self.drive(rounds=256)
@@ -540,6 +573,160 @@ class ShadowTests(unittest.TestCase):
         self.assertEqual(err.count("Data_Exchange"), 2)
         self.assertIn("Versuch fehlgeschlagen", err)
         self.assertNotIn("Beide Abschlussrunden beantwortet", err)
+
+    def test_setup_deadlines_include_decoder_without_renewal(self):
+        # Kontrollierte Prüfuhr unabhängig von den Antwortfenstern der Leitung.
+        for start, limit in ((0, 300_000_000), (3_900_000_000, 4_000_000_000)):
+            for station in (1, 2, 3):
+                for delta in (-1, 0):
+                    with self.subTest(start=start, station=station, delta=delta):
+                        self.bus = Bus()
+                        now = 0
+                        decode = self.bus.diag
+
+                        def clock_step(frame):
+                            nonlocal now
+                            reply = decode(frame)
+                            if reply.masterAddr == 255:
+                                now = start
+                            elif frame.sa == station:
+                                now = limit + delta
+                            return reply
+
+                        self.bus.diag = clock_step
+                        with TemporaryDirectory() as root, patch.object(cli.shadow_lock, "_ROOT", Path(root)), \
+                                patch.object(cli, "monotonic_ns", lambda: now):
+                            code, out, err = self.confirmed()
+                            self.assertEqual(bool(list(Path(root).iterdir())), delta == 0)
+                        if delta < 0:
+                            self.assertEqual((code, self.bus.dx), (0, 18), err)
+                            self.assertEqual(out.count("Bereitschaft bestätigt · S"), 3)
+                        else:
+                            self.assertEqual(code, 1)
+                            self.assertIn(f"Abschluss-Nulltransfer · S{station} · Zeitgrenze", err)
+                            self.assertEqual(err.count("Bereitschaft bestätigt · S"), station - 1)
+                            self.assertIn("einschließlich Station ohne Lauffreigabe", err)
+                            addresses = list(range(1, station + 1))
+                            self.assertEqual(self.bus.configured, set(addresses))
+                            self.assertEqual([r.da for r in self.bus.requests if r.kind == "dx"], addresses * 2)
+
+    def test_stop_generation_during_initial_or_ready_diagnosis(self):
+        for ready in (False, True):
+            self.bus = Bus()
+            decode = self.bus.diag
+
+            def stop(frame):
+                reply = decode(frame)
+                if frame.sa == 2 and (reply.masterAddr == 0) == ready:
+                    self.scan.stop()
+                return reply
+
+            self.bus.diag = stop
+            with patch.object(ProfileScan, "evaluate") as scan, self.assertRaisesRegex(cli.WireError, "STOP-Generation"):
+                self.drive()
+            scan.assert_not_called()
+            self.assertEqual(self.bus.configured, {1, 2} if ready else set())
+            self.assertEqual([r.da for r in self.bus.requests if r.kind == "dx"], [1, 2] * 2 if ready else [])
+            if not ready:
+                self.assertEqual(len(self.bus.requests), 2)
+
+    def test_readiness_event_rechecks_after_wall_clock(self):
+        for failure in ("stop", "delay"):
+            self.bus = Bus()
+
+            def stamp():
+                if self.bus.configured == {1}:
+                    if failure == "stop":
+                        cli.signal.signal.call_args_list[0].args[1](cli.signal.SIGINT, None)
+                    else:
+                        self.bus.now += .301
+                return 0
+
+            with TemporaryDirectory() as root, patch.object(cli.shadow_lock, "_ROOT", Path(root)), \
+                    patch.object(shadow_events, "time_ns", stamp):
+                code, _, err = self.confirmed()
+                self.assertTrue(list(Path(root).iterdir()))
+            self.assertEqual((code, self.bus.dx), (1, 2), err)
+            self.assertIn("Abbruch angefordert" if failure == "stop" else "Zeitgrenze", err)
+            self.assertIn("Keine Lauffreigabe", err)
+            self.assertNotIn("Bereitschaft bestätigt", err)
+
+    def test_invalid_clock_never_starts_or_confirms_shutdown(self):
+        for invalid in (False, -1, float("nan"), None):
+            self.bus = Bus()
+            with patch.object(cli, "monotonic_ns", return_value=invalid), \
+                    self.assertRaisesRegex(cli.WireError, "Ungültige Prüfuhr"):
+                self.drive()
+            self.assertFalse(self.bus.requests)
+        for invalid in (float("nan"), 0):
+            self.bus = Bus()
+
+            def clock():
+                if self.bus.configured == {1} and self.bus.pending.kind == "diag":
+                    return invalid
+                return round(self.bus.now * 1e9)
+
+            with patch.object(cli, "monotonic_ns", clock), self.assertRaisesRegex(cli.WireError, "Prüfuhr"):
+                self.drive()
+            self.assertEqual(self.bus.dx, 0)
+
+    def test_write_guard_counts_stop_query_and_checks_generation_after_clock(self):
+        original = cli._ShadowLink._write_guard
+        for failure in ("time", "stop"):
+            self.bus = Bus()
+
+            def intercept(link):
+                def cancel():
+                    if failure == "time":
+                        self.bus.now = 4
+                    return False
+
+                def clock():
+                    if failure == "stop":
+                        self.scan.stop()
+                    return round(self.bus.now * 1e9)
+
+                with patch.object(link, "_cancel", cancel), patch.object(cli, "monotonic_ns", clock):
+                    return original(link)
+
+            with patch.object(cli._ShadowLink, "_write_guard", intercept), \
+                    self.assertRaisesRegex(cli.WireError, "Zeitgrenze" if failure == "time" else "STOP-Generation"):
+                self.drive()
+            self.assertFalse(self.bus.requests)
+
+    def test_unreadable_prefix_cannot_hide_foreign_frame_before_shutdown(self):
+        for fault in ("size", "decode"):
+            self.bus = Bus()
+            write = self.bus.write
+
+            def inject(raw):
+                result = write(raw)
+                if self.bus.dx == 1:
+                    self.bus.rx = b"b"*8 + b"m"*8
+                return result
+
+            def size(raw):
+                if fault == "size" and raw.startswith(b"b"):
+                    raise ValueError("Format")
+                return 8
+
+            def decode(raw):
+                if raw == b"b"*8:
+                    raise ValueError("Prüfsumme")
+                if raw == b"m"*8:
+                    return SimpleNamespace(sd=220)
+                return self.bus.frame
+
+            def install(scan):
+                self.link._fdl.FdlError = ValueError
+                self.link._fdl.FdlTelegram.getSizeFromRaw = size
+                self.link._fdl.FdlTelegram.fromRawData = decode
+
+            self.bus.write = inject
+            with self.assertRaisesRegex(cli.WireError, "nicht exklusiv"):
+                self.drive(hook=install)
+            self.assertTrue(self.link._contended)
+            self.assertEqual(self.bus.dx, 1)
 
     def test_partial_readiness_never_claims_full_shutdown(self):
         self.bus.before_reply = lambda req: setattr(self.bus, "fail_ack", req.kind == "cfg" and req.da == 2)

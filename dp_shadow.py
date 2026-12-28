@@ -49,8 +49,22 @@ class _ShadowLink(MixedDiagnosticLink):
             self._mark("Schließen des Adapters fehlgeschlagen", error=exc)
             raise
 
+    def _receive(self, address, diagnostic, data):
+        try:
+            return super()._receive(address, diagnostic, data)
+        except (Exception, KeyboardInterrupt, SystemExit):
+            # Ein unlesbarer Anfang kann Fremdverkehr im bereits gelesenen
+            # Rest verdecken. Eine spätere Busruhe klärt den Puffer nicht.
+            if data:
+                self._contended = True
+            raise
+
     def _verify(self, a, layout, *, ready):
         self._guard()
+        if ready and not self._verified:
+            # Schon die erste Bereitschaftsantwort kann im Decoder warten.
+            # Das 300-ms-Fenster beginnt daher vor ihrer Anforderung.
+            self._deadline = min(self._deadline, self._last + _FRESH_NS)
         d = self._diag(a)
         if d is None or d.ident != layout.ident:
             raise WireError(f"S{a}: Identnummer fehlt oder weicht ab.")
@@ -97,6 +111,8 @@ class _ShadowLink(MixedDiagnosticLink):
 
     def _now(self):
         now = monotonic_ns()
+        if type(now) is not int or now < 0:
+            raise WireError("Ungültige Prüfuhr.")
         if now < self._last:
             raise WireError("Rückläufige Prüfuhr.")
         self._last = now
@@ -107,22 +123,27 @@ class _ShadowLink(MixedDiagnosticLink):
         self._check_receive()
         return self._guard()
 
-    def _guard(self):
+    def _check_stop(self):
         if not self._ending:
             self._stop(self._cancel)
             if self._scan.stop_generation != self._generation:
                 raise WireError("STOP-Generation geändert.")
+
+    def _guard(self):
+        # Der Abbruch-Callback liest nur Flags. Seine Laufzeit mitzählen
+        # und auch einen STOP während der Zeitabfrage noch erkennen.
+        self._check_stop()
         if self._now() >= self._deadline:
             raise WireError("Zeitgrenze des Prüflaufs erreicht.")
+        self._check_stop()
         return False
 
     def _finish(self, uncertain):
         if self._contended:
             raise WireError("Bus nicht exklusiv. Keine weiteren Telegramme.")
-        self._ending = True
-        self._deadline = self._now() + _END_NS
+        self._guard()
         if uncertain:
-            self._quiet(_REPLY)
+            self._quiet(_REPLY, self._guard)
         self._fc.clear()
         for _ in range(2):
             self._round()
@@ -130,13 +151,19 @@ class _ShadowLink(MixedDiagnosticLink):
 
     def _shutdown(self, uncertain):
         try:
-            self._scan.stop()
+            try:
+                # Kein neues Budget nach STOP, Phasenmeldung oder Busruhe.
+                if self._verified:
+                    self._deadline = self._now() + _END_NS
+                    self._ending = True
+            finally:
+                self._scan.stop()
         finally:
             try:
                 if self._progress is not None:
                     self._progress.phase("Abschluss · Nulltransfer noch nicht bestätigt")
             finally:
-                if self._verified:
+                if self._ending:
                     try:
                         self._finish(uncertain)
                     except (Exception, KeyboardInterrupt, SystemExit) as exc:
@@ -158,6 +185,7 @@ class _ShadowLink(MixedDiagnosticLink):
             trace = ShadowTrace()
             trace.claim()
             configuring = None
+            closing_only = None
             complete = False
             self._verified = []
             self._cycle_write_cancel = self._write_guard
@@ -178,11 +206,15 @@ class _ShadowLink(MixedDiagnosticLink):
                     configuring = address
                     self._configure(address, layout)
                     self._verify(address, layout, ready=True)
+                    # Ident, Bindung und Watchdog stimmen. Auch bei STOP im
+                    # Empfang die bisherigen Abschluss-Nullversuche erhalten,
+                    # aber die Station nicht als bereit für den Lauf melden.
                     self._verified.append((address, layout))
                     configuring = None
-                    if len(self._verified) == 1:
-                        self._deadline = min(self._deadline, self._now() + _FRESH_NS)
-                    self._mark("Bereitschaft bestätigt", address=address)
+                    closing_only = address
+                    self._guard()
+                    self._mark("Bereitschaft bestätigt", address=address, before_record=self._guard)
+                    closing_only = None
                 self._guard()
                 if self._progress is not None:
                     self._progress.phase("Vorrunden · nur Nullanforderungen")
@@ -214,6 +246,10 @@ class _ShadowLink(MixedDiagnosticLink):
                         self._guard()
                 complete = True
             except (Exception, KeyboardInterrupt, SystemExit) as exc:
+                if closing_only is not None:
+                    self._mark("Keine Lauffreigabe · Diagnose nur für Abschluss-Nulltransfer",
+                               address=closing_only, error=exc)
+                    raise
                 if configuring is not None:
                     failure = WireError("Parametrierung begonnen, Bereitschaft und Nulltransfer nicht bestätigt: "
                                         f"{reason(exc)}")
@@ -228,7 +264,10 @@ class _ShadowLink(MixedDiagnosticLink):
                     self._mark("Abschlussfehler", error=exc)
                     raise
                 else:
-                    if self._verified:
+                    if closing_only is not None:
+                        self._mark("Beide Abschlussrunden beantwortet · einschließlich Station ohne Lauffreigabe",
+                                   address=closing_only)
+                    elif self._verified:
                         self._mark("Beide Abschlussrunden beantwortet · nur Stationen mit bestätigter Bereitschaft")
                     else:
                         self._mark("Keine bestätigte Station für Abschlussrunden")

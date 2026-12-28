@@ -57,16 +57,20 @@ class ShadowEvents:
         return (f"{self.identity} · Datei SHA-256: {self._digest}"
                 f" · Plan und ST SHA-256: {self._target_digest}")
 
-    def mark(self, phase, *, address=None, number=None, error=None):
+    def mark(self, phase, *, address=None, number=None, error=None, before_record=None):
         # Auch eine unbrauchbare Wanduhr darf die Abschaltung nicht verhindern.
+        try:
+            stamp = time_ns()
+        except Exception:
+            stamp = None
+        # STOP und Fristfehler aus der Freigabeprüfung sind keine
+        # Protokollfehler. Sie müssen bis zum Busarbeiter durchlaufen.
+        if before_record is not None:
+            before_record()
         try:
             if len(self._rows) >= 16:
                 self._incomplete = True
                 return
-            try:
-                stamp = time_ns()
-            except Exception:
-                stamp = None
             self._rows.append((stamp, phase, address, number, error))
         except Exception:
             self._incomplete = True

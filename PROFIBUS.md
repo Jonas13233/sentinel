@@ -648,22 +648,36 @@ und vertrauenswürdig sein. Der Beispielplan ist kein realer Gerätebefund.
    werden akzeptiert. Danach je Station Set_Prm (Watchdog 100 × 10 ms,
    minTSDR 30, fünf Nullbytes), Chk_Cfg laut Profil und erneute Diagnose.
    Erforderlich: eigene Masteradresse, Soll-Ident und Status 00 0C 00.
-   Bei Teilabbruch gehen Abschlussanforderungen nur an bereits so bestätigte
-   Stationen. Eine teilweise konfigurierte Station bleibt ungeklärt.
+   Erst nach der Auswertung und einer erneuten STOP- und Fristprüfung
+   wird die Bereitschaft für den Lauf protokolliert. Trifft STOP während
+   der Auswertung ein oder läuft die Zeit ab, kann das Antwortmuster
+   trotzdem eindeutig passen. Dann gilt **„Keine Lauffreigabe“**: nur
+   für den Abschluss die Station berücksichtigen, nicht mehr für den
+   Prüflauf. Ohne passendes Antwortmuster bleibt die Station ungeklärt
+   und erhält auch keine Abschlussanforderung.
 3. Zwei vollständige Nullrunden in STOP, danach je Runde einmal alle
    Stationen in Planreihenfolge und genau ein Scan über die neuen Antworten.
    Für 0x0017 immer zwei Nullbytes, für 0x0015 leere Ausgangsdaten.
    Auch ein berechnetes EIN wird **nie** als Sollwert übertragen.
-   Softwaregrenzen: 4 s Einrichtung, ab erster Bereitschaft höchstens
-   300 ms für die restliche Einrichtung, 10 s für Vor- und Rechenrunden.
+   Softwaregrenzen: 4 s Einrichtung, zusätzlich ab der ersten
+   Bereitschaftsanforderung weniger als 300 ms für den Rest der
+   Einrichtung. Empfang, Decoder, optionale Rust-Gegenprüfung und
+   Protokollierung zählen mit. Es gilt die frühere Grenze, auch für
+   nachfolgende Stationen. Für Vor- und Rechenrunden zusammen gelten 10 s.
    Eine Runde samt Berechnung und der Abstand seit dem letzten Scanbeginn
    müssen jeweils unter 300 ms bleiben. Eine hohe Rundenzahl kann also
    zu einem Abbruch führen. Es wird kein fester Takt zugesichert.
 4. Ende, Ctrl+C, SIGTERM oder Fehler: Kern in STOP, zwei Abschlussrunden
    mit Nullanforderungen innerhalb eines eigenen 600-ms-Budgets versuchen.
-   Bei unsicherem Verlauf zuvor auf Busruhe prüfen. Fremdverkehr sperrt
-   weitere Übertragungen, auch die Abschlussrunden. Eine fehlende oder
-   uneindeutige Abschlussantwort ist ein Fehler. Fristen verhindern keinen
+   Das Budget läuft ab Eintritt in die Abschlussphase, einschließlich
+   STOP, Statusmeldung und ggf. Prüfung der Busruhe nach einem Abbruch.
+   Fremdverkehr sperrt weitere Übertragungen, auch die Abschlussrunden.
+   Das gilt ebenfalls, wenn sich der Empfangspuffer nicht eindeutig
+   in einen gültigen FDL-Rahmen auflösen lässt: Hinter einem defekten
+   Anfang kann ein fremdes Telegramm stehen. Bei fehlender oder
+   uneindeutiger Abschlussantwort den Abschluss abbrechen, nicht blind
+   erneut senden. Auch die übrigen Stationen sind dann **nicht** durch
+   zwei vollständige Runden bestätigt. Fristen verhindern keinen
    bereits begonnenen Systemaufruf: ein Austausch kann noch laufen
    (40 ms Schreibtimeout, 55 ms Antwortfenster, bei begonnener langer
    Diagnose bis 205 ms, zuzüglich Lese- und Betriebssystemverzögerungen).
@@ -824,8 +838,11 @@ Scanabstände verwenden weiterhin ausschließlich die monotone Uhr.
 Beispiel: „Rechenrunde 1 · S2: Data_Exchange fehlt …“ und danach
 „Abschlussfehler · … S1: Data_Exchange fehlt …“ bedeuten **zwei**
 Störungen. Die Abschlussmeldung ersetzt nicht die erste Ursache.
-Beantwortete Abschlussrunden beziehen sich ausschließlich auf zuvor
-als bereit protokollierte Stationen, nicht auf den gesamten Entwurf.
+Beantwortete Abschlussrunden beziehen sich ausschließlich auf Stationen
+mit passender Bereitschaftsdiagnose, nicht auf den gesamten Entwurf.
+„Einschließlich Station ohne Lauffreigabe“ benennt die Station, deren
+Diagnose nur noch für den Abschluss zählte. Die Meldung ist weder
+eine nachträgliche Lauffreigabe noch ein Nachweis sicherer Ausgänge.
 Bei Fehlern erscheint keine Messreihe; die zuvor gezeigte Offline-
 Rechnung ist keine Busmessung. Vor Ort unabhängig abschalten und prüfen.
 

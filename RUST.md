@@ -100,7 +100,13 @@ ungebundenes Ausgangsmuster, eigenes Watchdog-Muster) müssen mit der
 Python-Auswertung übereinstimmen. Eine Abweichung bricht den Versuch ab.
 Keine alternative Freigabe: Weder Solltyp noch Phase, Hardwarezustand
 oder Alter folgen allein aus der Klasse. Transport, FDL-Decoder,
-STOP und Zeitgrenzen bleiben außerhalb des Rust-Aufrufs.
+STOP und Zeitgrenzen bleiben außerhalb des Rust-Aufrufs. Die
+Python-Seite besitzt Abbruchsignal, STOP-Generation, monotone Prüfuhr
+und den Zugriff auf den Adapter. Sie prüft die Freigabe nach der
+Diagnoseauswertung und unmittelbar vor dem Protokolleintrag erneut.
+Eine an Rust übergebene Momentaufnahme könnte Abbrüche während
+dieser Schritte nicht erkennen. Auch eine passende Rust-Antwort
+verlängert die Einrichtungsfrist nicht.
 
 Lokale Kosten: `taskset -c 3 python3 -B bench_dp_diagnosis.py` nach
 Build mit `-O -C codegen-units=1`, Linux x86-64, Python 3.14.10,

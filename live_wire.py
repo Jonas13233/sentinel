@@ -181,10 +181,12 @@ class _DiagnosticLink:
             raise _Stop()
         if write(raw) != len(raw):
             raise WireError(f"S{address}: Unvollständiger Schreibvorgang.")
+        return self._receive(address, diagnostic, bytearray())
+
+    def _receive(self, address, diagnostic, data):
         # Kein potentiell unbeschränktes tcdrain()/flush(). Empfang und
         # Wartefrist schließen die Übertragung auf der Leitung mit ein.
         end = monotonic() + _REPLY
-        data = bytearray()
         # Nur Diagnose kann bis zu 255 Bytes übertragen (~146 ms bei 8E1).
         # Verlängern nur bei begonnenem, noch nicht vollständigem SD2-Frame.
         hard_end = end + (.150 if diagnostic else 0)

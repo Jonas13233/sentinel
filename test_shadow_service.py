@@ -486,6 +486,24 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual((code, self.bus.dx), (1, 18))
         self.assertIn("Zeitgrenze", err)
 
+    def test_shutdown_status_cannot_renew_budget_or_release_lock(self):
+        phase = service.Progress.phase
+
+        def delayed(progress, name):
+            phase(progress, name)
+            if name.startswith("Abschluss"):
+                self.bus.now += .600
+
+        with patch.object(service.Progress, "phase", delayed):
+            code, _, err, _, _ = self.invoke()
+        self.assertEqual((code, self.bus.dx), (1, 12), err)
+        self.assertIn("Abschlussfehler · Abschluss-Nulltransfer nicht bestätigt: Zeitgrenze", err)
+        self.assertNotIn("Beide Abschlussrunden beantwortet", err)
+        self.path.write_bytes(encode())
+        code, _, err, asks, opens = self.invoke()
+        self.assertEqual((code, asks, opens), (1, 0, 0), err)
+        self.assertIn("Mischprofil gesperrt", err)
+
     def test_progress_error_cannot_skip_shutdown(self):
         phase = service.Progress.phase
 
