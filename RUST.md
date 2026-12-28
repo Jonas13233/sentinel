@@ -472,6 +472,21 @@ Die Entscheidung zum Aufheben gehört zum Python-Prozess, der Adapter,
 Fehlerstatus und Abschlussausgabe verwaltet. Eine zweite Zustandsführung
 im optionalen Scankern würde den Python-Betrieb nicht abdecken.
 
+Die [Scan-Startabstände](PROFIBUS.md#scan-startabstände-im-bisherigen-lauf)
+stammen für beide Kerne aus `runner_shadow.ScanTiming`. Die Zeit wird an
+der Übergabe zum Scan erfasst, die Runde erst nach der Freigabeprüfung
+gewertet. Der optionale Rust-Kern kennt weder die Wartezeit auf die
+Eingänge noch die spätere Freigabe. Die wenigen Zähler bleiben deshalb im
+aufrufenden Python-Adapter. Es gibt keine zweite Messung im Kern.
+
+Zusatzkosten gegenüber `a09fd28` am gleichen lokalen Speicherbus wie oben:
+zehn wechselnde Blöcke mit je 256 Scans, hier mit `publish=meldungen.append`
+statt Dateizugriff. Median in µs pro Runde, vorher → nachher: bei 1/1
+Python 5,80 → 6,37; bei 2/32 Python 24,53 → 24,88 und Rust 9,75 → 10,28;
+bei 16/256 Python 184,27 → 185,03 und Rust 60,83 → 62,17. Die zusätzliche
+Prüfung vor dem Scan und die erweiterte Meldung machen die hier gemessenen
+Läufe etwas langsamer. Kein Vergleich von Pi- oder Buszeiten.
+
 ## DP-Eingangsabbild und BOOL in einem Aufruf
 
 Im [Mischprofil](PROFIBUS.md#32-eingänge-offline-nachrechnen) prüft

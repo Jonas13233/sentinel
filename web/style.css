@@ -1389,6 +1389,26 @@ button:disabled { opacity: .6; }
 .simulator .diagnosis { gap: .35rem; border-inline-start-color: #8f734d; font-size: .85rem; }
 .simulator .diagnosis h2 { font-size: 1rem; }
 .simulator #hardware-status { font-weight: 700; }
+.simulator #hardware-timing {
+  margin-block: .25rem;
+  padding: .7rem;
+  background: var(--wash);
+  border-radius: .4rem;
+}
+.simulator #hardware-timing h3 { font-size: .94rem; color: var(--ink-blue); }
+.simulator #hardware-intervals:not([hidden]) {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  gap: .45rem;
+  margin: .55rem 0;
+}
+.simulator #hardware-intervals div { background: var(--panel); padding: .45rem .6rem; border-radius: .35rem; }
+.simulator #hardware-intervals dt { color: var(--muted); }
+.simulator #hardware-intervals dd { margin: 0; font-weight: 700; font-variant-numeric: tabular-nums; }
+@media (max-width: 52rem) {
+  .simulator #hardware-intervals:not([hidden]) { grid-template-columns: minmax(0, 1fr); }
+  .simulator #hardware-intervals div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .25rem; }
+}
 .simulator :is(#hardware-message, #hardware-timestamp):empty,
 .simulator #open-live[href="#hardware"] { display: none; }
 

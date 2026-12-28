@@ -19,7 +19,7 @@ from time import monotonic, sleep, time
 
 from project_store import build_runtime
 from restart_lock import restart_lock
-from runner_shadow import ShadowTrace
+from runner_shadow import ScanTiming, ShadowTrace
 
 
 MASTER = 2
@@ -485,12 +485,14 @@ def run(bus, runtime, addresses, duration, *, enable_outputs=False, publish=None
     round_inputs = {}
     ready = False
     clock = _Clock(clock)
+    timing = ScanTiming() if publish is not None or publish_final is not None else None
 
     def report(active, message, now, closed=False):
         send = publish_final if closed and publish_final is not None else publish
         if send is not None:
             # Busstatus ist keine Scanrunde: Er zeigt die jüngsten Einzelantworten.
             send({"timestamp": time(), "active": active, "message": message,
+                  "scan_timing": timing.snapshot(),
                   "stations": [dict(address=a, inputs=latest_inputs[a], outputs=outputs[a],
                                     online=not closed and a in last_seen and
                                     now < last_seen[a] + INPUT_TIMEOUT) for a in addresses]})
@@ -540,6 +542,7 @@ def run(bus, runtime, addresses, duration, *, enable_outputs=False, publish=None
             if enable_outputs or not isinstance(shadow, ShadowTrace):
                 raise RunnerError("Prüfbetrieb nur mit Aufzeichnung und ohne Ausgangsfreigabe.")
             shadow.claim()
+            timing = shadow.timing
         running_message = ("Prüfbetrieb mit Nullausgängen." if shadow is not None else
                            "Ausgänge freigegeben." if enable_outputs else "Nullbetrieb.")
         while True:
@@ -566,10 +569,11 @@ def run(bus, runtime, addresses, duration, *, enable_outputs=False, publish=None
                 if evaluate and not ready:
                     active_time()
                     runtime.set_mode("RUN")
-                    active_time(require_round=True)
                 elif not evaluate and runtime.mode != "STOP":
                     runtime.set_mode("STOP")
-                now_ns = int(now * 1_000_000_000)
+                # Pollzeit bleibt beim Eingang. Der Scan beginnt erst nach
+                # Übernahme des vollständigen Bildes und ggf. RUN-Wechsel.
+                now_ns = int(active_time(require_round=True) * 1_000_000_000)
                 if native and now_ns >= 1 << 64:
                     raise RunnerError("Scanzeit außerhalb des Rust-Zeitbereichs.")
                 scanned = runtime.scan(round_inputs, now_ns=now_ns)
@@ -583,8 +587,11 @@ def run(bus, runtime, addresses, duration, *, enable_outputs=False, publish=None
                                    for a, q in scanned.items())):
                         raise RunnerError("Ungültiges Sollabbild im Prüfbetrieb.")
                     shadow.record(now_ns, {a: round_inputs[a] for a in addresses}, scanned)
-                elif enable_outputs:
-                    outputs = scanned
+                else:
+                    if timing is not None:
+                        timing.add(now_ns)
+                    if enable_outputs:
+                        outputs = scanned
                 round_inputs = {}
             pause(0.001)
     except _RunDeadline:

@@ -2471,6 +2471,7 @@ function clearHardware(message = "Keine aktuelle Busmeldung.") {
   setText(byId("hardware-status"), "DP-Status nicht bestätigt.");
   setText(byId("hardware-message"), message);
   for (const id of ["hardware-timestamp", "hardware-summary", "hardware-stations"]) setText(byId(id), "");
+  showHardwareTiming(null);
   byId("hardware-details").hidden = true;
 }
 
@@ -2490,6 +2491,39 @@ function hardwareRows(stations) {
     seen.add(address);
     return `S${address} · ${online ? "Antwort gemeldet" : "nicht online gemeldet"} · IW ${inputs} · Soll-QW ${outputs}`;
   });
+}
+
+function hardwareTiming(data) {
+  if (!Object.hasOwn(data, "scan_timing")) return null; // Meldung vor Einführung der Statistik
+  const row = data.scan_timing;
+  if (!exactFields(row, "scans", "min_ns", "max_ns", "span_ns")) {
+    throw new Error("Ungültige Scanstatistik.");
+  }
+  const { scans, min_ns: low, max_ns: high, span_ns: span } = row;
+  const within = (value, limit) => Number.isSafeInteger(value) && value >= 0 && value <= limit;
+  if (!data.stations.length || !within(scans, 60000) || (data.active && !scans)
+      || !within(span, 60000000000) || (scans < 2
+        ? low !== null || high !== null || span !== 0
+        : !within(high, 600000000) || !within(low, high) || low < 999999
+          || span < (scans - 2) * low + high || span > (scans - 2) * high + low)) {
+    throw new Error("Widersprüchliche Scanstatistik.");
+  }
+  return [scans, low, high, span];
+}
+
+function showHardwareTiming(timing) {
+  const [scans, low, high, span] = timing || [];
+  const available = scans >= 2;
+  const ms = (ns) => (Math.round(ns) / 1e6).toFixed(6).replace(/(\.\d{3})000$/, "$1").replace(".", ",") + " ms";
+  setText(byId("hardware-count"), !timing ? "" : available
+    ? `${scans} Scans · ${scans - 1} ${scans === 2 ? "Abstand" : "Abstände"}`
+    : (scans ? "1 Scan" : "0 Scans") + " · Noch kein Startabstand.");
+  setText(byId("hardware-min"), available ? ms(low) : "");
+  setText(byId("hardware-mean"), available ? ms(span / (scans - 1)) : "");
+  setText(byId("hardware-max"), available ? ms(high) : "");
+  byId("hardware-long").hidden = !available || high < 300000000;
+  byId("hardware-intervals").hidden = !available;
+  byId("hardware-timing").hidden = !timing;
 }
 
 function recheckHardware() {
@@ -2516,6 +2550,7 @@ async function pollHardware() {
   try {
     const data = await requestJSON("hardware");
     if (hardwareReading !== read || !simulatorPageVisible()) return;
+    read.timestamp = data?.timestamp;
     if (typeof data?.active !== "boolean" || !Array.isArray(data.stations)
         || data.stations.length > 125 || typeof data.message !== "string") {
       throw new Error("Ungültige Diagnoseantwort");
@@ -2525,8 +2560,9 @@ async function pollHardware() {
     if (!Number.isFinite(timestamp) || !Number.isInteger(age) || age < 0 || age >= hardwareLifetime
         || performance.now() < read.start || Date.now() < read.wall) return clearHardware();
     const rows = hardwareRows(data.stations);
+    const timing = hardwareTiming(data);
     const sample = {
-      timestamp, content: JSON.stringify([data.active, data.message, rows]),
+      timestamp, content: JSON.stringify([data.active, data.message, rows, timing]),
       deadline: read.start + hardwareLifetime - age, wallDeadline: read.wall + hardwareLifetime - age,
     };
     const prior = lastHardwareReport;
@@ -2549,9 +2585,14 @@ async function pollHardware() {
     setText(byId("hardware-timestamp"), "Meldung (UTC): " + new Date(timestamp * 1000).toISOString());
     setText(byId("hardware-summary"), "Diagnosedaten · Stationen: " + rows.length);
     setText(byId("hardware-stations"), rows.join("\n") || "Keine Stationen gemeldet.");
+    showHardwareTiming(timing);
     byId("hardware-details").hidden = false;
+    expireHardware(sample, false);
   } catch {
-    if (hardwareReading === read) clearHardware("Hardwarediagnose nicht verfügbar.");
+    if (hardwareReading === read) {
+      if (lastHardwareReport && read.timestamp === lastHardwareReport.timestamp) lastHardwareReport.invalid = true;
+      clearHardware("Hardwarediagnose nicht verfügbar.");
+    }
   } finally {
     if (hardwareReading === read) hardwareReading = null;
   }

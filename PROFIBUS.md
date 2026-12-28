@@ -1219,7 +1219,8 @@ Keine Zuordnung zum gerade geöffneten ST-Entwurf. Aus der Diagnose kann
 weder ein Start noch ein STOP ausgelöst werden.
 
 - **DP-Status nicht bestätigt**: keine verwertbare Meldung. Keine Aussage über
-  Betrieb, Stillstand, Nulltransfer oder Spannung. Stationswerte werden entfernt.
+  Betrieb, Stillstand, Nulltransfer oder Spannung. Stationswerte und
+  Scanstatistik werden entfernt.
 - Bei gültiger Meldung: UTC-Zeit und Meldungstext lesen, **Diagnosedaten**
   aufklappen. „Sollausgänge freigegeben“ gibt nur das Freigabefeld des Runners
   zum Meldezeitpunkt wieder. Es sagt nicht, dass ein bestimmtes Bit gesetzt,
@@ -1236,7 +1237,8 @@ Der Simulator liest für `GET /api/hardware` eine reguläre UTF-8-JSON-Datei
 bis 65 536 Byte (Linux mit vertrauenswürdigem procfs, kein symbolischer Link
 am Endpunkt). Er prüft Zeitstempel, Freigabe, Meldung und jede Station:
 eindeutige Adresse 0–125 außer Master 2, zwei U16-Wörter und boolesches
-Online-Feld. Eine leere Stationsliste bleibt zulässig. Zusatzfelder werden
+Online-Feld. Alte Meldungen ohne `scan_timing` bleiben auch mit leerer
+Stationsliste lesbar, dann ohne Statistik. Unbekannte Hauptfelder werden
 nicht durchgereicht. Doppelte JSON-Schlüssel, ungültige Zeilen, Lesefehler,
 zukünftige oder zu alte Zeitstempel ergeben keine Teilanzeige. Bei fehlender
 Bestätigung liefert die API `timestamp: null`, `age_ms: null`, leere
@@ -1252,6 +1254,44 @@ Wird JavaScript angehalten, kann die Anzeige erst bei erneuter Ausführung
 reagieren. Die Anzeige ersetzt weder die 300-ms-Eingangsüberwachung des
 Runners noch den Watchdog oder eine unabhängige Abschaltung.
 
+### Scan-Startabstände im bisherigen Lauf
+
+Unter dem UTC-Zeitstempel zeigt die Hardwarediagnose die Zahl der Scans
+und ab der zweiten vollständigen Runde Minimum, Mittelwert und Maximum.
+Beispiel: Starts bei 0, 40, 90 und 150 ms ergeben **4 Scans · 3 Abstände**
+und **40 / 50 / 60 ms**. Der Mittelwert ist die Zeit vom ersten bis zum
+letzten Start geteilt durch die Anzahl der Abstände. Bei 0 oder 1 Scan
+steht dort „Noch kein Startabstand.“ statt eines erfundenen Nullwerts.
+
+- Gezählt werden alle vollständigen Runden dieses Runner-Aufrufs, auch
+  vor dem ältesten Eintrag des 256er-Prüfpuffers. Der Runner liest die
+  monotone Uhr nach der Eingangsübernahme und einem etwaigen RUN-Wechsel
+  vor dem Scan. Erst nach erfolgreichem Scan und erneuter Prüfung der
+  Fristen und Freigaben zählt der Start. Einzelantworten, abgebrochene
+  Scans und die Abschluss-Nullphase zählen nicht. Im einfachen Nullbetrieb
+  zählt die Eingangsübernahme mit dem Kern in STOP, keine Programmausführung.
+- Ab 300 ms Maximum erscheint ein Hinweis auf einen langen Abstand.
+  Das ist **kein** Nachweis für eine Fristverletzung: Beispielsweise können
+  299 ms bis zur nächsten Antwort und 100 ms bis zum Scan zusammen 399 ms
+  ergeben. Die Frische wird für jedes Eingangswort gesondert geprüft.
+  Bei einem Abbruch steht die Ursache über den Werten der bis dahin
+  bestätigten Runden. Keine Messung der Rechenzeit oder des aktuellen
+  Buszustands; auch eine frische Meldung kann ältere Runden zusammenfassen.
+- Die bestehende Statusdatei und derselbe GET enthalten optional
+  `scan_timing` mit genau `scans`, `min_ns`, `max_ns` und `span_ns`.
+  Ohne Abstand sind die Extremwerte `null` und die Spanne ist 0.
+  Der Browser rundet den Mittelwert auf Nanosekunden und zeigt ms.
+  Server und Browser prüfen die ganzzahligen Werte zusammen: mindestens
+  eine Station, bei Freigabe mindestens ein Scan, höchstens 60 000 Scans
+  und 60 s Spanne. Grenzen pro Abstand: 1 ms Pollpause (1 ns
+  Rundungstoleranz) bis 600 ms (je 300 ms vor und nach der letzten
+  neuen Antwort). Beide Extremwerte müssen zur Spanne und zur Anzahl
+  passen. Widersprüche verwerfen die Meldung, nicht nur den Mittelwert.
+
+Offline nachprüfen: `python3 -B -m unittest test_hardware_report test_runner_shadow`
+und `node --test --test-name-pattern=DP-Meldung engineering-ui.test.cjs`.
+Die Tests brauchen weder einen Adapter noch einen laufenden Server.
+
 ## Scan, Fristen und Fehler in der DP-CLI
 
 - Die CLI lädt ausschließlich Projekt-JSON **Version 1** (`version`,
@@ -1266,8 +1306,8 @@ Runners noch den Watchdog oder eine unabhängige Abschaltung.
   bleibt das letzte freigegebene Ausgangsabbild maßgeblich.
 - Im Standard-Nullbetrieb erfasst der Kern Eingänge in STOP, ohne ST auszuführen.
   Bei `--shadow` oder erlaubter Ausgangsfreigabe wertet er in RUN das vollständige Abbild
-  aus. `now_ns` stammt aus der monotonen Runner-Uhr unmittelbar nach dem
-  Bus-Poll, der die Runde vervollständigt. Der Scan prüft damit die
+  aus. `now_ns` stammt aus der monotonen Runner-Uhr vor dem Scan, nach
+  Übernahme der letzten Antwort und ggf. RUN-Wechsel. Der Scan prüft damit die
   Zeitreihenfolge in RUN, nicht die Busfristen.
 - `--duration` (Standard 5 s, zulässig 1–60 s) umfasst die Synchronisation,
   nicht die anschließende Nullphase. Die Synchronisation endet spätestens

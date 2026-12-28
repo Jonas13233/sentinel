@@ -132,6 +132,150 @@ class HardwareReportTests(unittest.TestCase):
         self.assertEqual(end["message"], message)
         self.assert_unconfirmed(self.get_path(self.path, now=end["timestamp"] + 3))
 
+    def test_exact_scan_span_and_both_extrema_required(self):
+        timing = dict(scans=4, min_ns=40_000_000, max_ns=60_000_000, span_ns=150_000_000)
+        for row in (timing, dict(timing, span_ns=140_000_000), dict(timing, span_ns=160_000_000),
+                    dict(scans=1, min_ns=None, max_ns=None, span_ns=0),
+                    dict(scans=2, min_ns=999_999, max_ns=999_999, span_ns=999_999),
+                    dict(scans=101, min_ns=600_000_000, max_ns=600_000_000, span_ns=60_000_000_000),
+                    dict(scans=60_000, min_ns=1_000_000, max_ns=1_000_000, span_ns=59_999_000_000)):
+            document = report(scan_timing=row)
+            self.assert_confirmed(self.get_report(document), document, 0)
+        empty = dict(scans=0, min_ns=None, max_ns=None, span_ns=0)
+        doc = report(active=False, scan_timing=empty)
+        self.assert_confirmed(self.get_report(doc), doc, 0)
+        self.assert_unconfirmed(self.get_report(report(scan_timing=empty)))
+        self.assert_unconfirmed(self.get_report(report(scan_timing=timing, stations=[])))
+        for bad in (None, [], {}, True, dict(timing, private=PRIVATE_MARKER),
+                    dict(timing, scans=2, span_ns=50_000_000), dict(timing, scans=1),
+                    dict(timing, span_ns=139_999_999), dict(timing, span_ns=160_000_001),
+                    dict(timing, min_ns=61_000_000), dict(timing, scans=-1),
+                    dict(empty, scans=1, span_ns=1), dict(empty, scans=1, min_ns=0),
+                    dict(scans=2, min_ns=0, max_ns=0, span_ns=0),
+                    dict(scans=2, min_ns=600_000_001, max_ns=600_000_001, span_ns=600_000_001),
+                    dict(scans=60_001, min_ns=1_000_000, max_ns=1_000_000, span_ns=60_000_000_000),
+                    dict(scans=1000, min_ns=1_000_000, max_ns=300_000_000, span_ns=60_000_000_001)):
+            with self.subTest(bad=bad):
+                self.assert_unconfirmed(self.get_report(report(scan_timing=bad)))
+        for key in timing:
+            omitted = timing.copy()
+            del omitted[key]
+            self.assert_unconfirmed(self.get_report(report(scan_timing=omitted)))
+            for value in (True, False, float(timing[key]), str(timing[key]), None):
+                self.assert_unconfirmed(self.get_report(report(scan_timing={**timing, key: value})))
+
+    def test_runner_full_round_timing_includes_only_accepted_starts(self):
+        for mode in ("zero", "live", "shadow"):
+            with self.subTest(mode=mode):
+                bus = FakeBus((5,))
+                bus.reply_at((0, 5, 1), (0.04, 5, 0), (0.09, 5, 1), (0.15, 5, 0))
+                bus.missing = lambda _: bus.null_start is None
+                runtime = Runtime([5])
+                runtime.set_program("S5.Q5 := S5.I0;")
+                trace = dp_runner.ShadowTrace() if mode == "shadow" else None
+                observed = []
+
+                def publish(data):
+                    dp_runner.atomic_status(self.path, data)
+                    observed.append(self.get_path(self.path, now=data["timestamp"]))
+
+                with patch.object(dp_runner, "time", side_effect=lambda: NOW + bus.clock()):
+                    code, message = dp_runner.run(bus, runtime, (5,), 1, enable_outputs=mode == "live",
+                                                  shadow=trace, publish=publish, clock=bus.clock, pause=bus.pause)
+                self.assertEqual((code, runtime.mode), (1, "STOP"))
+                self.assertIn("keine frischen Eingangsdaten", message)
+                self.assertEqual(observed[0]["scan_timing"], dict(scans=0, min_ns=None, max_ns=None, span_ns=0))
+                expected = dict(scans=4, min_ns=40_000_000, max_ns=60_000_000, span_ns=150_000_000)
+                self.assertGreater(len(observed), 2)
+                for row in observed[1:]:
+                    self.assertEqual(row["scan_timing"], expected)
+                self.assertEqual(observed[-1]["message"], message)
+                self.assertFalse(observed[-1]["active"])
+                self.assertEqual(observed[1]["active"], mode == "live")
+                self.assertEqual(any(q[5] for _, q in bus.calls), mode == "live")
+                if trace is not None:
+                    self.assertEqual(trace.intervals(), (40_000_000, 50_000_000, 60_000_000))
+                self.assert_unconfirmed(self.get_path(self.path, now=observed[-1]["timestamp"] + 3))
+
+    def test_timing_starts_after_run_switch_and_covers_evicted_scans(self):
+        bus, runtime, trace = FakeBus((5,)), Runtime([5]), dp_runner.ShadowTrace()
+        switch = runtime.set_mode
+        stamps, status = [], []
+
+        def delayed_run(mode):
+            if mode == "RUN":
+                bus.now += 0.02
+            switch(mode)
+
+        def pause(_):
+            bus.now += 0.06 if len(bus.calls) == 1 else 0.01
+
+        def publish(data):
+            status.append(data)
+            stamps.append(trace.count)
+
+        with patch.object(runtime, "set_mode", delayed_run), patch.object(dp_runner, "time", return_value=NOW):
+            code, msg = dp_runner.run(bus, runtime, (5,), 3.1, shadow=trace, clock=bus.clock,
+                                      pause=pause, publish=publish)
+        self.assertEqual((code, runtime.mode), (0, "STOP"), msg)
+        self.assertGreater(trace.count, 256)
+        self.assertEqual(len(trace.samples), 256)
+        self.assertEqual([row["scan_timing"]["scans"] for row in status], stamps)
+        dp_runner.atomic_status(self.path, status[-1])
+        timing = self.get_path(self.path)["scan_timing"]
+        self.assertEqual(timing["max_ns"], 60_000_000)
+        self.assertEqual(timing["span_ns"], trace.samples[-1][0] - 20_000_000)
+        self.assertEqual(timing["span_ns"] / (trace.count - 1), trace.intervals()[1])
+
+    def test_long_interval_is_not_a_station_timeout(self):
+        bus, trace, status = FakeBus((5,)), dp_runner.ShadowTrace(), []
+
+        class SlowBytes(bytes):
+            def __len__(self):
+                bus.now += 0.1
+                return super().__len__()
+
+        def reply():
+            if len(bus.calls) == 1:
+                return 5, bytes(2)
+            if len(bus.calls) == 2:
+                bus.now = 0.299
+                return 5, SlowBytes(2)
+            return None
+
+        bus.error = reply
+        with patch.object(dp_runner, "time", return_value=NOW):
+            code, msg = dp_runner.run(bus, Runtime([5]), (5,), 0.41, shadow=trace, clock=bus.clock,
+                                      pause=bus.pause, publish=status.append)
+        self.assertEqual(code, 0, msg)
+        self.assertEqual(trace.intervals(), (399_000_000,) * 3)
+        self.assertEqual(self.get_report(status[-1])["scan_timing"]["span_ns"], 399_000_000)
+
+    def test_final_only_and_interrupted_scan_never_counted(self):
+        for event in ("stop", "expiry", "error"):
+            bus, runtime, status = FakeBus((5,)), Runtime([5]), []
+            scan = runtime.scan
+            starts = []
+
+            def interrupted(words, *, now_ns):
+                starts.append(now_ns)
+                result = scan(words, now_ns=now_ns)
+                if len(starts) == 2:
+                    if event == "stop":
+                        runtime.set_mode("STOP")
+                    elif event == "expiry":
+                        bus.now += dp_runner.INPUT_TIMEOUT
+                    else:
+                        raise ValueError("Defekter Scan")
+                return result
+
+            with self.subTest(event=event), patch.object(runtime, "scan", interrupted):
+                code, msg = dp_runner.run(bus, runtime, (5,), 1, enable_outputs=True,
+                                          publish_final=status.append, clock=bus.clock, pause=bus.pause)
+                self.assertEqual((code, runtime.mode, len(status), len(starts)), (1, "STOP", 1, 2), msg)
+                self.assertEqual(status[0]["scan_timing"], dict(scans=1, min_ns=None, max_ns=None, span_ns=0))
+                self.assertFalse(status[0]["active"])
+
     def test_age_uses_report_timestamp_and_rounds_up(self):
         for delta, age_ms in ((0, 0), (0.00025, 1), (0.125, 125), (2.9985, 2999)):
             with self.subTest(delta=delta):

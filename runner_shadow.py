@@ -3,14 +3,46 @@
 from collections import deque
 
 
+class ScanTiming:
+    """Startabstände des gesamten Laufs, ohne Speicherung von Prozesswerten."""
+
+    def __init__(self):
+        self.count = 0
+        self.first = self._last = self._minimum = self._maximum = None
+
+    def add(self, now_ns):
+        if self.count:
+            delta = now_ns - self._last
+            if delta < 0:
+                raise ValueError("Rückläufige Prüfuhr.")
+            self._minimum = delta if self._minimum is None else min(delta, self._minimum)
+            self._maximum = delta if self._maximum is None else max(delta, self._maximum)
+        else:
+            self.first = now_ns
+        self._last = now_ns
+        self.count += 1
+
+    def snapshot(self):
+        return dict(scans=self.count, min_ns=self._minimum, max_ns=self._maximum,
+                    span_ns=self._last - self.first if self.count else 0)
+
+    def intervals(self):
+        if self.count < 2:
+            return None
+        return self._minimum, (self._last - self.first) / (self.count - 1), self._maximum
+
+
 class ShadowTrace:
     """Ein privater Puffer pro Prüflauf. Im Scan weder formatieren noch ausgeben."""
 
     def __init__(self):
         self.samples = deque(maxlen=256)
-        self.count = 0
+        self.timing = ScanTiming()
         self._claimed = False
-        self._first = self._minimum = self._maximum = None
+
+    @property
+    def count(self):
+        return self.timing.count
 
     def claim(self):
         if self._claimed or self.count:
@@ -19,21 +51,11 @@ class ShadowTrace:
 
     def record(self, now_ns, inputs, calculated):
         rows = tuple((address, word, calculated[address]) for address, word in inputs.items())
-        if self.count:
-            delta = now_ns - self.samples[-1][0]
-            if delta < 0:
-                raise ValueError("Rückläufige Prüfuhr.")
-            self._minimum = delta if self._minimum is None else min(delta, self._minimum)
-            self._maximum = delta if self._maximum is None else max(delta, self._maximum)
-        else:
-            self._first = now_ns
+        self.timing.add(now_ns)
         self.samples.append((now_ns, rows))
-        self.count += 1
 
     def intervals(self):
-        if self.count < 2:
-            return None
-        return self._minimum, (self.samples[-1][0] - self._first) / (self.count - 1), self._maximum
+        return self.timing.intervals()
 
     def report(self):
         lines = ["Prüfbetrieb · Bus-Sollwort immer 0 · keine elektrische Rückmeldung",
@@ -47,5 +69,5 @@ class ShadowTrace:
         for n, (stamp, rows) in enumerate(self.samples, self.count - len(self.samples) + 1):
             values = " · ".join(f"S{a} IW={iw} " + ("keine Ausgänge" if qw is None else f"berechnet={qw}")
                                 for a, iw, qw in rows)
-            lines.append(f"#{n} +{(stamp - self._first) / 1e6:.6f} ms · {values}")
+            lines.append(f"#{n} +{(stamp - self.timing.first) / 1e6:.6f} ms · {values}")
         return "\n".join(lines)

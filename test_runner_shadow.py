@@ -47,6 +47,8 @@ class ShadowTests(unittest.TestCase):
             (60_000_000, ((5, 0, 32768), (6, 32768, 0))),
             (120_000_000, ((5, 0, 0), (6, 0, 0)))])
         self.assertEqual(self.trace.intervals(), (40_000_000, 50_000_000, 60_000_000))
+        self.assertEqual(self.status[-1]["scan_timing"],
+                         dict(scans=3, min_ns=40_000_000, max_ns=60_000_000, span_ns=100_000_000))
         self.assertIn("Prüfbetrieb", self.status[1]["message"])
 
     def test_success_and_zero_only_despite_calculated_true(self):
@@ -166,6 +168,7 @@ class ShadowTests(unittest.TestCase):
         self.addresses, self.runtime = dp.decode_project(json.dumps(PROJECT).encode())
         self.assertEqual(self.drive()[0], 1)
         self.assertEqual(self.trace.count, count)
+        self.assertEqual(self.status[-1]["scan_timing"]["scans"], 0)
         self.assertEqual(self.bus.null_start, 0)
 
     def test_cli_conflict_before_open_and_explicit_shadow(self):

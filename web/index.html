@@ -924,6 +924,19 @@ S5.Q0 := M.Aktiv;</code></pre>
         <p id="hardware-status" role="status">Lade Hardwarediagnose …</p>
         <p id="hardware-message"></p>
         <p id="hardware-timestamp" class="hint"></p>
+        <div id="hardware-timing" hidden>
+          <h3>Scan-Startabstände · bisheriger Lauf</h3>
+          <p id="hardware-count"></p>
+          <dl id="hardware-intervals" hidden>
+            <div><dt>Minimum</dt><dd id="hardware-min"></dd></div>
+            <div><dt>Mittelwert</dt><dd id="hardware-mean"></dd></div>
+            <div><dt>Maximum</dt><dd id="hardware-max"></dd></div>
+          </dl>
+          <p id="hardware-long" hidden><strong>Langer Abstand (ab 300 ms).</strong>
+            Die Eingangsfrische wird je Station geprüft, nicht am Scanabstand.</p>
+          <p class="hint">Nur vollständige, fristgerecht geprüfte Runden, auch im Nullbetrieb.
+            Keine Rechenzeit und kein Nachweis für den aktuellen Bustakt.</p>
+        </div>
         <details id="hardware-details" hidden>
           <summary id="hardware-summary">Diagnosedaten der Hardwarestationen</summary>
           <pre id="hardware-stations"></pre>

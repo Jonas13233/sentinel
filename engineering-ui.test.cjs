@@ -233,6 +233,7 @@ async function fixture(state = stateOf(), {
       "library-choose library-check library-insert kop-new kop-st",
     div: "diagnostics draft mode cycle connection feedback scan-error station-cards station-links station-summary " +
       "hardware-status hardware-message hardware-timestamp hardware-summary hardware-stations hardware-details bench-mapping " +
+      "hardware-timing hardware-count hardware-intervals hardware-min hardware-mean hardware-max hardware-long " +
       "kop-editor logic-builder",
   })) {
     for (const id of ids.split(" ")) nodes.set(id, document.createElement(tag));
@@ -1470,9 +1471,100 @@ const dpReport = (timestamp, age_ms = 0) => ({
 function assertNoHardware(f) {
   const { $ } = f;
   assert.equal($("hardware-details").hidden, true);
+  assert.equal($("hardware-timing").hidden, true);
+  assert.equal($("hardware-long").hidden, true);
+  assert.deepEqual(timingTexts(f), ["", "", "", ""]);
   for (const suffix of ["summary", "stations", "timestamp"]) assert.equal($("hardware-" + suffix).textContent, "");
   assert.doesNotMatch($("hardware-status").textContent, /Hardware (?:in)?aktiv|freigegeben|abgeschaltet/i);
 }
+
+const dpTiming = { scans: 4, min_ns: 40000000, max_ns: 60000000, span_ns: 150000000 };
+const timedReport = (timestamp, timing = dpTiming, age = 0) => ({
+  ...dpReport(timestamp, age), scan_timing: timing,
+});
+
+function timingTexts(f) {
+  return ["count", "min", "mean", "max"].map(key => f.$("hardware-" + key).textContent);
+}
+
+test("DP-Meldung: Gesamtstatistik, einzelne Runde, Nullbetrieb und Altdaten bleiben getrennt", async () => {
+  const f = await fixture();
+  await f.hardware(timedReport(1));
+  assert.equal(f.$("hardware-timing").hidden, false);
+  assert.equal(f.$("hardware-intervals").hidden, false);
+  assert.deepEqual(timingTexts(f), ["4 Scans · 3 Abstände", "40,000 ms", "50,000 ms", "60,000 ms"]);
+  await f.hardware(timedReport(2, { scans: 3, min_ns: 999999, max_ns: 2000000, span_ns: 2999999 }));
+  assert.deepEqual(timingTexts(f).slice(1), ["0,999999 ms", "1,500 ms", "2,000 ms"]);
+  await f.hardware(timedReport(3, { scans: 2, min_ns: 399000000, max_ns: 399000000, span_ns: 399000000 }));
+  assert.deepEqual(timingTexts(f), ["2 Scans · 1 Abstand", "399,000 ms", "399,000 ms", "399,000 ms"]);
+  assert.equal(f.$("hardware-long").hidden, false);
+  for (const scans of [1, 0]) {
+    await f.hardware({ ...timedReport(5 - scans, { scans, min_ns: null, max_ns: null, span_ns: 0 }), active: false });
+    assert.equal(f.$("hardware-intervals").hidden, true);
+    assert.equal(f.$("hardware-long").hidden, true);
+    assert.deepEqual(timingTexts(f), [(scans ? "1 Scan" : "0 Scans") + " · Noch kein Startabstand.", "", "", ""]);
+  }
+  await f.hardware(dpReport(6));
+  assert.equal(f.$("hardware-details").hidden, false);
+  assert.equal(f.$("hardware-timing").hidden, true);
+  assert.deepEqual(timingTexts(f), ["", "", "", ""]);
+  assert.deepEqual(f.posts(), []);
+});
+
+test("DP-Meldung: Zeitstempel bindet ungerundete Statistik, GET und Wiederholung verbrauchen Restzeit", async () => {
+  const f = await fixture();
+  await f.hardware(timedReport(10));
+  await f.hardware(timedReport(10, { ...dpTiming, span_ns: dpTiming.span_ns + 1 }));
+  assertNoHardware(f);
+  await f.hardware(timedReport(10));
+  assertNoHardware(f);
+  await f.hardware(timedReport(11, dpTiming, 2990));
+  f.advance(9);
+  await f.hardware(timedReport(11));
+  assert.equal(f.$("hardware-intervals").hidden, false);
+  f.advance(1);
+  assertNoHardware(f);
+  const held = deferred();
+  await f.hardware(held.promise);
+  f.advance(20);
+  held.resolve(timedReport(12, dpTiming, 2980));
+  await flush();
+  assertNoHardware(f);
+  await f.hardware(timedReport(13));
+  await f.hardware(timedReport(13, null));
+  await f.hardware(timedReport(13));
+  assertNoHardware(f);
+  await f.hardware(timedReport(14));
+  f.window.dispatchEvent(new Event("offline"));
+  assertNoHardware(f);
+});
+
+test("DP-Meldung: unmögliche Zeitfenster verwerfen die ganze Anzeige", async () => {
+  const f = await fixture();
+  let stamp = 1;
+  for (const timing of [null, [], {}, { ...dpTiming, other: 0 }, { ...dpTiming, min_ns: false },
+    { ...dpTiming, span_ns: 139999999 }, { ...dpTiming, span_ns: 160000001 }, { ...dpTiming, scans: 1 },
+    { ...dpTiming, scans: 2, span_ns: 50000000 }, { ...dpTiming, scans: 3.5 }, { ...dpTiming, span_ns: "150000000" },
+    { scans: 0, min_ns: null, max_ns: null, span_ns: 0 }, { scans: 1, min_ns: null, max_ns: 0, span_ns: 0 },
+    { scans: 60001, min_ns: 1000000, max_ns: 1000000, span_ns: 60000000000 },
+    { scans: 2, min_ns: 0, max_ns: 0, span_ns: 0 },
+    { scans: 2, min_ns: 600000001, max_ns: 600000001, span_ns: 600000001 },
+    { scans: 1000, min_ns: 1000000, max_ns: 300000000, span_ns: 60000000001 }]) {
+    await f.hardware(timedReport(stamp++));
+    assert.equal(f.$("hardware-timing").hidden, false);
+    await f.hardware({ ...dpReport(stamp++), scan_timing: timing });
+    assertNoHardware(f);
+  }
+  await f.hardware({ ...timedReport(stamp++), stations: [] });
+  assertNoHardware(f);
+  await f.hardware(timedReport(stamp++, { scans: 60000, min_ns: 1000000, max_ns: 1000000, span_ns: 59999000000 }));
+  assert.deepEqual(timingTexts(f), ["60000 Scans · 59999 Abstände", "1,000 ms", "1,000 ms", "1,000 ms"]);
+  for (const ns of [299999999, 300000000, 600000000]) {
+    await f.hardware(timedReport(stamp++, { scans: 2, min_ns: ns, max_ns: ns, span_ns: ns }));
+    assert.equal(f.$("hardware-long").hidden, ns < 300000000);
+    if (ns < 300000000) assert.equal(f.$("hardware-max").textContent, "299,999999 ms");
+  }
+});
 
 test("DP-Meldung: fehlende Meldung ist kein AUS, der Antwortweg verbraucht die Restzeit", async () => {
   const f = await fixture();

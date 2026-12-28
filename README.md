@@ -9,7 +9,9 @@ SENTINEL soll einen Raspberry Pi 4 zur programmierbaren Steuerung für dezentral
 - **Mehrere Stationen:** Jede Station erhält eine eindeutige Busadresse. Im Simulator benennen BOOL-Symbole ein Ein- oder Ausgangsbit einer Station.
 - **Diagnose:** RUN/STOP, Zykluszeit und Busstatus je Station anzeigen. Ein befohlener Ausgangswert ist keine physische Rückmeldung eines Aktors.
   Die [Hardwarediagnose](PROFIBUS.md#lokale-runner-meldung-lesen) liest nur
-  die letzte lokale DP-Runner-Meldung. Fehlende oder veraltete Daten bedeuten
+  die letzte lokale DP-Runner-Meldung. Sie zeigt auch Minimum, Mittelwert und
+  Maximum der Scan-Startabstände des bisherigen Laufs, sofern gemeldet.
+  Fehlende oder veraltete Daten bedeuten
   **nicht bestätigt**, nicht „Ausgänge AUS“.
 
 ## Simulator starten
