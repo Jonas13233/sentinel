@@ -196,7 +196,7 @@ class ServiceTests(unittest.TestCase):
                 raise AssertionError("Kein Bedienbefehl am Testhaltepunkt.")
 
     def invoke(self, *, args=ARGS, answer=None, command=b"stand\n", package=False,
-               package_command="paket-pruefen"):
+               package_command="paket-pruefen", late_report=False):
         output, error = StringIO(), StringIO()
         prepare = f"{package_command} {self.path.parent}" if package else f"pruefen {self.path}"
         script = StringIO(f"{prepare}\nuebernehmen {CODE}\nnulllauf {STAND}\n")
@@ -268,8 +268,29 @@ class ServiceTests(unittest.TestCase):
                     self.assertEqual(req.du, b"" if req.da == 3 else bytes(2))
         if code:
             self.assertNotIn("SENTINEL-MISCHLAUF", output.getvalue())
-            self.assertNotIn(" IW=", output.getvalue())
+            if not late_report:
+                self.assertNotIn(" IW=", output.getvalue())
         return code, output.getvalue(), error.getvalue(), ask.call_count, opened.call_count
+
+    def test_stop_during_report_keeps_lock_after_bus_closed(self):
+        original = cli.write_line
+        pending = []
+        marker = self.path.parent / cli.shadow_lock._NAME
+
+        def late(stream, text):
+            original(stream, text)
+            if " IW=" in text:
+                self.assertTrue(self.bus.closed)
+                self.assertTrue(marker.exists())
+                pending.append(b"stop\n")
+                self.terminal.read.side_effect = lambda timeout: pending.pop()
+
+        with patch.object(cli, "write_line", late):
+            code, out, err, asks, opens = self.invoke(late_report=True)
+        self.assertEqual((code, asks, opens, self.bus.dx, pending), (1, 1, 1, 18, []))
+        self.assertIn(" IW=", out)
+        self.assertIn("Ausstehende Terminaleingabe", err)
+        self.assertTrue(marker.is_file())
 
     def test_package_needs_separate_confirmation_and_uses_only_bound_profile(self):
         self.path = export_words(self.path.parent)

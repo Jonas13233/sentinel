@@ -242,6 +242,26 @@ class GraphVersions(unittest.TestCase):
                 self.assertIn("Standardausgabe", err.getvalue())
                 self.assertFalse(archive.exists())
 
+    def test_unbuffered_archive_output_checks_encoded_bytes(self):
+        class Short(io.FileIO):
+            def write(self, data):
+                return super().write(data[:2])
+
+        lang, graph, preview, _ = CASES[0]
+        write(self.folder, graph, preview)
+        self.save(lang)
+        log = self.root / "bericht"
+        expected = self.cli(lang, "list")
+        for raw, status in ((Short, 1), (io.FileIO, 0)):
+            with io.TextIOWrapper(raw(log, "w"), encoding="utf-8", write_through=True) as stream, \
+                    redirect_stdout(stream), redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(versions.main([f"--{lang}-paket", "list", str(self.root / lang)]), status)
+            if status:
+                self.assertIn("Erfolgsausgabe fehlgeschlagen", err.getvalue())
+                self.assertEqual(log.read_bytes(), expected.encode()[:2])
+            else:
+                self.assertEqual(log.read_text(), expected)
+
     def test_late_short_write_does_not_remove_published_data(self):
         class Short(io.StringIO):
             def write(self, text):

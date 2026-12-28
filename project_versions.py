@@ -3,7 +3,6 @@
 import argparse
 import errno
 import hashlib
-import io
 import json
 import os
 import re
@@ -18,6 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, NamedTuple, Optional
 
+from console_output import check_output, write_line
 from project_store import MAX_FILE_BYTES, decode_project, project_of
 
 _MAX_REVISIONS = 256
@@ -667,26 +667,17 @@ def _restore(archive, number, new_dir, source, result, kind):
 
 def _output_stream():
     stream = sys.stdout
-    if stream is None or getattr(stream, "closed", False):
-        raise _Error("Standardausgabe fehlt oder ist geschlossen.")
-    # TextIOWrapper kann bei ungepufferter, nicht blockierender Ausgabe
-    # die volle Zeichenzahl melden, obwohl der Rohstream nichts annahm.
-    if isinstance(stream, io.TextIOWrapper) and not isinstance(stream.buffer, io.BytesIO):
-        try:
-            ready = stream.writable() and os.get_blocking(stream.fileno())
-        except (OSError, ValueError):
-            ready = False
-        if not ready:
-            raise _Error("Beschreibbare, blockierende Standardausgabe erforderlich.")
+    try:
+        check_output(stream)
+    except OSError as exc:
+        raise _Error(str(exc)) from None
     return stream
 
 
 def _print_success(message):
     stream = _output_stream()
     try:
-        if stream.write(message + "\n") != len(message) + 1:
-            raise OSError
-        stream.flush()
+        write_line(stream, message)
     except (OSError, ValueError):
         raise _Error("Erfolgsausgabe fehlgeschlagen.") from None
 

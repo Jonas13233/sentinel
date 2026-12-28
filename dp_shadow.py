@@ -10,6 +10,7 @@ from time import monotonic_ns
 from typing import NamedTuple
 
 from dp_diagnosis import MixedDiagnosticLink, RustDiagnosis, UNBOUND, WATCHDOG, matches_sd2
+from console_output import write_line
 from dp_profile import Layout, MAX_BYTES, ProfileScan, check
 from live_wire import _pinned_port, _REPLY, _Stop, WireError
 from project_versions import read_regular_file
@@ -374,7 +375,7 @@ class _ShadowLink(MixedDiagnosticLink):
 
 
 def _run(port, scan, rounds, *, events=None, service=False, diagnosis=None, fdl=None,
-         zero=None, diag_request=None, setup=None, terminal=None):
+         zero=None, diag_request=None, setup=None, terminal=None, finish=None):
     if service != (terminal is not None):
         raise WireError("Bedienterminal passt nicht zum Dienstmodus.")
     stopped = False
@@ -420,7 +421,10 @@ def _run(port, scan, rounds, *, events=None, service=False, diagnosis=None, fdl=
             raise _Stop()
         if trace.count != rounds:
             raise WireError("Anzahl der bestätigten Rechenrunden stimmt nicht.")
-    return trace
+        result = finish(trace) if finish is not None else trace
+        if service and terminal.read(0) is not None:
+            raise WireError("Ausstehende Terminaleingabe nach dem Abschlussbericht.")
+        return result
 
 
 def main(argv=None):
@@ -453,30 +457,37 @@ def main(argv=None):
             parser.error("Interaktive Terminalbestätigung erforderlich.")
         port, rounds = args.port[0], args.rounds[0]
     job = None
+    writer = sys.stdout
+
+    def output(text):
+        if sys.stdout is not writer:
+            raise OSError("Standardausgabe gewechselt.")
+        write_line(writer, text)
+
     try:
         fdl = None
         if args.rust_fdl:
             from rust_fdl import RustFDL
             fdl = RustFDL()
-            print("Rust-FDL-Prüfung geladen.")
+            output("Rust-FDL-Prüfung geladen.")
         diag_request = None
         if args.rust_diag_request:
             from rust_fdl import RustDiagRequest
             diag_request = RustDiagRequest()
-            print("Rust-Prüfung der Diagnoseanforderungen geladen.")
+            output("Rust-Prüfung der Diagnoseanforderungen geladen.")
         setup = None
         if args.rust_setup:
             from rust_fdl import RustSetup
             setup = RustSetup()
-            print("Rust-Prüfung für Set_Prm und Chk_Cfg geladen.")
+            output("Rust-Prüfung für Set_Prm und Chk_Cfg geladen.")
         zero = None
         if args.rust_zero_dx:
             from rust_fdl import RustZeroDX
             zero = RustZeroDX()
-            print("Rust-Prüfung der Nullanforderungen geladen.")
+            output("Rust-Prüfung der Nullanforderungen geladen.")
         diagnosis = RustDiagnosis() if args.rust_diagnosis else None
         if diagnosis is not None:
-            print("Rust-Gegenprüfung der Standarddiagnose gewählt.")
+            output("Rust-Gegenprüfung der Standarddiagnose gewählt.")
         backend = None
         if args.rust_scan:
             from rust_scan import RustScan
@@ -492,17 +503,17 @@ def main(argv=None):
             if job is None:
                 return 0
             raw = job.source
-            print(f"Gewählter RAM-Stand: {job.installation}")
+            output(f"Gewählter RAM-Stand: {job.installation}")
         else:
             raw = read_regular_file(args.profile, MAX_BYTES)
         scan = ProfileScan(raw, rust_backend=backend)
         digest = sha256(raw).hexdigest()
-        print(check(raw, []))
-        print(f"Profil SHA-256: {digest} · Scankern: {'Rust' if scan.native else 'Python'}")
+        output(check(raw, []))
+        output(f"Profil SHA-256: {digest} · Scankern: {'Rust' if scan.native else 'Python'}")
         if backend is not None:
-            print("Eingangsdekodierung: " + ("Rust" if scan.native_inputs else "Python"))
+            output("Eingangsdekodierung: " + ("Rust" if scan.native_inputs else "Python"))
         if not active:
-            print("Nur Plananzeige. Kein Adapter geöffnet.")
+            output("Nur Plananzeige. Kein Adapter geöffnet.")
             return 0
         if len(scan.plan.stations) > 3:
             parser.error("Maximal drei Stationen im aktiven Prüflauf.")
@@ -512,17 +523,17 @@ def main(argv=None):
             raise ValueError("RAM-Ziel passt nicht zum Prüfprofil des Scans. Kein Adapter geöffnet.")
         target_digest = sha256(target).hexdigest()
         shadow_lock.check_available()
-        print(f"AKTIVER BUSZUGRIFF · {str(port)!r} · {rounds} Rechenrunden · 19200 Baud 8E1")
-        print("Parametriert Stationen mit Watchdog und sendet Nullanforderungen. Ausgänge können abschalten!")
-        print("Nur mit gesonderter Freigabe, bestätigter Verdrahtung, isoliertem Bus, freiem Master,")
-        print("getrennten Lasten und unabhängiger Abschaltung. Kein weiterer Master oder Live-Dienst.")
+        output(f"AKTIVER BUSZUGRIFF · {str(port)!r} · {rounds} Rechenrunden · 19200 Baud 8E1")
+        output("Parametriert Stationen mit Watchdog und sendet Nullanforderungen. Ausgänge können abschalten!")
+        output("Nur mit gesonderter Freigabe, bestätigter Verdrahtung, isoliertem Bus, freiem Master,")
+        output("getrennten Lasten und unabhängiger Abschaltung. Kein weiterer Master oder Live-Dienst.")
         key = f"NULLRUN M{scan.plan.master} " + " ".join(f"S{a}" for a in scan.plan.addresses)
         key += f" {rounds} {digest[:12]}"
         if job is not None:
             key += f" {job.installation}"
         if args.service:
-            print("Vordergrunddienst · während des Versuchs: stand oder stop mit Enter. "
-                  "Jede andere Eingabe bricht ab. Kein automatischer Wiederanlauf.")
+            output("Vordergrunddienst · während des Versuchs: stand oder stop mit Enter. "
+                   "Jede andere Eingabe bricht ab. Kein automatischer Wiederanlauf.")
             key += " DIENST"
         key += " " + secrets.token_hex(8)
         confirmed = (terminal.confirm(key) if args.service
@@ -530,28 +541,45 @@ def main(argv=None):
         if confirmed is not True:
             raise ValueError("Keine Bestätigung. Kein Adapter geöffnet.")
         events = ShadowEvents(digest, job.installation if job else None, target_digest=target_digest)
+
+        def finish(trace):
+            # Erst nach Adapterschluss, noch unter der Wiederanlaufsperre.
+            events.mark("Versuch beendet · Rechenrunden:", number=trace.count)
+            receipt = events.comparison_line(rounds)
+            lines = [events.report(),
+                     "STOP · zwei Abschlussrunden mit Nullanforderungen beantwortet. Keine physische AUS-Bestätigung."]
+            if job is not None:
+                lines.append(f"Geprüfter RAM-Stand: {job.installation} · Datei SHA-256: {digest}")
+            lines.append(trace.report())
+            try:
+                output("\n".join(lines))
+            except Exception:
+                raise WireError("Abschlussbericht nicht vollständig bestätigt.") from None
+            return receipt
+
         try:
-            trace = _run(port, scan, rounds, events=events, service=args.service, terminal=terminal,
-                         diagnosis=diagnosis, fdl=fdl, zero=zero, diag_request=diag_request, setup=setup)
+            receipt = _run(port, scan, rounds, events=events, service=args.service, terminal=terminal,
+                           diagnosis=diagnosis, fdl=fdl, zero=zero, diag_request=diag_request, setup=setup,
+                           finish=finish)
         except (Exception, KeyboardInterrupt, SystemExit) as exc:
             events.failed(exc)
             print(events.report(), file=sys.stderr)
             print("Vor Ort prüfen. Eine angelegte Mischprofil-Sperre kann bestehen bleiben.", file=sys.stderr)
             return 1
-        events.mark("Versuch beendet · Rechenrunden:", number=trace.count)
-        print(events.report())
+        # Der Beleg darf auch bei Fehlern beim Entfernen oder Synchronisieren
+        # der Sperre nicht erscheinen. Nach Freigabe nicht erneut anlegen.
+        try:
+            output(receipt)
+        except (Exception, KeyboardInterrupt, SystemExit):
+            print("Vergleichszeile nicht bestätigt. Sperre bereits aufgehoben. Vor Ort prüfen.", file=sys.stderr)
+            return 1
+        return 0
     except (KeyboardInterrupt, EOFError, _Stop):
         print("Abbruch · kein vollständiger Lauf. Zustand vor Ort prüfen.", file=sys.stderr)
         return 1
     except (ImportError, OSError, ValueError, WireError, ScanError) as exc:
         print(f"Prüflauf fehlgeschlagen: {exc}", file=sys.stderr)
         return 1
-    print("STOP · zwei Abschlussrunden mit Nullanforderungen beantwortet. Keine physische AUS-Bestätigung.")
-    if job is not None:
-        print(f"Geprüfter RAM-Stand: {job.installation} · Datei SHA-256: {digest}")
-    print(trace.report())
-    print(events.comparison_line(rounds))
-    return 0
 
 
 if __name__ == "__main__":

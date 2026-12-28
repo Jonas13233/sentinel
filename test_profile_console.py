@@ -301,7 +301,8 @@ class ProfileConsoleTests(unittest.TestCase):
                   patch.object(sys, "stdin", script),
                   patch.object(dp_shadow.secrets, "token_hex", side_effect=[CODE, JOB, NONCE]),
                   patch.object(dp_shadow, "_run") as run):
-                run.return_value.count = 2
+                run.side_effect = lambda *args, **kwargs: kwargs["finish"](
+                    SimpleNamespace(count=2, report=lambda: "Testbericht"))
                 code = dp_shadow.main(["--console", "--port", "/synthetic", "--rounds", "2"])
             self.assertIn(key, output.getvalue())
             self.assertEqual(code, expected)

@@ -32,6 +32,13 @@ Die Prüfung des Terminalmodus und die Abfragen vor der Arbeiterfreigabe
 sind unabhängig von der Wahl des Scankerns und nicht Teil von
 `Runtime.scan()`. Keine weitere Eingabequelle in der Rust-Bibliothek.
 
+Die [Sperre des Mischprofillaufs](PROFIBUS.md#wiederanlaufsperre-für-mischprofile)
+bleibt auch während der Abschlussausgabe gesetzt. Erst nach Adapterschluss
+prüft `console_output.py` Schreibmenge und Pufferleerung der lokalen
+Python-Ausgabe. Dieselbe Prüfung nutzen Projektkonsole und Versionierung.
+Eine zweite Ausgabeschicht in Rust könnte den Zustand dieser Textpuffer
+nicht selbst bestätigen. Kein zusätzlicher Aufruf im Zyklus.
+
 ## Bauen und prüfen
 
 Nur im vertrauenswürdigen, vor fremden Schreibzugriffen geschützten

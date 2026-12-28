@@ -7,6 +7,7 @@ import secrets
 import sys
 from typing import NamedTuple
 
+from console_output import write_line as _write
 from project_store import canonical_json
 from project_versions import ExportUnconfirmed, _export_new, read_regular_file
 from runner_preview import MAX_MAP_BYTES, format_report, preview
@@ -157,12 +158,6 @@ def _command(station, line):
             status += f'\nDP-Stationen: {addresses}\n{target["program"]}'
         return status
     raise ValueError("Unbekannter Befehl oder fehlendes Argument.")
-
-
-def _write(writer, text):
-    if writer.write(text + "\n") != len(text) + 1:
-        raise OSError("Unvollständige Konsolenausgabe.")
-    writer.flush()
 
 
 def serve(reader, writer):

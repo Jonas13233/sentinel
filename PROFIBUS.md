@@ -1473,7 +1473,7 @@ und vertrauenswürdig sein. Der Beispielplan ist kein realer Gerätebefund.
    Diagnose bis 205 ms, zuzüglich Lese- und Betriebssystemverzögerungen).
    Kein garantierter STOP-Zeitpunkt, keine Bestätigung der elektrischen
    Abschaltung. Bei Unklarheit unabhängig abschalten und vor Ort prüfen.
-5. Nur nach vollständigem Erfolg und geschlossenem Adapter erscheinen
+5. Nur nach vollständigem Buslauf und geschlossenem Adapter erscheinen
    die Eingangs- und Rechenwerte samt Min/Mittel/Max der Scan-Startabstände.
    Keine automatische Wiederholung. Kurzquittungen tragen keine Adresse,
    DX-Antworten keine Transaktions-ID. Verzögerte Duplikate, reale Watchdog-
@@ -1496,17 +1496,27 @@ Dateiaufruf, RAM-Konsole und Vordergrunddienst teilen dieselbe Sperre:
   den Startdialog. Erst bei bestätigtem Start erzeugt der Prozess die
   leere Datei exklusiv und synchronisiert sie und den Ordner, bevor er
   den Adapterpfad auflöst. Scheitert das, wird kein Adapter geöffnet.
-- Erst nach vollständiger Rundenzahl, bestätigtem Abschluss, Schließen
-  des Adapters und Ende der Abbruchprüfung entfernt der Prozess seinen
-  eigenen Eintrag. Das passiert vor der Berichtsausgabe. Ein Ausfall
-  der Ausgabe danach macht die Sperre nicht erneut wirksam. Schlägt die
-  abschließende Ordnersynchronisation oder das Schließen des Ordners fehl,
-  ist die Datei möglicherweise bereits entfernt; der Aufruf gibt keinen
-  Erfolgsbeleg aus.
-- Nach Fehler, STOP oder Prozessverlust bei bereits gesetzter Sperre
-  bleibt sie bestehen. Das gilt auch bei beantworteten Abschlussrunden
-  nach STOP und bei Fehlern vor dem ersten Telegramm. **Nicht einfach
-  erneut starten.** Unabhängig abschalten, laufende Versuche ausschließen,
+- Der Prozess hält den Eintrag bis nach **Abschlussbericht und letzter
+  Abbruchprüfung**. Erst nach vollständiger Rundenzahl, bestätigtem
+  Abschluss und Adapterschluss schreibt er Protokoll, STOP-Hinweis und
+  Messreihe. Er prüft die Schreibmenge und leert den Ausgabepuffer.
+  Im Vordergrunddienst prüft er danach nochmals auf Terminaleingaben.
+  Bei kurzer oder fehlgeschlagener Berichtsausgabe bleibt der Eintrag
+  bestehen. Ein blockierter Bericht kann das Programmende verzögern;
+  der Adapter ist dann bereits geschlossen.
+- Danach entfernt der Prozess seinen eigenen Eintrag. Erst wenn auch
+  Synchronisation und Schließen des Ordners gelungen sind, schreibt er
+  die Vergleichszeile `SENTINEL-MISCHLAUF`. Bei einem Fehler nach dem
+  Löschen kann der Eintrag also schon fehlen, obwohl kein Beleg erscheint.
+  Scheitert erst die Ausgabe der Vergleichszeile, meldet der Aufruf einen
+  Fehler und setzt die Sperre **nicht** erneut: Inzwischen könnte ein
+  anderer Versuch den Ordner benutzen. **Nur den vollständigen Bericht
+  mit letzter Zeile und erfolgreichem Prozessende verwenden.** Auch eine
+  sichtbare Zeile allein ist kein Erfolgsnachweis.
+- Bei Fehler, STOP oder Prozessverlust vor dem Entfernen bleibt ein
+  bereits gesetzter Eintrag bestehen. Das gilt auch bei beantworteten
+  Abschlussrunden nach STOP und bei Fehlern vor dem ersten Telegramm.
+  **Nicht einfach erneut starten.** Unabhängig abschalten, laufende Versuche ausschließen,
   Anlage und Ursache vor Ort prüfen. Es gibt keinen automatischen Reset.
   Eine Aufhebung durch die zuständige Administration setzt eine gesonderte
   Freigabe und festgestellte sichere Bedingungen voraus. Sie ist selbst
@@ -1516,8 +1526,19 @@ Die Sperre gilt nur für diese Aufrufe mit demselben, unveränderten
 Sperrordner. Sie schützt nicht vor anderen Programmen, Rechnern,
 getrennten Dateisystemen oder manuellen Änderungen. Kein Ersatz für
 Masterexklusivität, Gerätewatchdog oder unabhängige Abschaltung.
-`test_shadow_lock.py` prüft temporäre Ordner, Kindprozessabbruch und
-Speicherbus. Kein Nachweis für Stromausfall oder das Dateisystem des Pi.
+Für die Ausgabe ein beschreibbares, blockierendes Terminal benutzen.
+`console_output.py` prüft bei ungepuffertem Python (`-u`) die Anzahl
+geschriebener Bytes, sonst die Zeichenanzahl und jeweils `flush()`.
+Das bestätigt weder die Anzeige noch das Lesen durch einen Menschen.
+Bei einem Ausgabefehler liefert `main()` normalerweise 1. Entscheidend
+ist **kein Erfolg**: Bei defekter Pipe kann CPython beim Beenden erneut
+zu schreiben versuchen und stattdessen z. B. Exitcode 120 liefern.
+Während der Berichtsausgabe gelten wieder die vor dem Versuch gesetzten
+Signalhandler. Prozessabbruch kann jede weitere Ausgabe verhindern.
+
+Offline prüfen: `python3 -B -m unittest test_shadow_lock test_shadow_service`.
+Die Tests verwenden temporäre Ordner, Kindprozessabbruch, Terminaldoppel
+und Speicherbus. Kein Nachweis für Stromausfall oder das Dateisystem des Pi.
 
 ### Begrenzter Vordergrunddienst für Mischprofile
 
@@ -1583,10 +1604,13 @@ nach Aufforderung eingeben, nicht als Befehlsblock einfügen.
    Schließen des Adapters abwarten. Bei Unklarheit unabhängig abschalten.
 
 Der Zeilenmodus liefert getippte Zeichen normalerweise **erst mit Enter**.
-Nach Ende des Arbeiters prüft die Bedienung das Terminal ein letztes Mal.
-Noch lesbare Eingabe (auch ein unbearbeitetes `stand` oder ein `stop`
-hinter der letzten Statusabfrage) verhindert den Erfolgsbeleg. Spätere
-Zeilen gehören nicht mehr zum Versuch, auch wenn die Ausgabe noch läuft.
+Nach Ende des Arbeiters prüft die Bedienung das Terminal und nach dem
+Schreiben des Berichts nochmals. Noch lesbare Eingabe (auch ein
+unbearbeitetes `stand` oder ein `stop` hinter der letzten Statusabfrage)
+verhindert die Sperraufhebung und den Erfolgsbeleg. Bei der zweiten
+Prüfung kann die Messreihe bereits sichtbar sein. Die letzte Abfrage
+und das Entfernen der Sperre sind nicht atomar. Später eintreffende
+Zeilen gehören nicht mehr zum Versuch.
 Ein vorzeitiger Python-Ausstieg (`SystemExit`, auch mit Code 0) in der
 Bedienung oder im Busarbeiter während des bestätigten Versuchs zählt
 als Fehler. Das gilt auch beim Schließen des Adapters. Ein hängender
@@ -1637,8 +1661,9 @@ Die abschließende Vergleichszeile und der Signalverlauf bleiben getrennt.
 ### Ereignisse des bestätigten Versuchs
 
 Nach Verlassen des Buskontexts erscheint ein **Prüfprotokoll**:
-bei Erfolg auf der Standardausgabe, bei Fehler auf der Fehlerausgabe
-(Exitcode 1). Es enthält eine neue Lauf-ID, den vollständigen Dateihash
+nach erfolgreichem Buslauf auf der Standardausgabe, bei Fehlern auf
+der Fehlerausgabe. Bei einem späten Fehler kann dasselbe Protokoll dort
+um den Fehler ergänzt erneut erscheinen. Es enthält eine neue Lauf-ID, den vollständigen Dateihash
 und bei der Konsole auch die RAM-Stand-ID. Plananzeige und abgelehnte
 Bestätigungen erzeugen kein Laufprotokoll.
 
@@ -1655,8 +1680,10 @@ mit passender Bereitschaftsdiagnose, nicht auf den gesamten Entwurf.
 „Einschließlich Station ohne Lauffreigabe“ benennt die Station, deren
 Diagnose nur noch für den Abschluss zählte. Die Meldung ist weder
 eine nachträgliche Lauffreigabe noch ein Nachweis sicherer Ausgänge.
-Bei Fehlern erscheint keine Messreihe; die zuvor gezeigte Offline-
-Rechnung ist keine Busmessung. Vor Ort unabhängig abschalten und prüfen.
+Bei Fehlern bis einschließlich Adapterschluss erscheint keine Messreihe;
+die zuvor gezeigte Offline-Rechnung ist keine Busmessung. Bei Fehlern
+während oder nach der Berichtsausgabe auch eine bereits sichtbare
+Messreihe verwerfen. Vor Ort unabhängig abschalten und prüfen.
 
 Das Protokoll liegt nur für diesen Aufruf im RAM (maximal 16 Einträge,
 Überlauf wird angezeigt). Keine Hintergrunddatei, kein Online-Status,
