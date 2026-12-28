@@ -1332,8 +1332,11 @@ oder Bedienoberfläche; kein Beleg für Pi-, Bus- oder Echtzeitleistung.
 
 ## Ausgangsabbild vor der Übernahme prüfen
 
-`Runtime._native_outputs()` prüft die endgültige Worttabelle nach dem
-Rückweg aus dem nativen Adapter. Ein erfolgreicher Bibliotheksaufruf
+Für Dictionary-Ergebnisse prüft `Runtime._native_outputs()` die endgültige
+Worttabelle nach dem Rückweg aus dem nativen Adapter. Bei
+[geordneten BOOL-Ausgangswörtern](#geordnete-bool-ausgangswörter)
+prüft die Runtime die Wörter direkt vor dem Aufbau der Tabelle.
+Ein erfolgreicher Bibliotheksaufruf
 allein reicht nicht: Ein 32-Bit-Puffer kann z. B. auch 65536 enthalten.
 Die Prüfung bleibt an dieser Stelle in Python, weil erst dort die
 Zuordnung zu Stationsadressen, die Python-Typen und das vollständige
@@ -1433,6 +1436,115 @@ PY
 
 Bei SFC zeigt die erste der vier Zeitspalten die Python-Referenz,
 die letzte die mit Rust vorbereitete Tabelle.
+
+### Geordnete BOOL-Ausgangswörter
+
+Bei **8 bis 125 Stationen** mit je 16 Ausgangsbits kann die Runtime
+das Ausgangs-Dictionary eines zustandslosen BOOL-Programms direkt aus
+dem Rust-Puffer aufbauen. Voraussetzung ist, dass die bestehende
+Kernwahl überhaupt Rust auswählt. Der Aufruf und die ABI von
+`sentinel_bool_scan_v1` bleiben gleich.
+
+1. Beim Binden in STOP müssen Programm und Adressfolge von
+   `runtime._WordScan` **dieselben Tupel** sein wie in der Runtime.
+   Es gilt die konfigurierte Reihenfolge, nicht die numerische Sortierung
+   der Adressen oder die Reihenfolge der Eingangsdaten. Nullbild und
+   gegebenenfalls DP-Prüfmuster werden weiterhin mit Python verglichen.
+2. In RUN erhält der Auswerter eine private Eingangskopie.
+   `rust_scan.py` kopiert nach erfolgreichem Rust-Aufruf den typisierten
+   Ausgangspuffer als unveränderliche Bytes. Die Runtime akzeptiert
+   genau vier Bytes je Station. `struct.unpack` mit `=…I` liest **alle**
+   Wörter als vorzeichenlose 32-Bit-Zahlen in nativer Bytefolge.
+   Schon ein Wert über 65535 verwirft den gesamten Scan. Kein Abschneiden
+   auf 16 Bit. Die Schlüssel stammen nur aus dem geprüften Adresstupel.
+3. Damit entfällt die bisherige zweite Prüfung aller Schlüssel und Werte
+   eines vom Adapter gelieferten Dictionarys. Das neu erstellte Abbild
+   bleibt privat. Der Aufrufer erhält wie bisher eine eigene Kopie.
+   Die Schlussprüfung auf Modus und STOP-Generation bleibt vor der Übernahme.
+   Bei Fehler STOP und Q = 0, kein erneuter Scan in Python.
+
+Die Auswertung selbst bleibt in Rust. Die Prüfung nach dem Sprachwechsel
+gehört zur Übernahme in Python; sie muss auch einen nach dem nativen Aufruf
+beschädigten Puffer erkennen. Keine weitere native Funktion dafür.
+Für kleinere Programme mit weniger Stationen, Merker, Bausteine, Grafik
+und fremde Dictionary-Adapter gilt diese Abkürzung nicht. Auch beim
+Mischprofil bleibt die stationsspezifische Prüfung erhalten, selbst
+wenn ein älterer Adapter ohne `compile_profile` einen Wortplan liefert.
+
+**Offline prüfen** nach dem [lokalen Bau](#bauen-und-prüfen):
+
+```sh
+python3 -B -m unittest test_word_scan test_rust_scan test_scan_core test_rust_runner test_rust_dp
+MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B bench_word_scan.py
+```
+
+`test_word_scan.py` prüft unter anderem die Grenze 7/8, alle 125 Stationen
+in umgekehrter Adressreihenfolge, fehlerhafte Länge und Typen, 65536
+an jeder von acht Positionen, Fehler nach erfolgreichem Bibliotheksaufruf,
+STOP mit sofortigem RUN und den festen Null-Runner am Speicherbus.
+Zusätzlich im Vergleich zum alten Stand: alle 65.536 Eingangswörter je
+Station bei acht Stationen sowie zweimal 1.024 Bilder mit 125 Stationen.
+Alle 256 Runden STOP und wieder RUN. Rückgabewörter und Stationsbilder
+einschließlich STOP waren bytegleich.
+
+**Lokale Kosten.** A = `18fe213`, B = mit geordneter Übergabe.
+Je eine isolierte Kopie mit demselben `bench_word_scan.py` und derselben
+lokal gebauten Bibliothek (`-O -C codegen-units=1`); nur `runtime.py`
+und `rust_scan.py` in A durch den Stand aus `18fe213` ersetzen.
+Linux x86-64, Python 3.14.10, rustc 1.100.1, CPU 3. Messbefehl oben
+in der Reihenfolge A, B, B, A in getrennten Prozessen ausführen.
+
+Je Fall 256 Kontrollbilder, danach zehn Blöcke mit abwechselnder
+Reihenfolge Python/Rust und jeweils `max(512, 65536 // Zuweisungen)`
+Scans pro Kern. Gemessen wird der vollständige Aufruf `Runtime.scan()`
+mit identischen Eingangsbildern, vorgegebenem `now_ns`, allen Übergaben
+und der Rückgabekopie. Kein `state()`, keine Bindung im Messfenster.
+Direkte Bitkopien von der jeweils vorherigen Station, bis zur letzten
+Zeile jeweils an der automatischen Rust-Auswahlschwelle. Bei einer
+Station werden zwei Bits erneut zugewiesen. Mittel der beiden
+Blockmediane in µs pro Scan, relative Änderung aus den auf 0,001 µs
+aufgelösten Einzelergebnissen (negativ = kürzer):
+
+| Stationen | Zuweisungen | Python A → B | Rust A → B | Änderung Rust |
+|---:|---:|---:|---:|---:|
+| 1 | 18 | 4,34 → 4,32 | 2,85 → 2,88 | 1,03 % |
+| 2 | 19 | 4,55 → 4,55 | 3,28 → 3,24 | -0,98 % |
+| 4 | 22 | 5,14 → 5,17 | 3,67 → 3,68 | 0,27 % |
+| 8 | 28 | 6,60 → 6,70 | 4,69 → 4,35 | -7,15 % |
+| 12 | 34 | 8,11 → 8,08 | 5,63 → 5,11 | -9,23 % |
+| 16 | 40 | 9,52 → 9,47 | 6,41 → 5,76 | -10,12 % |
+| 32 | 64 | 15,11 → 14,90 | 9,98 → 8,37 | -16,15 % |
+| 64 | 112 | 27,18 → 25,75 | 16,94 → 13,19 | -22,13 % |
+| 125 | 204 | 46,11 → 46,29 | 28,37 → 22,25 | -21,57 % |
+| 125 | 2000 | 333,84 → 326,80 | 36,75 → 29,82 | -18,86 % |
+
+Bei 125 Stationen und 204 Zuweisungen lagen die beiden Rust-Mediane
+bei 28,360 und 28,377 µs vor der Änderung, danach bei 22,265 und
+22,234 µs. Mit 2.000 Zuweisungen: 36,436 und 37,060 µs gegenüber
+29,700 und 29,938 µs. Das sind keine garantierten Maximalzeiten.
+
+Zum Vergleich auch die verknüpften BOOL-Ausdrücke aus
+`bench_rust_scan.py` (`scenario(n, RustScan(force=True))` für
+n = 1, 16, 256, gleiche Prozessfolge). Spannweite der zwei Mediane
+in µs pro Scan:
+
+| Ausdrücke | Stationen | Python A → B | Rust erzwungen A → B |
+|---:|---:|---:|---:|
+| 1 | 2 | 2,33–2,38 → 2,35–2,38 | 3,04–3,06 → 3,09–3,18 |
+| 16 | 2 | 16,40–16,43 → 16,28–16,34 | 3,35–3,37 → 3,39–3,47 |
+| 256 | 16 | 244,65–248,57 → 239,86–241,41 | 11,28–11,44 → 10,57–10,58 |
+
+Beim einzelnen Ausdruck ist Python klar schneller; die automatische
+Auswahl bleibt hier bei Python.
+
+Der Gewinn bei großen Bildern stammt aus der Übergabe, nicht aus
+einem schnelleren Rust-Interpreter. Bei einer und vier Stationen war
+B etwas langsamer, bei zwei etwas schneller. Diese drei Fälle behalten
+die bisherige Dictionary-Übergabe. Auch die Python-Zeiten schwanken.
+Ein Vorversuch mit Byteübergabe schon bei einer und zwei Stationen war
+langsamer (2,98 → 3,02 bzw. 3,24 → 3,40 µs). Daher die konservative
+Schwelle von acht Stationen. Kein Nachweis für ARM, Raspberry Pi,
+PROFIBUS-Zykluszeiten oder Echtzeit.
 
 ## SFC-Schritttabelle
 

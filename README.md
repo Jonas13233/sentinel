@@ -29,6 +29,9 @@ Für größere BOOL-, KOP-, FUP-, Analog- und PID-Programme gibt es einen [optio
 Bei SFC berechnet er in STOP eine [geprüfte Schritttabelle](RUST.md#sfc-schritttabelle).
 Er wird lokal gebaut und nur mit `--rust-scan` geladen. Kleine Programme
 bleiben bei Python. Die Auswahl ändert weder den Simulatortakt noch den Bus.
+Bei zustandslosem BOOL-ST ab acht einheitlichen Stationen kann der gewählte
+Rust-Kern [geordnete Ausgangswörter](RUST.md#geordnete-bool-ausgangswörter)
+übergeben. Die Runtime prüft jedes Wort vor der Übernahme.
 Unabhängig davon kann `--rust-trace` den
 [JSON-Abruf der Signalaufzeichnung](AUFZEICHNUNG.md#aufbereitung-und-stop)
 beschleunigen. Der Ring bleibt auch ohne diese Option aktiv.

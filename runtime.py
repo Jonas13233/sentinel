@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from struct import unpack
 from threading import RLock
 from time import monotonic_ns, perf_counter
 from types import MappingProxyType
+from typing import NamedTuple
 
 from fup import (compile_graph as compile_fup, graph_state as fup_state,
                  observation_state as fup_observation, scan_plan as scan_fup)
@@ -1101,6 +1103,30 @@ class _StateImage:
                 and runtime._inputs == self._inputs and runtime.scan_error == self._scan_error)
 
 
+class _WordScan(NamedTuple):
+    """Fester BOOL-Plan. Der Auswerter liefert nur die Bytes, nie Schlüssel oder Python-Werte."""
+
+    instructions: tuple
+    addresses: tuple
+    read: Callable
+
+    @staticmethod
+    def supports(count):
+        return 8 <= count <= 125
+
+    def __call__(self, inputs):
+        raw = self.read(inputs)
+        count = len(self.addresses)
+        if type(raw) is not bytes or len(raw) != count * 4:
+            raise ValueError("Unvollständiges Rust-Ausgangsabbild.")
+        # Alle nativen u32 ohne Abschneiden prüfen. Diese Variante
+        # gilt nur für Pläne mit 16 Ausgangsbits an jeder Station.
+        words = unpack(f"={count}I", raw)
+        if max(words) > 65535:
+            raise ValueError("Rust-Ausgangsabbild passt nicht zum Stationsprofil.")
+        return dict(zip(self.addresses, words))
+
+
 @dataclass(frozen=True)
 class _BoundSteps:
     """Nur intern aus vollständig geprüften, abgetrennten Tabellenzeilen."""
@@ -1233,6 +1259,11 @@ class Runtime:
                     address, bit, low, high, template = native.rows[active]
                     outputs = template.copy()
                     sfc_cursor = (high if inputs[address] & bit else low), active
+                elif native is not None and type(native) is _WordScan:
+                    if (native.instructions is not self._instructions or native.addresses is not self._addresses
+                            or self._local_initial is not None or self._profile_widths is not None):
+                        raise invalid("MODE", "Scankern passt nicht zum Programm.")
+                    outputs = native(inputs.copy())
                 elif native is not None:
                     instructions, initial, evaluate = native
                     if instructions is not self._instructions or initial is not self._local_initial:
@@ -1493,14 +1524,16 @@ class Runtime:
             else:
                 evaluate = backend.compile(instructions, self.addresses)
             if evaluate is not None:
+                if type(evaluate) is _WordScan and (
+                        evaluate.instructions is not instructions or evaluate.addresses is not self._addresses):
+                    raise ValueError("Rust-Wortplan passt nicht zum Programm oder Stationsprofil.")
                 # Genau den später verwendeten zustandslosen Kern prüfen, ohne
                 # RUN, Zeitstempel, E/A-Übernahme oder zweiten Übersetzungslauf.
                 def check_probe(probe, label):
                     expected = dict.fromkeys(self._addresses, 0)
                     _scan_stateless(instructions, probe, expected)
-                    image = evaluate(probe)
                     try:
-                        actual = self._native_outputs(image)
+                        actual = self._native_outputs(evaluate(probe))
                     except ValueError as exc:
                         raise ValueError(f"{label}: {exc}") from exc
                     if actual != expected:
@@ -1514,6 +1547,14 @@ class Runtime:
                     for probe in _dp_probes(self._addresses, widths, verify_dp_words):
                         check_binding()
                         check_probe(probe, "DP-Prüfmuster")
+                # Ein Adapter ohne compile_profile kann auch hier einen
+                # Wortplan liefern. Im Mischprofil muss dessen Dictionary
+                # weiterhin durch die stationsspezifische Ausgangsprüfung.
+                if (type(evaluate) is _WordScan and evaluate.supports(len(self._addresses))
+                        and self._profile_widths is None and all(n == 65535 for n in self._output_limits.values())):
+                    check_binding()
+                    self._native_scan = evaluate
+                    return True
         elif initial and all(type(value) is bool for value in initial.values()):
             evaluate = backend.compile(instructions, self.addresses, tuple(initial))
         else:

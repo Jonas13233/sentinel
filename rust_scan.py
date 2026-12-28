@@ -6,7 +6,7 @@ from pathlib import Path
 from struct import Struct
 import warnings
 
-from runtime import _LocalRef
+from runtime import _LocalRef, _WordScan
 from rust_analog import AnalogImage, compile_analog, pack_stopped as pack_analog
 from rust_blocks import BlockImage, compile_blocks, pack_stopped
 from rust_pou import BooleanFrames, CapacityError, TimedFrames, compile_pou_analog
@@ -210,7 +210,10 @@ class RustScan:
                     or any(type(w) is not int or w not in (2, 4) for w in profile_widths)):
                 raise ValueError("Ungültige Eingangsbreiten im DP-Prüfprofil.")
             return _ProfileProgram(self._execute_dp, code, addresses, profile_widths)
-        return self._bind(code, addresses, names=names)
+        # Kleine Bilder kosten als zusätzlicher Byte-Schnappschuss mehr als
+        # die Prüfung des Dictionarys. Keine Änderung der nativen Kernwahl.
+        word_plan = instructions if _WordScan.supports(count) and not slots and profile_widths is None else None
+        return self._bind(code, addresses, names=names, word_plan=word_plan)
 
     def compile_profile(self, instructions, addresses, widths):
         return self.compile(instructions, addresses, profile_widths=widths)
@@ -268,7 +271,7 @@ class RustScan:
             return None
         return self._bind(code, addresses, blocks=(fields, size, AnalogImage, pack_analog, execute))
 
-    def _bind(self, code, addresses, *, names=(), flow_slots=0, frames=None, blocks=None):
+    def _bind(self, code, addresses, *, names=(), flow_slots=0, frames=None, blocks=None, word_plan=None):
         count = len(addresses)
         slots = len(names)
         size = len(code)
@@ -348,6 +351,10 @@ class RustScan:
             after = image()
             if execute(program, size, before, after, count) != 0:
                 raise ValueError("Rust-Scankern hat das Programm oder Abbild abgewiesen.")
+            if word_plan is not None:
+                return bytes(after)
             return dict(zip(addresses, layout.unpack(after)))
 
+        if word_plan is not None:
+            return _WordScan(word_plan, tuple(addresses), evaluate)
         return evaluate
