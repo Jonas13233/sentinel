@@ -815,7 +815,7 @@ class SimulatorTest(OfflineTest):
         mqtt = importlib.import_module("mqtt_publish")
         fresh_rows = ((5, 1, 0),)
         fresh_publish = expected_publish(b'{"version":1,"stations":[{"address":5,"inputs":1,"outputs":0}]}')
-        for interruption in ("changed", "identical", "busy", "stop", "plc-stop", "restart", "start"):
+        for interruption in ("changed", "identical", "busy", "stop", "plc-stop", "restart", "start", "watchdog"):
             with self.subTest(interruption=interruption):
                 self.web_handle.reset_mock()
 
@@ -826,7 +826,7 @@ class SimulatorTest(OfflineTest):
                     original.set_input(5, 10, True)
                     original.set_input(5, 11, True)
                     initial = ROWS
-                    if interruption in ("plc-stop", "restart"):
+                    if interruption in ("plc-stop", "restart", "watchdog"):
                         original.set_mode("RUN")
                         original._outputs[5] = 1  # Held setpoint; scan/tick are forbidden in this fixture.
                         initial = ((5, 3072, 1),)
@@ -863,6 +863,8 @@ class SimulatorTest(OfflineTest):
                         copies_at_injection = tuple(copied)
                         if interruption == "stop":
                             self.deliver_stop()
+                        elif interruption == "watchdog":
+                            self.sim.watch.clock = lambda: self.sim.watch.last + 1_500_000_000
                         elif interruption in ("plc-stop", "restart", "start"):
                             with lock:
                                 if interruption != "start":
@@ -917,6 +919,12 @@ class SimulatorTest(OfflineTest):
                     self.assertTrue(all(stream.closed is not None for stream in case.streams))
                     self.assertTrue(all(stream.sent[0][0] == 0x10 for stream in case.streams))
                     published = [[wire for wire in stream.sent if wire[0] >> 4 == 3] for stream in case.streams]
+                    if interruption == "watchdog":
+                        self.assertTrue(self.sim.watch.blocked)
+                        self.assertEqual(original.mode, "STOP")
+                        self.assertEqual(published, [[], []])
+                        self.assertEqual(copied, [initial, None])
+                        return
                     self.assertEqual(published, [[]] if interruption == "stop" else [[], [fresh_publish]])
                     self.assertEqual(copied, [initial] if interruption == "stop" else [initial, fresh_rows])
 

@@ -46,7 +46,7 @@ class TraceStore:
         self._project_id = f"{_PROJECT_NAMESPACE ^ next(_PROJECT_SERIAL):032x}"
         self._samples = deque(maxlen=CAPACITY)
         self._seq = 0
-        self._origin_ns = self._last_ns = None
+        self._origin_ns = self._last_ns = self._before_sample_ns = None
         self._broken = False
 
     @property
@@ -110,6 +110,18 @@ class TraceStore:
         """Bucht eine Lücke, ohne record oder den Messpfad aufzurufen."""
         self._append_gap(self._next_sequence(stop_generation), stop_generation)
 
+    def reject_last(self, seq, stop_generation):
+        """Noch unter dem Takt-Lock: überlange letzte Probe als Lücke freigeben."""
+        if (type(seq) is not int or self.sequence != seq or not self._samples
+                or type(stop_generation) is not int or not self._samples[-1][3] <= stop_generation <= _MAX_SAFE_INTEGER):
+            raise RuntimeError("Letzte Probe nicht eindeutig.")
+        if self._samples[-1][2] != "ERROR":
+            self._last_ns = self._before_sample_ns
+            if self._last_ns is None:
+                # Die erste gültige Probe nach führenden Lücken beginnt bei 0.
+                self._origin_ns = None
+        self._samples[-1] = (seq, None, "ERROR", stop_generation, None)
+
     def record(self, mode, stop_generation, sample):
         """Bucht einen Tick; eine unbrauchbare Probe wird vollständig zur Fehlerlücke."""
         if type(mode) is not str or mode not in ("RUN", "STOP", "ERROR"):
@@ -124,7 +136,7 @@ class TraceStore:
         self._samples.append((seq, t_us, mode, stop_generation, MappingProxyType(words)))
         if self._origin_ns is None:
             self._origin_ns = now_ns
-        self._last_ns = now_ns
+        self._before_sample_ns, self._last_ns = self._last_ns, now_ns
         self._seq = seq
 
     def capture(self, address) -> TraceWindow:

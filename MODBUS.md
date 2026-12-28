@@ -187,9 +187,10 @@ der Runtime ungültig. MQTT verwendet einen eigenen, getrennten Stand.
   Exception-Antworten enthalten keine Stationswörter und benötigen daher
   keine letzte Abbildfreigabe.
 - **Weitere Scans im selben RUN:** Der Client erhält eine Momentaufnahme,
-  nicht zwingend das neueste Wort. Die Prüfung kontrolliert keinen
-  maximalen Abstand zum letzten Scan. Sie erkennt keinen dauerhaft
-  gestörten Takt allein anhand eines unveränderten Modus.
+  nicht zwingend das neueste Wort. Die [Taktüberwachung](README.md#taktüberwachung-und-wiederanlauf)
+  prüft beim Kopieren und bei der Freigabe. Bei Taktausfall gibt es
+  keine neue Datenprobe. Ist die Kopie bei der Übergabe bereits 1.500 ms
+  seit dem zugehörigen erfolgreichen Takt alt, entfällt die Datenantwort.
 - **Zeitbudget:** Passt der eingerichtete Timeout nach der Prüfung nicht
   mehr in das Restbudget, entfällt die Antwort. Kein erneutes Einrichten
   oder Nachprüfen. Bei erkanntem Adapterende beginnt kein neuer Versand.

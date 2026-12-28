@@ -53,6 +53,59 @@ stattdessen `python3 server.py --bind <IPv4-Adresse-des-Pi>` starten und
 keine Benutzeranmeldung: Erreichbare Clients können den Simulationszustand ändern.
 Keine Portweiterleitung am Router einrichten.
 
+## Taktüberwachung und Wiederanlauf
+
+Der Engineering-Simulator überwacht seinen 50-ms-Hintergrundtakt selbst.
+Ab **1.500 ms** seit dem letzten erfolgreichen Tick (anfangs seit der
+Initialisierung der Überwachung) oder bei einer unbrauchbaren Überwachungsuhr
+geht die Runtime bei Erkennung auf **STOP**. Ein Abruf oder ein
+fehlgeschlagener Scan erneuert die Frist nicht. Die Annahmeschleife prüft
+auch ohne Browser. Eine ungültige Startuhr bricht den Start ab, bevor ein
+RETAIN-Checkpoint verbraucht wird.
+
+1. Bei **Simulatortakt ausgefallen** nicht vom letzten angezeigten Ausgang
+   ausgehen. Der Server setzt die simulierten Sollausgänge auf null;
+   **die Eingänge bleiben gesetzt**. Während der Störung liefert
+   `GET /api/state` HTTP 503 ohne E/A-Werte. Bei fehlender Verbindung
+   zeigt der Browser Striche. STOP bleibt anforderbar. RUN, Eingabe-,
+   Rezept- und Projektänderungen werden bei erkannter Taktsperre abgelehnt.
+2. Nach einem rechtzeitigen, erfolgreichen STOP-Tick den Zustand erneut
+   abrufen. Der Simulator bleibt in STOP. Fehlerhistorie, Programm und
+   Eingangspegel prüfen, gegebenenfalls Eingänge ausschalten. Der erste
+   verspätete Tick kann bereits dieser STOP-Tick sein. Bei dauerhaft
+   ausbleibendem Takt muss der Dienst vor Ort geprüft werden.
+3. Nur bewusst mit **RUN** starten. Der Browser verwendet die neue
+   `run_epoch`. Nach einem Taktausfall ist sie bis zum Prozessende bei
+   jedem RUN Pflicht, auch bei einfachem ST. Eine STOP-Antwort während der
+   Sperre erteilt keine gültige Startbestätigung. Quittieren startet nichts.
+
+Die letzte Prüfung vor der HTTP-Übergabe zählt die Aufbereitung mit.
+Eine ältere Aufnahme ab 1.500 ms seit dem bei Aufnahme bestätigten Takt
+wird auch bei inzwischen aktuellen Folgetakten verworfen (409).
+Eine verspätete RUN-Antwort auf einen Schreibauftrag kann ebenfalls mit
+409 enden: **Die Aktion kann bereits ausgeführt sein.** Neu lesen,
+nicht automatisch wiederholen. Modbus, MQTT und OPC UA prüfen ihren
+Taktbezug ebenfalls vor der Übergabe. Nach einem überlangen Tick erscheint
+eine Fehlerlücke statt einer RUN-Probe in der Signalaufzeichnung.
+
+**Grenze:** Kein unabhängiger Hardware-Watchdog. Der Prozess muss noch
+laufen und die Simulatorsperre freigeben. Ein festhängender Tick kann
+auch STOP blockieren. Eine Fristüberschreitung macht bereits übernommene
+RETAIN-Werte nicht rückgängig. Prüfung und Übertragung sind nicht atomar;
+bereits begonnene Schreibvorgänge können noch alte Daten liefern.
+Keine Auswirkung auf Live oder PROFIBUS-DP.
+
+Offline prüfen, ohne Listener oder Bus:
+
+```sh
+python3 -B -m unittest test_simulator_watch test_trace test_events test_hmi_service
+```
+
+Beispiel mit kontrollierter Uhr: S5.I0 → S5.Q0, vor dem Ausfall IW/QW
+1/1, ab der Grenze keine aktuelle Freigabe, nach der Rückkehr STOP 1/0.
+Erst ein neuer RUN-Auftrag und ein erfolgreicher Tick ergeben wieder 1/1.
+Der native Test erfordert den [lokalen Rust-Bau](RUST.md#bauen-und-prüfen).
+
 ## Simulator lokal über Modbus TCP auslesen
 
 Der Modbus-TCP-Adapter ist standardmäßig vollständig aus. Er lässt sich nur
@@ -1377,7 +1430,8 @@ Die Legacy-Route `/api/program` ist für Grafikprojekte gesperrt.
   auch bei ST (V1/V2) führt ein fehlender Wert dann zu HTTP 409. Mit
   `--rust-scan` sind für jeden RUN-Auftrag `expected` und `run_epoch` Pflicht,
   auch wenn der Simulator das aktuelle Projekt in Python auswertet.
-  Ohne beide Optionen bleiben ST-RUN-Anfragen ohne `run_epoch` zulässig;
+  Ohne beide Optionen bleiben ST-RUN-Anfragen ohne `run_epoch` nur bis
+  zum ersten [Taktausfall](#taktüberwachung-und-wiederanlauf) zulässig;
   ohne `expected` weiterhin nur bei symbolfreien ST-Projekten ohne `--rust-scan`.
   STOP braucht weder `expected` noch `run_epoch` und wird durch eine veraltete
   Epoche nicht blockiert.

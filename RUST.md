@@ -107,6 +107,23 @@ Pflicht-Einstiegspunkt bricht der angeforderte Start vor dem Listener ab.
 Die Startmeldung bestätigt nur das Laden. Mit der Option verlangt jeder RUN
 den passenden Projektstand und die aktuelle RUN-Epoche. STOP bleibt unabhängig.
 
+## Taktüberwachung der Simulatoren
+
+Die [Taktüberwachung](README.md#taktüberwachung-und-wiederanlauf)
+in `server.py` gilt unabhängig von der Kernwahl. Der Engineering- und der
+separate HMI-Simulator verwenden je eine eigene `_CycleWatch`. Beide
+prüfen auch die Lücke **zwischen** Scans und die Rückkehr aus dem Tick
+einschließlich Recorder. Das bleibt beim Python-Takttreiber: Ein Rust-Kern
+wird beim Ausbleiben des Aufrufs gerade nicht ausgeführt. Er kennt weder
+die STOP-Generation der aktuellen Runtime noch ausstehende Bestätigungen
+oder bereits vorbereitete HTTP- und Protokollantworten. Keine neue FFI,
+keine Änderung an `Runtime.scan()`, keine Beschleunigung beansprucht.
+
+`test_simulator_watch.py` verzögert unter anderem die Rückkehr aus dem
+echten nativen BOOL-Kern. Der HTTP-Abruf bleibt nach dem überlangen
+Tick gesperrt, das Sollwort ist null und der Ring enthält eine Lücke.
+Ein blockierender nativer Aufruf lässt sich so nicht abbrechen.
+
 ## Statusabfrage und STOP
 
 Der Engineering-GET [`/api/state`](STROMFLUSS.md#statusaufnahme-und-stop)

@@ -295,6 +295,7 @@ button:disabled { opacity: .6; }
   filter: brightness(1.2);
 }
 .simulator .workbench-bar #run, .simulator .workbench-bar #stop {
+  min-height: 2.75rem;
   display: inline-flex;
   align-items: center;
   gap: .38rem;

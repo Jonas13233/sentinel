@@ -11,12 +11,12 @@ from typing import Optional
 from live_access import Principal, configure_access
 from project_store import MAX_FILE_BYTES, decode_project, parse_project_json, project_of
 from project_versions import read_regular_file
-from server import ASSETS, ROOT, Handler, Simulator, _hex_id, _recipe_fields, _safe_counter
+from server import (ASSETS, ROOT, Handler, Simulator, _CYCLE_LIMIT_NS, _CycleWatch, _hex_id,
+                    _recipe_fields, _safe_counter)
 
 
 _PORT = 8444
 _LIFETIME_NS = 1_500_000_000
-_CYCLE_LIMIT_NS = 1_500_000_000
 _ROUTES = {"/api/hmi/input", "/api/hmi/run", "/api/hmi/stop", "/api/hmi/ack", "/api/hmi/recipe"}
 _ACK_ROLES = ("Instandhaltung", "Leitung")
 _PAGES = {path: ASSETS[path] for path in
@@ -29,68 +29,6 @@ _DENIED = (403, {"error": "Keine Berechtigung für diese HMI-Aktion."})
 _CONFLICT = (409, {"error": "Bestätigung fehlt, ist abgelaufen oder der Simulatorstand hat sich geändert."})
 _STOPPING = (503, {"error": "HMI-Simulator wird beendet."})
 _STALLED = (503, {"code": "CYCLE_TIMEOUT", "error": "Simulatortakt ausgefallen. STOP angefordert."})
-
-
-class _CycleWatch:
-    """Nur unter Simulator-Lock. Abrufe prüfen die Frist, verlängern sie aber nie."""
-
-    def __init__(self):
-        self.clock = time.monotonic_ns
-        self.last = self.seen = self.clock()
-        self.blocked = self.fault = False
-
-    def read(self):
-        try:
-            now = self.clock()
-        except Exception:
-            return None
-        if type(now) is not int or now < self.seen:
-            return None
-        self.seen = now
-        return now
-
-    def check(self, server):
-        now = self.read()
-        if not self.blocked and now is not None and now - self.last < _CYCLE_LIMIT_NS:
-            return True
-        if not self.blocked:
-            # Außerhalb des Takts gibt es keinen nachfolgenden Alarm-/Ereignisabgleich.
-            before = server.runtime.mode
-            self.trip(server)
-            if server.alarms is not None:
-                try:
-                    server.alarms.tick(failed=True, running=False)
-                except Exception:
-                    server.alarms = None
-            if server.events is not None:
-                try:
-                    server.events.tick(before, "STOP", True, "TIME")
-                except Exception:
-                    server.events = None
-        return False
-
-    def trip(self, server):
-        self.blocked = self.fault = True
-        server.offers.clear()
-        server.runtime.watchdog_stop()
-
-    def tick(self, server, record):
-        start = self.read()
-        if not self.blocked and (start is None or start - self.last >= _CYCLE_LIMIT_NS):
-            self.trip(server)
-        # Bei einer Lücke ausschließlich STOP rechnen. Auch ein zu langer Tick
-        # darf beim Loslassen des Locks kein RUN-Abbild hinterlassen.
-        runtime = server.runtime
-        generation = runtime.stop_generation
-        runtime.tick(record=record)
-        end = self.read()
-        if (start is None or end is None or end - start >= _CYCLE_LIMIT_NS
-                or (not self.blocked and end - self.last >= _CYCLE_LIMIT_NS)):
-            if not self.blocked:
-                self.trip(server)
-        elif not self.blocked or (runtime.mode == "STOP" and runtime.stop_generation == generation):
-            self.last = end
-            self.blocked = False
 
 
 @dataclass(frozen=True, repr=False)
@@ -451,22 +389,7 @@ class HMISimulator(Simulator):
             raise
 
     def _initial_runtime(self):
-        self.watch = _CycleWatch()
         return self._initial
-
-    def _simulator_tick(self, *, record=None):
-        self.watch.tick(self, record)
-
-    def check_cycle(self):
-        # Die Annahmeschleife nicht hinter einem laufenden Tick festhalten.
-        # Der Tick prüft die Frist selbst vor der Freigabe seines Abbilds.
-        if not self.lock.acquire(blocking=False):
-            return
-        try:
-            if not self.done.is_set():
-                self.watch.check(self)
-        finally:
-            self.lock.release()
 
     def server_close(self):
         # Also wait out an already admitted action before leaving the volatile runtime.

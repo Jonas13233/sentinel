@@ -96,7 +96,7 @@ Wiederholung von Bedienaufträgen, auch nicht nach dem 3-s-Abruflimit.
 ## Zyklusüberwachung und Wiederanlauf
 
 Der eigene HMI-Simulator wartet zwischen den Ticks jeweils 50 ms. Er
-überwacht die Zeit seit Ende des letzten Ticks (beim Start seit der
+überwacht die Zeit seit Ende des letzten erfolgreichen Ticks (beim Start seit der
 Initialisierung der Überwachung). Ein Zustandsabruf verlängert diese
 Frist nicht. Geprüft wird vor und nach dem Tick, in der Annahmeschleife
 auch ohne Browser und beim Lesen und Bedienen. Ab 1.500 ms oder bei

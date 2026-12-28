@@ -84,6 +84,11 @@ Der begrenzte Daemon-Worker öffnet pro Durchlauf höchstens eine Verbindung. Fr
 
 Nach Serialisierung und Setzen des Socket-Timeouts prüft der Worker unter dem Simulator-Lock, ohne darauf zu warten, ob Runtime, Betriebsart und STOP-Zähler noch übereinstimmen. Ein inhaltsgleicher Projektersatz oder STOP mit sofortigem RUN verwirft die alte Probe ebenfalls. Bei belegtem Lock oder einer Ausnahme wird nicht veröffentlicht. Der letzte Frist- und Stoppcheck verwirft die Probe auch dann, wenn der bereits gesetzte Timeout nicht mehr ins Restbudget passt. Socket-Aufrufe erfolgen nicht unter dem Simulator-Lock. Es gibt keine Offline-Warteschlange und keinen Wiederversand verworfener oder alter Werte. Bei regulärem Verbindungsende wird nach Möglichkeit DISCONNECT gesendet; der Socket wird beim Verlassen des Durchlaufs geschlossen. Ein Verbindungs- oder Protokollfehler beendet den Worker ohne automatischen Neustart.
 
+Die [Taktüberwachung](README.md#taktüberwachung-und-wiederanlauf) prüft
+auch beim Kopieren und vor der PUBLISH-Übergabe. Bei Taktausfall oder
+ab 1.500 ms seit dem zur Kopie gehörenden erfolgreichen Takt wird die
+Probe nicht veröffentlicht.
+
 Pro Verbindung gibt es höchstens ein PUBLISH (QoS 0, DUP und RETAIN aus, ohne Packet Identifier und ohne PUBACK). Eine neue Probe in STOP enthält das gehaltene IW und Soll-QW null. Weder diese Probe noch ihr Ausbleiben bestätigt einen physischen Ausgangszustand.
 
 Das Software-Zeitbudget pro Durchlauf beträgt zwei Sekunden, einschließlich Verbindungsaufbau, Senden und gegebenenfalls fragmentiertem CONNACK. Stop und Fristüberschreitungen werden nach Best Effort berücksichtigt; der Join wartet höchstens 0,5 Sekunden. Nach der jeweils letzten Prüfung und vor dem Eintritt in `connect` oder `sendall` bleibt ein Scheduling-Fenster. In diesem Fenster kann ein Stop noch von einem Socket-Aufruf gefolgt werden; bei PUBLISH können nach einem Projektersatz oder SPS-STOP noch Werte des alten Stands gesendet werden. Projektwechsel und Stop sind nicht atomar mit dem Socket-Aufruf. Ein bereits laufender Aufruf lässt sich dadurch nicht widerrufen. Zeitbudget und Join begrenzen die Software-Wartezeiten, garantieren aber keine exakte OS-Laufzeit oder rechtzeitige Schließung bei einem noch laufenden Aufruf.

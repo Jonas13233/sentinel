@@ -51,6 +51,12 @@ auf die Sperre und hält sie nicht während eines SDK-Aufrufs.
 4. Eine neue gültige Kopie in STOP ergibt `IW = 1` und `QW = 0`,
    beide mit Status `Good`.
 
+Die [Taktüberwachung](README.md#taktüberwachung-und-wiederanlauf)
+gilt auch bei den Zwischenprüfungen der laufenden SDK-Runde. Bei
+erkanntem Ausfall oder ab 1.500 ms seit dem zur Kopie gehörenden
+erfolgreichen Takt darf sie keine weiteren `Good`-Werte übergeben.
+Die gesamte Freigabeliste wird nach Möglichkeit ungültig gemeldet.
+
 **Grenzen:** Prüfung und Übergabe sind nicht atomar. Clients können
 vorübergehend einzelne alte oder schon aktualisierte Werte sehen.
 Auch das Ungültigsetzen erfolgt nacheinander und setzt einen weiterlaufenden

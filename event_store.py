@@ -24,11 +24,12 @@ _SCAN_INPUT = "Simulatorzyklus fehlgeschlagen: ungültiges Eingangsabbild."
 _SCAN_MODE = "Simulatorzyklus fehlgeschlagen: Betriebszustand während des Zyklus geändert."
 
 # Nur Runtime-Codes auswerten, niemals Diagnosetexte.
-_SCAN_CAUSES = {"TIME": _SCAN_TIME, "INPUT": _SCAN_INPUT, "MODE": _SCAN_MODE}
+_SCAN_WATCHDOG = "Zyklusüberwachung: Simulatortakt ausgefallen."
+_SCAN_CAUSES = {"TIME": _SCAN_TIME, "INPUT": _SCAN_INPUT, "MODE": _SCAN_MODE, "WATCHDOG": _SCAN_WATCHDOG}
 _VALID_MESSAGES = {
     ("RUN", "RUN"): (_RUN,),
     ("STOP", "STOP"): (_STOP, _FAULT_STOP),
-    ("SCAN_ERROR", "STOP"): (_SCAN_UNKNOWN, _SCAN_TIME, _SCAN_INPUT, _SCAN_MODE),
+    ("SCAN_ERROR", "STOP"): (_SCAN_UNKNOWN, _SCAN_TIME, _SCAN_INPUT, _SCAN_MODE, _SCAN_WATCHDOG),
     ("RECOVERED", "RUN"): (_RECOVERED,),
 }
 _UNAVAILABLE = "Fehlerhistorie nicht verfügbar."

@@ -370,6 +370,11 @@ class OpcUaServiceTest(unittest.TestCase):
                 for position in range(1, 5):
                     with self.subTest(change=change, position=position):
                         self._suspend_update(sim, change, position)
+            for position in range(1, 5):
+                with self.subTest(deadline=position), patch.object(sim, "watch", type(sim.watch)()):
+                    self._suspend_update(sim, "watchdog", position)
+                    self.assertTrue(sim.watch.blocked)
+                    self.assertEqual(sim.runtime.mode, "STOP")
 
         self.on_request = exercise
         self.main(OPCUA + ["--opcua-station", "6"])
@@ -425,7 +430,9 @@ class OpcUaServiceTest(unittest.TestCase):
                     reader.close()
                 else:
                     with sim.lock:
-                        if change == "fault":
+                        if change == "watchdog":
+                            sim.watch.clock = lambda: sim.watch.last + 1_500_000_000
+                        elif change == "fault":
                             original.watchdog_stop()
                         elif change == "stable":
                             original.set_input(5, 0, False)
@@ -452,6 +459,10 @@ class OpcUaServiceTest(unittest.TestCase):
         else:
             self.assertEqual(first, dict.fromkeys(scenario.names, BAD))
             self.assertCountEqual(calls[position:-4], first.items())
+            if change == "watchdog":
+                self.assertEqual(second, dict.fromkeys(scenario.names, BAD))
+                self.assertEqual(scenario.next_round, 2)
+                return
             self.assertEqual(second, {"S5.IW": good(1), "S5.QW": good(0),
                                       "S6.IW": BAD if change == "replace" else good(0),
                                       "S6.QW": BAD if change == "replace" else good(0)})

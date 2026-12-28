@@ -347,6 +347,113 @@ def _validate_alarms(snapshot):
     return {**snapshot, "alarms": copied_rows}
 
 
+_CYCLE_LIMIT_NS = 1_500_000_000
+_CYCLE_ERROR = {"error": "Simulatortakt ausgefallen. STOP angefordert. Frischen STOP-Takt abwarten."}
+_CYCLE_ERROR_BYTES = json.dumps(_CYCLE_ERROR).encode()
+_LATE_REPLY_BYTES = json.dumps({"error": "Aktion eventuell ausgeführt. Simulatorzustand neu abrufen."}).encode()
+
+
+class _CycleTimeout(ValueError):
+    pass
+
+
+class _CycleWatch:
+    """Nur unter Simulator-Lock. Abrufe prüfen die Frist, verlängern sie aber nie."""
+
+    def __init__(self):
+        self.clock = time.monotonic_ns
+        self.seen = 0
+        self.last = self.read()
+        if self.last is None:
+            raise _CycleTimeout("Keine gültige Uhr für die Zyklusüberwachung.")
+        self.blocked = self.fault = False
+
+    def read(self):
+        try:
+            now = self.clock()
+        except Exception:
+            return None
+        if type(now) is not int or now < self.seen:
+            return None
+        self.seen = now
+        return now
+
+    def check(self, server):
+        now = self.read()
+        if not self.blocked and now is not None and now - self.last < _CYCLE_LIMIT_NS:
+            return True
+        if not self.blocked:
+            # Außerhalb des Takts gibt es keinen nachfolgenden Alarm-/Ereignisabgleich.
+            before = server.runtime.mode
+            self.trip(server)
+            if server.alarms is not None:
+                try:
+                    server.alarms.tick(failed=True, running=False)
+                except Exception:
+                    server.alarms = None
+            if server.events is not None:
+                try:
+                    server.events.tick(before, "STOP", True, "WATCHDOG")
+                except Exception:
+                    server.events = None
+        return False
+
+    def trip(self, server):
+        self.blocked = self.fault = True
+        server.runtime.watchdog_stop()
+        server._recipe_confirmation = None
+        server._watchdog_epoch_required = True
+        offers = getattr(server, "offers", None)
+        if offers is not None:
+            offers.clear()
+
+    def tick(self, server, record):
+        start = self.read()
+        tripped = not self.blocked and (start is None or start - self.last >= _CYCLE_LIMIT_NS)
+        if tripped:
+            self.trip(server)
+        # Bei einer Lücke ausschließlich STOP rechnen. Auch ein zu langer Tick
+        # darf beim Loslassen des Locks kein RUN-Abbild hinterlassen.
+        runtime = server.runtime
+        generation = runtime.stop_generation
+        runtime.tick(record=record)
+        end = self.read()
+        if (start is None or end is None or end - start >= _CYCLE_LIMIT_NS
+                or (not self.blocked and end - self.last >= _CYCLE_LIMIT_NS)):
+            if not self.blocked:
+                self.trip(server)
+                tripped = True
+        elif runtime.stop_generation == generation and (not self.blocked or runtime.mode == "STOP"):
+            # ScanError ruft auch in STOP erneut STOP auf. Ein solcher Tick
+            # bestätigt weder den letzten Erfolg noch die Wiederanlauffreigabe.
+            if self.blocked:
+                # Eine STOP-Antwort während der Sperre darf keinen Neustart bestätigen.
+                server.run_epoch = None
+            self.last = end
+            self.blocked = False
+        return tripped
+
+
+def _cycle_ok(server):
+    """Unter dem Simulator-Lock; reinen Runtime-Aufrufern fehlt der Taktgeber."""
+    watch = getattr(server, "watch", None)
+    return watch is None or watch.check(server)
+
+
+def _require_cycle(server):
+    if not _cycle_ok(server):
+        raise _CycleTimeout
+
+
+def _cycle_stamp(server):
+    watch = getattr(server, "watch", None)
+    return watch.last if watch is not None else None
+
+
+def _recent_cycle(server, captured):
+    return captured is None or server.watch.seen - captured < _CYCLE_LIMIT_NS
+
+
 class Simulator(ThreadingHTTPServer):
     handler_type = None
 
@@ -402,6 +509,7 @@ class Simulator(ThreadingHTTPServer):
             # Start the thread before consuming a checkpoint, but don't allow a
             # tick until restore succeeded. serve_forever/handle_request are not
             # called until the constructor returns.
+            self.watch = _CycleWatch()
             self.clock = threading.Thread(target=self.cycle, daemon=True)
             self.clock.start()
             if self._project_lease is not None:
@@ -411,6 +519,20 @@ class Simulator(ThreadingHTTPServer):
         except BaseException:
             self.server_close()
             raise
+
+    def _simulator_tick(self, *, record=None):
+        return self.watch.tick(self, record)
+
+    def check_cycle(self):
+        # Die Annahmeschleife nicht hinter einem laufenden Tick festhalten.
+        # Der Tick prüft die Frist selbst vor der Freigabe seines Abbilds.
+        if not self.lock.acquire(blocking=False):
+            return
+        try:
+            if not self.done.is_set():
+                self.watch.check(self)
+        finally:
+            self.lock.release()
 
     def modbus_snapshot(self, stations):
         """Kopiert nur die statisch freigegebenen Adressen der aktuellen Runtime."""
@@ -423,7 +545,7 @@ class Simulator(ThreadingHTTPServer):
             if runtime is None:
                 return None
             words = tuple(row for row in runtime.station_words() if row[0] in stations)
-            return None if self.done.is_set() else words
+            return None if self.done.is_set() or not _cycle_ok(self) else words
         finally:
             self.lock.release()
 
@@ -446,13 +568,13 @@ class Simulator(ThreadingHTTPServer):
                     except Exception:
                         _mark_trace_broken(self, trace)
                         recording = False
-                # Der getrennte HMI-Dienst überwacht auch die Lücke vor dem Tick.
+                # Beide Simulatoren überwachen die Lücke vor und die Dauer des Ticks.
                 tick = getattr(self, "_simulator_tick", runtime.tick)
                 if recording:
                     # Runtime isolates recorder exceptions from execution and STOP.
-                    tick(record=record)
+                    timed_out = tick(record=record)
                 else:
-                    tick()
+                    timed_out = tick()
                 if events is not None or alarms is not None:
                     try:
                         # A failed scan calls STOP even in STOP; recorder errors do not.
@@ -473,6 +595,8 @@ class Simulator(ThreadingHTTPServer):
                                 detail = getattr(runtime, "scan_error_code", None) if failed else None
                                 if type(detail) is not str or detail not in ("TIME", "INPUT", "MODE"):
                                     detail = None
+                                if timed_out is True:
+                                    detail = "WATCHDOG"
                                 events.tick(before_mode, after_mode, failed, detail)
                             except Exception:
                                 # No retry or restart: recording may have partially succeeded.
@@ -490,6 +614,10 @@ class Simulator(ThreadingHTTPServer):
                         after = trace.sequence
                     if after != before_seq + 1:
                         _mark_trace_broken(self, trace)
+                    elif getattr(self, "watch", None) is not None and self.watch.blocked:
+                        # Erst nach der Buchung kann die Dauer des ganzen Ticks
+                        # geprüft werden. Keine verspätete RUN-Probe freigeben.
+                        trace.reject_last(after, runtime.stop_generation)
                 except Exception:
                     _mark_trace_broken(self, trace)
 
@@ -543,6 +671,8 @@ def _kop_json(parts, encoder, epoch, extras):
 class Handler(BaseHTTPRequestHandler):
     def log_request(self, code="-", size="-"):
         # Frequent status reads from open tabs should not fill the Pi's journal.
+        if code == 200 and getattr(self, "_run_reply", None) is not None:
+            return
         if code == 200 and self.command == "GET" and self.path in ("/api/state", "/api/hardware"):
             return
         super().log_request(code, size)
@@ -563,14 +693,7 @@ class Handler(BaseHTTPRequestHandler):
                 code, event_project = 503, None
         self._send_bytes(code, body, mime, event_project=event_project)
 
-    def _send_bytes(self, code, body, mime, *, event_project=None):
-        poll = getattr(self, "_state_poll", None)
-        if poll is not None and code == 200:
-            with self.server.lock:
-                current = self._poll_current_locked(*poll)
-            if not current:
-                code, event_project = 409, None
-                body = b'{"error": "Simulatorzustand nicht mehr aktuell. Erneut abrufen."}'
+    def _response_headers(self, code, body, mime, event_project):
         self.send_response(code)
         self.send_header("Content-Type", mime + "; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
@@ -579,9 +702,39 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Frame-Options", "DENY")
         if event_project is not None:
             self.send_header("X-Sentinel-Event-Project", event_project)
+
+    def _send_bytes(self, code, body, mime, *, event_project=None):
+        poll = getattr(self, "_state_poll", None)
+        reply = getattr(self, "_run_reply", None)
+        # send_response protokolliert normalerweise schon vor dem ersten Byte.
+        # Bei einer RUN-Antwort den Erfolg erst nach der Übergabe protokollieren.
+        self._response_headers(code, body, mime, event_project)
+        if code == 200 and (poll is not None or reply is not None):
+            server = self.server
+            with server.lock:
+                if reply is not None:
+                    # Ein POST kann bereits gewirkt haben. Nie automatisch wiederholen.
+                    runtime, generation, captured = reply
+                    current = (_cycle_ok(server) and server.runtime is runtime
+                               and runtime.mode == "RUN" and runtime.stop_generation == generation
+                               and _recent_cycle(server, captured) and not server.done.is_set())
+                    if not current:
+                        code, body = 409, _LATE_REPLY_BYTES
+                elif not _cycle_ok(server):
+                    code, body = 503, _CYCLE_ERROR_BYTES
+                elif not self._poll_current_locked(*poll):
+                    code, body = 409, b'{"error": "Simulatorzustand nicht mehr aktuell. Erneut abrufen."}'
+            if code != 200:
+                # BaseHTTPRequestHandler puffert bis end_headers(). Auch Länge
+                # und Projektkennung der verworfenen Antwort müssen entfallen.
+                self._headers_buffer = []
+                self._response_headers(code, body, mime, None)
         try:
             self.end_headers()
             self.wfile.write(body)
+            if code == 200 and reply is not None:
+                self._run_reply = None
+                self.log_request(code)
         except OSError:
             # Headers or body may already be on the wire. Do not retry the response.
             self.close_connection = True
@@ -755,6 +908,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _apply_recipe_locked(self, expected, epoch, token, inputs, values):
         self._require_active_locked()
+        _require_cycle(self.server)
         forbidden = {"error": "Rezeptübernahme erfordert den freigeschalteten lokalen Simulator mit passendem Origin."}
         if not self._recipe_post_allowed():
             return 403, forbidden, None
@@ -779,6 +933,7 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             return 503, {"error": "Neue RUN-Epoche konnte nicht vorbereitet werden; Rezept nicht übernommen."}, None
         self._require_active_locked()
+        _require_cycle(server)
         if not runtime.apply_input_recipe(inputs, values):
             return 409, {"error": "Simuliertes Eingangsabbild wurde inzwischen geändert."}, None
         # Invalidate prior RUN confirmations without performing STOP or a tick.
@@ -805,6 +960,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             with self.server.lock:
                 status, state, event_project = self._apply_recipe_locked(*recipe)
+        except _CycleTimeout:
+            return self.send(503, _CYCLE_ERROR)
         except _SimulatorStopping:
             return self.send(503, {"error": "Simulator wird beendet."})
         return self._send_state(status, state, event_project)
@@ -827,7 +984,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def _state_response_locked(self):
         epoch = self._run_epoch_locked()
-        state = {**self.server.runtime.state(), "run_epoch": epoch}
+        runtime = self.server.runtime
+        if runtime.mode == "RUN" and getattr(self.server, "watch", None) is not None:
+            self._run_reply = runtime, runtime.stop_generation, _cycle_stamp(self.server)
+        state = {**runtime.state(), "run_epoch": epoch}
         return state, self._event_project_locked()
 
     def _event_project_locked(self):
@@ -838,14 +998,17 @@ class Handler(BaseHTTPRequestHandler):
         return event_project if _hex_id(event_project) else None
 
     def _send_state(self, status, state, event_project):
-        if event_project is None:
-            return self.send(status, state)
-        return self.send(status, state, event_project=event_project)
+        try:
+            if event_project is None:
+                return self.send(status, state)
+            return self.send(status, state, event_project=event_project)
+        finally:
+            self._run_reply = None
 
-    def _poll_current_locked(self, runtime, epoch, image, token, alarms):
+    def _poll_current_locked(self, runtime, epoch, image, token, alarms, captured):
         server = self.server
         done = getattr(server, "done", None)
-        if (server.runtime is not runtime or server.run_epoch != epoch
+        if (server.runtime is not runtime or server.run_epoch != epoch or not _recent_cycle(server, captured)
                 or not image.matches(runtime) or (done is not None and done.is_set())):
             return False
         if token is not None and (not self._recipes_allowed()
@@ -860,6 +1023,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             with server.lock:
                 runtime = server.runtime
+                _require_cycle(server)
+                captured = _cycle_stamp(server)
                 stamp = runtime.scan_stamp()
                 image = runtime.capture_state()
                 epoch = self._run_epoch_locked()
@@ -892,11 +1057,13 @@ class Handler(BaseHTTPRequestHandler):
                 if stamp is not None:
                     state["sfc_scan" if "sfc" in state else "local_scan"] = stamp
                 state.update(extras)
+        except _CycleTimeout:
+            return self.send(503, _CYCLE_ERROR)
         except Exception:
             return self.send(503, _EncodedJSON(_STATE_ERROR))
         # Nur dieser GET wird nach der JSON-Kodierung noch einmal geprüft.
         # Kein zweiter Scan, keine neue Bestätigung, kein Versand unter der Sperre.
-        self._state_poll = runtime, epoch, image, token, alarms
+        self._state_poll = runtime, epoch, image, token, alarms, captured
         try:
             return self._send_state(200, state, event_project)
         finally:
@@ -993,6 +1160,7 @@ class Handler(BaseHTTPRequestHandler):
         server = self.server
         with server.lock:
             self._require_active_locked()
+            _require_cycle(server)
             if getattr(server, "project_read_only", False):
                 return 503, {"error": "Projekt ist schreibgeschützt; Speichern ist deaktiviert."}, None
             runtime = server.runtime
@@ -1033,6 +1201,7 @@ class Handler(BaseHTTPRequestHandler):
             return 503, {"error": "Neue Fehlerhistorie konnte nicht angelegt werden; Projekt nicht übernommen."}, None
         with server.lock:
             self._require_active_locked()
+            _require_cycle(server)
             if server.runtime.mode != "STOP":
                 raise ValueError("Projektänderungen sind nur in STOP erlaubt.")
             # The confirmation only applies to this runtime in this STOP generation.
@@ -1130,6 +1299,8 @@ class Handler(BaseHTTPRequestHandler):
                 with self.server.lock:
                     self._require_active_locked()
                     runtime = self.server.runtime
+                    if not _cycle_ok(self.server) and not (method == "set_mode" and data["mode"] == "STOP"):
+                        raise _CycleTimeout
                     if method == "set_mode":
                         mode = data["mode"]
                         if mode == "RUN":
@@ -1140,12 +1311,15 @@ class Handler(BaseHTTPRequestHandler):
                             if not matches:
                                 status, state = 409, {"error": "Serverprojekt wurde inzwischen geändert."}
                             elif ((rust_enabled or getattr(self.server, "local_recipes", False) is True
+                                   or getattr(self.server, "_watchdog_epoch_required", False) is True
                                    or "graph" in current or "run_epoch" in data)
                                   and data.get("run_epoch") != self._run_epoch_locked()):
                                 status, state = 409, {"error": "RUN-Epoche fehlt oder ist nicht mehr aktuell."}
                         if status == 200:
                             events = getattr(self.server, "events", None)
                             before = runtime.mode if events is not None else None
+                            if mode == "RUN":
+                                _require_cycle(self.server)
                             runtime.set_mode(mode)
                             if events is not None and runtime.mode != before:
                                 try:
@@ -1161,6 +1335,8 @@ class Handler(BaseHTTPRequestHandler):
                         if getattr(self.server, "local_recipes", False) is True:
                             self.server._recipe_confirmation = None
                         state, event_project = self._state_response_locked()
+        except _CycleTimeout:
+            return self.send(503, _CYCLE_ERROR)
         except _SimulatorStopping:
             return self.send(503, {"error": "Simulator wird beendet."})
         except (ValueError, TypeError, RecursionError) as exc:
@@ -1199,9 +1375,11 @@ def _station_callbacks(server, stopping, copy_words, *, batch=False):
             runtime = getattr(server, "runtime", None)
             if runtime is None:
                 return None
-            stamp = (runtime, runtime.mode, runtime.stop_generation)
+            if not _cycle_ok(server):
+                return None
+            stamp = (runtime, runtime.mode, runtime.stop_generation, _cycle_stamp(server))
             words = copy_words(runtime)
-            if words is None or stopping():
+            if words is None or stopping() or not _cycle_ok(server) or not _recent_cycle(server, stamp[3]):
                 return None
             sample = stamp
             return words
@@ -1213,8 +1391,9 @@ def _station_callbacks(server, stopping, copy_words, *, batch=False):
         if not lock.acquire(blocking=False):
             return False
         try:
-            runtime, mode, generation = stamp
-            return (server._ready.is_set() and not stopping() and server.runtime is runtime
+            runtime, mode, generation, captured = stamp
+            return (server._ready.is_set() and not stopping() and _cycle_ok(server)
+                    and _recent_cycle(server, captured) and server.runtime is runtime
                     and runtime.mode == mode and runtime.stop_generation == generation)
         finally:
             lock.release()
@@ -1514,6 +1693,7 @@ def main(argv=None):
                 done = getattr(server, "done", None)
                 while not (done is not None and done.is_set()) and not stopping:
                     server.handle_request()
+                    server.check_cycle()
             finally:
                 try:
                     _close_opcua_reader(opcua_reader)
@@ -1522,7 +1702,7 @@ def main(argv=None):
                         _close_mqtt_publisher(publisher)
                     finally:
                         _close_modbus_reader(reader)
-    except RetainError as exc:
+    except (RetainError, _CycleTimeout) as exc:
         parser.exit(1, f"SENTINEL Simulator: {exc}\n")
     finally:
         for sig, handler in previous.items():

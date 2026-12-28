@@ -35,6 +35,13 @@ Bei Stationswechsel oder erkanntem Projektwechsel wird ein offener Abruf abgebro
 
 Auch Verbindungsverlust bricht einen offenen Abruf ab. Eine bereits angezeigte Aufnahme bleibt als Historie lesbar, der Abruf ist bis zu einem bestätigten Simulatorstand gesperrt. Abbrüche werden gemeldet, nicht automatisch wiederholt; verspätete Antworten werden nicht angezeigt. HTTP-Fehler, ungültige oder widersprüchliche Daten und die eigene Abruffrist von **5 s** werden im Abschnitt gemeldet, ohne eine vorhandene Aufnahme zu überschreiben oder STOP zu sperren. Einen internen Recorderfehler weist der Abschnitt ausdrücklich aus, auch in der historischen Ansicht und ohne technische Fehlerdetails. Meldet der Server HTTP `503`, kennzeichnet die Ansicht die Aufzeichnung als wegen eines Recorderfehlers nicht verfügbar. Gewöhnliche `ERROR`-Einträge bei Scanfehlern oder Messlücken lösen für sich genommen keinen Recorderfehler-Hinweis aus.
 
+Erkennt die [Taktüberwachung](README.md#taktüberwachung-und-wiederanlauf)
+erst am Ende eines Ticks eine Überschreitung, ersetzt der Server die
+noch nicht veröffentlichte Probe unter derselben Sperre durch `ERROR`.
+Die Sequenz bleibt erhalten; ein verworfener erster Messpunkt legt den
+Zeitursprung nicht fest. Für gänzlich ausgebliebene Ticks werden keine
+Proben erfunden. Die Wiederkehr beginnt mit einem STOP-Tick.
+
 ## Lese-API
 
 `GET /api/trace?address=5` verlangt genau einen Parameter `address` mit kanonischer Dezimalzahl (`0` oder ohne führende Null), im Bereich `0` bis `125`, außer `2`, und als Station konfiguriert. Fehlanfragen zur Adresse erhalten HTTP `400`, etwa `address=05`, eine doppelte Angabe oder eine nicht konfigurierte Station. Der Server erstellt unter seinem Lock eine unabhängige Momentaufnahme; die JSON-Kodierung und das Senden erfolgen außerhalb des Locks. `/api/state` wird nicht um Verlaufsdaten erweitert.

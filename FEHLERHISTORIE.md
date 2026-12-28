@@ -46,8 +46,12 @@ widersprüchliche Einträge im überlappenden Sequenzbereich ab.
 | `SCAN_ERROR` | `STOP` | Ein Simulator-Tick schlägt fehl. Das gilt auch, wenn der Simulator vorher schon in STOP war. Unmittelbar folgende identische, sicher klassifizierte STOP-Fehler können zusammengefasst werden. |
 | `RECOVERED` | `RUN` | Der erste tatsächlich erfolgreiche RUN-Tick nach einem oder mehreren Scanfehlern. Er wird genau einmal nach der Störung gebucht. |
 
-Doppelte RUN-/STOP-Befehle, abgewiesene Befehle und GET-Abrufe erzeugen keine
-Einträge. Eine stehen gebliebene aktuelle Diagnose nach einem anschließend
+Doppelte RUN-/STOP-Befehle, abgewiesene Befehle und GET-Abrufe sind selbst
+keine Ereignisse. Wird dabei oder unabhängig vom Browser ein
+[Taktausfall](README.md#taktüberwachung-und-wiederanlauf) erkannt, zählt
+dieser als `SCAN_ERROR` mit „Zyklusüberwachung: Simulatortakt ausgefallen.“
+und in RUN zusätzlich als STOP. Das ist von einer ungültigen Scanzeit
+zu unterscheiden. Eine stehen gebliebene aktuelle Diagnose nach einem anschließend
 fehlerfreien STOP-Tick zählt nicht als neuer Fehler. RUN kann diese Diagnose
 löschen, ist aber keine Wiederkehr. Auch nach RUN und anschließendem STOP
 ohne erfolgreichen RUN-Tick bleibt die Wiederkehr ausstehend. Scheitert der

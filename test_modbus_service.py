@@ -377,6 +377,10 @@ class ModbusServiceTest(unittest.TestCase):
                                "fault", "STOP again", "start"):
                     with self.subTest(point=point, change=change):
                         self._interleave(sim, point, change)
+                with self.subTest(point=point, change="watchdog"), patch.object(sim, "watch", type(sim.watch)()):
+                    self._interleave(sim, point, "watchdog")
+                    self.assertTrue(sim.watch.blocked)
+                    self.assertEqual(sim.runtime.mode, "STOP")
         self.on_web_request = exercise
         main(argv)
         self.assert_closed()
@@ -412,6 +416,8 @@ class ModbusServiceTest(unittest.TestCase):
                     original.set_input(5, 0, False)
                 elif change == "fault":
                     original.watchdog_stop()
+                elif change == "watchdog":
+                    sim.watch.clock = lambda: sim.watch.last + 1_500_000_000
 
         class Client(MemoryStream):
             @property

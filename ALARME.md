@@ -1,6 +1,6 @@
 # Alarme im lokalen Simulator
 
-**Alarme** zeigt zunächst nur den Systemalarm **Scanfehler** aus tatsächlich ausgeführten Simulator-Ticks. Die Anzeige gilt für den **installierten Simulatorstand** in ST, KOP, FUP und SFC, auch in STOP – nicht für den lokalen Entwurf. Sie ist unabhängig von [HMI-Bild](HMI.md), [Fehlerhistorie](FEHLERHISTORIE.md) und [Signalaufzeichnung](AUFZEICHNUNG.md). Kein LAN-, Live- oder Hardwarebetrieb, keine Anmeldung, Rollenprüfung oder Sicherheitsfunktion. Nicht über Tunnel, Proxy oder Portweiterleitung bereitstellen.
+**Alarme** zeigt zunächst nur den Systemalarm **Scanfehler** bei fehlgeschlagenen Simulator-Ticks oder einem [Ausfall des Simulatortakts](README.md#taktüberwachung-und-wiederanlauf). Die Anzeige gilt für den **installierten Simulatorstand** in ST, KOP, FUP und SFC, auch in STOP – nicht für den lokalen Entwurf. Sie ist unabhängig von [HMI-Bild](HMI.md), [Fehlerhistorie](FEHLERHISTORIE.md) und [Signalaufzeichnung](AUFZEICHNUNG.md). Kein LAN-, Live- oder Hardwarebetrieb, keine Anmeldung, Rollenprüfung oder Sicherheitsfunktion. Nicht über Tunnel, Proxy oder Portweiterleitung bereitstellen.
 
 Für den **getrennten** HMI-Simulator gibt es eine eigene
 [Alarm-API mit Rollenprüfung](HMI-DIENST.md#optionale-scanalarme-über-die-hmi-api).

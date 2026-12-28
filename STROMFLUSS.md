@@ -59,7 +59,10 @@ Dabei bleiben z. B. Schrittnummer, Spulen, Scan-Nummer und gegebenenfalls
 Alarmrevision beim aufgenommenen Stand. Der nächste GET sieht die Änderungen.
 Das Probenalter gilt bei der Aufnahme; der Browser zählt die ganze Abfragedauer dazu.
 
-Nach der Kodierung prüft der Server nochmals unter der Sperre. Bei Wechsel
+Nach Kodierung und Vorbereitung der HTTP-Header prüft der Server nochmals
+unter der Sperre. Bei [Taktausfall](README.md#taktüberwachung-und-wiederanlauf)
+liefert er **503**, eine überholte Kopie trotz frischer Folgetakte ergibt
+ab 1.500 ms seit dem zur Kopie gehörenden Takt **409**. Bei Wechsel
 des Projekts (auch identischem Neuladen), STOP (auch mit sofortigem RUN),
 Moduswechsel, abweichendem Eingangsbild oder entwerteter Rezeptbestätigung
 folgt **409** statt der vorbereiteten Antwort. Ein Darstellungsfehler
