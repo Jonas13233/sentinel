@@ -1,5 +1,7 @@
 """GET /api/hardware: Wegwerfdateien, HTTP im Speicher und kontrollierte Uhr."""
 
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
+import hashlib
 import io
 import json
 import os
@@ -10,6 +12,9 @@ import unittest
 from unittest.mock import patch
 
 import dp_runner
+from runner_preview import preview
+from runner_service import Station
+import rust_scan
 import server
 from runtime import Runtime
 from test_dp_runner import FakeBus
@@ -102,6 +107,136 @@ class HardwareReportTests(unittest.TestCase):
                 self.assertIs(type(row[field]), int)
             self.assertIs(type(row["online"]), bool)
         self.assertEqual(body, {**document, "age_ms": age_ms})
+
+    def test_strict_target_hash_only_with_stations(self):
+        digest = "f1" * 32
+        row = report(target_sha256=digest)
+        self.assert_confirmed(self.get_report(row), row, 0)
+        for value in (None, True, 0, [digest], digest.upper(), digest[:-1], digest + "\n", "z" * 64):
+            self.assert_unconfirmed(self.get_report(report(target_sha256=value)))
+        self.assert_unconfirmed(self.get_report(dict(row, stations=[])))
+        self.assert_unconfirmed(self.get_report(dict(row, timestamp=NOW - 3)))
+        self.assertNotIn("target_sha256", self.get_report(report()))
+
+    def drive_target(self, target, *, flags=("--shadow",), fault=None):
+        directory = self.path.parent
+        source = directory / "V1.json"
+        source.write_text(json.dumps(target, indent=2), encoding="utf-8")
+        bus = FakeBus(tuple(target["addresses"]))
+        run, write = dp_runner.run, dp_runner.atomic_status
+        rows = []
+
+        def drive(*args, **kwargs):
+            result = run(*args, clock=bus.clock, pause=bus.pause, **kwargs)
+            if fault == "change":
+                args[1].set_program("S9.Q5 := NOT S9.I3;")
+            return result
+
+        def publish(path, data):
+            if fault == "initial":
+                raise OSError("Startmeldung fehlgeschlagen")
+            write(path, data)
+            self.assertNotIn(PRIVATE_MARKER, path.read_text())
+            rows.append(self.get_path(path))
+            self.assert_confirmed(rows[-1], data, 0)
+
+        def opening(*args, **kwargs):
+            if fault == "open":
+                raise OSError("Öffnungsfehler")
+            return nullcontext(bus)
+
+        with (patch.object(Path, "is_char_device", return_value=True),
+              patch.object(dp_runner, "_LOCK_ROOT", directory),
+              patch.object(dp_runner, "open_bus", side_effect=opening) as opened,
+              patch.object(dp_runner, "run", drive), patch.object(dp_runner, "atomic_status", publish),
+              patch.object(dp_runner, "time", return_value=NOW), patch.object(dp_runner.signal, "signal"),
+              redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err):
+            rc = dp_runner.main([str(source), "--port", "/synthetisch", "--duration", "1",
+                                 "--status-file", str(self.path), *flags])
+        self.assertEqual(rc, int(bool(fault)), err.getvalue())
+        self.assertEqual(opened.call_count, int(fault not in ("locked", "initial")))
+        if fault in ("locked", "initial"):
+            self.assertEqual(rows, [])
+            if fault == "initial":
+                self.assertIn("Startmeldung fehlgeschlagen", err.getvalue())
+            return
+        self.assertEqual(rows[0]["stations"], [])
+        self.assertNotIn("target_sha256", rows[0])
+        if fault == "open":
+            self.assertEqual(len(rows), 1)
+            return
+        self.assertGreater(len(rows), 2)
+        self.assertFalse(any(s["online"] for s in rows[-1]["stations"]))
+        self.assertFalse(rows[-1]["active"])
+        self.assertGreater(rows[-1]["scan_timing"]["scans"], 0)
+        if "--enable-outputs" not in flags:
+            self.assertTrue(all(not any(q.values()) for _, q in bus.calls))
+        else:
+            self.assertTrue(any(any(q.values()) for _, q in bus.calls))
+            self.assertTrue(all(not any(q.values()) for _, q in bus.calls[bus.null_start:]))
+        return rows[1:], out.getvalue()
+
+    def test_loaded_target_matches_console_and_preview_not_source_bytes(self):
+        mapping = Path(__file__).with_name("examples") / "et200l-runner.map.json"
+        console = Station()
+        job = console.install(console.prepare(mapping)["confirmation"])
+        target = preview(mapping.read_bytes())["target"]
+        self.assertEqual(json.loads(job.target), target)
+        digest = hashlib.sha256(job.target).hexdigest()
+        self.assertEqual(digest, "9a9288d6dd0c5066263d31e063b1c6f1d7b687e9b0a66da09f278c4c1d7ea29c")
+        for ending in ("\n", "\r", "\r\n"):
+            doc = dict(program=target["program"].replace("\n", ending), version=1, addresses=[5, 9])
+            rows, _ = self.drive_target(doc)
+            self.assertTrue(all(r["target_sha256"] == digest for r in rows))
+            self.assertNotIn("S9.Q5", json.dumps(rows))
+        hashes = {digest}
+        for change in (dict(addresses=[9, 5]), dict(program=target["program"].rstrip()),
+                       dict(program=target["program"] + "(* Ä " + PRIVATE_MARKER + " *)"),
+                       dict(program="S9.Q5 := NOT S9.I3;\n")):
+            rows, _ = self.drive_target(dict(target, **change))
+            hashes.add(rows[-1]["target_sha256"])
+        self.assertEqual(len(hashes), 5)
+        with self.assertRaisesRegex(ValueError, "Unicode"):
+            dp_runner.decode_project(encode(dict(target, program="(*\ud800*)S5.Q0 := TRUE;")))
+
+    def test_new_attempt_replaces_old_target_but_not_while_locked(self):
+        target = dict(version=1, addresses=[5], program="S5.Q0 := S5.I0;")
+        rows, _ = self.drive_target(target, flags=())
+        live, _ = self.drive_target(target, flags=("--enable-outputs",))
+        self.assertTrue(any(r["active"] for r in live))
+        self.assertEqual(rows[-1]["target_sha256"], live[-1]["target_sha256"])
+        marker = self.path.parent / dp_runner._LOCK_NAME
+        marker.touch()
+        self.drive_target(target, fault="locked")
+        self.assertEqual(self.get_path(self.path), live[-1])
+        marker.unlink()
+        self.drive_target(target, fault="open")
+        self.assertNotIn("target_sha256", self.get_path(self.path))
+        self.assertTrue(marker.exists())
+
+    def test_initial_status_failure_before_adapter_open_keeps_lock(self):
+        target = dict(version=1, addresses=[5], program="S5.Q0 := S5.I0;")
+        self.drive_target(target, flags=("--enable-outputs",), fault="initial")
+        self.assertTrue((self.path.parent / dp_runner._LOCK_NAME).exists())
+        self.assertFalse(self.path.exists())
+        self.drive_target(target, fault="locked")
+
+    def test_changed_program_keeps_inactive_final_without_target(self):
+        rows, _ = self.drive_target(dict(version=1, addresses=[5, 9], program="S9.Q5 := S9.I3;"),
+                                    fault="change")
+        self.assertNotIn("target_sha256", rows[-1])
+        self.assertIn("Ziel passt nicht", rows[-1]["message"])
+        self.assertTrue((self.path.parent / dp_runner._LOCK_NAME).exists())
+
+    @unittest.skipUnless(rust_scan.LIBRARY.is_file(), "Optionaler Rust-Kern fehlt")
+    def test_same_target_for_native_and_reference_shadow(self):
+        target = dict(version=1, addresses=[5, 9],
+                      program="".join(f"S9.Q{i} := S5.I{i} AND NOT S9.I{i};\n" for i in range(16)))
+        reference, _ = self.drive_target(target)
+        native, output = self.drive_target(target, flags=("--shadow", "--rust-scan"))
+        self.assertIn("Prüfbetrieb: Rust", output)
+        self.assertEqual(native, reference)
+
 
     def test_runner_reports_through_atomic_file_on_input_loss_and_shutdown(self):
         bus = FakeBus((5,))

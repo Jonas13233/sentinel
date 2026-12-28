@@ -6889,3 +6889,59 @@ test("Grafik-Stromfluss bleibt von ST-E/A, SFC-Laufstatus und Hardwareabfrage ge
   assert.ok(f.calls.every(({ method, path }) => method === "GET" && ["/api/state", "/api/hardware"].includes(path)));
   assert.deepEqual(await exportedProject(f), v5());
 });
+
+test("DP-Ziel: nur Kennung, Zeitpunkt und Stationsfolge ohne zusätzlichen Abruf", async () => {
+  const f = await fixture(), api = f.window.SentinelRunnerReport;
+  const digest = "ae".repeat(32);
+  const data = { ...timedReport(300), target_sha256: digest };
+  data.stations.push({ ...data.stations[0], address: 0 });
+  assert.equal(api.getTarget(), null);
+  const log = [];
+  api.subscribe(() => { throw new Error("Editor nicht verfügbar"); });
+  const unsubscribe = api.subscribe(() => log.push(api.getTarget()));
+  await f.hardware(data);
+  const value = api.getTarget();
+  assert.ok(Object.isFrozen(value) && Object.isFrozen(value.addresses));
+  assert.deepEqual(JSON.parse(JSON.stringify(value)), { timestamp: 300, digest, addresses: [5, 0] });
+  assert.equal(log.at(-1), value);
+  f.advance(2999);
+  await f.hardware(data);
+  assert.ok(api.getTarget());
+  f.advance(1, false);
+  assert.equal(api.getTarget(), null);
+  await f.hardware({ ...data, timestamp: 301 });
+  assert.ok(api.getTarget());
+  await f.hardware(dpReport(302));
+  assert.equal(log.at(-1), null);
+  assert.equal(f.$("hardware-details").hidden, false);
+  unsubscribe();
+  const length = log.length;
+  await f.hardware({ ...data, timestamp: 303 });
+  f.window.dispatchEvent(new Event("offline"));
+  assert.equal(log.length, length);
+  assert.equal(api.getTarget(), null);
+  assert.deepEqual(f.posts(), []);
+});
+
+test("DP-Ziel: kein Wiederaufleben nach Lücke, ungültigem Hash oder Widerspruch", async () => {
+  const f = await fixture(), api = f.window.SentinelRunnerReport;
+  const digest = "a".repeat(64);
+  let stamp = 400;
+  for (const bad of [null, 1, [], digest.toUpperCase(), digest.slice(1), digest + "\n", "z".repeat(64)]) {
+    await f.hardware({ ...dpReport(++stamp), target_sha256: bad });
+    assertNoHardware(f);
+    assert.equal(api.getTarget(), null);
+  }
+  await f.hardware({ ...dpReport(++stamp), active: false, stations: [], target_sha256: digest });
+  assertNoHardware(f);
+  for (const change of [{target_sha256: "b".repeat(64)}, {target_sha256: ""}, {},
+    { timestamp: null, active: false, stations: [], message: "Nicht lesbar." }]) {
+    const row = { ...timedReport(++stamp), target_sha256: digest };
+    await f.hardware(row);
+    assert.ok(api.getTarget());
+    await f.hardware({ ...timedReport(stamp), ...change });
+    assertNoHardware(f);
+    await f.hardware(row);
+    assert.equal(api.getTarget(), null);
+  }
+});

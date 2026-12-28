@@ -8,6 +8,7 @@ Busvalidierung bleiben reale Mehrstationen-Sollausgänge gesperrt.
 
 import argparse
 from contextlib import contextmanager, ExitStack
+import hashlib
 import json
 import math
 import os
@@ -17,7 +18,7 @@ import sys
 from tempfile import NamedTemporaryFile
 from time import monotonic, sleep, time
 
-from project_store import build_runtime
+from project_store import build_runtime, canonical_json
 from restart_lock import restart_lock
 from runner_shadow import ScanTiming, ShadowTrace
 
@@ -86,6 +87,10 @@ def decode_project(raw: bytes):
     runtime = build_runtime(obj)
     if runtime.uses_locals:
         raise ValueError(_VAR_UNSUPPORTED)
+    try:
+        runtime.program_text.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ValueError("V1-Zieltext enthält ungültige Unicode-Zeichen.") from exc
     return tuple(obj["addresses"]), runtime
 
 
@@ -340,6 +345,29 @@ def open_bus(port, addresses, *, stop_requested=lambda: False):
         yield bus
     finally:
         phy.close()
+
+
+def _status_writer(path, runtime):
+    """Nur für das geladene V1-CLI-Ziel, nicht für beliebige Simulatorprojekte."""
+    program = runtime.program_text
+    addresses = runtime.addresses
+    plan = runtime.stateless_assignments()
+    target = canonical_json(dict(version=1, addresses=addresses, program=program))
+    digest = hashlib.sha256(target).hexdigest()
+
+    def publish(status, *, final=False):
+        if (runtime.program_text is not program or runtime.addresses != addresses or
+                runtime.uses_locals or runtime.stateless_assignments() is not plan or
+                tuple(row["address"] for row in status["stations"]) != addresses):
+            reason = "Geladenes Runner-Ziel passt nicht zur Statusmeldung."
+            if final:
+                # Die alte laufende Meldung durch den inaktiven Abschluss
+                # ohne Zielbeleg ersetzen. Keine erneute Busfreigabe.
+                atomic_status(path, dict(status, message=f"{status['message']} {reason}"))
+            raise RunnerError(reason)
+        atomic_status(path, dict(status, target_sha256=digest))
+
+    return publish
 
 
 def atomic_status(path, status):
@@ -659,8 +687,7 @@ def main(argv=None):
                      (not status_path.is_file() or status_path.samefile(args.project)))):
                 raise ValueError("--status-file muss eine separate lokale .json-Datei sein.")
 
-            def publish(status):
-                atomic_status(status_path, status)
+            publish = _status_writer(status_path, runtime)
     except (OSError, ValueError, RecursionError) as exc:
         parser.error(str(exc))
 
@@ -692,6 +719,11 @@ def main(argv=None):
             if stopped:
                 raise RunnerError("Abbruchsignal vor Busöffnung.")
             arm()
+            if status_path is not None:
+                # Erst nach exklusivem Erwerb: Ein abgewiesener Parallelstart
+                # darf die Meldung des laufenden Prozesses nicht überschreiben.
+                atomic_status(status_path, dict(timestamp=time(), active=False, stations=[],
+                                                message="Neuer Startversuch · Buslauf nicht bestätigt."))
             if stopped:
                 raise RunnerError("Abbruchsignal vor Busöffnung. DP-Runner bleibt gesperrt.")
             try:
@@ -715,7 +747,7 @@ def main(argv=None):
             # Aufnahmezeitpunkt vor dem Schließen des Adapters.
             final_status["message"] = message
             try:
-                publish(final_status)
+                publish(final_status, final=True)
             except _FAILURES as exc:
                 if not code:
                     message += " DP-Runner bleibt gesperrt. Vor Ort prüfen."

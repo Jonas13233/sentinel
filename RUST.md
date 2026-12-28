@@ -487,6 +487,24 @@ bei 16/256 Python 184,27 → 185,03 und Rust 60,83 → 62,17. Die zusätzliche
 Prüfung vor dem Scan und die erweiterte Meldung machen die hier gemessenen
 Läufe etwas langsamer. Kein Vergleich von Pi- oder Buszeiten.
 
+Der [V1-Zielvergleich](PROFIBUS.md#geladenes-v1-ziel) verwendet vor der
+Busöffnung einmal `project_store.canonical_json` und `hashlib.sha256`, im
+Browser einmal WebCrypto je gewählter Vorschau. Die CLI prüft bei der
+Meldung weiterhin die Bindung an geladenen Text, Befehlsplan und Stationen.
+Eine zweite Serialisierung im Rust-Kern würde weder den Python-Betrieb
+abdecken noch Arbeit aus `Runtime.scan()` entfernen. Keine Änderung des
+Scankerns, keine Beschleunigung behauptet.
+
+Lokaler Vergleich mit `c0fbf24` am selben Speicherbus: je zehn wechselnde
+Blöcke à 256 Scans, Median in µs pro Runde. Alt: Status direkt in eine
+Liste. Neu: einmalige Bildung der Zielkennung pro Lauf und Prüfung bei
+jeder Meldung, statt `atomic_status` Übergabe an dieselbe Art Liste.
+Ohne Dateisystem und ohne Startmeldung vor Busöffnung: 1/1 Python
+8,49 → 8,69; 2/32 Python 32,47 → 32,69 und Rust 13,43 → 13,96;
+16/256 Python 270,25 → 269,98 und Rust 83,98 → 87,28. Überwiegend
+Mehrkosten; die kleine Gegenbewegung bei Python ist kein belastbarer
+Geschwindigkeitsgewinn.
+
 ## DP-Eingangsabbild und BOOL in einem Aufruf
 
 Im [Mischprofil](PROFIBUS.md#32-eingänge-offline-nachrechnen) prüft

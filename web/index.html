@@ -654,13 +654,20 @@ S5.Q0 := M.Aktiv;</code></pre>
             <h3 id="rm-check-title">Zieltext für den DP-Runner prüfen</h3>
             <p class="hint" id="rm-check-info">Nur nach Bestätigung erhält der Simulatorserver den vollständigen
               Busplan, ST-Quelltext, die Symbole und alle Bindungen, auch ungespeicherte Eingaben.
-              Die Vorschau speichert nichts und startet keinen Bus. Kein Vergleich mit einem installierten Projekt.</p>
+              Die Vorschau speichert nichts und startet keinen Bus. Den Zielvergleich wählen Sie danach separat.</p>
             <button type="button" id="rm-check" aria-describedby="rm-check-info" disabled>Am Simulatorserver prüfen</button>
             <p id="rm-check-status" role="status" aria-atomic="true" tabindex="-1"></p>
             <div id="rm-result" hidden>
               <p id="rm-stations"></p>
               <p id="rm-zero"></p>
               <pre id="rm-program" tabindex="0" aria-label="Geprüfter Zieltext V1"></pre>
+              <button id="rm-compare" type="button" aria-describedby="rm-compare-help" disabled>Mit DP-Meldung vergleichen</button>
+              <p class="hint" id="rm-compare-help">Vergleicht lokal die Stationsfolge und den V1-Zieltext mit der
+                letzten DP-Runner-Meldung. Der Vergleich folgt neuen Meldungen, solange die Vorschau gültig ist.
+                Kein Abgleich der Quelldatei oder Verdrahtung, kein Nachweis für RUN oder sichere Ausgänge.</p>
+              <p id="rm-comparison" role="status" aria-atomic="true" tabindex="-1"></p>
+              <p id="rm-comparison-time" class="hint"></p>
+              <p id="rm-target-digest" class="hint"></p>
             </div>
           </section>
         </div>

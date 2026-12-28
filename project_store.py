@@ -14,6 +14,11 @@ _GRAPH_LANGUAGES = {3: "KOP", 4: "FUP", 5: "SFC"}
 _GRAPH_VERSIONS = {language: version for version, language in _GRAPH_LANGUAGES.items()}
 
 
+def canonical_json(data):
+    """Einheitliche UTF-8-Darstellung für Zielvergleich und STOP-Konsole."""
+    return json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
 class _DuplicateJSONKey(ValueError):
     pass
 

@@ -106,6 +106,7 @@ function fixture(t, { project = draft(), currentPlan = plan(), realBus = false, 
     throw new Error(`Nicht erlaubter Zugriff: ${what}`);
   };
   const sourceState = controlled(null);
+  const hardware = controlled(null);
   function source(next, notify = true) {
     const snapshot = { project: next === null ? null : freeze(copy(next)), error: next === null ? "ST-Entwurf nicht verfügbar (Import oder Eingabe)." : null };
     for (const key of ["stations", "mode", "recipeToken", "stamp", "inputs", "outputs"]) {
@@ -159,6 +160,7 @@ function fixture(t, { project = draft(), currentPlan = plan(), realBus = false, 
   };
   const browser = Object.assign(new EventTarget(), globals, {
     document, Blob: FakeBlob, TextEncoder, TextDecoder, SentinelSimulatorSnapshot: sourceAdapter,
+    SentinelRunnerReport: { getTarget: hardware.get, subscribe: hardware.subscribe },
     confirm(message) {
       const expected = confirmations.shift() ?? optionalConfirm;
       if (!expected?.pattern.test(message)) return forbidden("Unerwartete Bestätigung")();
@@ -294,6 +296,7 @@ function fixture(t, { project = draft(), currentPlan = plan(), realBus = false, 
     return event.defaultPrevented || String(event.returnValue) !== "";
   }
   return { $, panel, document, rm, press, force, enabled, click, choose, tile, tiles, select, pick, source, bus, downloaded,
+    hardware: hardware.set, browser,
     count, rescue, warns, confirm(pattern, answer = true, during) { confirmations.push({ pattern, answer, during }); },
     apply() { optional(/übernehm|ersetz|verwerf|überschreib/i, () => press("apply")); },
     recheck() { optional(/prüf|aktivier|bestätig|verbind/i, () => press("recheck")); },
@@ -950,4 +953,88 @@ test("Runner-Prüfung: widersprüchliche Antworten, Abbruch und Syntaxfehler ohn
   assert.equal(f.rm("result").hidden, true);
   assert.equal(f.calls.length, 8 + badPrograms.length);
   assert.deepEqual(f.downloaded(0), mapping());
+});
+
+const exampleHash = "9a9288d6dd0c5066263d31e063b1c6f1d7b687e9b0a66da09f278c4c1d7ea29c";
+const exampleStatus = { addresses: [5, 9], timestamp: 1024, digest: exampleHash };
+async function checked(t, crypto) {
+  const f = checkFixture(t);
+  f.browser.crypto = crypto;
+  assert.equal(f.enabled("compare"), false);
+  f.check();
+  f.calls[0].resolve(f.reply(f.report));
+  await flush();
+  assert.equal(f.enabled("compare"), true);
+  assert.equal(f.rm("comparison").textContent, "");
+  return f;
+}
+
+test("V1-Ziel: lokal geprüfte Vorschau folgt nur vollständigen DP-Meldungen", async t => {
+  const f = await checked(t, { subtle: { digest(algorithm, bytes) {
+    assert.equal(algorithm, "SHA-256");
+    assert.equal(new TextDecoder().decode(bytes), '{"addresses":[5,9],"program":"S9.Q5 := S9.I3;\\n","version":1}');
+    return require("node:crypto").createHash("sha256").update(bytes).digest();
+  } } });
+  const message = () => f.rm("comparison").textContent;
+  f.press("compare");
+  await flush();
+  assert.match(message(), /Kein aktueller/);
+  assert.ok(f.rm("target-digest").textContent.endsWith(exampleHash));
+  f.hardware(exampleStatus);
+  assert.match(message(), /stimmt mit/);
+  assert.match(f.rm("comparison-time").textContent, /1970-01-01T00:17:04/);
+  f.hardware({ ...exampleStatus, addresses: [9, 5] });
+  assert.match(message(), /Stationsfolge verschieden/);
+  f.hardware({ ...exampleStatus, digest: "0".repeat(64) });
+  assert.match(message(), /Zielprüfsumme verschieden/);
+  assert.equal(f.rm("comparison").dataset.error, "true");
+  f.hardware(null);
+  assert.match(message(), /Kein aktueller/);
+  assert.equal(f.rm("comparison-time").textContent, "");
+  f.hardware(exampleStatus);
+  assert.match(message(), /stimmt mit/);
+  f.select("Q5", "Lampe");
+  f.press("remove");
+  f.hardware(exampleStatus);
+  assert.equal(message(), "");
+  assert.equal(f.rm("target-digest").textContent, "");
+  assert.equal(f.calls.length, 1);
+});
+
+test("V1-Ziel: laufender Digest hält weder DP-Stand noch überholte Quelle fest", async t => {
+  for (const change of ["source", "plan", "new", "expired", "different"]) {
+    let finish;
+    const f = await checked(t, { subtle: { digest: () => new Promise(resolve => { finish = resolve; }) } });
+    f.hardware(exampleStatus);
+    f.press("compare");
+    if (change === "source") f.source(null, false);
+    if (change === "plan") f.bus(null);
+    if (change === "new") f.check();
+    if (change === "expired") f.hardware(null);
+    if (change === "different") f.hardware({ ...exampleStatus, digest: "f".repeat(64) });
+    finish(Buffer.from(exampleHash, "hex"));
+    await flush();
+    const message = f.rm("comparison").textContent;
+    if (change === "expired") assert.match(message, /Kein aktueller/);
+    else if (change === "different") assert.match(message, /weicht ab/);
+    else assert.equal(message, "");
+    assert.equal(f.calls.length, change === "new" ? 2 : 1);
+  }
+});
+
+test("V1-Ziel: kein positives Ergebnis ohne SHA-256 oder bei ungültiger Vorschau", async t => {
+  const f = await checked(t);
+  f.hardware(exampleStatus);
+  f.press("compare");
+  assert.match(f.rm("comparison").textContent, /SHA-256 fehlt/);
+  f.browser.crypto = { subtle: { digest: async () => new Uint8Array(31) } };
+  f.press("compare");
+  await flush();
+  assert.match(f.rm("comparison").textContent, /fehlgeschlagen/);
+  f.check();
+  f.report.target.extra = true;
+  f.calls[1].resolve(f.reply(f.report));
+  await flush();
+  assert.equal(f.enabled("compare"), false);
+  assert.equal(f.rm("comparison").textContent, "");
 });

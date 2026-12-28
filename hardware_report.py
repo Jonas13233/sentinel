@@ -1,6 +1,7 @@
 """Passive Sicht auf genau die lokale Statusdatei des DP-Runners."""
 
 import math
+import re
 import time
 
 from project_store import parse_project_json
@@ -65,6 +66,11 @@ def read_hardware_report(path):
         message.encode("utf-8")  # Keine isolierten Surrogate aus JSON-Escapes.
         stations = _stations(data["stations"])
         extra = {}
+        if "target_sha256" in data:
+            digest = data["target_sha256"]
+            if not stations or type(digest) is not str or not re.fullmatch("[0-9a-f]{64}", digest):
+                raise ValueError()
+            extra["target_sha256"] = digest
         if "scan_timing" in data:
             timing = _scan_timing(data["scan_timing"])
             if not stations or (active and not timing["scans"]):

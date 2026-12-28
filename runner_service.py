@@ -7,6 +7,7 @@ import secrets
 import sys
 from typing import NamedTuple
 
+from project_store import canonical_json
 from project_versions import read_regular_file
 from runner_preview import MAX_MAP_BYTES, format_report, preview
 
@@ -22,10 +23,6 @@ class _Offer(NamedTuple):
     path: Path
     source: bytes
     checked: bytes
-
-
-def canonical_json(data):
-    return json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
 
 def _read(path):

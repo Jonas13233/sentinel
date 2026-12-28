@@ -101,6 +101,34 @@ aktive Sollausgänge) und `multi_station`. Bei ungültigem Entwurf: 400 mit
 `error`, bei ST-Prüffehlern ggf. zusätzlich `diagnostic`. Kein Änderungs-,
 Start- oder Upload-Endpunkt zum Prüfstand.
 
+## V1-Ziel mit der DP-Meldung vergleichen
+
+Nach erfolgreicher Vorschau auf **Mit DP-Meldung vergleichen** klicken.
+Der Browser braucht WebCrypto (SHA-256 in einem sicheren Kontext). Auf einer
+unverschlüsselten LAN-Seite kann die Funktion deshalb fehlen. Kein Versand
+an einen Ersatzdienst: Die Vorschau bleibt auch ohne Vergleich lesbar.
+
+Der Vergleich nutzt die vorhandene [lokale Runner-Meldung](PROFIBUS.md#lokale-runner-meldung-lesen).
+Der Klick sendet nichts, liest keine Signalwerte und fordert keine weitere
+Meldung an. Beispiel für die obige Zuordnung mit Stationen **5, 9**:
+
+- **Ziel stimmt überein:** Für `S9.Q5 := S9.I3;` mit abschließendem LF lautet
+  der Zielhash `9a9288d6dd0c5066263d31e063b1c6f1d7b687e9b0a66da09f278c4c1d7ea29c`.
+  Die STOP-Konsole unten verwendet für **Runner-Ziel** denselben Vergleichswert.
+- **Ziel weicht ab:** Bei **9, 5** ist die Stationsfolge verschieden.
+  Bei **5, 9** und `S9.Q5 := NOT S9.I3;` ist die Zielprüfsumme verschieden.
+  Auch ein zusätzlicher Kommentar oder ein fehlender Zeilenumbruch reicht aus.
+- **Kein aktueller V1-Zielstand:** Es gibt keinen verwertbaren Beleg,
+  etwa bei einer alten Dateiversion, einem Lesefehler oder abgelaufenen Daten.
+  Der Vorschauhash allein ist kein positives Ergebnis.
+
+Die Anzeige folgt den neuen Meldungen. Bei Änderung der Quellen, der Links
+oder einer neuen Prüfung erlischt der Vergleich. Die angegebene UTC-Zeit
+gehört zur Meldung, nicht zum Klick. Auch der inaktive Abschluss kann ein
+passendes geladenes Ziel melden. Das beweist weder RUN noch die Identität
+von Zuordnungsdatei, Quellprojekt, RAM-Installation oder physischem Aufbau.
+Die Meldung ist nicht authentifiziert. Keine Freigabe und kein Startbefehl.
+
 ## Lokalen RAM-Stand vergleichen
 
 Die **Projektkonsole** läuft unabhängig vom Browser im lokalen Terminal.

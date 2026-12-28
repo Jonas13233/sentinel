@@ -1214,9 +1214,10 @@ Im Simulator **Hardwarediagnose · Nur Anzeige** öffnen. Nicht mit dem
 separaten HTTPS-Prüfstand verwechseln. Die Option `--hardware-status` des
 Simulators muss auf dieselbe lokale Datei zeigen wie `--status-file` des
 Runners. Nur ein vertrauenswürdiger Schreiber und ein geschützter Ordner:
-Die Datei ist **nicht authentifiziert** und enthält keine Projektkennung.
-Keine Zuordnung zum gerade geöffneten ST-Entwurf. Aus der Diagnose kann
-weder ein Start noch ein STOP ausgelöst werden.
+Die Datei ist **nicht authentifiziert**. Keine automatische Zuordnung zum
+geöffneten ST-Entwurf. Aus der Diagnose kann weder ein Start noch ein STOP
+ausgelöst werden. Ein [separater Zielvergleich](KANALZUORDNUNG.md#v1-ziel-mit-der-dp-meldung-vergleichen)
+ist erst nach Prüfung der Kanalzuordnung möglich.
 
 - **DP-Status nicht bestätigt**: keine verwertbare Meldung. Keine Aussage über
   Betrieb, Stillstand, Nulltransfer oder Spannung. Stationswerte und
@@ -1237,7 +1238,7 @@ Der Simulator liest für `GET /api/hardware` eine reguläre UTF-8-JSON-Datei
 bis 65 536 Byte (Linux mit vertrauenswürdigem procfs, kein symbolischer Link
 am Endpunkt). Er prüft Zeitstempel, Freigabe, Meldung und jede Station:
 eindeutige Adresse 0–125 außer Master 2, zwei U16-Wörter und boolesches
-Online-Feld. Alte Meldungen ohne `scan_timing` bleiben auch mit leerer
+Online-Feld. Alte Meldungen ohne `scan_timing` und `target_sha256` bleiben auch mit leerer
 Stationsliste lesbar, dann ohne Statistik. Unbekannte Hauptfelder werden
 nicht durchgereicht. Doppelte JSON-Schlüssel, ungültige Zeilen, Lesefehler,
 zukünftige oder zu alte Zeitstempel ergeben keine Teilanzeige. Bei fehlender
@@ -1248,11 +1249,38 @@ Bei sichtbarer Seite fragt der Browser etwa jede Sekunde nach. Das Alter
 der **Meldung** wird serverseitig auf ganze Millisekunden aufgerundet.
 Ab 3000 ms einschließlich der Zeit seit Beginn des GET wird die Anzeige
 verworfen. Wiederholungen desselben Zeitstempels verlängern die Frist nicht;
-bei Widerspruch oder Rücksprung ist ein neuerer Zeitstempel erforderlich.
+bei Widerspruch, Leselücke oder Rücksprung ist ein neuerer Zeitstempel erforderlich.
 Seitenwechsel oder ein Offline-Ereignis entwerten ausstehende Antworten.
 Wird JavaScript angehalten, kann die Anzeige erst bei erneuter Ausführung
 reagieren. Die Anzeige ersetzt weder die 300-ms-Eingangsüberwachung des
 Runners noch den Watchdog oder eine unabhängige Abschaltung.
+
+### Geladenes V1-Ziel
+
+Bei konfigurierter Statusdatei ersetzt der feste Runner die alte Meldung
+nach Erwerb der Wiederanlaufsperre und vor der Busöffnung durch **Neuer
+Startversuch · Buslauf nicht bestätigt**, noch ohne Ziel und Stationsdaten.
+Scheitert dieses Schreiben, öffnet er den Adapter nicht. Ein bereits an der
+Sperre abgewiesener Start verändert die Datei nicht. Bis zum nächsten GET
+kann im Browser noch der vorige Stand stehen.
+
+Die Laufmeldungen und der Abschluss enthalten `target_sha256` für das
+beim Start geladene Ziel. Die CLI berechnet den Wert einmal aus dem
+geprüften Programm im Speicher, nicht durch erneutes Lesen der Datei.
+SHA-256 über kompaktes UTF-8-JSON, keine zusätzliche Schlusszeile,
+Feldfolge `addresses`, `program`, `version` (1). Die Stationsreihenfolge
+zählt. Bei der Übernahme werden CRLF und CR im ST zu LF, sonst bleibt
+der Text einschließlich Leerraum und Kommentaren erhalten. Isolierte
+Unicode-Surrogate sind auch ohne Statusdatei kein gültiger Zieltext.
+Der Status enthält nicht den Programmtext. Kurze bekannte Programme
+lassen sich am Hash wiedererkennen. Statuszugriff entsprechend schützen.
+
+Ist das optionale Feld vorhanden, sind genau 64 kleine Hexadezimalzeichen
+und mindestens eine Station erforderlich. Fehler verwerfen die Meldung
+insgesamt. Passt das geladene Ziel nicht mehr zum Abschluss, wird dieser
+ohne Zielkennung als Fehler gemeldet. Bei Schreibfehlern kann eine alte
+Datei verbleiben. Der Hash sagt nichts über die Betriebsart: Auch im
+Nullbetrieb ohne ST-Ausführung kann er mit der Vorschau übereinstimmen.
 
 ### Scan-Startabstände im bisherigen Lauf
 

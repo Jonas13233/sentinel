@@ -11,6 +11,8 @@ SENTINEL soll einen Raspberry Pi 4 zur programmierbaren Steuerung für dezentral
   Die [Hardwarediagnose](PROFIBUS.md#lokale-runner-meldung-lesen) liest nur
   die letzte lokale DP-Runner-Meldung. Sie zeigt auch Minimum, Mittelwert und
   Maximum der Scan-Startabstände des bisherigen Laufs, sofern gemeldet.
+  Nach der V1-Vorschau lässt sich das [gemeldete Runner-Ziel vergleichen](KANALZUORDNUNG.md#v1-ziel-mit-der-dp-meldung-vergleichen).
+  Das startet keinen Bus und bestätigt keine Programmausführung.
   Fehlende oder veraltete Daten bedeuten
   **nicht bestätigt**, nicht „Ausgänge AUS“.
 

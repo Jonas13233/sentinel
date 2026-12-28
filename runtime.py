@@ -1456,6 +1456,11 @@ class Runtime:
     def addresses(self) -> tuple[int, ...]:
         return self._addresses
 
+    @property
+    def program_text(self) -> str:
+        """Geladener ST-Text ohne Prozessabbild; bei Grafik leer."""
+        return self._program
+
     def station_words(self) -> tuple[tuple[int, int, int], ...]:
         """Kopiert gehaltenes IW und Soll-QW aller Stationen unter externer Sperre."""
         return tuple((address, self._inputs[address], self._outputs[address])

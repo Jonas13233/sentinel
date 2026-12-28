@@ -72,7 +72,7 @@
 
   function matchingReport(data, doc) {
     const addresses = doc.plan.stations.map(({ address }) => address);
-    if (data?.target?.version !== 1 || !same(data.target.addresses, addresses)
+    if (data?.target?.version !== 1 || Object.keys(data.target).length !== 3 || !same(data.target.addresses, addresses)
         || data.multi_station !== (addresses.length > 1)
         || typeof data.target.program !== "string" || !data.target.program.trim()
         || data.target.program.length > 65536
@@ -100,6 +100,7 @@
     const apply = $("apply"), cancel = $("cancel"), fresh = $("new"), recheck = $("recheck");
     const save = $("download"), rescue = $("rescue"), work = $("work"), locked = $("locked");
     const check = $("check"), checkStatus = $("check-status");
+    const compare = $("compare"), comparison = $("comparison"), runner = browser.SentinelRunnerReport;
 
     function setText(node, text) {
       if (node.textContent !== text) node.textContent = text;
@@ -137,6 +138,7 @@
     let confirming = false;
     let pending = null; // Identität dieses Tickets bindet Lesen und Vorschau an genau einen Vorgang.
     let checking = null;
+    let checkedTarget = null;
     let baseline = new Map();
     let dirty = false;
     let selected = null;
@@ -171,6 +173,11 @@
 
     function clearCheck() {
       checking = null;
+      checkedTarget = null;
+      compare.disabled = true;
+      report(comparison, "");
+      setText($("comparison-time"), "");
+      setText($("target-digest"), "");
       $("result").hidden = true;
       for (const field of ["program", "zero", "stations"]) setText($(field), "");
       report(checkStatus, "");
@@ -434,6 +441,12 @@
           report(checkStatus, "Prüfung fehlgeschlagen: " + reason, true);
           return;
         }
+        // Gleiche Feldreihenfolge wie canonical_json in der STOP-Konsole.
+        const { addresses, program } = data.target;
+        const bytes = new TextEncoder().encode(JSON.stringify({ addresses, program, version: 1 }));
+        if (bytes.length > 65536) throw new Error("V1-Ziel zu groß.");
+        checkedTarget = { bytes, addresses: addresses.slice() };
+        compare.disabled = false;
         setText($("stations"), "DP-Stationen: " + data.target.addresses.join(", ")
           + (data.multi_station ? " · Reale Nichtnull-Ausgaben für mehrere Stationen gesperrt." : ""));
         report($("zero"), data.starts_on.length
@@ -450,6 +463,60 @@
           checking = null;
           updateControls();
         }
+      }
+    });
+
+    function renderComparison() {
+      if (!checkedTarget?.digest) return;
+      sync();
+      if (!checkedTarget?.digest) return;
+      setText($("comparison-time"), "");
+      try {
+        const current = runner.getTarget();
+        if (!current) {
+          report(comparison, "Kein aktueller V1-Zielstand gemeldet. Vergleich wartet auf eine neue DP-Meldung.");
+          return;
+        }
+        const stamp = new Date(current.timestamp * 1000).toISOString();
+        const ordered = same(checkedTarget.addresses, current.addresses);
+        const equal = ordered && checkedTarget.digest === current.digest;
+        report(comparison, equal ? "V1-Ziel stimmt mit der DP-Meldung überein."
+          : ordered ? "V1-Ziel weicht ab. Stationsfolge gleich, Zielprüfsumme verschieden."
+            : "V1-Ziel weicht ab. Stationsfolge verschieden.", !equal);
+        setText($("comparison-time"), "DP-Meldung (UTC): " + stamp);
+      } catch {
+        report(comparison, "DP-Meldung nicht vergleichbar.", true);
+      }
+    }
+
+    compare.addEventListener("click", async () => {
+      sync();
+      if (!editable() || !checkedTarget || compare.disabled || confirming) return;
+      if (!runner || typeof runner.getTarget !== "function" || typeof runner.subscribe !== "function") {
+        report(comparison, "Lokale DP-Meldung nicht verfügbar.", true);
+        return;
+      }
+      if (!browser.crypto?.subtle) {
+        report(comparison, "Lokales SHA-256 fehlt. Vergleich benötigt einen sicheren Browserkontext.", true);
+        return;
+      }
+      const ticket = checkedTarget;
+      report(comparison, "Zielprüfsumme wird lokal berechnet …");
+      comparison.focus();
+      compare.disabled = true;
+      try {
+        const bytes = await browser.crypto.subtle.digest("SHA-256", ticket.bytes);
+        sync();
+        if (checkedTarget !== ticket) return;
+        const hash = new Uint8Array(bytes);
+        if (hash.length !== 32) throw new Error("Ungültige Prüfsumme.");
+        ticket.digest = Array.from(hash, byte => byte.toString(16).padStart(2, "0")).join("");
+        setText($("target-digest"), "Vorschau SHA-256: " + ticket.digest);
+        renderComparison();
+      } catch {
+        if (checkedTarget !== ticket) return;
+        compare.disabled = false;
+        report(comparison, "Lokale Zielprüfung fehlgeschlagen.", true);
       }
     });
 
@@ -548,6 +615,7 @@
 
     bus.onDiagnosisPlanChange(sync);
     source.subscribe(sync);
+    runner?.subscribe?.(renderComparison);
     sync();
   }
 

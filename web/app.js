@@ -2465,7 +2465,38 @@ projectFile.addEventListener("change", async () => {
   }
 });
 
+// Für den Zielvergleich ausschließlich die Identität derselben Meldung
+// freigeben. Kein zweiter GET, keine Prozesswörter, kein eigener Zeitgeber.
+const runnerReportListeners = new Set();
+
+window.SentinelRunnerReport = Object.freeze({
+  getTarget() {
+    const sample = lastHardwareReport;
+    if (hardwareExpiry === null || !sample?.target || sample.invalid || !simulatorPageVisible()
+        || !hardwareRemaining(sample)) return null;
+    return sample.target;
+  },
+  subscribe(listener) {
+    if (typeof listener !== "function") throw new TypeError("Ein Listener muss eine Funktion sein.");
+    runnerReportListeners.add(listener);
+    return () => runnerReportListeners.delete(listener);
+  },
+});
+
+function notifyRunnerReport() {
+  for (const listener of runnerReportListeners) {
+    try { listener(); } catch { /* Die passive Diagnose bleibt unabhängig vom Editor. */ }
+  }
+}
+
+function hardwareRemaining(sample) {
+  const ms = Math.min(sample.deadline - performance.now(), sample.wallDeadline - Date.now());
+  return ms > 0 && ms <= hardwareLifetime ? ms : 0;
+}
+
 function clearHardware(message = "Keine aktuelle Busmeldung.") {
+  // Nach einer Lücke auch die letzte Zielidentität nicht wiederbeleben.
+  if (lastHardwareReport) lastHardwareReport.invalid = true;
   if (hardwareExpiry !== null) clearTimeout(hardwareExpiry);
   hardwareExpiry = null;
   setText(byId("hardware-status"), "DP-Status nicht bestätigt.");
@@ -2473,6 +2504,7 @@ function clearHardware(message = "Keine aktuelle Busmeldung.") {
   for (const id of ["hardware-timestamp", "hardware-summary", "hardware-stations"]) setText(byId(id), "");
   showHardwareTiming(null);
   byId("hardware-details").hidden = true;
+  notifyRunnerReport();
 }
 
 function invalidateHardware() {
@@ -2533,8 +2565,8 @@ function recheckHardware() {
 
 function expireHardware(sample, schedule = true) {
   if (lastHardwareReport !== sample) return;
-  const remaining = Math.min(sample.deadline - performance.now(), sample.wallDeadline - Date.now());
-  if (!(remaining > 0 && remaining <= hardwareLifetime)) {
+  const remaining = hardwareRemaining(sample);
+  if (!remaining) {
     sample.invalid = true;
     clearHardware();
     return;
@@ -2550,7 +2582,6 @@ async function pollHardware() {
   try {
     const data = await requestJSON("hardware");
     if (hardwareReading !== read || !simulatorPageVisible()) return;
-    read.timestamp = data?.timestamp;
     if (typeof data?.active !== "boolean" || !Array.isArray(data.stations)
         || data.stations.length > 125 || typeof data.message !== "string") {
       throw new Error("Ungültige Diagnoseantwort");
@@ -2561,8 +2592,16 @@ async function pollHardware() {
         || performance.now() < read.start || Date.now() < read.wall) return clearHardware();
     const rows = hardwareRows(data.stations);
     const timing = hardwareTiming(data);
+    let target = null;
+    if (Object.hasOwn(data, "target_sha256")) {
+      const digest = data.target_sha256;
+      if (!rows.length || typeof digest !== "string" || digest.length !== 64 || /[^0-9a-f]/.test(digest)) {
+        throw new Error("Ungültige Zielprüfsumme.");
+      }
+      target = Object.freeze({ digest, timestamp, addresses: Object.freeze(data.stations.map(row => row.address)) });
+    }
     const sample = {
-      timestamp, content: JSON.stringify([data.active, data.message, rows, timing]),
+      timestamp, target, content: JSON.stringify([data.active, data.message, rows, timing, target?.digest]),
       deadline: read.start + hardwareLifetime - age, wallDeadline: read.wall + hardwareLifetime - age,
     };
     const prior = lastHardwareReport;
@@ -2587,12 +2626,10 @@ async function pollHardware() {
     setText(byId("hardware-stations"), rows.join("\n") || "Keine Stationen gemeldet.");
     showHardwareTiming(timing);
     byId("hardware-details").hidden = false;
+    notifyRunnerReport();
     expireHardware(sample, false);
   } catch {
-    if (hardwareReading === read) {
-      if (lastHardwareReport && read.timestamp === lastHardwareReport.timestamp) lastHardwareReport.invalid = true;
-      clearHardware("Hardwarediagnose nicht verfügbar.");
-    }
+    if (hardwareReading === read) clearHardware("Hardwarediagnose nicht verfügbar.");
   } finally {
     if (hardwareReading === read) hardwareReading = null;
   }

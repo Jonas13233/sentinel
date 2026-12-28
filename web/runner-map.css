@@ -64,7 +64,10 @@
 .simulator .rm-links:empty { display: none; }
 .simulator .rm-links li + li { margin-block-start: .2rem; }
 .simulator #rm-preview { padding-block-start: .4rem; border-block-start: 1px solid var(--edge); }
-.simulator :is(#rm-status, #rm-file-status, #rm-check-status, #rm-zero)[data-error="true"] {
+.simulator #rm-compare { min-height: 2.75rem; margin-block: .4rem; }
+.simulator #rm-comparison:not(:empty) { margin-top: .5rem; font-weight: 700; }
+.simulator #rm-target-digest { font-family: var(--mono); overflow-wrap: anywhere; }
+.simulator :is(#rm-status, #rm-file-status, #rm-check-status, #rm-zero, #rm-comparison)[data-error="true"] {
   padding: .35rem .55rem;
   border: 1px solid #b37785;
   border-radius: .25rem;
