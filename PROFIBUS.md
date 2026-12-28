@@ -2527,6 +2527,12 @@ und identischer geordneter Stationsplan Pflicht. Nur die neuen SFC-Werte
 tragen das Präfix `SFC #`. Keine Übernahme und kein Beleg dafür, dass die
 Kette auf der Anlage ausgeführt wurde.
 
+Optional mit `--diagramm ORDNER` eine [lokale Diagrammdatei](SFC.md#zeitdiagramm-der-sfc-probe)
+anlegen. Sie enthält ST-Original und Prozessdaten. Die Speicherbestätigung
+mit Datei-SHA-256 und Exit 0 der Probe sind zusätzlich zum erfolgreichen
+Abschluss des ursprünglichen Mischprofilversuchs erforderlich. Der Browser
+vergleicht die beiden Rechnungen, nicht den Ausgang mit einer Rückmeldung.
+
 ### Rückmeldeeingang mit der Nullvorgabe vergleichen
 
 Im Mischprofil-Prüfbetrieb ist die Vorgabe für alle Ausgänge **Null**.

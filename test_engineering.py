@@ -23,7 +23,7 @@ CONFLICT = {"error": "Serverprojekt wurde inzwischen geändert."}
 EPOCH_CONFLICT = {"error": "RUN-Epoche fehlt oder ist nicht mehr aktuell."}
 HMI_ASSETS = ("/hmi-model.js", "/hmi-panel.js", "/hmi.css")
 RUNNER_MAP_ASSETS = ("/runner-map.js", "/runner-map-panel.js", "/runner-map.css")
-PROFILE_ASSETS = ("/profile-history.js", "/dp-profile.js", "/dp-profile.css")
+PROFILE_ASSETS = ("/profile-history.js", "/dp-profile.js", "/dp-profile.css", "/sfc-history.js")
 RECIPE_ASSETS = ("/recipe-model.js", "/recipes.js", "/recipes.css")
 
 
@@ -276,6 +276,7 @@ class EngineeringHTTPTest(unittest.TestCase):
                     self.assertEqual(paths.count(path), 1, path)
                 required_scripts = ("/app.js", "/bus-plan.js", "/bus-panel.js", "/io-map.js",
                                     HMI_ASSETS[0], *RUNNER_MAP_ASSETS[:2], *PROFILE_ASSETS[:2],
+                                    "/sfc-history.js", "/profile-map.js",
                                     HMI_ASSETS[1], *RECIPE_ASSETS[:2])
                 self.assertEqual([script for script in scripts if script[0] in required_scripts],
                                  [(path, True) for path in required_scripts])

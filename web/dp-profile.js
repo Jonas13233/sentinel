@@ -98,6 +98,15 @@
     return {doc, receipt};
   }
 
+  async function originalProfile(raw, bus, line, subtle) {
+    const doc = decode(raw, bus);
+    const receipt = receiptFields(line);
+    if (!receipt.checksum || !doc.program.trim() ||
+        await hash(raw, subtle) !== receipt.source || await hash(canonicalProfile(doc), subtle) !== receipt.target)
+      throw Error("V2-Laufzeile und ST-Original stimmen nicht überein.");
+    return {doc, receipt};
+  }
+
   async function compareStand(text, doc, subtle) {
     const match = typeof text === "string" && text.length <= 190 &&
       /^SENTINEL-MISCHSTAND 1 ([0-9a-f]{32}) ([0-9a-f]{64}) ([0-9a-f]{64})(?:\r?\n)?$/.exec(text);
@@ -991,6 +1000,7 @@
     return Object.freeze({
       encode,
       recordedExport,
+      originalProfile,
       getPlan() {
         if (importing || confirming) throw Error("Mischprofil-Auswahl noch nicht abgeschlossen.");
         const doc = draft();
@@ -1007,7 +1017,7 @@
     });
   }
 
-  const api = Object.freeze({ encode, decode, recordedExport, results, compareReceipt, compareStand, compareService, compareDiagnosis, directLink, mount, mountReader });
+  const api = Object.freeze({ encode, decode, recordedExport, originalProfile, results, compareReceipt, compareStand, compareService, compareDiagnosis, directLink, mount, mountReader });
   if (typeof module === "object" && module.exports) module.exports = api;
   else {
     const root = document.getElementById("dp-profile");

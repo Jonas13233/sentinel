@@ -3718,6 +3718,7 @@ async function kopMappingPanel({fup = false, sfc = false} = {}) {
   const listeners = [];
   document.createElementNS = (ns, tag) => document.createElement(tag);
   const draft = {getPlan:()=>structuredClone(plan),onChange:fn=>listeners.push(fn),
+    originalProfile:require("./web/dp-profile.js").originalProfile,
     recordedExport:require("./web/dp-profile.js").recordedExport};
   const notify = (type="plan")=>listeners.forEach(fn=>fn(type));
   pm.mount(document.getElementById("mp-map"),draft,browser);
@@ -6377,6 +6378,204 @@ test("SFC-Kanaldatei: nur benutzte Aliase und beide Transitionen mit Pegel", asy
 });
 
 const sfcMappingPanel = () => kopMappingPanel({sfc:true});
+
+const diagramExample = () => {
+  const sha = value=>require("node:crypto").createHash("sha256").update(value).digest("hex");
+  const document = {format:"sentinel-sfc-probe",
+    history:readFileSync(join(__dirname,"examples","schrittkette.verlauf-v2.txt"),"utf8"),
+    mapping_sha256:sha(sfcMapChannels), profile:readFileSync(join(__dirname,"examples","mischprofil.shadow.json"),"utf8"),
+    project_sha256:sha(sfcMapExample),
+    rows:[[1,2,[0,0,null]],[2,2,[0,32768,null]],[2,4,[0,32768,null]],[4,1,[8,0,null]],
+      [1,3,[0,0,null]],[3,4,[0,1,null]],[4,4,[8,0,null]]],version:1};
+  return {document,sha};
+};
+
+async function diagramPanel() {
+  const panel = await sfcMappingPanel();
+  const {field,pick} = panel;
+  assert.ok(field("sd"),"SFC-Zeitdiagramm fehlt");
+  await pick("source-sfc",sfcMapExample);
+  assert.ok(field("sd").hidden);
+  await pick("file",sfcMapChannels);
+  assert.ok(!field("sd").hidden);
+  const {document,sha} = diagramExample();
+  const show = async (value=JSON.stringify(document),digest=sha(value))=>{
+    await pick("sd-file",value);
+    field("sd-hash").value = digest;
+    field("sd-hash").dispatchEvent(new Event("input"));
+    field("sd-read").click();
+    await flush();
+    return field("sd-status").textContent;
+  };
+  return {...panel,data:document,sha,show};
+}
+
+test("SFC-Diagramm: Originalprofil, V2, Schrittfolge und getrennte Rechenwerte", async ()=>{
+  const {field,edit,requests,show,data,sha,f} = await diagramPanel();
+  const digest = sha(JSON.stringify(data));
+  assert.equal(digest,"ac1c045cd92aee4bad0d9a2ced7c6608401e9d5337c53f92e3dced58b13a7244");
+  const status = await show(JSON.stringify(data),digest.toUpperCase());
+  assert.equal(field("sd-view").hidden,false,status);
+  assert.match(status,/0000000000000004/);
+  assert.match(field("sd-values").textContent,/#1 Start → #2 Linksweg/);
+  assert.match(field("sd-values").textContent,/S7\.I31 = 1/);
+  edit("sd-round","1");
+  assert.match(field("sd-values").textContent,/\+40,000001 ms/);
+  assert.match(field("sd-values").textContent,/S6\.Q15 · ST-Bericht = 0 · SFC-Probe = 1/);
+  assert.equal(field("sd-chart").querySelectorAll("circle").length,28);
+  assert.equal(field("sd-chart").querySelectorAll("path").length,0,"keine erfundenen Zwischenpegel");
+  assert.deepEqual(requests,[]);
+  assert.deepEqual(f.posts(),[]);
+});
+
+test("SFC-Diagramm: abgebrochene Auswahl behält fertigen Vergleich, Übernahme löscht ihn", async ()=>{
+  const {field,edit,pick,show,browser} = await diagramPanel();
+  await show();
+  edit("sd-round","3");
+  const check = () => {
+    assert.ok(!field("sd").hidden && !field("sd-view").hidden);
+    assert.equal(field("sd-round").value,"3");
+    assert.equal(field("sd-hash").value.length,64);
+    assert.match(field("sd-values").textContent,/#4 Ende → #1 Start/);
+  };
+  check();
+  field("load").click();
+  check();
+  browser.yes=false;
+  await pick("file",sfcMapChannels);
+  await pick("source-sfc",sfcMapExample);
+  check();
+  browser.yes=true;
+  await pick("file",sfcMapChannels);
+  assert.ok(field("sd-view").hidden);
+  assert.equal(field("sd-hash").value,"");
+  assert.equal(field("sd-chart").children.length,0);
+});
+
+test("SFC-Diagramm: V2, Originalprofil, Projektbytes, Zuordnung und vollständige Zeilen sind Pflicht", async ()=>{
+  const {field,show,data} = await diagramPanel();
+  await show();
+  assert.ok(!field("sd-view").hidden);
+  for (const change of [
+    doc=>doc.format="sentinel-dp-shadow", doc=>doc.version=true, doc=>doc.more=1,
+    doc=>doc.profile+=" ", doc=>doc.profile=doc.profile.replace("I31","I30"),
+    doc=>doc.history=doc.history.replace("IW=1","IW=3"),
+    doc=>doc.history=doc.history.replace("LAUF 2","LAUF 1").replace(/ [0-9a-f]{64}\n?$/,""),
+    doc=>doc.history=doc.history.slice(doc.history.indexOf("#2")),
+    doc=>doc.rows.pop(), doc=>doc.rows.push(doc.rows[0]), doc=>doc.rows[2]=true,
+    doc=>doc.project_sha256="0".repeat(64), doc=>doc.mapping_sha256="0".repeat(64),
+    doc=>doc.rows[0][0]=2, doc=>doc.rows[0][1]=3, doc=>doc.rows[6][1]=1,
+    doc=>doc.rows[5][1]=3, doc=>doc.rows[3][2][0]=1, doc=>doc.rows[5][2][1]=true,
+    doc=>doc.rows[6][2][2]=0, doc=>doc.rows[5][2].push(null),
+    doc=>doc.rows[1][1]=4, doc=>doc.rows[6].push("Fremd")
+  ]) {
+    const next=structuredClone(data);
+    change(next);
+    await show(JSON.stringify(next));
+    assert.equal(field("sd-status").dataset.error,"true",String(change));
+    assert.ok(field("sd-view").hidden && !field("sd-values").textContent);
+    assert.equal(field("sd-chart").children.length,0);
+    assert.equal(field("sd-st").textContent,"");
+  }
+  for(const key of ['"version":1,"version":1','"version":1.0','"version":1e0'])
+    assert.match(await show(JSON.stringify(data).replace('"version":1}',key+'}')),/JSON|Ganzzahl|doppelt/);
+});
+
+test("SFC-Diagramm: Datei einmal und erst mit SHA lesen, kein ungeprüfter Rückfall",async ()=>{
+  const {field,show,data,sha,browser,pick} = await diagramPanel();
+  const raw=Buffer.from(JSON.stringify(data));
+  let reads=0;
+  const file={size:raw.length,arrayBuffer:()=>{reads++;return raw;}};
+  for(const bad of [""," ",sha(raw)+" ","g".repeat(64)]){
+    assert.match(await show(file,bad),/64 Hexzeichen/);
+  }
+  assert.equal(reads,0);
+  assert.match(await show(file,"5".repeat(64)),/stimmt nicht/);
+  assert.equal(reads,1);
+  assert.match(await show(file,sha(raw)),/stimmt ·/);
+  assert.equal(reads,2);
+  field("sd-hash").dispatchEvent(new Event("input"));
+  assert.ok(field("sd-view").hidden && !field("sd-st").textContent);
+  assert.match(await show({...file,size:raw.length-1},sha(raw)),/Dateigröße/);
+  for (const subtle of [null,{digest(){return new Uint8Array(31)}},{digest:()=>Promise.reject(Error("Ausfall"))}]){
+    browser.crypto.subtle=subtle;
+    await show(file,sha(raw));
+    assert.ok(field("sd-view").hidden);
+    assert.equal(field("sd-status").dataset.error,"true");
+  }
+  await pick("sd-file",{size:524289,arrayBuffer:()=>assert.fail("zu groß")});
+  assert.match(field("sd-status").textContent,/512 KiB/);
+  assert.ok(field("sd-read").disabled);
+});
+
+test("SFC-Diagramm: keine späte Freigabe nach Dateiwahl, Zuordnungsänderung oder Abbruch",async ()=>{
+  for(const action of ["file","hash","clear","remove","plan","hide","picker"]){
+    const {field,show,data,sha,browser,pick,plan,notify} = await diagramPanel();
+    let release;
+    const raw=Buffer.from(JSON.stringify(data));
+    await show({size:raw.length,arrayBuffer:()=>new Promise(r=>{release=r})},sha(raw));
+    assert.ok(field("sd-read").disabled);
+    if(action==="file")await pick("sd-file",JSON.stringify(data));
+    if(action==="hash")field("sd-hash").value="0".repeat(64);
+    if(action==="clear")field("sd-clear").click();
+    if(action==="remove")field("links").querySelector("button").click();
+    if(action==="plan"){plan.stations.reverse();notify();}
+    if(action==="hide")browser.dispatchEvent(new Event("pagehide"));
+    if(action==="picker")field("sd-open").click();
+    release(raw);
+    await flush();
+    assert.ok(field("sd-view").hidden,action);
+    assert.equal(field("sd-chart").children.length,0);
+    assert.equal(field("sd-st").textContent,"");
+    if(["remove","plan"].includes(action))assert.ok(field("sd").hidden);
+  }
+});
+
+test("SFC-Diagramm: verspätete WebCrypto-Antwort entwertet den neueren Vergleich nicht",async ()=>{
+  const {field,show,browser,edit} = await diagramPanel();
+  const digest=browser.crypto.subtle.digest;
+  let release;
+  browser.crypto.subtle.digest=(...args)=>new Promise(resolve=>{release=()=>resolve(digest(...args))});
+  await show();
+  assert.equal(typeof release,"function");
+  browser.crypto.subtle.digest=digest;
+  await show();
+  edit("sd-round","5");
+  release();
+  await flush();
+  assert.equal(field("sd-round").value,"5");
+  assert.match(field("sd-values").textContent,/#3 Rechtsweg → #4 Ende/);
+});
+
+test("SFC-Diagramm: Kanäle, Zeitpositionen und Sprung zum Wechsel, kein Gleichsetzen von ST und SFC",async ()=>{
+  const {field,edit,show,notify,pick,data,plan,sha} = await diagramPanel();
+  await show();
+  const select = id=>field("sd-"+id);
+  assert.equal(select("in").children.length,64);
+  assert.equal(select("out").children.length,32);
+  assert.equal(select("step").children.length,4);
+  assert.equal(select("round").children.length,7);
+  const levels=()=>Array.from(select("chart").querySelectorAll("circle"),(p,i)=>
+    (48+Math.floor(i/7)*64-Number(p.getAttribute("cy")))/36).join("");
+  assert.equal(levels(),"1000010"+"1000100"+"0000000"+"0110000");
+  edit("sd-in","2");edit("sd-out","2");edit("sd-step","3");
+  assert.equal(levels(),"0001010"+"0001001"+"0000000"+"0001001");
+  for (const index of [2,3,4,5,0]){
+    select("next").click();
+    assert.equal(select("round").value,String(index));
+  }
+  notify("program");
+  assert.ok(!select("view").hidden);
+  const source=JSON.parse(sfcMapChannels);
+  plan.stations.reverse();
+  notify();
+  await pick("source-sfc",sfcMapExample);
+  source.stations.reverse();
+  await pick("file",JSON.stringify(source));
+  data.mapping_sha256=sha(JSON.stringify(source));
+  assert.match(await show(JSON.stringify(data)),/Stationsplan/);
+  assert.ok(select("view").hidden);
+});
 
 function assertSequenceOnly(field) {
   for (const id of ["graph","bundle","past","review","check","mask-help","command-help"])

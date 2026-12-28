@@ -99,6 +99,35 @@
 .simulator :is(#mp-past-status, #pm-past-status)[data-error="true"] { padding: .45rem; color: #7d2235; background: #fff3f4; }
 .simulator #pm-past { margin-top: .8rem; border-top: 1px solid #647c93; padding-top: .65rem; }
 .simulator #pm-past-sequences { white-space: pre-line; font: 1rem/1.5 var(--mono); }
+.simulator #pm-sd {
+  border-top: 1px solid #647c93;
+  padding-top: .75rem;
+  margin-top: .75rem;
+}
+.simulator #pm-sd-view { display: grid; min-width: 0; gap: .55rem; }
+.simulator #pm-sd .mp-pair {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: .5rem;
+}
+.simulator #pm-sd-status[data-error="true"] { background: #fff3f4; color: #7d2235; padding: .5rem; }
+.simulator #pm-sd-hash { font: .9rem/1.4 var(--mono); min-height: 4rem; height: 5rem; }
+.simulator #pm-sd-values { white-space: pre-line; font: bold 1rem/1.45 var(--mono); }
+.simulator #pm-sd-chart {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  background: linear-gradient(#eef5fb 25%, #fdf2d9 25% 50%, #faf2fc 50% 75%, #e8f4ef 75%);
+}
+.simulator #pm-sd-chart > div {
+  padding: 0 .45rem;
+  display: grid;
+  align-items: center;
+  font: bold .9rem/1.35 var(--mono);
+  white-space: pre-line;
+}
+.simulator #pm-sd-chart svg { width: 100%; height: 16rem; }
+.simulator #pm-sd pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+
 .simulator #pm-past-status { line-height: 1.5; }
 .simulator #mp-usage-list { display: grid; gap: .45rem; }
 .simulator #mp-usage-list > div {

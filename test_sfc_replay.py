@@ -316,6 +316,131 @@ class Historical(unittest.TestCase):
         self.assertEqual(len(calls), 8)
 
 
+class Diagram(unittest.TestCase):
+    def setUp(self):
+        target = TemporaryDirectory()
+        self.addCleanup(target.cleanup)
+        self.directory = Path(target.name)
+        self.path = self.directory / "schrittkette.sfcprobe"
+
+    def cli(self, *extra, code=0, history=EXAMPLE, out=None):
+        output = StringIO() if out is None else out
+        errors = StringIO()
+        with redirect_stdout(output), redirect_stderr(errors), \
+                patch("dp_runner.open_bus", side_effect=AssertionError), \
+                patch("dp_shadow._run", side_effect=AssertionError):
+            try:
+                status = sfc.main([str(PROJECT), str(MAP), "--verlauf", str(PROFILE), str(history),
+                                   "--diagramm", str(self.directory), *extra])
+            except SystemExit as exc:
+                status = exc.code
+        self.assertEqual(status, code, errors.getvalue())
+        if code:
+            self.assertNotIn("Diagramm gespeichert:", output.getvalue())
+            return errors.getvalue()
+        self.assertEqual(errors.getvalue(), "")
+        return output.getvalue()
+
+    def test_exact_private_file_after_both_stops_only(self):
+        import stat
+        stopped = []
+        change = Runtime.set_mode
+        publish = sfc._export_new
+
+        def mode(core, command, **options):
+            result = change(core, command, **options)
+            if command == "STOP":
+                stopped.append(core)
+            return result
+
+        def save(folder, name, data):
+            self.assertEqual(len(stopped), 2)
+            self.assertTrue(all(c.mode == "STOP" and c.confirms_words() for c in stopped))
+            self.assertEqual(stopped[1].sfc_position(), (1, None))
+            publish(folder, name, data)
+
+        with patch.object(Runtime, "set_mode", mode), patch.object(sfc, "_export_new", save):
+            stdout = self.cli()
+        self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600)
+        raw = self.path.read_bytes()
+        digest = sha256(raw).hexdigest()
+        self.assertEqual(digest, "ac1c045cd92aee4bad0d9a2ced7c6608401e9d5337c53f92e3dced58b13a7244")
+        self.assertEqual(stdout, sfc._historical(SOURCE, CHANNELS, RAW, history(), None) +
+                         f"\nDiagramm gespeichert: schrittkette.sfcprobe · SHA-256 {digest}\n")
+        self.assertEqual(json.loads(raw), {
+            "format": "sentinel-sfc-probe", "version": 1, "profile": RAW.decode(),
+            "history": history().decode(), "mapping_sha256": sha256(CHANNELS).hexdigest(),
+            "project_sha256": sha256(SOURCE).hexdigest(),
+            "rows": [[1, 2, [0, 0, None]], [2, 2, [0, 32768, None]], [2, 4, [0, 32768, None]],
+                     [4, 1, [8, 0, None]], [1, 3, [0, 0, None]], [3, 4, [0, 1, None]], [4, 4, [8, 0, None]]],
+        })
+
+    def test_only_with_history_no_duplicate_or_unrequested_publication(self):
+        with patch.object(sfc, "_export_new", side_effect=AssertionError):
+            self.cli("--diagramm", str(self.directory), code=2)
+            with redirect_stderr(StringIO()), self.assertRaises(SystemExit) as exc:
+                sfc.main([str(PROJECT), str(MAP), "--bild", "S5:0000", "S6:0000", "S7:00000000",
+                          "--diagramm", str(self.directory)])
+            self.assertEqual(exc.exception.code, 2)
+            with redirect_stdout(StringIO()):
+                self.assertEqual(sfc.main([str(PROJECT), str(MAP), "--verlauf", str(PROFILE), str(EXAMPLE)]), 0)
+        self.assertFalse(self.path.exists())
+
+    def test_reject_legacy_wrong_st_and_unconfirmed_stop_before_export(self):
+        changed = self.directory / "bad.txt"
+        changed.write_bytes(seal(HISTORY.read_bytes().replace(b"berechnet=32768", b"berechnet=0")))
+        with patch.object(sfc, "_export_new", side_effect=AssertionError):
+            self.assertIn("V2", self.cli(code=1, history=HISTORY))
+            self.assertIn("ST-Nachrechnung abweichend", self.cli(code=1, history=changed))
+            with patch.object(ProfileScan, "stopped_at_zero", return_value=False):
+                self.assertIn("STOP", self.cli(code=1))
+            confirms = Runtime.confirms_words
+
+            def missing(core, **kwargs):
+                if core.addresses == (5,) and core.mode == "STOP":
+                    return False
+                return confirms(core, **kwargs)
+
+            with patch.object(Runtime, "confirms_words", missing):
+                self.assertIn("STOP nach SFC-Probe", self.cli(code=1))
+        self.assertFalse(self.path.exists())
+
+    def test_no_overwrite_and_failure_before_or_after_publication(self):
+        self.directory.chmod(0o755)
+        self.assertIn("0700", self.cli(code=1))
+        self.directory.chmod(0o700)
+        self.assertFalse(self.path.exists())
+
+        class Short(StringIO):
+            def __init__(self, confirmation):
+                super().__init__()
+                self.confirmation = confirmation
+
+            def write(self, text):
+                if text.startswith("Diagramm gespeichert") == self.confirmation:
+                    text = text[:3]
+                return super().write(text)
+
+        self.assertIn("nicht bestätigt", self.cli(code=1, out=Short(False)))
+        self.assertFalse(self.path.exists())
+        self.assertIn("Ziel vor erneutem Versuch prüfen", self.cli(code=1, out=Short(True)))
+        self.assertEqual(json.loads(self.path.read_bytes())["version"], 1)
+        self.path.write_bytes(b"fremd")
+        self.assertIn("existiert bereits", self.cli(code=1))
+        self.assertEqual(self.path.read_bytes(), b"fremd")
+
+    @unittest.skipUnless(LIBRARY.is_file(), "Rust-Bibliothek lokal bauen")
+    def test_python_and_rust_identical_bytes_with_256_rows_and_crlf(self):
+        full = self.directory / "full.txt"
+        full.write_bytes(seal(series(["0.000000"] * 256)).replace(b"\n", b"\r\n"))
+        self.cli(history=full)
+        raw = self.path.read_bytes()
+        self.assertEqual(json.loads(raw)["history"].encode(), full.read_bytes())
+        self.assertEqual(len(json.loads(raw)["rows"]), 256)
+        self.path.unlink()
+        self.cli("--rust-scan", history=full)
+        self.assertEqual(self.path.read_bytes(), raw)
+
 class Memory(unittest.TestCase):
     def test_only_completed_memory_report_used_and_no_additional_exchange(self):
         import test_shadow_service as service

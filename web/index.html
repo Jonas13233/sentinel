@@ -34,6 +34,7 @@
   <script src="runner-map-panel.js" defer></script>
   <script src="profile-history.js" defer></script>
   <script src="dp-profile.js" defer></script>
+  <script src="sfc-history.js" defer></script>
   <script src="profile-map.js" defer></script>
   <script src="dp-diagnosis-panel.js" defer></script>
   <script src="hmi-panel.js" defer></script>
@@ -751,6 +752,44 @@ S5.Q0 := M.Aktiv;</code></pre>
             </div>
           </div>
           <p id="pm-status" role="status" aria-atomic="true" tabindex="-1">Noch kein Projekt gewählt.</p>
+          <section id="pm-sd" hidden aria-labelledby="pm-sd-title">
+            <strong id="pm-sd-title">Zeitdiagramm · SFC-Probe mit historischen Eingängen</strong>
+            <p>Nur nach erfolgreicher ST-Nachrechnung und SFC-Probe (Exit 0). Die Datei enthält
+              den damaligen ST-Text und Prozessdaten. Privat aufbewahren. Keine Übertragung.</p>
+            <details>
+              <summary>Diagramm im Terminal erzeugen</summary>
+              <p>Dieselben Projekt- und Kanaldateien verwenden. Namen und privaten Zielordner (0700) anpassen.</p>
+              <pre>python3 -B sfc_profile.py PROJEKT.json schrittkette.kanaele.json --verlauf ST-PROFIL VERLAUF --diagramm ORDNER</pre>
+            </details>
+            <div class="actions">
+              <button id="pm-sd-open" type="button">Diagramm öffnen (.sfcprobe)</button>
+              <input id="pm-sd-file" type="file" accept=".sfcprobe" hidden>
+              <button id="pm-sd-clear" type="button" disabled>Diagramm leeren</button>
+            </div>
+            <label>SHA-256 aus „Diagramm gespeichert“ (64 Hexzeichen)
+              <textarea rows="2" id="pm-sd-hash" autocomplete="off" spellcheck="false" disabled></textarea>
+            </label>
+            <button type="button" id="pm-sd-read" disabled>Prüfen und lokal anzeigen</button>
+            <p id="pm-sd-status" tabindex="-1" role="status" aria-atomic="true"></p>
+            <div id="pm-sd-view" hidden>
+              <p>ST-Bericht: damalige Rechenwerte. SFC-Probe: neue Rechnung, keine damalige
+                SFC-Ausführung. Kein Sende-, Rückmelde- oder Herkunftsnachweis.</p>
+              <div class="mp-pair">
+                <label>Eingang<select id="pm-sd-in"></select></label>
+                <label>Ausgang zum Vergleich<select id="pm-sd-out"></select></label>
+                <label>Schrittspur · ausgeführt<select id="pm-sd-step"></select></label>
+                <label>Runde · Startzeit<select id="pm-sd-round"></select></label>
+              </div>
+              <p id="pm-sd-scale"></p>
+              <div id="pm-sd-chart" aria-hidden="true"></div>
+              <p id="pm-sd-values" role="status" aria-atomic="true"></p>
+              <button id="pm-sd-next" type="button">Zum nächsten Schrittwechsel</button>
+              <details><summary>ST-Original und Schrittfolge</summary>
+                <pre id="pm-sd-st"></pre>
+                <pre id="pm-sd-list"></pre>
+              </details>
+            </div>
+          </section>
           <section id="pm-graph" hidden aria-labelledby="pm-graph-title">
             <strong id="pm-graph-title">Zielvergleich aus der STOP-Konsole</strong>
             <p id="pm-graph-command"></p>

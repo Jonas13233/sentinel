@@ -1723,6 +1723,16 @@ Benchmark, je ein Prozess vorher und nachher. Gesamtzeit je Folge in µs:
 Die neue Kontrolle kostet Zeit. Das sind lokale Vergleichsläufe, keine
 isolierte Messung einzelner Prüfungen und kein Pi- oder Feldbusnachweis.
 
+Das optionale [Zeitdiagramm](SFC.md#zeitdiagramm-der-sfc-probe) übernimmt
+nur die bereits geprüften Schritte und Zielwörter. Python verpackt sie nach
+beiden STOPs mit den originalen ST- und Verlaufstexten und verwendet dieselbe
+private Dateiveröffentlichung wie die anderen Exporte. Das ist kein weiterer
+Scanpfad. JavaScript prüft die lokale Kopie mit WebCrypto und den bestehenden
+Profil- und Verlaufslesern, vergleicht gelieferte Zeilen mit den zugeordneten
+Aktionen und Übergängen und zeichnet die Stichproben als SVG. Keine zweite
+Zustandsmaschine, kein weiterer Rust-ABI-Aufruf, kein Server-Upload.
+Die obigen Messungen enthalten weder Diagrammdatei noch Browserdarstellung.
+
 ## SFC-Schritttabelle
 
 Im [SFC-Simulatorprofil V5](SFC.md) hat ein Schritt höchstens eine Aktion

@@ -61,6 +61,37 @@
   const ms = ns => (ns / 1e6).toFixed(6).replace(/\.?0+$/, "").replace(".", ",");
   const level = (sample, channel) => (sample.words[channel.station][channel.port] >>> channel.bit) & 1;
 
+  function plotSignals(document, samples, span, selected, tracks, {pointsOnly = false} = {}) {
+    function svg(tag, attributes) {
+      const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+      for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
+      return node;
+    }
+    const x = sample => span ? 6 + 788 * sample.ns / span : 400;
+    const height = tracks.length * 64 - 4;
+    const plot = svg("svg", { viewBox: "0 0 800 " + height, preserveAspectRatio: "none", focusable: "false" });
+    const cursor = svg("line", { x1: x(selected), x2: x(selected), y1: 0, y2: height,
+      stroke: "#7d2235", "stroke-dasharray": "4 3", "stroke-width": 2, "vector-effect": "non-scaling-stroke" });
+    if (pointsOnly) plot.append(cursor);
+    tracks.forEach(({value, color, warn}, index) => {
+      const y = sample => 48 + index * 64 - 36 * value(sample);
+      if (!pointsOnly) {
+        let path = "M" + x(samples[0]) + " " + y(samples[0]);
+        for (const sample of samples.slice(1)) path += " H" + x(sample) + " V" + y(sample);
+        plot.append(svg("path", { d: path, fill: "none", stroke: color, "stroke-width": 2,
+          "vector-effect": "non-scaling-stroke" }));
+      }
+      for (const sample of samples) {
+        const alert = warn && value(sample);
+        plot.append(svg("circle", { cx: x(sample), cy: y(sample), r: alert ? 5 : 3,
+          fill: alert ? "#9a253a" : color,
+          ...(pointsOnly ? {stroke:color, "stroke-width":3, "vector-effect":"non-scaling-stroke"} : {}) }));
+      }
+    });
+    if (!pointsOnly) plot.append(cursor);
+    return plot;
+  }
+
   function mount(root, browser, snapshot, compare) {
     return mountView(root, "mp-past-", snapshot, async (text, {doc}) => {
       const history = await decode(text, doc, browser.crypto?.subtle, compare);
@@ -120,11 +151,6 @@
       field.value = "0";
       return list;
     }
-    function svg(tag, attributes) {
-      const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
-      for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
-      return node;
-    }
     function draw(advance = false) {
       const { samples, span, inputs, outputs, contacts, deltas } = current;
       const right = outputs[Number(output.value)];
@@ -152,28 +178,12 @@
         " Je Spur oben 1, unten 0. Gestrichelt: gewählte Runde. Punkte: Stichproben. Zwischenwerte unbekannt." +
         (deltas.includes(0) ? " Gleiche Zeiten überlagern sich." : "");
 
-      const x = sample => span ? 6 + 788 * sample.ns / span : 400;
-      const height = compare ? 188 : 124;
-      const plot = svg("svg", { viewBox: "0 0 800 " + height, preserveAspectRatio: "none", focusable: "false" });
-      const tracks = [[left, 48, "#12577b"], [right, 112, "#714082"]];
+      const tracks = [{value: sample => level(sample, left), color: "#12577b", warn: compare},
+                      {value: sample => level(sample, right), color: "#714082"}];
       // Die dritte Spur ist die feste Vorgabe des Nullversuchs, kein Messwert.
-      if (compare) tracks.push([null, 176, "#20634a"]);
-      for (const [channel, base, color] of tracks) {
-        const y = sample => channel ? base - 36 * level(sample, channel) : base;
-        let path = "M" + x(samples[0]) + " " + y(samples[0]);
-        for (const sample of samples.slice(1)) path += " H" + x(sample) + " V" + y(sample);
-        plot.append(svg("path", { d: path, fill: "none", stroke: color, "stroke-width": 2,
-          "vector-effect": "non-scaling-stroke" }));
-        for (const sample of samples) {
-          const alert = compare && channel === left && level(sample, left);
-          plot.append(svg("circle", { cx: x(sample), cy: y(sample), r: alert ? 5 : 3,
-            fill: alert ? "#9a253a" : color }));
-        }
-      }
-      plot.append(svg("line", { x1: x(selected), x2: x(selected), y1: 0, y2: height,
-        stroke: "#7d2235", "stroke-dasharray": "4 3", "stroke-width": 2, "vector-effect": "non-scaling-stroke" }));
+      if (compare) tracks.push({value: () => 0, color: "#20634a"});
       chart.className = compare ? "past-triple" : "";
-      chart.replaceChildren(plot);
+      chart.replaceChildren(plotSignals(document, samples, span, selected, tracks));
       if (compare) {
         const labels = document.createElement("div");
         for (const caption of ["Eingang\n" + left.label, "Bericht\n" + target, "Vorgabe\nNull"]) {
@@ -264,7 +274,7 @@
     return reset;
   }
 
-  const api = Object.freeze({ decode, mount, mountView, splitHistory, parseRows, checkedRows });
+  const api = Object.freeze({ decode, mount, mountView, splitHistory, parseRows, checkedRows, plotSignals, ms });
   if (typeof module === "object" && module.exports) module.exports = api;
   else window.SentinelProfileHistory = api;
 })();

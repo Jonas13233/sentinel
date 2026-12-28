@@ -1,4 +1,4 @@
-"""SFC V5 mit manuellen oder historischen Eingangsfolgen prüfen. Kein Bus oder Export."""
+"""SFC V5 mit manuellen oder historischen Eingangsfolgen prüfen. Kein Bus oder Projekttransfer."""
 
 import argparse
 from pathlib import Path
@@ -9,7 +9,7 @@ from console_output import check_output, write_line
 from dp_profile import MAX_BYTES, _inputs
 from profile_map import _bound_mapping, _digest, _resolve, _same_words
 from project_store import MAX_FILE_BYTES, decode_project, parse_project_json, project_of
-from project_versions import read_regular_file
+from project_versions import _export_new, read_regular_file
 from runner_preview import _bindings, _name
 from runtime import ScanError
 
@@ -214,7 +214,7 @@ def _report(job, samples, source, mapping, *, starts=None):
     return "\n".join(lines)
 
 
-def _historical(source, mapping, raw, history, backend):
+def _replay(source, mapping, raw, history, backend):
     from profile_replay import checked_inputs
 
     checked = checked_inputs(raw, history)
@@ -222,7 +222,7 @@ def _historical(source, mapping, raw, history, backend):
     if job.plan != checked.plan:
         raise ValueError("Master, Stationen, Reihenfolge oder Typen weichen vom historischen Plan ab.")
     samples = job.run([dict(image) for image in checked.images], starts=checked.starts)
-    return "\n".join([
+    report = "\n".join([
         "Historischer ST-Verlauf · Prüfung der Kopie",
         checked.summary.report(),
         f"ST-Mischprofil SHA-256: {_digest(raw)}",
@@ -233,6 +233,22 @@ def _historical(source, mapping, raw, history, backend):
         "Kein Nachweis einer damaligen SFC-Ausführung. Soll-QW sind neue Rechenwerte.",
         _report(job, samples, source, mapping, starts=checked.starts),
     ])
+    return report, samples
+
+
+def _historical(source, mapping, raw, history, backend):
+    return _replay(source, mapping, raw, history, backend)[0]
+
+
+def _diagram(source, mapping, raw, history, samples):
+    from project_store import canonical_json
+
+    # Zeit und IW nur einmal, im unveränderten ST-Bericht. Neue Q-Wörter
+    # stehen in dessen Stationsreihenfolge (null = ohne Ausgang).
+    rows = [[s.executed, s.following, [q for _, _, q in s.stations]] for s in samples]
+    return canonical_json(dict(format="sentinel-sfc-probe", version=1,
+                               project_sha256=_digest(source), mapping_sha256=_digest(mapping),
+                               profile=raw.decode("utf-8"), history=history.decode("utf-8"), rows=rows))
 
 
 def main(argv=None):
@@ -245,7 +261,11 @@ def main(argv=None):
     inputs.add_argument("--verlauf", action="append", nargs=2, type=Path, metavar=("ST-PROFIL", "VERLAUF"),
                         help="Eingänge und Zeiten einer geprüften V2-Kopie statt manueller Bilder")
     parser.add_argument("--rust-scan", action="store_true", help="Rust-SFC-Schritttabelle verlangen")
+    parser.add_argument("--diagramm", action="append", type=Path, metavar="ORDNER",
+                        help="Nur mit --verlauf: ST-Original, Prozessdaten und neue SFC-Werte privat speichern")
     args = parser.parse_args(argv)
+    if args.diagramm and (not args.verlauf or len(args.diagramm) != 1):
+        parser.error("--diagramm genau einmal und nur mit --verlauf verwenden.")
     if args.verlauf and len(args.verlauf) != 1:
         parser.error("--verlauf nur einmal angeben.")
     output = sys.stdout
@@ -258,9 +278,8 @@ def main(argv=None):
             from rust_scan import RustScan
             backend = RustScan()
         if args.verlauf:
-            profile, history = args.verlauf[0]
-            report = _historical(source, mapping, read_regular_file(profile, MAX_BYTES),
-                                 read_regular_file(history, MAX_BYTES), backend)
+            raw, history = (read_regular_file(path, MAX_BYTES) for path in args.verlauf[0])
+            report, samples = _replay(source, mapping, raw, history, backend)
         else:
             job = _Probe(source, mapping, backend)
             if len(args.bild) > 256 or any(len(row) != len(job.plan.stations) for row in args.bild):
@@ -270,10 +289,16 @@ def main(argv=None):
         if output is not sys.stdout:
             raise OSError("Standardausgabe gewechselt.")
         write_line(output, report)
+        if args.diagramm:
+            data = _diagram(source, mapping, raw, history, samples)
+            name = "schrittkette.sfcprobe"
+            _export_new(args.diagramm[0], name, data)
+            write_line(output, f"Diagramm gespeichert: {name} · SHA-256 {_digest(data)}")
     except (OSError, ValueError, ScanError, KeyboardInterrupt) as exc:
         try:
             if sys.stderr is not None:
-                print(f"SFC-Probe nicht bestätigt. Bericht verwerfen. {exc}", file=sys.stderr, flush=True)
+                hint = " Diagramm nicht bestätigt. Ziel vor erneutem Versuch prüfen." if args.diagramm else ""
+                print(f"SFC-Probe nicht bestätigt. Bericht verwerfen.{hint} {exc}", file=sys.stderr, flush=True)
         except (OSError, ValueError):
             pass
         return 1

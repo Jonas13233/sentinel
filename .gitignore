@@ -7,6 +7,7 @@ data/
 *.retain.json.recovery
 *.retain.lock/
 *.sentinel-rev
+*.sfcprobe
 # Diagnoseexporte enthalten möglicherweise Betriebsdaten.
 typabgleich.dpdiag
 !/examples/typabgleich.dpdiag

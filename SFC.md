@@ -226,6 +226,79 @@ verwenden, Teilberichte verwerfen.
 
 Offline-Tests: `python3 -B -m unittest test_sfc_replay test_sfc_profile test_profile_replay test_round_checksum`.
 
+## Zeitdiagramm der SFC-Probe
+
+Die Frage „Was hätte die Kette mit denselben Eingängen berechnet?“ lässt
+sich rundenweise untersuchen. Die **ST-Berichtswerte** bleiben dabei von
+den **neuen SFC-Sollwerten** getrennt. Es handelt sich nicht um zwei
+Messungen an der Anlage.
+
+### Datei erzeugen
+
+Es gelten alle Voraussetzungen der [historischen Probe](#historische-eingänge-mit-einer-schrittkette-erproben),
+insbesondere der separat bestätigte Abschluss des ursprünglichen Versuchs.
+Das folgende Beispiel nutzt ausschließlich synthetische Daten. In einem
+lokalen Linux-Dateisystem mit `O_TMPFILE`, Hardlinks und procfs ausführen:
+
+```sh
+ziel=$(mktemp -d) &&
+python3 -B sfc_profile.py examples/schrittkette.json examples/schrittkette.kanaele.json \
+  --verlauf examples/mischprofil.shadow.json examples/schrittkette.verlauf-v2.txt \
+  --diagramm "$ziel" &&
+printf 'Datei: %s/schrittkette.sfcprobe\n' "$ziel"
+```
+
+`--diagramm ORDNER` ist freiwillig, nur einmal und nur mit `--verlauf`.
+Die Datei enthält **den vollständigen ST-Originaltext und Prozessdaten**.
+Einen eigenen privaten Ordner (0700) außerhalb des Repositorys verwenden.
+Die Datei (0600) wird erst nach beiden STOP-Prüfungen und vollständiger
+Berichtsausgabe neu angelegt, nie ersetzt. Bei später Störung kann sie
+bereits vorliegen. Nur nach Exit 0 und mit der letzten Bestätigung
+**Diagramm gespeichert** verwenden. Bei Fehler das Ziel prüfen, nicht
+automatisch wiederholen. Optionales `--rust-scan` ändert das Format nicht.
+
+### Im Engineering anzeigen
+
+1. **ET 200L · Mischprofil → Beispiel laden**. In der Kanalzuordnung
+   **SFC V5 öffnen** → `examples/schrittkette.json`, dann **Kanaldatei
+   öffnen** → `examples/schrittkette.kanaele.json`. Genau dieselben
+   Dateibytes wie am Terminal verwenden, einschließlich Leerzeichen.
+2. Unter **Zeitdiagramm · SFC-Probe mit historischen Eingängen** die
+   `schrittkette.sfcprobe` öffnen. Die **64 Hexzeichen aus der letzten
+   Speicherbestätigung** eingeben, nicht die Projekt-, Kanal- oder
+   Verlaufsprüfsumme. **Prüfen und lokal anzeigen** wählen. Das benötigt
+   WebCrypto. Die Dateien werden nicht hochgeladen.
+3. **Wahl · S7.I31**, **Links · S6.Q15**, Schrittspur **#2 Linksweg** und
+   Runde **#2** wählen. Bei **+40,000001 ms** steht der Eingang auf 0.
+   Schritt 2 wird ausgeführt und bleibt aktiv. Für denselben Zielkanal
+   zeigt der ST-Bericht **0**, die SFC-Probe **1**. Die Schrittspur zeigt
+   jeweils die Ausführung des gewählten Schritts, nicht den Folgeschritt.
+4. **Zum nächsten Schrittwechsel** springt zur nächsten Runde mit Übergang,
+   am Ende zurück zur ersten solchen Runde. Nach #3 folgt #4 mit Reset
+   **Ende → Start**. Unter **ST-Original und Schrittfolge** stehen der
+   damals geprüfte ST-Text und jede Zeile der neuen Schrittfolge.
+   Auch bei gleichen Startzeiten bleiben die Runden einzeln auswählbar.
+5. Fehlerprobe: Eine Hexziffer ändern. Die alte Ansicht verschwindet;
+   erneutes Prüfen scheitert. **Diagramm leeren** verwirft nur die
+   Browserauswahl. Der Editorstand und die Dateien bleiben unverändert.
+
+Der Browser prüft die Dateisumme, Projekt- und Kanalbindung, Stationsplan,
+eingebettetes ST-Original, V2-Laufzeile samt Rundenprüfsumme und die
+Konsistenz der gelieferten Schritt-, Übergangs- und Aktionsdaten. Weder
+ST noch Kette laufen im Browser erneut. Die ungeschützten Prüfsummen
+belegen keine Herkunft oder Ausführung. Zwischen den Stichproben sind
+keine Pegel bekannt. Keine Aussage über gesendete oder physische Werte.
+
+Dateiformat: UTF-8-JSON `sentinel-sfc-probe` V1 bis 512 KiB. `profile`
+und `history` enthalten die exakten UTF-8-Texte, `project_sha256` und
+`mapping_sha256` binden die beiden externen Dateien. `rows` enthält pro
+Runde `[ausgeführte ID, folgende ID, [neue Q-Wörter in Planreihenfolge]]`,
+`null` für Stationen ohne Q. Zeit und IW kommen nur aus dem eingebetteten
+Verlauf. Das ist kein installierbares Projekt oder ST-Ziel.
+
+Offline-Tests: `python3 -B -m unittest test_sfc_replay.Diagram test_engineering`
+und `node --test --test-name-pattern='SFC-Diagramm:' engineering-ui.test.cjs`.
+
 ## Scan, Laufzustand und Fristen
 
 - Ein RUN-Scan nimmt ein vollständiges Eingangsabbild. Er beginnt mit einem genullten Ausgangsabbild, wertet die Aktion des Schritts zu Scanbeginn aus und schaltet danach höchstens eine Transition. Erst beim erfolgreichen Commit nach Zeit- und STOP-Generationsprüfung werden E/A und Folgeschritt gemeinsam übernommen. Ein Schritt ohne Nachfolger bleibt aktiv. Bei einem Scanfehler wird das neue Abbild verworfen, die bisherigen Eingänge bleiben erhalten, alle Sollausgänge gehen sofort auf 0 und die Kette geht in STOP zum Initialschritt zurück. Die Meldung `scan_error` bleibt bis zu explizitem RUN oder erfolgreichem Projektersatz erhalten.

@@ -505,11 +505,16 @@
     get("bundle-open").addEventListener("click", () => resetHistory?.());
     const draftOnly = () => src?.graphic === fup && src.inputs.length > 12;
     const graphReady = () => !!src?.graphic && links.length === src.symbols.length && !draftOnly();
+    const diagram = common ? require("./sfc-history.js") : browser.SentinelSfcHistory;
+    const bindDiagram = diagram?.mount(root, browser, () =>
+      available() && graphReady() && src.graphic === sfc ? {src, mapping:text, links, plan} : null,
+      {bus, record:model.fields.record, originalProfile:draft.originalProfile, hashBytes, planKey});
     function showComparisons(visible) {
       get("graph").hidden = get("bundle").hidden = !visible;
       get("past").hidden = !visible || !resetHistory;
     }
     function bindGraph(active, keepReview = false) {
+      bindDiagram?.(active && graphReady() && src.graphic === sfc, keepReview);
       // Nur die beiden zustandslosen Sprachen haben einen ST-Export
       // und können mit einem Grafikpaket oder Verlauf verglichen werden.
       const ready = active && graphReady() && (src.graphic === kop || src.graphic === fup);
@@ -671,12 +676,13 @@
 
     function picker(trigger, id, readProject, graphic = null) {
       const project = !!readProject;
+      const preserve = () => !!graphic || src?.graphic === sfc;
       const file = get(id);
       get(trigger).addEventListener("click", () => {
         // Der Grafikdialog ersetzt noch keine geprüfte V2-Datei.
         // Eine bereits laufende Dateilesung dagegen immer entwerten.
         if (!graphic || reading) {
-          clear(!!graphic);
+          clear(preserve());
           say("Datei wählen. Bisherige Zuordnung bleibt bis zur Bestätigung erhalten.");
         }
         file.value = "";
@@ -685,12 +691,13 @@
       file.addEventListener("change", async () => {
         const item = file.files?.[0];
         if (!item) return;
-        clear(!!graphic);
+        clear(preserve());
         const start = generation;
         // Während des Einlesens nicht versehentlich den alten Entwurf
         // herunterladen oder zur Vorprüfung an den Server senden.
         reading = true;
         showComparisons(false);
+        get("sd").hidden = true;
         get("review").hidden = get("edit").hidden = get("save").disabled = get("check").disabled = true;
         try {
           const selected = draft.getPlan();
@@ -729,7 +736,7 @@
         } catch (error) {
           if (start === generation) say("Nicht übernommen: " + error.message, true);
         } finally {
-          if (start === generation) clear(!!graphic);
+          if (start === generation) clear(preserve());
         }
       });
     }
