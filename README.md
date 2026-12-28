@@ -40,7 +40,8 @@ Für eine getrennte, rollenbeschränkte Bedienung eines festen V2-Projekts
 gibt es den [lokalen HMI-Simulator](HMI-DIENST.md). Er hat eine eigene
 HTTPS-Schnittstelle, startet nicht mit `server.py` und schaltet keine
 Hardware. Die Rechte dieses Dienstes schützen nicht den normalen
-Engineering-Server.
+Engineering-Server. Bei [unbestätigtem RUN oder STOP](HMI-DIENST.md#veraltete-antworten-und-unbestätigte-aufträge)
+den aktuellen Zustand erneut prüfen, nicht automatisch wiederholen.
 
 Der vollständige Testlauf (`python3 -m unittest -v`) startet echte lokale
 HTTP-Listener auf Loopback und ist keine reine Offline-Prüfung.

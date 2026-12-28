@@ -703,12 +703,10 @@ class Handler(BaseHTTPRequestHandler):
         if event_project is not None:
             self.send_header("X-Sentinel-Event-Project", event_project)
 
-    def _send_bytes(self, code, body, mime, *, event_project=None):
+    def _response_problem(self, code):
+        """Nach dem Headeraufbau, vor dem ersten Schreiben: ggf. (Status, JSON-Bytes)."""
         poll = getattr(self, "_state_poll", None)
         reply = getattr(self, "_run_reply", None)
-        # send_response protokolliert normalerweise schon vor dem ersten Byte.
-        # Bei einer RUN-Antwort den Erfolg erst nach der Übergabe protokollieren.
-        self._response_headers(code, body, mime, event_project)
         if code == 200 and (poll is not None or reply is not None):
             server = self.server
             with server.lock:
@@ -719,16 +717,25 @@ class Handler(BaseHTTPRequestHandler):
                                and runtime.mode == "RUN" and runtime.stop_generation == generation
                                and _recent_cycle(server, captured) and not server.done.is_set())
                     if not current:
-                        code, body = 409, _LATE_REPLY_BYTES
+                        return 409, _LATE_REPLY_BYTES
                 elif not _cycle_ok(server):
-                    code, body = 503, _CYCLE_ERROR_BYTES
+                    return 503, _CYCLE_ERROR_BYTES
                 elif not self._poll_current_locked(*poll):
-                    code, body = 409, b'{"error": "Simulatorzustand nicht mehr aktuell. Erneut abrufen."}'
-            if code != 200:
-                # BaseHTTPRequestHandler puffert bis end_headers(). Auch Länge
-                # und Projektkennung der verworfenen Antwort müssen entfallen.
-                self._headers_buffer = []
-                self._response_headers(code, body, mime, None)
+                    return 409, b'{"error": "Simulatorzustand nicht mehr aktuell. Erneut abrufen."}'
+        return None
+
+    def _send_bytes(self, code, body, mime, *, event_project=None):
+        reply = getattr(self, "_run_reply", None)
+        # send_response protokolliert normalerweise schon vor dem ersten Byte.
+        # Bei einer RUN-Antwort den Erfolg erst nach der Übergabe protokollieren.
+        self._response_headers(code, body, mime, event_project)
+        problem = self._response_problem(code)
+        if problem is not None:
+            code, body = problem
+            # BaseHTTPRequestHandler puffert bis end_headers(). Auch Länge
+            # und Projektkennung der verworfenen Antwort müssen entfallen.
+            self._headers_buffer = []
+            self._response_headers(code, body, "application/json", None)
         try:
             self.end_headers()
             self.wfile.write(body)

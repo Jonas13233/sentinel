@@ -191,8 +191,13 @@ genügt es, einen Kopf und bis zu 128 unveränderliche Zeilen festzuhalten.
 Im Engineering-Status reichen bis zu 32 kopierte [Alarmzeilen](ALARME.md).
 Beide Prüfungen laufen danach außerhalb der Simulatorsperre. Die separate
 [Bedien-HMI](HMI-DIENST.md) prüft dagegen die Alarme **vor** der Vergabe
-eines Angebots unter dieser Sperre und kontrolliert nach der JSON-Kodierung
-auch, ob das Angebot noch gilt. Ein unveränderliches Tupel dient hier als
+eines Angebots unter dieser Sperre. Nach JSON-Kodierung und Headeraufbau
+prüft sie das Angebot und auch bei Beobachtern die kopierte Alarmrevision.
+Diese [Schlussprüfung](HMI-DIENST.md#veraltete-antworten-und-unbestätigte-aufträge)
+gehört zum Python-HTTP-Handler: Er verwaltet die gepufferten Header und
+kann sie vor dem ersten Schreiben zusammen mit der Antwort ersetzen.
+Das ändert weder den Scan noch seine Rust-Schnittstelle.
+Ein unveränderliches Tupel dient hier als
 Identitätsmerkmal. Öffnen, Quittieren und Beheben ersetzen das Tupel;
 normale Ticks ohne Alarmänderung nicht.
 

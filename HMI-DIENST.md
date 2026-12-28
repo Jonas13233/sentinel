@@ -168,19 +168,41 @@ serverseitigen Prüfung jünger als 1.500 ms sein. Identität, Gültigkeit,
 Laufkennung, Modus und alle Eingangswörter werden geprüft. Jede angenommene
 Eingabe, Rezeptübernahme, Quittierung, RUN und STOP verwerfen alle offenen Angebote. Ein Scanfehler
 wechselt die STOP-Generation. Bei Ablehnung (400 ungültige Daten,
-403 fehlendes Recht, 409 überholter Stand, 503 Dienstende oder Störung) oder unklarer
-Antwort erneut lesen und prüfen, nicht automatisch wiederholen.
+403 fehlendes Recht, 409 überholter Stand), bei 503 (Dienstende,
+Störung oder unbestätigter Auftrag) oder bei unklarer Antwort erneut
+lesen und prüfen, nicht automatisch wiederholen.
 Eingangsvorgabe und Sollausgang sind kein gemeinsamer Scanbeleg.
 
-**Wenn sich der Stand während des Abrufs ändert:** Nach der JSON-Kodierung
-prüft der Dienst nochmals das konkrete Angebot. Ein zweiter Abruf derselben
-Person, ein verbrauchtes Angebot oder bei einem Quittierticket ein anderer
-Alarmring, Eintragssatz oder Revisionsstand kann den ersten GET mit 409
-beenden. Auch eine Behebung im ersten erfolgreichen RUN-Takt kann dazu
-führen. Die Seite verwirft dann die ganze Anzeige bis zum nächsten gültigen
-Abruf. STOP bleibt anforderbar. Das Angebot eines neueren Abrufs wird
-dabei nicht gelöscht. Die letzte Prüfung und der tatsächliche Versand
-sind nicht atomar; jeder POST wird deshalb weiterhin separat geprüft.
+### Veraltete Antworten und unbestätigte Aufträge
+
+Der Dienst prüft nach JSON-Kodierung **und Aufbau der HTTP-Header**,
+bevor er die gepufferte Antwort zum Schreiben freigibt. Bei einem GET
+verwirft er den gesamten alten Stand, einschließlich aller Tickets, wenn
+der Bezug zum Takt, zur Identität oder zum Angebot nicht mehr gilt.
+Beispiel: Bei S5.IW/QW 1/1 läuft die Taktfrist während der Vorbereitung
+ab. Statt 200 mit RUN kommt 503 mit `CYCLE_TIMEOUT`; intern gilt STOP 1/0.
+
+Ein zweiter Abruf derselben Person, ein verbrauchtes Angebot oder ein
+geänderter Alarmring, Eintragssatz oder Revisionsstand kann den ersten GET
+mit 409 beenden. Das gilt auch bei Quittierung durch andere Benutzer
+während eines reinen Beobachterabrufs. Die Seite verwirft die Anzeige
+bis zum nächsten gültigen Abruf. Ein neueres Angebot bleibt erhalten.
+
+**Nach RUN, STOP oder Rezeptübernahme:** Eine erfolgreiche Antwort
+bestätigt den Auftrag, nicht den fortdauernden Betrieb. Hat z. B. eine
+andere Person nach STOP schon wieder RUN gestartet, wird die überholte
+STOP-Antwort durch **503** ersetzt: „Aktion eventuell ausgeführt.
+Simulatorzustand neu abrufen.“ Auch STOP → RUN → STOP entwertet die erste
+Bestätigung. Der STOP-Befehl selbst bleibt unabhängig von Takt und Rolle.
+Bei RUN und Rezepten zählen zusätzlich die Taktfrist und die zeitliche
+Gültigkeit der Identität, bei Rezepten auch die neue Laufkennung.
+
+Bei **nicht bestätigt** den neu abgerufenen Zustand prüfen. Den Auftrag
+nicht automatisch wiederholen oder als abgelehnt verbuchen. Eingabe- und
+Quittierantworten melden nur die jeweilige Änderung, keinen Betriebsmodus.
+Prüfung und Übertragung sind nicht atomar. Ein bereits begonnenes Schreiben
+kann noch den vorherigen Stand übermitteln. Jeder POST wird separat geprüft.
+
 Speichertest: `python3 -B -m unittest test_ring_poll test_hmi_service`.
 
 ## Optionale BOOL-Rezepte über die HMI-API

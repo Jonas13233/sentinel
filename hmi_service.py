@@ -2,6 +2,7 @@
 
 import argparse
 from dataclasses import dataclass
+import json
 import secrets
 import signal
 import ssl
@@ -11,8 +12,8 @@ from typing import Optional
 from live_access import Principal, configure_access
 from project_store import MAX_FILE_BYTES, decode_project, parse_project_json, project_of
 from project_versions import read_regular_file
-from server import (ASSETS, ROOT, Handler, Simulator, _CYCLE_LIMIT_NS, _CycleWatch, _hex_id,
-                    _recipe_fields, _safe_counter)
+from server import (ASSETS, ROOT, Handler, Simulator, _CycleWatch, _hex_id,
+                    _LATE_REPLY_BYTES, _recent_cycle, _recipe_fields, _safe_counter)
 
 
 _PORT = 8444
@@ -115,27 +116,40 @@ class HMIHandler(Handler):
             reply = self._status_locked(principal)
             if reply[0] == 200:
                 offer = self.server.offers.get(principal.name)
+                alarm = reply[1].get("alarm_status")
                 binding = None
-                if offer is not None and offer.alarm is not None:
+                if alarm is not None:
+                    # Auch reine Beobachter dürfen keine abgelöste Quittierung sehen.
+                    store = self.server.alarms
                     try:
-                        binding = self.server.alarms.binding()
+                        rows = store.binding()
                     except Exception:
-                        self.server.alarms = None
+                        self.server.alarms = rows = None
+                    binding = store, rows, alarm["project_id"], alarm["revision"]
                 self._state_stamp = (principal, self.server.watch.last, reply[1]["run_epoch"],
-                                     reply[1]["mode"], _inputs(self.server.runtime),
-                                     offer, self.server.alarms, binding)
+                                     reply[1]["mode"], _inputs(self.server.runtime), offer, binding)
         self.send(*reply)
 
-    def _send_bytes(self, code, body, mime, *, event_project=None):
-        # Erst nach der JSON-Kodierung prüfen. Nie die Sperre bei Socket-I/O halten.
+    def _response_problem(self, code):
+        # Auch die HTTP-Header sind jetzt gepuffert. Keine Sperre beim Schreiben.
+        command = getattr(self, "_mode_reply", None)
+        if command is not None:
+            del self._mode_reply
+            if code == 200:
+                with self.server.lock:
+                    if not self._mode_current_locked(*command):
+                        # Nicht als abgelehnt melden: Der Auftrag hat bereits gewirkt.
+                        return 503, _LATE_REPLY_BYTES
+            return None
         stamp = getattr(self, "_state_stamp", None)
         if stamp is not None:
             del self._state_stamp
-            principal, captured, epoch, mode, inputs, offer, alarms, binding = stamp
+            principal, captured, epoch, mode, inputs, offer, binding = stamp
             server = self.server
             with server.lock:
-                # Auch die Prüfung des Angebots zählt zur Gültigkeitsdauer.
-                current = code == 200 and (offer is None or self._current_offer_locked(offer, alarms, binding))
+                current = (code == 200 and self._run_epoch_locked() == epoch
+                           and server.runtime.mode == mode and _inputs(server.runtime) == inputs
+                           and self._bindings_current_locked(offer, binding))
                 problem = None
                 if server.done.is_set() or server.stop_requested():
                     problem = _STOPPING
@@ -143,32 +157,48 @@ class HMIHandler(Handler):
                     problem = _DENIED
                 elif not server.watch.check(server):
                     problem = _STALLED
-                elif (not current or server.watch.seen - captured >= _CYCLE_LIMIT_NS or self._run_epoch_locked() != epoch
-                      or server.runtime.mode != mode or _inputs(server.runtime) != inputs):
+                elif (not current or not _recent_cycle(server, captured)
+                      or (offer is not None and not 0 <= time.monotonic_ns() - offer.issued < _LIFETIME_NS)):
                     problem = _CONFLICT
                 if problem and offer is not None and server.offers.get(principal.name) is offer:
                     # Eine verspätete Antwort darf niemals ein neueres Angebot löschen.
                     del server.offers[principal.name]
             if problem and code == 200:
-                return self.send(*problem)
-        super()._send_bytes(code, body, mime, event_project=event_project)
+                return problem[0], json.dumps(problem[1], allow_nan=False).encode()
+        return None
 
-    def _current_offer_locked(self, offer, alarms, binding):
+    def _mode_current_locked(self, action, runtime, generation, captured, epoch, principal):
         server = self.server
-        if server.offers.get(offer.owner.name) is not offer:
+        if server.runtime is not runtime:
             return False
-        if offer.recipe is not None and (not server.local_recipes or not server.runtime.input_recipe_available):
+        if action == "stop":
+            # STOP benötigt weder Bedienrecht noch einen laufenden Takt.
+            return runtime.mode == "STOP" and runtime.stop_generation == generation
+        if (server.done.is_set() or server.stop_requested() or not principal.valid_at(time.time())
+                or not server.watch.check(server) or not _recent_cycle(server, captured)
+                or runtime.stop_generation != generation):
             return False
-        if offer.alarm is not None:
-            if not server.local_alarms or alarms is None or server.alarms is not alarms:
+        if action == "run":
+            return runtime.mode == "RUN"
+        return runtime.mode == "STOP" and self._run_epoch_locked() == epoch
+
+    def _bindings_current_locked(self, offer, binding):
+        server = self.server
+        if offer is not None:
+            if server.offers.get(offer.owner.name) is not offer:
                 return False
-            try:
-                if alarms.matches(binding, offer.alarm.project_id, offer.alarm.revision) is not True:
-                    return False
-            except Exception:
-                server.alarms = None
+            if offer.recipe is not None and (not server.local_recipes or not server.runtime.input_recipe_available):
                 return False
-        return 0 <= time.monotonic_ns() - offer.issued < _LIFETIME_NS
+        if binding is None:
+            return True
+        alarms, rows, project_id, revision = binding
+        if not server.local_alarms or alarms is None or server.alarms is not alarms:
+            return False
+        try:
+            return alarms.matches(rows, project_id, revision) is True
+        except Exception:
+            server.alarms = None
+            return False
 
     def _status_locked(self, principal):
         server = self.server
@@ -248,6 +278,11 @@ class HMIHandler(Handler):
             return self.send(*_DENIED)
         with self.server.lock:
             reply = self._apply_locked(action, data, principal)
+            if reply[0] == 200 and (action == "stop" or
+                                    (action in ("run", "recipe") and reply[1].get("accepted") is True)):
+                runtime = self.server.runtime
+                self._mode_reply = (action, runtime, runtime.stop_generation, self.server.watch.last,
+                                    reply[1].get("run_epoch"), principal)
         self.send(*reply)
 
     @staticmethod

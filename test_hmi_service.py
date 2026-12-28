@@ -60,9 +60,9 @@ def request(server, path="state", data=None, *, who="Anna", raw=None, headers=No
             handler.headers[name] = value
     response = []
     if wire:
-        handler.send_response = response.append
-        handler.send_header = Mock()
-        handler.end_headers = Mock()
+        # Echte gepufferte HTTP-Header; den Status erst am Speichertransport lesen.
+        handler.command = "POST" if post else "GET"
+        handler.request_version = "HTTP/1.1"
         handler.wfile = io.BytesIO()
     else:
         handler.send = lambda code, body, *mime: response.append((code, body))
@@ -70,9 +70,13 @@ def request(server, path="state", data=None, *, who="Anna", raw=None, headers=No
         handler.do_POST()
     else:
         handler.do_GET()
-    assert len(response) == 1
     if wire:
-        return response[0], json.loads(handler.wfile.getvalue())
+        head, body = handler.wfile.getvalue().split(b"\r\n\r\n", 1)
+        assert head.count(b"HTTP/1.") == 1
+        assert head.count(b"Content-Length:") == 1
+        assert f"Content-Length: {len(body)}".encode() in head.split(b"\r\n")
+        return int(head.split()[1]), json.loads(body)
+    assert len(response) == 1
     return response[0]
 
 
@@ -747,6 +751,183 @@ class AlarmOperations(unittest.TestCase):
         self.assertEqual(self.runtime.mode, "RUN")
         self.assertEqual(status, 409)
         self.assertNotIn("stations", body)
+
+    def during_headers(self, change, *args, **kwargs):
+        original = hmi.HMIHandler.send_header
+        injected = []
+
+        def send_header(handler, key, value):
+            original(handler, key, value)
+            if key == "X-Frame-Options" and not injected:
+                self.assertFalse(handler.server.lock.locked())
+                self.assertEqual(handler.wfile.getvalue(), b"")
+                injected.append(True)
+                change()
+
+        with patch.object(hmi.HMIHandler, "send_header", send_header):
+            result = request(self.server, *args, wire=True, **kwargs)
+        self.assertEqual(injected, [True])
+        return result
+
+    def test_header_tick_deadline_and_stop_without_permission(self):
+        self.start_watched()
+
+        def advance(ns):
+            self.beat.return_value += ns
+
+        status, state = self.during_headers(lambda: advance(1_499_999_999))
+        self.assertEqual((status, state["mode"], state["stations"][0]["outputs"]), (200, "RUN", 1))
+        self.assertEqual(self.during_headers(lambda: advance(1)), hmi._STALLED)
+        self.assertEqual(self.runtime.station_words(), ((5, 1, 0),))
+        self.assertFalse(self.server.offers)
+        self.assertEqual(request(self.server, "stop", {}, who="Unbekannt", wire=True),
+                         (200, {"mode": "STOP"}))
+
+    def test_header_observer_stop_and_superseded_offer(self):
+        self.start_watched()
+        fresh = []
+        self.assertEqual(self.during_headers(lambda: fresh.append(self.call())), hmi._CONFLICT)
+        self.assertEqual(self.server.offers["Anna"].ticket, fresh[0]["ticket"])
+        self.call("input", change(fresh[0], False))
+        self.assertEqual(self.during_headers(lambda: self.call("stop", {}, who="Unbekannt"),
+                                             who="Dora"), hmi._CONFLICT)
+        self.assertEqual(self.runtime.mode, "STOP")
+
+    def test_header_offer_expires_during_healthy_cycles(self):
+        self.start_watched()
+
+        def tick():
+            self.now.return_value += 1_500_000_000
+            self.beat.return_value += 50_000_000
+            self.cycle()
+
+        self.assertEqual(self.during_headers(tick), hmi._CONFLICT)
+        self.assertFalse(self.server.offers)
+        self.assertEqual(self.runtime.mode, "RUN")
+
+    def test_header_old_cycle_despite_fresh_scans(self):
+        self.start_watched()
+
+        def ticks():
+            for _ in range(3):
+                self.beat.return_value += 500_000_000
+                self.cycle()
+
+        self.assertEqual(self.during_headers(ticks, who="Dora"), hmi._CONFLICT)
+        self.assertEqual(self.runtime.mode, "RUN")
+        self.assertFalse(self.server.watch.blocked)
+
+    def test_header_late_run_accepted_once_but_not_confirmed(self):
+        self.start_watched()
+        self.call("stop", {})
+        command = run(self.call())
+
+        def timeout():
+            self.assertEqual(self.runtime.mode, "RUN")
+            self.beat.return_value += 1_500_000_000
+
+        status, body = self.during_headers(timeout, "run", command)
+        self.assertEqual((status, set(body)), (503, {"error"}))
+        self.assertIn("eventuell ausgeführt", body["error"])
+        self.assertEqual(self.runtime.mode, "STOP")
+        self.cycle()
+        self.call("run", command, code=409)
+        self.assertEqual(self.runtime.mode, "STOP")
+
+    def test_header_stop_overtaken_and_run_replaced(self):
+        self.start_watched()
+
+        def restart():
+            self.call("run", run(self.call()))
+
+        def replace():
+            self.call("stop", {})
+            restart()
+
+        status, body = self.during_headers(restart, "stop", {}, who="Unbekannt")
+        self.assertEqual((status, set(body), self.runtime.mode), (503, {"error"}, "RUN"))
+        self.call("stop", {})
+        status, body = self.during_headers(replace, "run", run(self.call()))
+        self.assertEqual((status, set(body), self.runtime.mode), (503, {"error"}, "RUN"))
+
+    def test_header_recipe_replaced_and_normal_command_replies(self):
+        self.start_watched()
+        self.assertEqual(request(self.server, "stop", {}, wire=True), (200, {"mode": "STOP"}))
+        command = recipe(self.call())
+
+        def replace():
+            self.call("recipe", recipe(self.call(), [{"name": "Start", "value": False}]))
+
+        status, body = self.during_headers(replace, "recipe", command)
+        self.assertEqual((status, set(body)), (503, {"error"}))
+        self.assertEqual(self.runtime.station_words(), ((5, 0, 0),))
+        self.assertEqual(request(self.server, "recipe", recipe(self.call()), wire=True)[1]["mode"], "STOP")
+        cancelled = dict(run(self.call()), confirmed=False)
+        self.assertEqual(request(self.server, "run", cancelled, wire=True), (200, {"cancelled": True}))
+        self.assertEqual(request(self.server, "run", run(self.call()), wire=True), (200, {"accepted": True}))
+
+    def test_header_offer_expires_during_final_clock_check(self):
+        self.start_watched()
+
+        def last_check():
+            self.now.return_value += 1_499_999_999
+
+            def check():
+                self.now.return_value += 1
+                return self.beat.return_value
+
+            self.beat.side_effect = check
+
+        self.assertEqual(self.during_headers(last_check), hmi._CONFLICT)
+        self.assertNotIn("Anna", self.server.offers)
+        self.assertEqual(self.runtime.mode, "RUN")
+
+    def test_header_observer_alarm_revision_even_without_ticket(self):
+        self.fail_tick()
+        state = self.call()
+        self.assertEqual(state["alarm_status"]["revision"], 1)
+        self.assertEqual(self.during_headers(lambda: self.call("ack", ack(state)),
+                                             who="Dora"), hmi._CONFLICT)
+        self.assertEqual(self.call(who="Dora")["alarm_status"]["revision"], 2)
+
+    def test_header_stop_after_intermediate_restart_then_stop(self):
+        self.start_watched()
+
+        def restart_stop():
+            self.call("run", run(self.call()))
+            self.call("stop", {})
+
+        status, body = self.during_headers(restart_stop, "stop", {}, who="Unbekannt")
+        self.assertEqual((status, set(body), self.runtime.mode), (503, {"error"}, "STOP"))
+
+    def test_header_identity_expired_or_service_ending(self):
+        self.start_watched()
+        self.server.policy = Mock()
+        self.server.policy.identify.return_value = Principal("Anna", "Leitung", 1, 10)
+        with patch("hmi_service.time.time", return_value=5) as wall:
+            self.assertEqual(self.during_headers(lambda: setattr(wall, "return_value", 11)), hmi._DENIED)
+            self.assertNotIn("Anna", self.server.offers)
+            wall.return_value = 5
+            self.assertEqual(self.during_headers(self.server.done.set), hmi._STOPPING)
+            self.assertNotIn("Anna", self.server.offers)
+            self.assertEqual(request(self.server, "stop", {}, who="Unbekannt", wire=True),
+                             (200, {"mode": "STOP"}))
+
+    def test_stop_after_first_write_cannot_recall_an_accepted_response(self):
+        self.start_watched()
+        flush = hmi.HMIHandler.flush_headers
+
+        def sent(handler):
+            self.assertFalse(handler.server.lock.locked())
+            flush(handler)
+            self.assertTrue(handler.wfile.getvalue().endswith(b"\r\n\r\n"))
+            self.call("stop", {}, who="Unbekannt")
+
+        with patch.object(hmi.HMIHandler, "flush_headers", sent):
+            status, state = request(self.server, wire=True)
+        self.assertEqual((status, state["mode"]), (200, "RUN"))
+        self.assertEqual(self.runtime.station_words(), ((5, 1, 0),))
+        self.call("input", change(state), code=409)
 
     def test_watchdog_busy_tick_does_not_block_request_loop(self):
         self.start_watched()

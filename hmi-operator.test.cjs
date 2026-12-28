@@ -195,6 +195,29 @@ test("Operator: STOP hat Vorrang vor offenen Schreib- und Leseantworten, auch oh
   }
 });
 
+test("Operator: 503 nach RUN oder STOP bestätigt keinen Modus und wiederholt keinen Auftrag", async () => {
+  for (const action of ["run", "stop"]) {
+    const f = fixture();
+    await f.calls[0].answer(state());
+    if (action === "run") f.review();
+    f.get(action).click();
+    assert.equal(f.calls[1].path, "/api/hmi/" + action);
+    await f.calls[1].answer({ error: "Aktion eventuell ausgeführt. Simulatorzustand neu abrufen." }, 503);
+    assert.match(f.get("result").textContent, /nicht bestätigt/);
+    assert.doesNotMatch(f.get("result").textContent, /abgelehnt/);
+    assert.equal(f.source.get(), null);
+    assert.equal(f.get("run").disabled, true);
+    assert.equal(f.get("stop").disabled, false);
+    assert.equal(f.calls[2].path, "/api/hmi/state");
+    const actual = action === "run" ? state({ watchdog: true, scan_error: true })
+      : state({ mode: "RUN", access: { ...state().access, can_run: false } });
+    await f.calls[2].answer(actual);
+    assert.equal(f.get("mode").textContent, actual.mode);
+    assert.equal(f.get("confirm").checked, false);
+    assert.equal(f.calls.filter(c => c.data).length, 1);
+  }
+});
+
 test("Operator: kein automatisches Wiederholen nach unbestätigter Eingabe oder STOP", async () => {
   for (const stop of [false, true]) {
     const f = fixture();
