@@ -20,6 +20,7 @@ from tempfile import NamedTemporaryFile
 from time import monotonic, sleep, time
 from typing import NamedTuple
 
+from console_output import check_output, write_line
 from live_wire import _pinned_port
 from project_store import build_runtime, canonical_json
 from restart_lock import restart_lock
@@ -730,7 +731,21 @@ def _load_expected(path, expected):
     return addresses, runtime, target
 
 
+def _failure(message):
+    try:
+        write_line(sys.stderr, message)
+    except _FAILURES:
+        pass  # Auch ohne funktionierende Fehlerausgabe kein Erfolg.
+    return 1
+
+
 def main(argv=None):
+    output = sys.stdout
+    try:
+        # Bereits argparse kann isatty() an der Standardausgabe abfragen.
+        check_output(output)
+    except (OSError, ValueError) as exc:
+        return _failure(f"PROFIBUS-Fehler: {exc}")
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("project", type=Path, help="Lokales Projekt-JSON (Version 1)")
     action = parser.add_mutually_exclusive_group(required=True)
@@ -766,9 +781,9 @@ def main(argv=None):
         if args.expected_target_sha256:
             addresses, runtime, expected = _load_expected(args.project, args.expected_target_sha256)
             if args.check_target:
-                print("V1-Ziel stimmt überein. STOP · kein Adapter geöffnet, keine Gerätefreigabe.\n"
-                      f"DP-Stationen: {', '.join(map(str, addresses))}\n"
-                      f"Runner-Ziel SHA-256: {expected.digest}", flush=True)
+                write_line(sys.stdout, "V1-Ziel stimmt überein. STOP · kein Adapter geöffnet, keine Gerätefreigabe.\n"
+                           f"DP-Stationen: {', '.join(map(str, addresses))}\n"
+                           f"Runner-Ziel SHA-256: {expected.digest}")
                 return 0
         port = Path(args.port[0])
         if not port.is_absolute():
@@ -862,11 +877,13 @@ def main(argv=None):
 
         # Auch eine abgebrochene oder blockierte Ausgabe darf keinen
         # nachfolgenden Start freigeben. Erst nach dem Adapterabschluss.
-        print(message, file=sys.stderr if code else sys.stdout, flush=True)
+        if sys.stdout is not output:
+            raise RunnerError("Standardausgabe gewechselt.")
+        write_line(sys.stderr if code else output, message)
         if selection is not None:
-            print("Scankern für den Prüfbetrieb:", selection, flush=True)
+            write_line(output, f"Scankern für den Prüfbetrieb: {selection}")
         if shadow is not None and shadow.count:
-            print(shadow.report(), flush=True)
+            write_line(output, shadow.report())
 
     try:
         # run() meldet auch Fehler ohne Ausnahme. Nur Exitcode 0 nach dem
@@ -880,7 +897,7 @@ def main(argv=None):
             message = f"PROFIBUS-Fehler: {_reason(exc)}"
         else:
             message += f" Abschlussfehler: {_reason(exc)} Sperrzustand vor Ort prüfen."
-        print(message, file=sys.stderr)
+        return _failure(message)
     return code
 
 

@@ -1,6 +1,7 @@
 """Fester Runner: Startsperre im temporären Verzeichnis, nur Speicherbus."""
 
 from contextlib import contextmanager, nullcontext, redirect_stderr, redirect_stdout
+import io
 from io import StringIO
 import json
 import os
@@ -21,6 +22,7 @@ from test_dp_runner import FakeBus
 LIVE = ("--enable-outputs",)
 SHADOW = ("--shadow",)
 NATIVE = (*SHADOW, "--rust-scan")
+_DEFAULT = object()
 
 
 class FixedRestart(unittest.TestCase):
@@ -40,7 +42,7 @@ class FixedRestart(unittest.TestCase):
         self.root.mkdir(mode=0o700)
         self.marker = self.root / dp._LOCK_NAME
 
-    def invoke(self, flags=LIVE, *, fault="", output=None, port="/synthetisch", during=None):
+    def invoke(self, flags=LIVE, *, fault="", output=_DEFAULT, port="/synthetisch", during=None):
         bus = self.bus = FakeBus((5,))
         if fault == "missing":
             bus.missing = lambda _: bus.null_start is not None
@@ -71,10 +73,11 @@ class FixedRestart(unittest.TestCase):
               patch.object(dp, "_pinned_port", nullcontext),
               patch.object(dp, "open_bus", opening), patch.object(dp, "run", drive),
               patch.object(signal, "signal", install), redirect_stderr(StringIO()) as err,
-              redirect_stdout(output or StringIO()) as out):
+              redirect_stdout(StringIO() if output is _DEFAULT else output) as out):
             rc = dp.main([str(self.project), "--port", port, "--duration", "1", *flags])
         self.assertFalse(any(self.handlers.values()))
-        return rc, out.getvalue(), err.getvalue()
+        text = out.getvalue() if isinstance(out, StringIO) and not out.closed else ""
+        return rc, text, err.getvalue()
 
     def blocked(self, flags=LIVE):
         before = self.openings
@@ -224,6 +227,103 @@ sys.exit(dp.main([sys.argv[2], "--port", "/synthetisch", "--duration", "1"]))
                 self.assertEqual(code, 1)
                 self.assertIn("Ausgabe abgebrochen", err)
                 self.blocked()
+
+    def test_short_final_line_after_null_phase_keeps_lock_in_every_mode(self):
+        for index, (flags, stage) in enumerate((((), "Laufzeit"), (LIVE, "Laufzeit"), (SHADOW, "Prüfbetrieb"))):
+            with self.subTest(flags=flags):
+                self.new_root(f"kurz-{index}")
+                status = self.base / f"Status-{index}.json"
+                observed = []
+
+                class Short(StringIO):
+                    def write(s, data):
+                        if data.startswith(stage):
+                            observed.append((self.marker.exists(), self.bus.null_start, len(self.bus.calls)))
+                            return super().write(data[:2])
+                        return super().write(data)
+
+                code, out, err = self.invoke((*flags, "--status-file", str(status)), output=Short())
+                self.assertEqual(code, 1)
+                self.assertIn("Unvollständige Konsolenausgabe", err)
+                self.assertTrue(out.endswith(stage[:2]))
+                self.assertEqual(observed, [(True, self.bus.null_start, len(self.bus.calls))])
+                self.assertTrue(self.bus.calls[self.bus.null_start:])
+                self.assertTrue(all(not q[5] for _, q in self.bus.calls[self.bus.null_start:]))
+                self.assertEqual(any(q[5] for _, q in self.bus.calls), flags == LIVE)
+                # Schon vor dem Ausgabefehler abgeschlossen: keine nachträgliche
+                # Garantie der Sperrfreigabe durch den Status.
+                report = json.loads(status.read_bytes())
+                self.assertFalse(report["active"])
+                self.assertEqual(report["message"], "Laufzeit beendet.")
+                self.blocked()
+
+    @unittest.skipUnless(LIBRARY.is_file(), "Optionalen Rust-Kern zuerst lokal bauen.")
+    def test_short_native_selection_withholds_trace_and_keeps_lock(self):
+        class Short(StringIO):
+            def write(self, text):
+                if text.startswith("Scankern für den Prüfbetrieb: Rust"):
+                    return super().write(text[:2])
+                return super().write(text)
+
+        code, out, err = self.invoke(NATIVE, output=Short())
+        self.assertEqual((code, out), (1, "Laufzeit beendet.\nSc"))
+        self.assertIn("Unvollständige Konsolenausgabe", err)
+        self.assertTrue(all(not q[5] for _, q in self.bus.calls))
+        self.blocked(LIVE)
+
+    def test_bad_output_before_open_and_unbuffered_short_write_after_close(self):
+        class Short(io.FileIO):
+            def write(self, data):
+                return super().write(data[:2])
+
+        log = self.base / "ausgabe"
+        closed = StringIO()
+        closed.close()
+        r, w = os.pipe2(os.O_NONBLOCK)
+        self.addCleanup(os.close, r)
+        with io.TextIOWrapper(io.FileIO(w, "w"), write_through=True) as nonblocking:
+            for stream in (None, closed, nonblocking):
+                code, _, err = self.invoke(LIVE, output=stream)
+                self.assertEqual((code, self.openings, self.bus.calls), (1, 0, []))
+                self.assertIn("Standardausgabe", err)
+                self.assertFalse(self.marker.exists())
+        with io.TextIOWrapper(Short(log, "w"), write_through=True, encoding="utf-8") as raw:
+            code, _, err = self.invoke(SHADOW, output=raw)
+        self.assertEqual((code, self.openings, log.read_bytes()), (1, 1, b"La"))
+        self.assertIn("Unvollständige Konsolenausgabe", err)
+        self.blocked(LIVE)
+
+    def test_switched_stdout_and_broken_error_channel_never_release(self):
+        def replace():
+            sys.stdout = StringIO()
+
+        code, out, err = self.invoke(SHADOW, during=replace)
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("Standardausgabe gewechselt", err)
+        self.assertTrue(all(not q[5] for _, q in self.bus.calls))
+        self.blocked()
+        self.new_root("fehlerkanal")
+        with (redirect_stdout(None), redirect_stderr(None), patch.object(dp, "_LOCK_ROOT", self.root),
+              patch.object(dp, "_pinned_port", side_effect=AssertionError), patch.object(dp, "open_bus") as opening):
+            code = dp.main([str(self.project), "--port", "/synthetisch", "--duration", "1"])
+        self.assertEqual(code, 1)
+        opening.assert_not_called()
+        self.assertFalse(self.marker.exists())
+
+    def test_offline_target_output_short_without_device_or_lock(self):
+        class Short(StringIO):
+            def write(self, text):
+                return super().write(text[:2])
+
+        digest = dp._Target.capture(dp.load_project(self.project)[1]).digest
+        with (redirect_stdout(Short()) as log, redirect_stderr(StringIO()) as err,
+              patch.object(dp, "_pinned_port", side_effect=AssertionError),
+              patch.object(dp, "restart_lock", side_effect=AssertionError),
+              patch.object(dp, "open_bus", side_effect=AssertionError), self.assertRaises(SystemExit) as stopped):
+            dp.main([str(self.project), "--check-target", "--expected-target-sha256", digest])
+        self.assertEqual((stopped.exception.code, log.getvalue()), (2, "V1"))
+        self.assertIn("Unvollständige Konsolenausgabe", err.getvalue())
+        self.assertFalse(self.marker.exists())
 
     def test_marker_replaced_while_closing_is_not_removed(self):
         close = os.close

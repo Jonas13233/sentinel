@@ -892,6 +892,12 @@ Zwei-Byte-Antworten zu, liest das Wort Little Endian und prüft die Frische.
 Im Unterschied zum Mischprofil liegt beim Scan schon ein Wörterbuch vor.
 Es für einen zweiten Decoder wieder in Bytes zu packen ist nicht erforderlich.
 
+Auch bei nativer Berechnung prüft die Python-CLI nach Adapterschluss
+über `console_output.py` die vollständige Ausgabe von Abschlussmeldung,
+Kernwahl und Messreihe. Die [Wiederanlaufsperre](PROFIBUS.md#wiederanlaufsperre-des-festen-runners)
+umfasst diesen Schritt. Die Prüfung betrifft die lokalen Python-Ausgabepuffer,
+nicht den Scan oder die Datenübergabe an Rust.
+
 Die Auswahlgrenze beträgt wie im Simulator 32 + 3 × Stationszahl
 Anweisungswörter. Bei ausgewähltem Rust prüft die Runtime in STOP das
 Nullbild, Stationsadresse + 1 mit gesetztem Bit 15 und bis zu sieben weitere

@@ -1816,7 +1816,12 @@ selbst an. Nicht als root starten, um fehlende Rechte zu umgehen.
    Adapters**. Ein vorhandener Eintrag blockiert jeden weiteren Versuch.
 2. Die Sperre bleibt während des gesamten Laufs, der Nullphase, des
    Schließens des Adapters, der optionalen Statusausgabe und der
-   Terminalausgabe bestehen. Erst nach fehlerfreiem Ablauf entfernt die
+   Terminalausgabe bestehen. Für die Standardausgabe einen beschreibbaren,
+   blockierenden Kanal verwenden. Fehlt er schon beim Aufruf, startet
+   der Runner keinen Buslauf. Die CLI prüft bei der Abschlussmeldung,
+   der optionalen Kernwahl und der Messreihe jeweils die Schreibmenge und
+   leert den Puffer. Ein kurzer Schreibvorgang oder Fehler beim Leeren
+   lässt die Sperre bestehen. Erst nach fehlerfreiem Ablauf entfernt die
    CLI ihren Eintrag. Es gibt keinen automatischen Folgestart.
 3. **Bei Abbruch oder Fehler unabhängig abschalten und vor Ort prüfen.**
    Auch ein Öffnungsfehler nach Setzen der Sperre, ein STOP mit beantworteter
@@ -1826,8 +1831,12 @@ selbst an. Nicht als root starten, um fehlende Rechte zu umgehen.
    durch die Administration laufende Versuche ausschließen, Ursache klären
    und sicheren Zustand feststellen. Die Aufhebung ist keine Startfreigabe.
 4. Eine Meldung wie „Laufzeit beendet.“ beschreibt den Buslauf, nicht die
-   Aufhebung der Sperre. Auch die **abschließende** Fehlermeldung und den
-   Exitcode prüfen. Bei einem Fehler beim Synchronisieren oder Schließen des
+   Aufhebung der Sperre. Das gilt auch für eine bereits geschriebene
+   inaktive Statusdatei. Bei einem späteren Ausgabefehler kann sie weiter
+   „Laufzeit beendet.“ anzeigen. Die **abschließende** Fehlermeldung
+   und den Exitcode prüfen. Auch ein Ausgabefehler bei `--check-target`
+   verhindert eine erfolgreiche Offline-Bestätigung, legt aber keine
+   Sperre an. Bei einem Fehler beim Synchronisieren oder Schließen des
    Ordners nach dem Entfernen kann der Eintrag bereits fehlen. Dann nicht
    einfach erneut starten. Die CLI kann in diesem Fall keine fortbestehende
    Sperre garantieren.
