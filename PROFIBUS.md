@@ -476,7 +476,9 @@ keine Aussage über die reale Verdrahtung.
    Prüfsumme ist kein Berechtigungsnachweis. Der Export legt ausschließlich
    eine neue Datei `mischprofil.shadow.json` an. Bestehende Ziele werden
    nicht ersetzt. Nach unbestätigter Veröffentlichung zuerst das Ziel prüfen.
-3. Ohne Port `python3 -B dp_shadow.py --console` starten. Mit
+3. Für [Projekt, Kanaldatei und Ziel als Paket](#v2-paket-in-der-stop-konsole)
+   stattdessen dort fortfahren. Für das **Einzelprofil** ohne Port
+   `python3 -B dp_shadow.py --console` starten. Mit
    `pruefen PFAD` den ausgegebenen Dateipfad angeben. Dateihash und
    Vorschau vergleichen, dann ausdrücklich `uebernehmen CODE`. In
    `probe ID S5:0000 S6:0000 S7:00000080` die übernommene RAM-ID
@@ -551,6 +553,78 @@ Berechtigungsnachweis. Nur ein vertrauenswürdiger lokaler Bediener;
 kein Netzwerkzugang. `test_profile_console.py` prüft Dateitausch,
 veraltete IDs, Dialogabbruch und Nullanforderungen am Speichertransport.
 
+### V2-Paket in der STOP-Konsole
+
+Damit die Konsole neben dem übersetzten Ziel auch den **Ursprung** kennt,
+alle drei zusammengehörigen Dateien ausdrücklich in demselben lokalen
+Ordner bereitstellen. Beispiel: Nach Schritt 2 des
+[Exports](#symbolisches-st-als-mischprofil-exportieren) im selben Terminal
+mit dem soeben neu angelegten Ordner `$ziel` weiterarbeiten, **anstelle**
+des Einzeldateiwegs in Schritt 3:
+
+```sh
+test -n "$ziel" && test -f "$ziel/mischprofil.shadow.json" &&
+test ! -e "$ziel/projekt.json" && test ! -e "$ziel/mischprofil.kanaele.json" &&
+cp -n examples/symbolik.json "$ziel/projekt.json" &&
+cp -n examples/mischprofil.kanaele.json "$ziel/mischprofil.kanaele.json" &&
+printf 'Paketordner: %s\n' "$ziel" &&
+python3 -B dp_shadow.py --console
+```
+
+Der Export heißt bereits `mischprofil.shadow.json`. Die gleichnamige Datei
+in `examples/` ist **ein anderes Programm**. Keine automatische Suche,
+kein Schreiben und keine Umrechnung von Kanalnummern durch die Konsole.
+Bei eigenen Projekten die exakten Ausgangsdateien unter denselben drei
+Namen verwenden. Linux, stabile lokale Pfade und vertrauenswürdiges procfs
+sind erforderlich. Ordner und die drei regulären Endpunkte nicht als
+symbolische Links anlegen. Maximal 64 KiB je Datei. Die Dateien werden
+nacheinander über denselben geöffneten Ordner gelesen, nicht als atomare
+Momentaufnahme des Dateisystems. Während der Prüfung nicht bearbeiten.
+
+1. `paket-pruefen ORDNER` eingeben. Für `ORDNER` den ausgegebenen Pfad
+   einsetzen, auch bei Leerzeichen **ohne** Anführungszeichen. Die Konsole
+   expandiert keine Shell-Variablen. Sie prüft die Projektbindung der
+   Kanaldatei, übersetzt neu und verlangt den bytegleichen Export, nicht
+   nur einen passenden Dateinamen oder ein übereinstimmendes Nullbild.
+   V2-Quelltext (als JSON), Kanäle, Ziel-ST, Stationsfolge, Nullbild und
+   vollständige **Prüfsumme für Export** mit der eigenen Vorschau abgleichen.
+2. Nur wenn alles stimmt, als nächsten Befehl `uebernehmen CODE` mit dem
+   angezeigten Einmalcode eingeben. Der Code ist **nicht** die Prüfsumme.
+   Die Konsole liest alle drei Dateien erneut, übersetzt nochmals und
+   vergleicht sämtliche Bytes und Prüfergebnisse. Bei Abweichung, Lesefehler
+   oder falschem Code bleibt der bisherige Stand bestehen. `stop` verwirft
+   ein Angebot, ebenso jeder andere Zwischenbefehl. Einzeldatei und Paket
+   teilen sich genau einen Angebotsplatz und einen RAM-Stand.
+3. `stand` zeigt die neue RAM-ID und die übernommene Vorschau.
+   `paket-vergleichen ORDNER` prüft die Dateien erneut gegen den RAM-Stand.
+   Erwartet: **gleich** bei V2-Projektbytes, Kanaldateibytes, Profilbytes
+   sowie Plan und ST. Eine anders eingerückte Kanaldatei kann trotz identischer
+   Zielbytes abweichen. Ein zusätzlicher Zeilenumbruch im Ziel macht das
+   Paket unzulässig, auch wenn Plan und ST gleich sind. Der Vergleich ersetzt
+   nichts und gibt kein Angebot aus.
+4. Mit der ID aus `stand`:
+   `probe ID S5:0000 S6:0000 S7:00000000`, dann
+   `probe ID S5:0000 S6:0000 S7:00000080`, dann nochmals die erste Probe.
+   Erwartet an S6: **0 → 32768 → 0**. Die Auswahl für eine Probe oder
+   einen gesonderten Startdialog prüft die Übersetzung aus den übernommenen
+   RAM-Bytes, nicht aus später geänderten Dateien. Ohne Port gibt es keinen
+   Buszugriff. `ende` beendet die Sitzung und verwirft das Paket.
+
+`pruefen PFAD` bleibt ein eigener Weg: Die bestätigte Übernahme einer
+Einzeldatei ersetzt auch ein vollständiges Paket und entfernt dessen
+Quellenbindung. `vergleichen PFAD` und die Kopierzeile
+`SENTINEL-MISCHSTAND 1` prüfen **nur das Zielprofil**. Für ein Einzelprofil
+ist kein Paketvergleich möglich. Weder Prüfsumme noch RAM-ID authentifizieren
+einen Bediener oder erteilen eine Freigabe. Die Grenzen des getrennten
+Nullversuchs bleiben unverändert.
+
+Offline-Nachweis: `python3 -B -m unittest test_profile_package test_shadow_service`
+mit Testordnern und künstlichem Transport. Der native Vergleich der
+32 Symbolpaare benötigt die [lokal gebaute Bibliothek](RUST.md); kleine
+Programme können trotz `--rust-scan` den Python-Kern verwenden. Übersetzung,
+Dateiprüfung und Übernahme teilen sich bewusst den bestehenden Python-Prüfweg
+außerhalb des Zyklus. Es gibt keinen zweiten, abweichenden Paketparser.
+
 ### Entwurf vor dem Start mit dem RAM-Stand vergleichen
 
 Nach der bestätigten Übernahme in der STOP-Konsole `stand` eingeben.
@@ -565,6 +639,8 @@ RAM-Stand oder Prüflauf vergleichen** einfügen und **Entwurf lokal
 vergleichen** wählen. Wie beim [Laufvergleich](#entwurf-mit-abgeschlossenem-lauf-vergleichen)
 werden die beiden Hashes im Browser berechnet, ohne die Kopie oder den
 Entwurf zu senden. Erforderlich ist ein sicherer Browserkontext mit WebCrypto.
+Auch bei einem V2-Paket stehen in dieser Zeile nur die Hashes des Zielprofils.
+Für Projekt und Kanaldatei in der Konsole `paket-vergleichen ORDNER` nutzen.
 
 Mit der Beispieldatei aus Schritt 1 und **Beispiel laden** im Editor
 stimmen Plan und ST überein. Der kompakte Download unterscheidet sich

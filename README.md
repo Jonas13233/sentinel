@@ -550,6 +550,10 @@ Mit `python3 -B dp_shadow.py --console` lässt sich ein
 [Mischprofil im RAM](PROFIBUS.md#mischprofil-in-den-ram-übernehmen)
 prüfen, ausdrücklich übernehmen, vergleichen und mit manuellen Eingängen
 testen. Der Stand gilt nur für die Sitzung und startet keinen Buszugriff.
+Für eine gemeinsame Übernahme von V2-Projekt, Kanaldatei und exportiertem
+Zielprofil [ein Paket prüfen](PROFIBUS.md#v2-paket-in-der-stop-konsole):
+`paket-pruefen ORDNER`, nach Abgleich `uebernehmen CODE`, dann
+`paket-vergleichen ORDNER`. Der Einzeldateiweg vergleicht keine Quellen.
 Die [32-Bit-Probe](PROFIBUS.md#32-eingänge-offline-nachrechnen) zeigt die
 Bytefolge und die berechneten Wörter mit und ohne Rust-Dekodierung.
 Die Zeile `SENTINEL-MISCHSTAND` aus `stand` lässt sich im Editor
@@ -1460,6 +1464,9 @@ Inbetriebnahme. Für die Beispiele hier den Hardware-Prüfstand nicht öffnen.
   Signalfolge und alle 32 Eingangsbits ohne Bus oder Adapter.
 - `python3 -B -m unittest test_profile_replay`: lokale Nachrechnung, Zeitgrenzen,
   Wortbreiten, Abweichungen und Abbruch ohne Bus.
+- `python3 -B -m unittest test_profile_package test_profile_console test_shadow_service`:
+  Übernahme und Vergleich im RAM, erneute Übersetzung, alte Stände, getrennte
+  Bestätigung und STOP mit Testdateien und Speichertransport.
 - `node --test dp-profile.test.cjs` und `python3 -B -m unittest test_runner_preview_service`:
   Mischprofil-Editor, statische Kanalbelegung, grafische Kanalwahl, Einzelbitprobe, doppelte Schreiber,
   getrennte Beispielrunde und Nullbild, V2-Kanaldatei, Übersetzung und veraltete Antworten; DOM und Speicher-HTTP.

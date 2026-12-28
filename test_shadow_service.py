@@ -19,6 +19,7 @@ import live_wire
 import shadow_service as service
 from test_dp_profile import encode
 from test_dp_shadow import Bus
+from test_profile_package import export_words
 
 
 CODE, STAND, NONCE = "11"*8, "22"*16, "33"*8
@@ -52,12 +53,14 @@ class ServiceTests(unittest.TestCase):
             if not self.release.wait(3):
                 raise AssertionError("Kein Bedienbefehl am Testhaltepunkt.")
 
-    def invoke(self, *, args=ARGS, answer=None, command=b"stand\n"):
+    def invoke(self, *, args=ARGS, answer=None, command=b"stand\n", package=False):
         output, error = StringIO(), StringIO()
-        script = StringIO(f"pruefen {self.path}\nuebernehmen {CODE}\nnulllauf {STAND}\n")
+        prepare = f"paket-pruefen {self.path.parent}" if package else f"pruefen {self.path}"
+        script = StringIO(f"{prepare}\nuebernehmen {CODE}\nnulllauf {STAND}\n")
         script.isatty = output.isatty = lambda: True
         rounds = args[-1]
-        key = f"NULLRUN M0 S1 S2 S3 {rounds} {sha256(encode()).hexdigest()[:12]} {STAND} DIENST {NONCE}"
+        digest = sha256(self.path.read_bytes() if package else encode()).hexdigest()
+        key = f"NULLRUN M0 S1 S2 S3 {rounds} {digest[:12]} {STAND} DIENST {NONCE}"
         release = self.release
 
         class Worker(threading.Thread):
@@ -121,6 +124,31 @@ class ServiceTests(unittest.TestCase):
             self.assertNotIn("SENTINEL-MISCHLAUF", output.getvalue())
             self.assertNotIn(" IW=", output.getvalue())
         return code, output.getvalue(), error.getvalue(), ask.call_count, opened.call_count
+
+    def test_package_needs_separate_confirmation_and_uses_only_bound_profile(self):
+        self.path = export_words(self.path.parent)
+        digest = sha256(self.path.read_bytes()).hexdigest()
+        code, result, err, asks, opens = self.invoke(package=True)
+        self.assertEqual((code, asks, opens, self.bus.dx), (0, 1, 1, 18), err)
+        self.assertNotEqual(sha256(self.path.read_bytes()).hexdigest(), digest)
+        self.assertIn("V2-Paket", result)
+        self.assertIn("berechnet=32768", result)
+        self.assertIn(f"RAM-Stand {STAND}", self.terminal.show.call_args.args[0])
+        self.assertEqual(result.splitlines()[-1].split()[3:], [STAND, "2", digest, digest])
+
+    def test_package_installation_code_does_not_authorize_start(self):
+        self.path = export_words(self.path.parent)
+        code, _, err, asks, opens = self.invoke(package=True, answer=CODE)
+        self.assertEqual((code, asks, opens, self.bus.dx), (1, 1, 0, 0), err)
+        self.assertFalse(self.bus.requests)
+        self.assertIn("Keine Bestätigung", err)
+
+    def test_package_stop_retains_lock_and_withholds_result(self):
+        self.path = export_words(self.path.parent)
+        code, _, err, asks, opens = self.invoke(package=True, command=b"stop\n")
+        self.assertEqual((code, asks, opens, self.bus.dx), (1, 1, 1, 15), err)
+        self.assertTrue((self.path.parent / cli.shadow_lock._NAME).is_file())
+        self.assertIn("Beide Abschlussrunden beantwortet", err)
 
     def test_running_status_binds_actual_job_and_is_not_a_bus_read(self):
         code, result, err, asks, opens = self.invoke()

@@ -69,13 +69,16 @@ class Station:
         self.stop()
         if not offer or type(confirmation) is not str or confirmation != offer.confirmation:
             raise ValueError("Keine passende offene Prüfung. Erneut prüfen.")
+        # Erst nach der vollständigen zweiten Prüfung den einzigen Stand austauschen.
+        job = self._recheck(offer)
+        self._installed = job
+        return job
+
+    def _recheck(self, offer):
         raw, report = self._read(offer.path)
         if raw != offer.source or canonical_json(report) != offer.checked:
             raise ValueError("Datei oder Prüfergebnis geändert. Erneut prüfen.")
-        # Erst nach der vollständigen zweiten Prüfung den einzigen Stand austauschen.
-        job = Installation(secrets.token_hex(16), raw, canonical_json(report["target"]))
-        self._installed = job
-        return job
+        return Installation(secrets.token_hex(16), raw, canonical_json(report["target"]))
 
     def compare(self, path):
         self.stop()
