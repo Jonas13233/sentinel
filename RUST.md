@@ -505,6 +505,12 @@ Ohne Dateisystem und ohne Startmeldung vor Busöffnung: 1/1 Python
 Mehrkosten; die kleine Gegenbewegung bei Python ist kein belastbarer
 Geschwindigkeitsgewinn.
 
+Der [V1-Export](KANALZUORDNUNG.md#v1-datei-aus-dem-ram-exportieren) in
+`runner_service.py` verwendet außerhalb des Scanpfads den vorhandenen
+Übersetzer und Decoder. V1 und Mischprofil teilen die Linux-Dateiprüfung
+in `project_versions._export_new`. Eine zweite Parser- oder Dateischnittstelle
+im Rust-Kern ist dafür nicht nötig. Beide Scanpfade lesen dasselbe V1-Ziel.
+
 ## DP-Eingangsabbild und BOOL in einem Aufruf
 
 Im [Mischprofil](PROFIBUS.md#32-eingänge-offline-nachrechnen) prüft

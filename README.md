@@ -615,7 +615,9 @@ installiertes Projekt und kein Startbefehl.
 [Projektkonsole in STOP](KANALZUORDNUNG.md#lokalen-ram-stand-vergleichen).
 Sie übernimmt die gespeicherte Zuordnung erst nach erneuter Prüfung und
 Einmalbestätigung. Originaldatei und übersetztes Runner-Ziel lassen sich
-getrennt vergleichen. Kein Netzwerkdienst, kein Bus, keine Gerätefreigabe.
+getrennt vergleichen. Mit `exportieren STAND ORDNER` lässt sich das erneut
+geprüfte [V1-Ziel als neue Datei ablegen](KANALZUORDNUNG.md#v1-datei-aus-dem-ram-exportieren).
+Kein Netzwerkdienst, kein Bus, keine Gerätefreigabe.
 
 ## Virtuelle E/A-Zuordnung (Lernstation)
 
@@ -1527,8 +1529,8 @@ Inbetriebnahme. Für die Beispiele hier den Hardware-Prüfstand nicht öffnen.
 - `python3 -B -m unittest test_runner_preview test_runner_preview_service`:
   Offline-Übersetzung, Gegenprüfung im Runner-Decoder, Eingangsfolgen,
   CLI- und Fehlerfälle sowie Simulator-Prüfanfragen über Speicherstreams.
-- `python3 -B -m unittest test_runner_service`: bestätigter RAM-Stand,
-  Ablehnungen, Datei- und Zielvergleich sowie Neustart mit lokalen Prozessen.
+- `python3 -B -m unittest test_runner_service test_runner_export`: bestätigter
+  RAM-Stand, Ablehnungen, Vergleich, Neustart, V1-Export und Speicherbus.
 - `node --test io-map.test.cjs`: Modell, Kanalprofil und Dateiformat der
   virtuellen E/A-Zuordnung, ohne Server oder Geräte. Bedien- und Fehlerprüfungen:
   [EA-ZUORDNUNG.md](EA-ZUORDNUNG.md).

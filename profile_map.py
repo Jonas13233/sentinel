@@ -2,15 +2,13 @@
 
 import argparse
 from hashlib import sha256
-import os
 from pathlib import Path
-import stat
 import sys
 from typing import NamedTuple
 
 import dp_profile as profile
 from project_store import MAX_FILE_BYTES, decode_project, parse_project_json, project_of
-from project_versions import _directory, read_regular_file
+from project_versions import _export_new, read_regular_file
 from runner_preview import _bindings, _check_types, _fields, _list, _name, _translate
 from runner_service import canonical_json
 from runtime import Runtime, ScanError
@@ -180,43 +178,7 @@ def probe_request(body):
 
 
 def _export(directory, raw):
-    """Unbenannte Datei erst nach der Prüfung und ohne Ersetzen sichtbar machen."""
-    if not hasattr(os, "O_TMPFILE") or os.link not in os.supports_follow_symlinks:
-        raise ValueError("Export erfordert Linux mit O_TMPFILE und Hardlinks über procfs.")
-    uncertain = False
-    try:
-        with _directory(directory) as dest:
-            owner = os.fstat(dest)
-            if owner.st_uid != os.geteuid() or stat.S_IMODE(owner.st_mode) != 0o700:
-                raise ValueError("Eigener privater Zielordner mit Modus 0700 erforderlich.")
-            try:
-                fd = os.open(".", os.O_TMPFILE | os.O_RDWR, 0o600, dir_fd=dest)
-            except OSError as exc:
-                raise ValueError("Unbenannte Datei im Zielordner nicht möglich (O_TMPFILE).") from exc
-            with os.fdopen(fd, "w+b") as output:
-                os.fchmod(fd, 0o600)
-                output.write(raw)
-                output.flush()
-                os.fsync(fd)
-                output.seek(0)
-                info = os.fstat(fd)
-                if stat.S_IMODE(info.st_mode) != 0o600 or output.read(len(raw) + 1) != raw:
-                    raise ValueError("Dateiinhalt oder Zugriffsrechte nicht bestätigt.")
-                uncertain = True
-                try:
-                    os.link(f"/proc/self/fd/{fd}", _FILENAME, dst_dir_fd=dest, follow_symlinks=True)
-                except FileExistsError:
-                    uncertain = False
-                    raise ValueError(f"{_FILENAME} existiert bereits; nichts wurde ersetzt.") from None
-                os.fsync(dest)
-                if (not os.path.samestat(info, os.stat(_FILENAME, dir_fd=dest, follow_symlinks=False))
-                        or not os.path.samestat(owner, os.stat(directory, follow_symlinks=False))):
-                    raise ValueError("Exportziel geändert.")
-    except (OSError, ValueError, KeyboardInterrupt) as exc:
-        if uncertain:
-            raise ValueError("Zieldatei kann bereits vorliegen. Dauerhaftigkeit nicht bestätigt. "
-                             "Vor erneutem Versuch prüfen.") from exc
-        raise
+    _export_new(directory, _FILENAME, raw)
 
 
 def main(argv=None):

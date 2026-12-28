@@ -113,6 +113,66 @@ def read_regular_file(name, limit, *, directory=None):
     raise _Error(f"Datei überschreitet {limit // 1024} KiB.")
 
 
+class ExportUnconfirmed(ValueError):
+    """Der Exportname könnte bereits sichtbar sein. Nicht erneut schreiben."""
+
+
+def _export_new(directory, name, raw):
+    """Geprüftes DP-Ziel in einem privaten Ordner ohne Ersetzen veröffentlichen."""
+    if not name or Path(name).name != name or name == "..":
+        raise ValueError("Ein einfacher Exportdateiname ist erforderlich.")
+    if not hasattr(os, "O_TMPFILE") or os.link not in os.supports_follow_symlinks:
+        raise ValueError("Export erfordert Linux mit O_TMPFILE und Hardlinks über procfs.")
+
+    def check_directory(dest):
+        current = os.stat(directory, follow_symlinks=False)
+        if (not os.path.samestat(current, os.fstat(dest)) or current.st_uid != os.geteuid()
+                or stat.S_IMODE(current.st_mode) != 0o700):
+            raise ValueError("Eigener privater Zielordner mit Modus 0700 erforderlich.")
+
+    uncertain = False
+    try:
+        with _directory(directory) as dest:
+            check_directory(dest)
+            try:
+                fd = os.open(".", os.O_TMPFILE | os.O_RDWR, 0o600, dir_fd=dest)
+            except OSError as exc:
+                raise ValueError("Unbenannte Datei im Zielordner nicht möglich (O_TMPFILE).") from exc
+            with os.fdopen(fd, "w+b") as output:
+                os.fchmod(fd, 0o600)
+                output.write(raw)
+                output.flush()
+                os.fsync(fd)
+                info = os.fstat(fd)
+                if (stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 0
+                        or os.pread(fd, len(raw) + 1, 0) != raw):
+                    raise ValueError("Dateiinhalt oder Zugriffsrechte nicht bestätigt.")
+                check_directory(dest)
+                uncertain = True
+                try:
+                    os.link(f"/proc/self/fd/{fd}", name, dst_dir_fd=dest, follow_symlinks=True)
+                except FileExistsError:
+                    uncertain = False
+                    raise ValueError(f"{name} existiert bereits; nichts wurde ersetzt.") from None
+                os.fsync(dest)
+                linked = os.fstat(fd)
+            # Nach dem Schließen über den veröffentlichten Namen rücklesen.
+            if read_regular_file(name, len(raw), directory=dest) != raw:
+                raise ValueError("Exportinhalt geändert.")
+            current = os.stat(name, dir_fd=dest, follow_symlinks=False)
+            if (not os.path.samestat(linked, current) or current.st_nlink != 1
+                    or current.st_size != len(raw) or current.st_mtime_ns != linked.st_mtime_ns
+                    or current.st_ctime_ns != linked.st_ctime_ns
+                    or current.st_uid != os.geteuid() or stat.S_IMODE(current.st_mode) != 0o600):
+                raise ValueError("Exportziel geändert.")
+            check_directory(dest)
+    except (OSError, ValueError, KeyboardInterrupt) as exc:
+        if uncertain:
+            raise ExportUnconfirmed("Zieldatei kann bereits vorliegen. Dauerhaftigkeit nicht bestätigt. "
+                                    "Vor erneutem Versuch prüfen.") from exc
+        raise
+
+
 def _same_entry(directory, name, identity):
     try:
         return os.path.samestat(identity, os.stat(name, dir_fd=directory, follow_symlinks=False))

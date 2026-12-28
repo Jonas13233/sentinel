@@ -121,13 +121,7 @@ class ProfileStation(Station):
         return _package_comparison(job, project, channels, profile, expected)
 
     def select(self, installation):
-        if self._offer is not None:
-            self.stop()
-            raise ValueError("Offene Übernahme verworfen. RAM-Stand erneut abgleichen.")
-        self.stop()
-        job = self.installed
-        if not job or job.installation != installation:
-            raise ValueError("RAM-Stand fehlt oder wurde ersetzt. Mit stand erneut abgleichen.")
+        job = super().select(installation)
         if isinstance(job, _PackageJob):
             job.verify()
         return job

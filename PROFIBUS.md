@@ -512,7 +512,8 @@ procfs, regulären Eingabedateien, stabilen Pfaden und eigenem privatem
 Zielordner (0700). Keine Symlinks als Endpunkte. Das Zieldateisystem
 muss unbenannte Dateien (`O_TMPFILE`) und Hardlinks unterstützen.
 Erst nach Synchronisation und Bytevergleich wird die Datei (0600)
-über ihren offenen Deskriptor sichtbar gemacht. Kein Buszugriff,
+über ihren offenen Deskriptor sichtbar gemacht. Anschließend werden
+Ordner, Dateiname, Rechte und Inhalt nochmals geprüft. Kein Buszugriff,
 kein automatischer Start und kein Schreibzugriff auf bestehende Projekte.
 
 ## Mischprofil in den RAM übernehmen
@@ -1321,6 +1322,11 @@ und `node --test --test-name-pattern=DP-Meldung engineering-ui.test.cjs`.
 Die Tests brauchen weder einen Adapter noch einen laufenden Server.
 
 ## Scan, Fristen und Fehler in der DP-CLI
+
+Eine passende V1-Datei kann die [separate STOP-Konsole exportieren](KANALZUORDNUNG.md#v1-datei-aus-dem-ram-exportieren).
+Die DP-CLI liest bei explizitem Aufruf die dann vorliegende Datei, nicht
+den Konsolen-RAM. Sie kennt die dort angezeigte Prüfsumme nicht. Ein
+gültiges Format allein belegt nicht, dass die Datei unverändert ist.
 
 - Die CLI lädt ausschließlich Projekt-JSON **Version 1** (`version`,
   `addresses`, `program`), keine V2-Symbolprojekte und keine Dateien des

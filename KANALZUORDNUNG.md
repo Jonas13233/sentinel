@@ -178,6 +178,59 @@ Konsole die Sitzung neu starten und erneut prüfen. Eine ausgebliebene
 Bestätigung ist kein Beleg für eine erfolgreiche Übernahme. `stop`
 bezieht sich nur auf diese Konsole und stoppt **keinen** anderen Prozess.
 
+## V1-Datei aus dem RAM exportieren
+
+Der Export ist ein eigener Schritt **nach** der bestätigten Übernahme.
+Er schreibt nur das V1-Ziel des festen Runners. Weder der Simulator noch
+ein anderer Prozess lädt oder startet es dadurch.
+
+1. Vor dem Start der Konsole einen **neuen**, eigenen Zielordner mit Modus
+   0700 anlegen, außerhalb von Quellcode, Archiven und Betriebsverzeichnissen.
+   Für eine vorübergehende lokale Probe in der Shell:
+   `ziel=$(mktemp -d --tmpdir 'sentinel-v1.XXXXXXXX') && echo "$ziel"`.
+   Nur bei Erfolg fortfahren. Erforderlich sind Linux, vertrauenswürdiges
+   procfs und ein Dateisystem mit `O_TMPFILE` und Hardlinks.
+2. Wie oben die Zuordnung prüfen und übernehmen. Mit `stand` Zieltext,
+   Stationsfolge und **Runner-Ziel SHA-256** kontrollieren. Danach in der
+   Konsole eingeben: `exportieren STAND ORDNER`. Für `STAND` die
+   **vollständige 32-stellige RAM-Kennung** einsetzen, nicht den
+   Übernahmecode oder die Prüfsumme. Für `ORDNER` den ausgegebenen Pfad
+   einsetzen, nicht den Variablennamen. Je ein Leerzeichen als Trenner,
+   keine Anführungszeichen. Innere Leerzeichen im Pfad sind erlaubt.
+3. Die Konsole übersetzt die gespeicherten **RAM-Bytes** erneut, prüft über
+   den V1-Decoder und vergleicht das Ergebnis bytegenau mit dem übernommenen
+   Ziel. Änderungen oder Löschen der ursprünglichen Zuordnungsdatei wirken
+   nicht auf den Export. Eine noch offene Übernahme sperrt den Export und
+   wird verworfen. Auch eine erneute Übernahme desselben Projekts macht
+   die vorige RAM-Kennung ungültig.
+4. Bei Erfolg stehen nach dem Bericht **runner-v1.json neu angelegt** und
+   der Hinweis auf die fehlende Gerätefreigabe. Die Datei enthält ausschließlich
+   `addresses`, `program` und `version` als kompaktes UTF-8-JSON, ohne
+   zusätzliche Schlusszeile. Nach `ende` in derselben Shell prüfen:
+   `sha256sum -- "$ziel/runner-v1.json"`. Erwartet wird **Runner-Ziel
+   SHA-256**, für das Beispiel der [oben angegebene Hash](#v1-ziel-mit-der-dp-meldung-vergleichen),
+   nicht der Hash der Zuordnungsdatei. Die Datei bleibt nach Sitzungsende erhalten.
+
+**Gegenprobe:** Ein zweiter Export in denselben Ordner muss mit
+„existiert bereits“ scheitern und die Datei unverändert lassen. Die Konsole
+legt das Ziel erst nach Synchronisierung und Rücklesen unter einem neuen Namen
+an (0600), ersetzt keinen bestehenden Eintrag und prüft anschließend nochmals
+Datei und Ordner. Das ist keine Sperre gegen parallele Änderungen. Nur einen
+eigenen, nicht gleichzeitig bearbeiteten Ordner verwenden.
+
+Nach einer Exportablehnung bleibt der RAM-Stand erhalten. Der Prozess meldet
+bei `ende` oder EOF dann Exitcode 1, auch nach einer späteren erfolgreichen
+Korrektur. Bei unklarer Veröffentlichung oder Konsolenausfall endet die
+Sitzung sofort. **Die Datei kann bereits existieren.** Auch eine teilweise
+ausgegebene Meldung ist keine Bestätigung. Nicht automatisch wiederholen,
+löschen oder starten; zuerst das Ziel prüfen.
+
+Offline-Nachweis: `python3 -B -m unittest test_runner_service test_runner_export`.
+Die Konsole führt keinen Scan aus. Die Tests laden das Ergebnis separat im
+STOP und prüfen am Speicherbus unter anderem `0 → 65535 → 32769 → 0` als
+berechnete Wörter bei durchgehend null gesendeten Sollwörtern. Die Rust-Variante
+benötigt den [lokal gebauten Scankern](RUST.md).
+
 ## Zieltext offline prüfen
 
 Für den **gespeicherten** Entwurfsstand im Projektordner:

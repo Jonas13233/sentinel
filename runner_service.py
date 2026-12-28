@@ -8,8 +8,11 @@ import sys
 from typing import NamedTuple
 
 from project_store import canonical_json
-from project_versions import read_regular_file
+from project_versions import ExportUnconfirmed, _export_new, read_regular_file
 from runner_preview import MAX_MAP_BYTES, format_report, preview
+
+
+_FILENAME = "runner-v1.json"
 
 
 class Installation(NamedTuple):
@@ -84,6 +87,34 @@ class Station:
             raise ValueError("Noch kein Projekt im RAM.")
         return _compare(job, *self._read(path))
 
+    def select(self, installation):
+        if self._offer is not None:
+            self.stop()
+            raise ValueError("Offene Übernahme verworfen. RAM-Stand erneut abgleichen.")
+        self.stop()
+        job = self.installed
+        if not job or job.installation != installation:
+            raise ValueError("RAM-Stand fehlt oder wurde ersetzt. Mit stand erneut abgleichen.")
+        return job
+
+
+def _export_target(station, arg):
+    installation, _, directory = arg.partition(" ")
+    job = station.select(installation)
+    if not directory or directory != directory.strip() or not directory.isprintable():
+        raise ValueError("Zielordner ohne führende oder abschließende Leerzeichen angeben.")
+    # Die übernommene Quelle, nicht eine später geänderte Datei, erneut
+    # übersetzen. preview prüft mit dem V1-Decoder auch die Befehlsfolge.
+    report = preview(job.source)
+    if canonical_json(report["target"]) != job.target:
+        raise ValueError("V1-Ziel passt nicht zur übernommenen Zuordnung. Erneut prüfen.")
+    result = _status(job) + "\n" + format_report(report)
+    try:
+        _export_new(Path(directory), _FILENAME, job.target)
+    except OSError as exc:
+        raise ValueError("Lokaler Export fehlgeschlagen. Zielordner prüfen.") from exc
+    return result
+
 
 def _status(job):
     if not job:
@@ -102,6 +133,8 @@ def _command(station, line):
     command, _, arg = line.partition(" ")
     if command == "uebernehmen":
         return "Übernommen · " + _status(station.install(arg))
+    if command == "exportieren":
+        return _export_target(station, arg)
     station.stop()
     if command == "pruefen" and arg:
         proposal = station.prepare(Path(arg))
@@ -126,11 +159,19 @@ def _command(station, line):
     raise ValueError("Unbekannter Befehl oder fehlendes Argument.")
 
 
+def _write(writer, text):
+    if writer.write(text + "\n") != len(text) + 1:
+        raise OSError("Unvollständige Konsolenausgabe.")
+    writer.flush()
+
+
 def serve(reader, writer):
-    """Textbefehle nur über die lokale Prozesseingabe; bei EOF nichts persistieren."""
+    """Lokale Prozesseingabe; nur ein expliziter Export schreibt eine Datei."""
     station = Station()
-    print("DP-Projektkonsole · STOP · Nur RAM, kein Bus, kein Start.\n"
-          "pruefen PFAD | uebernehmen CODE | vergleichen PFAD | stand | stop | ende",
+    exit_code = 0
+    print("DP-Projektkonsole · STOP · Flüchtiger RAM-Stand, kein Bus, kein Start.\n"
+          "pruefen PFAD | uebernehmen CODE | vergleichen PFAD | stand | stop | ende\n"
+          f"exportieren STAND ORDNER · nur neue {_FILENAME}, bei fehlender Bestätigung Ziel prüfen.",
           file=writer, flush=True)
     while True:
         line = reader.readline(4097)
@@ -139,19 +180,31 @@ def serve(reader, writer):
             print("Befehl zu lang. Sitzung beendet.", file=writer, flush=True)
             return 1
         if not line or line.rstrip("\r\n") == "ende":
-            return 0
+            return exit_code
         if not line.endswith("\n"):
             print("Unvollständiger Befehl. Sitzung beendet.", file=writer, flush=True)
             return 1
+        line = line.removesuffix("\n").removesuffix("\r")
+        exporting = line.partition(" ")[0] == "exportieren"
         try:
-            result = _command(station, line.removesuffix("\n").removesuffix("\r"))
+            result = _command(station, line)
+        except ExportUnconfirmed as exc:
+            _write(writer, f"Export nicht bestätigt: {exc} Sitzung beendet.")
+            return 130 if isinstance(exc.__cause__, KeyboardInterrupt) else 1
         except OSError:
             result = "Abgelehnt: Lokale Zuordnungsdatei nicht lesbar."
         except ValueError as exc:
             # Keine Steuerzeichen aus Dateiinhalten an die Konsole reichen.
             message = "".join(c if c.isprintable() else "?" for c in str(exc)[:400])
             result = f"Abgelehnt: {message}"
-        print(result, file=writer, flush=True)
+        else:
+            _write(writer, result)
+            if exporting:
+                _write(writer, f"{_FILENAME} neu angelegt. Kein Start, keine Gerätefreigabe.")
+            continue
+        if exporting:
+            exit_code = 1
+        _write(writer, result)
 
 
 def main():
@@ -160,10 +213,10 @@ def main():
         return 2
     try:
         return serve(sys.stdin, sys.stdout)
-    except KeyboardInterrupt:
-        return 130
-    except (OSError, UnicodeError):
-        return 1
+    except (KeyboardInterrupt, OSError, ValueError) as exc:
+        print("Sitzung abgebrochen. Bei Export kann die Datei bereits vorliegen. Ziel prüfen.",
+              file=sys.stderr)
+        return 130 if isinstance(exc, KeyboardInterrupt) else 1
 
 
 if __name__ == "__main__":
