@@ -6,11 +6,11 @@ import json
 from pathlib import Path
 import secrets
 
-from dp_profile import MAX_BYTES, check
+from dp_profile import MAX_BYTES, ProfileScan, check
 import profile_map
 from project_store import MAX_FILE_BYTES, parse_project_json
 from project_versions import _directory, read_regular_file
-from runner_service import Station, canonical_json
+from runner_service import Station, _write, canonical_json
 from runtime import ScanError
 
 
@@ -168,10 +168,58 @@ def _describe(report):
     return report["preview"] + "\nST (JSON): " + program
 
 
+def _graph_file(fd, name, limit):
+    try:
+        return read_regular_file(name, limit, directory=fd)
+    except OSError:
+        raise ValueError(f"{name} nicht lesbar.") from None
+    except ValueError as exc:
+        raise ValueError(f"{name}: {exc}") from exc
+
+
+def _compare_graph(station, command, arg, rust_backend):
+    installation, _, directory = arg.partition(" ")
+    job = station.select(installation)
+    if not directory or directory != directory.strip() or not directory.isprintable():
+        raise ValueError("Quellordner ohne führende oder abschließende Leerzeichen angeben.")
+    stem, preview = {
+        "kop-vergleichen": ("kontaktplan", profile_map.preview_kop),
+        "fup-vergleichen": ("funktionsplan", profile_map.preview_fup),
+    }[command]
+    # Das tatsächliche RAM-Profil neu dekodieren, nicht seine frühere Datei.
+    installed = ProfileScan(job.source).document()
+    if canonical_json(installed) != job.target:
+        raise ValueError("RAM-Ziel passt nicht zum übernommenen Profil. Vergleich abgebrochen.")
+    try:
+        with _directory(Path(directory)) as fd:
+            project = _graph_file(fd, stem + ".json", MAX_FILE_BYTES)
+            channels = _graph_file(fd, stem + ".kanaele.json", MAX_BYTES)
+    except OSError:
+        raise ValueError("Quellordner nicht lesbar oder nicht korrekt geschlossen.") from None
+    raw, report, review = preview(project, channels, rust_backend=rust_backend)
+    target = json.loads(raw)
+    if station.installed is not job:
+        raise ValueError("RAM-Stand während des Vergleichs ersetzt. Erneut abgleichen.")
+    # Die vollständige Signalbildprüfung betrifft nur die Übersetzung.
+    # Auch ein anderer Graph kann denselben ST-Text ergeben.
+    different = [name for key, name in (("master", "Master"), ("stations", "Stationsfolge oder Typen"),
+                                        ("program", "ST-Text")) if target[key] != installed[key]]
+    verdict = _comparison(raw == job.source, raw == job.target, label="Profilbytes")
+    if different:
+        verdict += "\nAbweichung: " + ", ".join(different)
+    return ("Nur Zielvergleich · keine Aussage zur Herkunft, keine Übernahme oder Freigabe.\n"
+            f"{_status(job)}\n{verdict}\n"
+            "Signalbildprüfung nur für die neue Übersetzung, nicht für den RAM-Stand:\n"
+            f"{report}\nPrüfsumme für Export: {review}\n"
+            f"Ende Zielvergleich · RAM-Stand {job.installation}")
+
+
 def _command(station, line, rust_backend=None):
     command, _, arg = line.partition(" ")
     if command == "uebernehmen":
         return _status(station.install(arg))
+    if command in ("kop-vergleichen", "fup-vergleichen"):
+        return _compare_graph(station, command, arg, rust_backend)
     station.stop()
     if command == "paket-pruefen" and arg:
         offer = station.prepare_package(arg)
@@ -213,12 +261,14 @@ def _command(station, line, rust_backend=None):
 def select_profile(reader, writer, *, allow_shadow=False, rust_backend=None):
     """Liefert höchstens einmal einen Stand für den getrennten Bestätigungsdialog."""
     station = ProfileStation()
-    print("Mischprofil · STOP · Nur RAM, keine automatische Übertragung.\n"
-          "paket-pruefen ORDNER | paket-vergleichen ORDNER\n"
-          "pruefen PFAD | uebernehmen CODE | vergleichen PFAD | stand | stop | probe ID S…:HEX … | ende",
-          file=writer, flush=True)
+    if reader is None or writer is None:
+        raise OSError("Konsoleneingabe oder -ausgabe fehlt.")
+    _write(writer, "Mischprofil · STOP · Nur RAM, keine automatische Übertragung.\n"
+           "paket-pruefen ORDNER | paket-vergleichen ORDNER\n"
+           "kop-vergleichen ID ORDNER | fup-vergleichen ID ORDNER\n"
+           "pruefen PFAD | uebernehmen CODE | vergleichen PFAD | stand | stop | probe ID S…:HEX … | ende")
     if allow_shadow:
-        print("nulllauf ID → getrennter einmaliger Startdialog, danach Sitzungsende.", file=writer, flush=True)
+        _write(writer, "nulllauf ID → getrennter einmaliger Startdialog, danach Sitzungsende.")
     while True:
         line = reader.readline(4097)
         if not line:
@@ -236,4 +286,4 @@ def select_profile(reader, writer, *, allow_shadow=False, rust_backend=None):
             message = "Abgelehnt: Lokale Profildatei oder Paket nicht lesbar."
         except (ValueError, ScanError) as exc:
             message = "Abgelehnt: " + "".join(c if c.isprintable() else "?" for c in str(exc)[:400])
-        print(message, file=writer, flush=True)
+        _write(writer, message)

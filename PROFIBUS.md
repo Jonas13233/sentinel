@@ -925,7 +925,8 @@ JSON, keine Zuordnungsdatei des Festplans. Ein Beispiel für den Dialog:
    einsetzen. Erwartet: S5 = 32768, S6 = 1, S7 ohne Ausgänge. Die Probe
    verlangt alle Eingänge und liest nur den RAM-Stand, nicht die Datei.
    Mit der optionalen Startoption `--rust-scan` zeigt sie den gewählten
-   Kern und die Eingangsdekodierung an. Vorschau und Zweitprüfung bleiben in Python.
+   Kern und die Eingangsdekodierung an. Vorschau und Zweitprüfung für die
+   Übernahme bleiben in Python.
 5. `stop` verwirft nur eine offene Übernahme. `ende`, EOF oder
    Prozessende löschen den flüchtigen Stand. Kein Dienst, keine
    Wiederaufnahme und kein Upload auf einen anderen Rechner.
@@ -942,6 +943,66 @@ Das erfolgreiche Ergebnis nennt ID und Dateihash. Die ID ist kein
 Berechtigungsnachweis. Nur ein vertrauenswürdiger lokaler Bediener;
 kein Netzwerkzugang. `test_profile_console.py` prüft Dateitausch,
 veraltete IDs, Dialogabbruch und Nullanforderungen am Speichertransport.
+
+### KOP und FUP mit dem RAM-Ziel vergleichen
+
+Ist das installierte Mischprofil noch das Ziel des aktuellen Kontakt- oder
+Funktionsplans? Dazu die beiden Quelldateien erneut prüfen. Ein früherer
+Export auf der Festplatte wird nicht für den Vergleich benötigt.
+
+1. Zum Nachspielen zunächst den [FUP-Export](#funktionsplan-als-mischprofil-prüfen)
+   in einem eigenen Ordner erstellen. Im Projektverzeichnis
+   `python3 -B dp_shadow.py --console` starten. Mit `pruefen PFAD` den
+   tatsächlichen Pfad zur exportierten `mischprofil.shadow.json` angeben.
+   Erst nach Sichtprüfung `uebernehmen CODE` eingeben, dann `stand`.
+2. Im folgenden Dialog `ID` durch die vollständige RAM-Stand-ID ersetzen.
+   Es ist **nicht** der Übernahmecode oder eine Prüfsumme.
+
+   ```text
+   fup-vergleichen ID examples
+   kop-vergleichen ID examples
+   stand
+   ende
+   ```
+
+3. Beim FUP-Beispiel müssen **Profilbytes: gleich** und **Plan und ST:
+   gleich** stehen. Die Übersetzung ergibt 8 von 8 gleiche Eingangsbilder.
+   Beim anschließenden KOP-Vergleich bleiben dieselben Stationen, aber der
+   Kontaktplan erzeugt anderen ST-Text: **Plan und ST: abweichend**,
+   **Abweichung: ST-Text**. Die 16 von 16 gleichen Eingangsbilder belegen
+   nur die Übereinstimmung von KOP mit **seiner eigenen** Übersetzung.
+   `stand` zeigt unverändert die ID und die Hashes des übernommenen FUP-Ziels.
+   Mit einem [KOP-Export](#kontaktplan-als-mischprofil-prüfen) im RAM sind
+   entsprechend der KOP-Vergleich positiv und der FUP-Vergleich negativ.
+
+Für eigene Dateien `examples` durch einen vertrauenswürdigen, während des
+Lesens unveränderten Quellordner ersetzen. Leerzeichen im Pfad sind ohne
+Anführungszeichen möglich. Die Dateinamen sind fest:
+
+| Befehl | Projekt | Zuordnung |
+|---|---|---|
+| `kop-vergleichen ID ORDNER` | `kontaktplan.json` (V3) | `kontaktplan.kanaele.json` |
+| `fup-vergleichen ID ORDNER` | `funktionsplan.json` (V4) | `funktionsplan.kanaele.json` |
+
+Jeweils zwei reguläre Dateien bis 64 KiB, keine symbolischen Links als
+Datei oder letzter Ordner. Das Lesen über denselben geöffneten Ordner
+ist kein atomarer Schnappschuss. Beide Befehle verlangen die aktuelle ID,
+verwerfen eine offene Übernahme und lehnen in diesem Fall den Vergleich ab.
+Die Option `--rust-scan` der Konsole gilt auch für die privaten Prüfkerne.
+Es gelten dieselben Grenzen wie bei der Terminalprüfung mit `profile_map.py`.
+
+**Profilbytes** vergleicht den neu errechneten Export mit den ursprünglich
+übernommenen Profilbytes. **Plan und ST** ignoriert nur die JSON-Darstellung;
+Master, Stationsfolge mit Typen und ST-Text müssen exakt übereinstimmen.
+Es geht nicht um logische Gleichwertigkeit. Auch aus einem anderen Projekt
+kann derselbe Zieltext entstehen. Der Vergleich installiert weder Grafik
+noch Zuordnung, bestätigt keine Herkunft und ersetzt keinen V2-Paketvergleich.
+Er schreibt keine Datei, erteilt keine Freigabe und öffnet keinen Adapter.
+
+Nur einen vollständigen Bericht bis **Ende Zielvergleich** mit passender
+ID auswerten. Bei erkannter kurzer oder fehlgeschlagener Konsolenausgabe
+endet die Sitzung vor dem nächsten Befehl. Eine erfolgreiche Ausgabe
+beweist nicht, dass der Bediener den Bericht gelesen hat.
 
 ### V2-Paket in der STOP-Konsole
 

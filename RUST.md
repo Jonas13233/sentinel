@@ -252,6 +252,18 @@ schneller, der KOP-Scan langsamer. Der kleine Unterschied der gesamten
 Vorschau liegt hier innerhalb der Streuung der beiden Python-Varianten.
 Keine Messung am Pi, am Bus oder unter Echtzeitbedingungen.
 
+## Grafische Quellen mit dem RAM-Ziel vergleichen
+
+Bei [`kop-vergleichen` und `fup-vergleichen`](PROFIBUS.md#kop-und-fup-mit-dem-ram-ziel-vergleichen)
+nutzt die STOP-Konsole dieselben Prüfkerne und bei `--rust-scan` dieselben
+Auswahlschwellen wie `profile_map.py`. Ein nativer Fehler bricht den
+Vergleich ohne Python-Wiederholung ab. Die Prüfung der ID, das Lesen
+der beiden Dateien und der Vergleich mit dem aus den übernommenen Bytes
+rekonstruierten Ziel bleiben bei der Python-Konsole. Sie arbeiten einmal
+je Befehl, nicht im Scanpfad. Eine weitere ABI mit eigener RAM-Kopie
+würde einen zweiten abzugleichenden Stand einführen. Die folgenden
+Scanmessungen enthalten weder Ordnerzugriffe noch Terminalausgabe.
+
 ## FUP und Mischprofil vergleichen
 
 Die grafische Zuordnung nutzt in JavaScript den V4-Leser und die Pinprüfung

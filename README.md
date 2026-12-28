@@ -585,6 +585,10 @@ Mit `python3 -B dp_shadow.py --console` lässt sich ein
 [Mischprofil im RAM](PROFIBUS.md#mischprofil-in-den-ram-übernehmen)
 prüfen, ausdrücklich übernehmen, vergleichen und mit manuellen Eingängen
 testen. Der Stand gilt nur für die Sitzung und startet keinen Buszugriff.
+Mit `kop-vergleichen ID examples` oder `fup-vergleichen ID examples`
+[die Grafik neu übersetzen und mit dem RAM-Ziel vergleichen](PROFIBUS.md#kop-und-fup-mit-dem-ram-ziel-vergleichen).
+Die Signalbilder prüfen die neue Übersetzung. Ob das RAM-Ziel passt, steht
+separat unter **Profilbytes** und **Plan und ST**.
 Für eine gemeinsame Übernahme von V2-Projekt, Kanaldatei und exportiertem
 Zielprofil [ein Paket prüfen](PROFIBUS.md#v2-paket-in-der-stop-konsole):
 `paket-pruefen ORDNER`, nach Abgleich `uebernehmen CODE`, dann
@@ -1518,7 +1522,7 @@ Inbetriebnahme. Für die Beispiele hier den Hardware-Prüfstand nicht öffnen.
   Signalfolge und alle 32 Eingangsbits ohne Bus oder Adapter.
 - `python3 -B -m unittest test_profile_replay`: lokale Nachrechnung, Zeitgrenzen,
   Wortbreiten, Abweichungen und Abbruch ohne Bus.
-- `python3 -B -m unittest test_profile_package test_profile_console test_shadow_service`:
+- `python3 -B -m unittest test_graph_comparison test_profile_package test_profile_console test_shadow_service`:
   Übernahme und Vergleich im RAM, erneute Übersetzung, alte Stände, getrennte
   Bestätigung und STOP mit Testdateien und Speichertransport.
 - `node --test dp-profile.test.cjs` und `python3 -B -m unittest test_runner_preview_service`:

@@ -82,6 +82,8 @@ bei den Masken 3, 4, 6 und 7 EIN. Der Abzweig von `Wahl` verwendet dieselbe
 Eingangsbindung an beiden Pins. Das [separat exportierbare Zielprofil](PROFIBUS.md#funktionsplan-als-mischprofil-prüfen)
 enthält nur ST, keinen FUP-Graphen. Der Vergleich benutzt zwei private
 Kerne, nicht das Projekt im Browser oder einen laufenden Dienst.
+Mit `fup-vergleichen ID examples` lässt sich diese Übersetzung in der
+[STOP-Konsole mit dem RAM-Ziel vergleichen](PROFIBUS.md#kop-und-fup-mit-dem-ram-ziel-vergleichen).
 
 ## Dateiformat und Grenzen
 

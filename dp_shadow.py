@@ -447,7 +447,7 @@ def main(argv=None):
         if (not args.port or len(args.port) != 1 or not args.port[0].is_absolute()
                 or not args.rounds or len(args.rounds) != 1 or not 1 <= args.rounds[0] <= 256):
             parser.error("Genau ein absoluter Port und 1–256 Runden erforderlich.")
-        if not sys.stdin.isatty() or not sys.stdout.isatty():
+        if sys.stdin is None or sys.stdout is None or not sys.stdin.isatty() or not sys.stdout.isatty():
             parser.error("Interaktive Terminalbestätigung erforderlich.")
         port, rounds = args.port[0], args.rounds[0]
     job = None

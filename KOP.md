@@ -65,6 +65,8 @@ geprüfte [Zuordnung zum Mischprofil](PROFIBUS.md#kontaktplan-als-mischprofil-pr
 nötig. Der dort erzeugte ST-Text gehört zu einem **anderen Ziel**, nicht zum
 V3-Projekt. Die private KOP-Auswertung bleibt eine Simulation. Der Vergleich
 ändert weder den Editor noch den Betriebsmodus eines laufenden Dienstes.
+Mit `kop-vergleichen ID examples` lässt sich diese Übersetzung in der
+[STOP-Konsole mit dem RAM-Ziel vergleichen](PROFIBUS.md#kop-und-fup-mit-dem-ram-ziel-vergleichen).
 
 ## Dateiformat und Fehlergrenzen
 
