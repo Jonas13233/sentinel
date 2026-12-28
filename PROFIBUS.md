@@ -335,6 +335,42 @@ zweimal die passende Identnummer hatte. Er bestätigt keine Betriebsbereitschaft
   gespeicherten Zeilen nur die sechs wiedergegebenen Standardbytes,
   nicht den FDL-Rahmen oder erweiterte Blöcke.
 
+### Nullanforderungen im Mischprofil prüfen
+
+Vor jedem `Data_Exchange` prüft `dp_shadow.py` die tatsächlich serialisierten
+Bytes – **auch ohne Rust**. Maßgeblich sind der bestätigte Teilnehmer, der
+geplante Master, das zu dieser Anfrage gehörende Steuerfeld und das
+Stationsformat. Für `0x0017` müssen genau zwei Nullbytes enthalten sein,
+für `0x0015` darf kein Ausgangsbyte mitgeschickt werden. Auch die beiden
+Vorrunden und beide Abschlussrunden folgen dieser Regel. Berechnete
+Sollwerte werden nicht als Ausgangsdaten verwendet.
+
+`--rust-zero-dx` wählt zusätzlich die [unabhängige Rust-Prüfung](RUST.md#nullanforderungen-im-mischprofil)
+für dieselben Bytes, auch beim begrenzten Vordergrunddienst. Sie ist
+unabhängig von `--rust-fdl` (Empfang), `--rust-diagnosis` und `--rust-scan`.
+Nach dem lokalen Bau die Verfügbarkeit ohne Port prüfen:
+
+```sh
+python3 -B dp_shadow.py examples/mischprofil.shadow.json --rust-zero-dx
+```
+
+Erwartet: **Rust-Prüfung der Nullanforderungen geladen** und **Nur
+Plananzeige**. Das lädt die Prüfung, erzeugt aber keinen Busverkehr.
+Fehlt das gewählte Symbol, scheitert der Aufruf vor dem Öffnen.
+
+Bei einem Widerspruch wird der betreffende Puffer weder repariert noch
+geschrieben. Der Versuch scheitert, die Sperre bleibt bestehen. Ein
+Vorbereitungsfehler allein bedeutet keinen Fremdempfang: Bei eindeutiger
+Busruhe und innerhalb der Frist bleiben separate, ebenfalls geprüfte
+Abschlussversuche für bestätigte Stationen möglich. Scheitert die Prüfung
+im Abschluss selbst, wird er nicht bestätigt. Bei unklarem Empfang folgt
+auf dieser Verbindung kein weiteres Telegramm.
+
+Die Prüfung gilt **nur für den Null-Datenaustausch** im Mischprofil, nicht
+für Diagnose-, Parametrier- oder Konfigurationsanfragen, Live-Schütztest
+oder festen DPM1-Runner. Sie bestätigt weder die tatsächliche Übertragung
+noch AUS am Gerät. Keine neue Freigabe; unabhängig abschalten können.
+
 ### FDL-Antworten im Mischprofil gegenprüfen
 
 Die optionale [Rust-FDL-Prüfung](RUST.md#fdl-antworten) vergleicht den

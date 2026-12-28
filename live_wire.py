@@ -181,12 +181,25 @@ class _DiagnosticLink:
             if latest is not None and monotonic() >= latest:
                 raise _Deadline()
 
-    def _exchange(self, request, *, diagnostic=False, latest=None):
+    def _exchange(self, request, *, diagnostic=False, latest=None, zero_dx=None):
         if self._contended or self._serial.in_waiting:
             self._activity("Unerwarteter Empfang vor dem Senden.")
         address = request.da
         request.fc = self._fc.get(address, 0x6D)
         raw = request.toFdlTelegram().getRawData()
+        if zero_dx is not None:
+            # Nur die unveränderliche, tatsächlich geprüfte Kopie schreiben.
+            # Die Prüfung liefert weder Ersatzbytes noch eine Sendefreigabe.
+            if type(raw) not in (bytes, bytearray) or len(raw) not in (6, 11):
+                raise WireError(f"S{zero_dx.da}: Ungültiges Format der Nullanforderung.")
+            raw = bytes(raw)
+            # Widersprüchliche Metadaten des Codecs ebenfalls nicht übernehmen.
+            if (type(address) is not int or address != zero_dx.da or self._master != zero_dx.master
+                    or type(request.da) is not int or request.da != address
+                    or type(request.fc) is not int or request.fc != zero_dx.fc):
+                raise WireError(f"S{zero_dx.da}: Widersprüchlicher Data_Exchange-Auftrag.")
+            if zero_dx.accepts(raw) is not True:
+                raise WireError(f"S{zero_dx.da}: Data_Exchange entspricht nicht der geplanten Nullanforderung.")
         write = self._serial.write
         # Letzte Softwareprüfung: Ein bereits begonnener write ist nicht rückrufbar.
         self._write_guard(latest)

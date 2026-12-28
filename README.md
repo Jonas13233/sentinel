@@ -552,6 +552,10 @@ mit `--rust-fdl` benötigt vollständige Empfangsrahmen, keine kopierte Ergebnis
 
 `python3 -B dp_shadow.py examples/mischprofil.shadow.json` zeigt offline
 den Plan, den Datei-Hash und das Rechenergebnis für Eingänge null.
+Im Mischprofil werden die [serialisierten Nullanforderungen](PROFIBUS.md#nullanforderungen-im-mischprofil-prüfen)
+vor der Treiberübergabe immer geprüft. `--rust-zero-dx` ergänzt eine
+unabhängige Prüfung derselben Bytes und erteilt keine Ausgangsfreigabe.
+
 Mit [Symbolprojekt und Kanaldatei](PROFIBUS.md#symbolisches-st-als-mischprofil-exportieren)
 lässt sich ein neues Mischprofil offline erzeugen. Das Beispiel übersetzt
 `Lampe := Start;` mit ausdrücklicher Zuordnung zu `S6.Q15 := S7.I31;`.

@@ -22,12 +22,13 @@ from test_dp_profile import encode
 
 
 class Bus(Medium):
-    """Feste künstliche Rahmen, keine Implementierung der PROFIBUS-Kodierung."""
+    """Speicherbus: DX-Anfragen als SD1/SD2, übrige Rahmen als künstliche Platzhalter."""
 
     def __init__(self):
         super().__init__()
         self.configured = set()
         self.requests = []
+        self.dx_frames = []
         self.before_write = self.before_reply = lambda request: None
         self.dx = 0
         self.watchdog = True
@@ -42,6 +43,11 @@ class Bus(Medium):
         def raw():
             self.before_write(data)
             self.pending = data
+            if kind == "dx":
+                body = bytes((a, master, data.fc)) + du
+                size = len(body)
+                header = bytes((104, size, size, 104)) if du else bytes((16,))
+                return bytearray(header + body + bytes((sum(body) % 256, 22)))
             return bytes((a, master, data.fc))
 
         data.toFdlTelegram = lambda: SimpleNamespace(getRawData=raw)
@@ -49,6 +55,14 @@ class Bus(Medium):
 
     def write(self, raw):
         req = self.pending
+        if req.kind == "dx":
+            # Unabhängig vom DU des Anforderungsobjekts die tatsächliche
+            # Treiberübergabe festhalten und nur Null-DX quittieren.
+            self.dx_frames.append(raw)
+            fields = bytes((req.da, req.master, req.fc))
+            expected = (b"\x10" + fields if req.da == 3 else b"\x68\x05\x05\x68" + fields + b"\0\0")
+            if type(raw) is not bytes or raw != expected + bytes((sum(fields) % 256, 22)):
+                raise AssertionError("Ungültige DX-Bytes am Speichertreiber.")
         self.requests.append(req)
         a = req.da
         self.before_reply(req)

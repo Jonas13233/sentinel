@@ -380,10 +380,61 @@ Buszeit, 33 Antworten inklusive sechs Kurzquittungen und 18 DX, Scan,
 Aufzeichnung und STOP. Gleiche Anfragen, Zeitabstände und Rechenwerte
 geprüft. Median aus acht rotierenden Blöcken zu je 128 Läufen,
 zweite Hälfte in umgekehrter Reihenfolge. µs pro Lauf **ohne → mit**
-FDL-Gegenprüfung: Python-Scan **433,86 → 554,18**, erzwungener Rust-Scan
+FDL-Gegenprüfung vor Einführung der DX-Prüfung (Stand `4d65500`):
+Python-Scan **433,86 → 554,18**, erzwungener Rust-Scan
 **426,17 → 571,15**. Die Zusatzprüfung kostet in beiden Fällen Zeit.
 Speicherdoppel mit synthetischen Rohbytes und vorgegebenen Decoderfeldern;
 keine Messung von pyprofibus, serieller Übertragung, Pi oder Echtzeit.
+
+## Nullanforderungen im Mischprofil
+
+`dp_shadow._ZeroDX` hält vor der Telegrammerzeugung Master, Station,
+erwartetes FC und Ausgangsbreite fest. `live_wire._exchange` akzeptiert
+dafür nur `bytes` oder `bytearray` der passenden Rahmengröße. Die Prüfung
+und das bestehende `write` verwenden dasselbe unveränderliche Bytes-Objekt.
+Widersprüchliche Ziel- oder FC-Angaben des Telegrammobjekts führen auch
+bei korrekten Rohbytes zum Abbruch. Für die nächste FC-Fortschaltung gilt
+die gespeicherte Anforderung, nicht das veränderliche Objekt.
+
+- Python prüft immer genau einen Rahmen ohne Adresserweiterungen: SD1
+  (6 Bytes, keine DU) oder SD2 (11 Bytes, zweimal Länge 5, zweites SD,
+  DU genau `00 00`). Verschiedene Adressen 0–125, erwartetes FC aus
+  `6D/5D/7D` (hex), FCS modulo 256 und Ende `16` (hex) sind Pflicht.
+- Optional prüft `fdl_zero.rs` den Puffer unabhängig per Slice-Muster.
+  `sentinel_fdl_zero_dx_v1` erhält Zeiger, explizite Länge, Master,
+  Station, FC und Ausgangsbreite. Nur Rückgabe 1 bestätigt die Prüfung.
+  Kein Ersatztelegramm, kein gespeicherter Zeiger. Ohne die neue
+  [Option](PROFIBUS.md#nullanforderungen-im-mischprofil-prüfen) bleibt
+  die bisherige Bibliothek verwendbar.
+- Die Prüfung liegt außerhalb von `Runtime.scan()`. Abbruch, ausstehender
+  Empfang und Zeitgrenze werden am Python-Treiber nach dem Laden der
+  Schreibmethode geprüft. Die letzte Prüfung und der Betriebssystemaufruf
+  sind nicht atomar. Ein bereits begonnener Schreibvorgang ist nicht
+  rückrufbar.
+
+Formatreferenz pyprofibus 1.13: [Auswahl des Rahmens](https://github.com/mbuesch/pyprofibus/blob/pyprofibus-1.13/pyprofibus/dp.py#L113-L134),
+[Data_Exchange](https://github.com/mbuesch/pyprofibus/blob/pyprofibus-1.13/pyprofibus/dp.py#L204-L239),
+[Serialisierung](https://github.com/mbuesch/pyprofibus/blob/pyprofibus-1.13/pyprofibus/fdl.py#L293-L328).
+Quelltextvergleich, keine Treiber- oder Geräteabnahme.
+
+Nach lokalem Bau: `python3 -B -m unittest test_fdl_zero test_rust_fdl`
+und `taskset -c 3 python3 -B bench_rust_fdl.py`. Wie bei den FDL-Antworten
+je acht Blöcke à 128 vollständige Speicherläufe, jetzt mit SD1/SD2 für
+die 18 DX-Anfragen. Neben den Rechenergebnissen und Intervallen werden
+auch alle übergebenen DX-Bytes verglichen. Median in µs je Lauf auf
+Linux x86-64, Python 3.14.10, rustc 1.100.1, gleicher optimierter Bau:
+
+| Scan | nur Pflichtprüfung | + Rust Null-DX | + Rust Empfang | + beide |
+|---|---:|---:|---:|---:|
+| Python | 481,11 | 560,93 | 626,28 | 673,12 |
+| Rust erzwungen | 498,21 | 560,85 | 631,90 | 680,98 |
+
+Auch die Pflichtprüfung kostet Zeit: In einem separaten Vergleich mit
+dem vorherigen Stand `4d65500` (gleicher synthetischer Bus, wechselnde
+Reihenfolge, acht Blöcke à 128, keine optionale Rahmenprüfung) stieg der
+Median beim Python-Scan von 456,51 auf 504,62 µs, beim erzwungenen
+Rust-Scan von 453,64 auf 514,11 µs. Die Zusatzprüfungen dienen der
+Fehlererkennung, nicht der Beschleunigung. Kein Pi- oder Echtzeitnachweis.
 
 ## DP-Standarddiagnose
 

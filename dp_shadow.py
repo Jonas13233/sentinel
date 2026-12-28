@@ -7,6 +7,7 @@ import secrets
 import signal
 import sys
 from time import monotonic_ns
+from typing import NamedTuple
 
 from dp_diagnosis import MixedDiagnosticLink, RustDiagnosis, UNBOUND, WATCHDOG
 from dp_profile import MAX_BYTES, ProfileScan, check
@@ -24,10 +25,48 @@ _RUN_NS = 10_000_000_000
 _END_NS = 600_000_000
 
 
+class _ZeroDX(NamedTuple):
+    """Erwartung aus dem bestätigten Plan, nicht aus dem Bibliotheksobjekt."""
+
+    da: int
+    master: int
+    fc: int
+    width: int
+    native: object
+
+    def accepts(self, raw):
+        if (type(raw) is not bytes or type(self.da) is not int or type(self.master) is not int
+                or not 0 <= self.da <= 125 or not 0 <= self.master <= 125 or self.da == self.master
+                or type(self.fc) is not int or self.fc not in (0x6D, 0x5D, 0x7D)
+                or type(self.width) is not int or self.width not in (0, 2)):
+            return False
+        # Nur SD1 ohne DU bzw. SD2 mit genau zwei Nullbytes, keine SAPs.
+        if self.width == 0:
+            if len(raw) != 6 or raw[0] != 0x10:
+                return False
+            start = 1
+        else:
+            if len(raw) != 11 or raw[:4] != b"\x68\x05\x05\x68" or raw[7:9] != b"\0\0":
+                return False
+            start = 4
+        if (raw[-1] != 0x16 or raw[start] != self.da or raw[start + 1] != self.master
+                or raw[start + 2] != self.fc or sum(raw[start:-2]) % 256 != raw[-2]):
+            return False
+        if self.native is not None:
+            try:
+                valid = self.native(raw, self.master, self.da, self.fc, self.width)
+            except Exception as exc:
+                raise WireError(f"S{self.da}: Rust-Prüfung der Nullanforderung fehlgeschlagen.") from exc
+            if valid is not True:
+                raise WireError(f"S{self.da}: Nullanforderung nicht durch Rust bestätigt.")
+        return True
+
+
 class _ShadowLink(MixedDiagnosticLink):
     """Eigener, einmaliger Buskontext. Die E/A-Methode nimmt keinen Sollwert an."""
 
     _standard_only = True
+    zero_check = None
 
     def __init__(self, port, scan, events=None, progress=None):
         super().__init__(port)
@@ -88,14 +127,16 @@ class _ShadowLink(MixedDiagnosticLink):
         replies = {}
         for address, layout in self._verified:
             self._guard()
+            zero = _ZeroDX(address, self._scan.plan.master, self._fc.get(address, 0x6D),
+                           layout.output_bytes, self.zero_check)
             request = self._dp.DpTelegram_DataExchange_Req(
                 address, self._master, du=bytes(layout.output_bytes))
-            frame = self._exchange(request)
+            frame = self._exchange(request, zero_dx=zero)
             self._guard()
             if (frame is None or frame.fc != 8 or frame.dae or frame.sae
                     or len(frame.du or b"") != layout.input_bytes):
                 raise WireError(f"S{address}: Data_Exchange fehlt oder ist nicht eindeutig.")
-            self._accepted(request)
+            self._accepted(zero)
             replies[address] = bytes(frame.du)
         return replies
 
@@ -262,7 +303,7 @@ class _ShadowLink(MixedDiagnosticLink):
             return trace
 
 
-def _run(port, scan, rounds, *, events=None, service=False, diagnosis=None, fdl=None):
+def _run(port, scan, rounds, *, events=None, service=False, diagnosis=None, fdl=None, zero=None):
     stopped = False
 
     def stop(signum, frame):
@@ -281,6 +322,7 @@ def _run(port, scan, rounds, *, events=None, service=False, diagnosis=None, fdl=
             link = _ShadowLink(pinned, scan, events, progress)
             link.diagnosis_check = diagnosis
             link.fdl_check = fdl
+            link.zero_check = zero
             link._open_cancel = cancel
             with link:
                 return link.run(rounds, cancel)
@@ -318,6 +360,8 @@ def main(argv=None):
     parser.add_argument("--rust-scan", action="store_true")
     parser.add_argument("--rust-diagnosis", action="store_true", help="Standarddiagnose zusätzlich mit Rust prüfen")
     parser.add_argument("--rust-fdl", action="store_true", help="FDL-Antworten zusätzlich mit Rust prüfen")
+    parser.add_argument("--rust-zero-dx", action="store_true",
+                        help="Serialisierte Data_Exchange-Nullanforderungen zusätzlich mit Rust prüfen")
     args = parser.parse_args(argv)
     active = args.port is not None or args.rounds is not None
     if args.service and not (args.console and active):
@@ -336,6 +380,11 @@ def main(argv=None):
             from rust_fdl import RustFDL
             fdl = RustFDL()
             print("Rust-FDL-Prüfung geladen.")
+        zero = None
+        if args.rust_zero_dx:
+            from rust_fdl import RustZeroDX
+            zero = RustZeroDX()
+            print("Rust-Prüfung der Nullanforderungen geladen.")
         diagnosis = RustDiagnosis() if args.rust_diagnosis else None
         if diagnosis is not None:
             print("Rust-Gegenprüfung der Standarddiagnose gewählt.")
@@ -386,7 +435,8 @@ def main(argv=None):
             raise ValueError("Keine Bestätigung. Kein Adapter geöffnet.")
         events = ShadowEvents(digest, job.installation if job else None, target_digest=target_digest)
         try:
-            trace = _run(port, scan, rounds, events=events, service=args.service, diagnosis=diagnosis, fdl=fdl)
+            trace = _run(port, scan, rounds, events=events, service=args.service,
+                         diagnosis=diagnosis, fdl=fdl, zero=zero)
         except (Exception, KeyboardInterrupt, SystemExit) as exc:
             events.failed(exc)
             print(events.report(), file=sys.stderr)

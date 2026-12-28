@@ -3,6 +3,7 @@
 
 mod dp_diagnosis;
 mod fdl_reply;
+mod fdl_zero;
 mod kop_codec;
 mod modbus_codec;
 mod mqtt_codec;

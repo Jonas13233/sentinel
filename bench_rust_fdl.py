@@ -13,13 +13,14 @@ from test_dp_profile import encode
 from test_rust_fdl import FrameBus
 
 
-def sample(check, backend):
+def sample(check, backend, zero=None):
     scan = ProfileScan(encode(), rust_backend=backend)
     if scan.native != (backend is not None):
         raise ValueError("Unerwartete Kernwahl im Vergleich.")
     bus = FrameBus()
     link = bus.bind(dp_shadow._ShadowLink("synthetic", scan))
     link.fdl_check = check
+    link.zero_check = zero
     with (patch.object(live_wire, "monotonic", lambda: bus.now),
           patch.object(dp_shadow, "monotonic_ns", lambda: round(bus.now * 1e9))):
         try:
@@ -29,20 +30,24 @@ def sample(check, backend):
         finally:
             link.__exit__(None, None, None)
     if (scan.mode != "STOP" or trace.count != 2 or not bus.closed
-            or len(bus.requests) != 33 or bus.dx != 18
+            or len(bus.requests) != 33 or bus.dx != 18 or len(bus.dx_frames) != 18
             or any(any(r.du) for r in bus.requests if r.kind == "dx")):
         raise ValueError("Unvollständiger Speicherlauf.")
-    return elapsed, (trace.samples, trace.intervals(), [(r.kind, r.da, r.fc, r.du) for r in bus.requests])
+    return elapsed, (trace.samples, trace.intervals(), [(r.kind, r.da, r.fc, r.du) for r in bus.requests],
+                     tuple(bytes(frame) for frame in bus.dx_frames))
 
 
 def compare():
+    from rust_fdl import RustZeroDX
+
     check = RustFDL()
+    zero = RustZeroDX()
     backend = RustScan(force=True)
-    cases = [(None, None), (check, None), (None, backend), (check, backend)]
+    cases = [(rx, scan, tx) for scan in (None, backend) for rx in (None, check) for tx in (None, zero)]
     reference = sample(None, None)[1]
     times = [[] for _ in cases]
     for block in range(8):
-        order = [(block + i) % 4 for i in range(4)]
+        order = [(block + i) % len(cases) for i in range(len(cases))]
         if block >= 4:
             order.reverse()
         for index in order:
@@ -53,9 +58,9 @@ def compare():
                     raise ValueError("Abweichende Rundendaten oder Anfragen.")
                 total += elapsed
             times[index].append(total / 128 / 1000)
-    print("µs je Speicherlauf, FDL ohne / mit Rust-Gegenprüfung")
-    for start, label in ((0, "Python-Scan"), (2, "Rust-Scan (erzwungen)")):
-        print(f"{label}: {median(times[start]):.2f} / {median(times[start + 1]):.2f}")
+    print("µs je Speicherlauf, Rust-Gegenprüfung: keine / Null-DX / Empfang / beide")
+    for start, label in ((0, "Python-Scan"), (4, "Rust-Scan (erzwungen)")):
+        print(label + ": " + " / ".join(f"{median(row):.2f}" for row in times[start:start + 4]))
 
 
 if __name__ == "__main__":
