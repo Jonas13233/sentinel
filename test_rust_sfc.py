@@ -8,6 +8,7 @@ from bench_rust_sfc import compare, direct, ring
 from project_store import build_runtime, load_project, project_of
 from runtime import Runtime, ScanError
 from rust_scan import LIBRARY, RustScan
+from sfc import StepTable
 import test_sfc as fixture
 
 
@@ -15,6 +16,140 @@ import test_sfc as fixture
 class NativeSFC(unittest.TestCase):
     def setUp(self):
         self.backend = RustScan()
+
+    def test_only_checked_private_templates_are_reused(self):
+        addresses, graph = ring(32, 125)
+        core = Runtime(addresses)
+        core.set_graph(graph, symbols=[])
+        candidate = self.backend.compile_sfc(core._instructions, addresses)
+        with patch.object(core, "_native_outputs", wraps=core._native_outputs) as check:
+            self.assertTrue(core.enable_rust_scan(SimpleNamespace(compile_sfc=lambda *_: candidate)))
+            self.assertEqual(check.call_count, 32)
+            # Even a backend retaining and damaging all its own data cannot
+            # change a checked row. Calling the candidate also returns a copy.
+            frame = dict.fromkeys(addresses, 65535)
+            candidate(1, frame)[0].clear()
+            self.assertEqual(candidate(1, frame)[0][0], 1)
+            for row in candidate.rows.values():
+                row[-1].clear()
+            candidate.rows.clear()
+            core.set_mode("RUN")
+            for i in range(66):
+                result = core.scan(frame, now_ns=i)
+                self.assertEqual(tuple(result), addresses)
+                self.assertEqual(result[addresses[i % 32]], 1 << (i % 16))
+                result.clear()
+                self.assertEqual(sum(q for _, _, q in core.station_words()), 1 << (i % 16))
+                if i == 0:
+                    frozen = core.capture_state()
+            self.assertEqual(check.call_count, 32)
+            self.assertEqual(core._sfc_cursor, (3, 2))
+            self.assertEqual(frozen.render()["sfc"], {"active": 2, "executed": 1})
+            self.assertEqual(frozen.render()["stations"][0]["outputs"], 1)
+
+    def test_malformed_static_row_or_table_never_replaces_valid_binding(self):
+        core = load_project(fixture.EXAMPLE)
+        self.assertTrue(core.enable_rust_scan(self.backend))
+        original = core._native_scan
+        candidate = self.backend.compile_sfc(core._instructions, core.addresses)
+        row = candidate.rows[1]
+        self.assertEqual(row, (5, 1, 3, 2, {5: 0}))
+        for invalid in (None, row[:-1], list(row), (5.0, *row[1:]), (5, True, *row[2:]),
+                        (5, 1, 3.0, 2, {5: 0}), (5, 1, 3, 2.0, {5: 0}),
+                        (6, *row[1:]), (5, 2, *row[2:]), (5, 1, 2, 3, {5: 0}),
+                        (5, 1, 3, 4711, {5: 0}), (*row[:4], {5: 1}), (*row[:4], {}),
+                        (*row[:4], {5: False}), (*row[:4], {5.0: 0}), (*row[:4], {5: 65536})):
+            with self.subTest(row=invalid):
+                bad = StepTable({**candidate.rows, 1: invalid})
+                with self.assertRaises(ValueError):
+                    core.enable_rust_scan(SimpleNamespace(compile_sfc=lambda *_: bad))
+                self.assertIs(core._native_scan, original)
+        rest = {k: v for k, v in candidate.rows.items() if k != 1}
+        for rows in (None, rest, {True: row, **rest}, {7: row, **rest}, {**candidate.rows, 6: row}):
+            with self.subTest(keys=rows), self.assertRaises(ValueError):
+                core.enable_rust_scan(SimpleNamespace(compile_sfc=lambda *_: StepTable(rows)))
+            self.assertIs(core._native_scan, original)
+        self.assertEqual((core.mode, core._scan_seq), ("STOP", 0))
+
+    def test_binding_interrupted_at_final_copy_and_old_plan_rejected(self):
+        core = load_project(fixture.EXAMPLE)
+        original = core._native_outputs
+        calls = []
+
+        def interrupt(image):
+            outputs = original(image)
+            calls.append(outputs)
+            if len(calls) == 4:
+                core.set_mode("STOP")
+            return outputs
+
+        with patch.object(core, "_native_outputs", interrupt), self.assertRaisesRegex(ValueError, "Kernwahl"):
+            core.enable_rust_scan(self.backend)
+        self.assertFalse(core.native_scan_bound)
+        self.assertTrue(core.enable_rust_scan(self.backend))
+        table = core._native_scan
+        project = fixture.example()
+        core.set_graph(project["graph"], symbols=project["symbols"])
+        self.assertFalse(core.native_scan_bound)
+        core._native_scan = table  # Same graph, different plan identity.
+        core.set_mode("RUN")
+        with self.assertRaisesRegex(ScanError, "SFC-Tabelle"):
+            core.scan({5: 1}, now_ns=0)
+        self.assertEqual((core.mode, core._scan_seq, core._sfc_cursor), ("STOP", 0, (1, None)))
+
+    def test_stop_restart_during_bound_scan_never_commits(self):
+        core = load_project(fixture.EXAMPLE)
+        self.assertTrue(core.enable_rust_scan(self.backend))
+        core.set_mode("RUN")
+        core.scan({5: 1}, now_ns=0)
+
+        def finish():
+            core.set_mode("STOP")
+            core.set_mode("RUN")
+            return 1.0
+
+        with patch("runtime.perf_counter") as clock:
+            clock.side_effect = lambda: 0.0 if clock.call_count == 1 else finish()
+            with self.assertRaisesRegex(ScanError, "STOP-Generation"):
+                core.scan({5: 2}, now_ns=1)
+        self.assertEqual((core.mode, core._scan_seq, core._sfc_cursor), ("STOP", 1, (1, None)))
+        self.assertEqual(core.station_words(), ((5, 1, 0),))
+
+    def test_dynamic_adapter_cannot_change_transition_or_action(self):
+        for target, output in ((3, 0), (4711, 0), (2.0, 0), (2, 1), (2, False), (2, 0)):
+            with self.subTest(target=target, output=output):
+                core = load_project(fixture.EXAMPLE)
+                calls = []
+
+                def evaluate(active, inputs):
+                    calls.append(active)
+                    inputs.clear()
+                    return {5: output}, target
+
+                self.assertTrue(core.enable_rust_scan(SimpleNamespace(compile_sfc=lambda *_: evaluate)))
+                core.set_mode("RUN")
+                if type(target) is int and target == 2 and type(output) is int and output == 0:
+                    self.assertEqual(core.scan({5: 1}, now_ns=0), {5: 0})
+                    self.assertEqual(core.station_words(), ((5, 1, 0),))
+                    self.assertEqual(core._sfc_cursor, (2, 1))
+                else:
+                    with self.assertRaises(ScanError):
+                        core.scan({5: 1}, now_ns=0)
+                    self.assertEqual((core.mode, core._scan_seq), ("STOP", 0))
+                    self.assertEqual(core.station_words(), ((5, 0, 0),))
+                self.assertEqual(calls, [1])
+
+    def test_single_idle_step_rejects_boolean_instead_of_one(self):
+        core = build_runtime(fixture.sfc([fixture.step(1, "Warten", 0, 0, initial=True)], []))
+        for value in (True, 1.0, None, -1, 1 << 48):
+            with self.subTest(value=value), patch.object(self.backend, "_execute_sfc", return_value=value):
+                with self.assertRaisesRegex(ValueError, "SFC-Plan"):
+                    core.enable_rust_scan(self.backend)
+                self.assertFalse(core.native_scan_bound)
+        self.assertTrue(core.enable_rust_scan(self.backend))
+        core.set_mode("RUN")
+        self.assertEqual(core.scan({5: 65535}, now_ns=0), {5: 0})
+        self.assertEqual(core._sfc_cursor, (1, 1))
 
     def test_example_both_branches_wait_reset_and_restart(self):
         for force in (False, True):

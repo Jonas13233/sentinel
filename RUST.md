@@ -22,10 +22,11 @@ mit Python. Eine Abweichung verhindert die Übernahme dieses Kerns;
 beim Mischprofil erfolgt die Prüfung vor dem Startdialog und Portzugriff.
 Bei nativer DP-Dekodierung prüft der Kern außerdem ein stationsabhängiges
 Muster mit gesetztem höchstem Eingangsbit gegen Python. Die Vorprüfung
-belegt keine allgemeine Gleichheit. Die [Ausgangsprüfung im Scan](#ausgangsabbild-vor-der-übernahme-prüfen)
-erfasst auch die endgültige Worttabelle nach der Übergabe. Dort stehen
-die neu gemessenen Laufzeiten; ältere Messreihen in den einzelnen
-Abschnitten enthalten diese zusätzliche Kontrolle noch nicht.
+belegt keine allgemeine Gleichheit. Die [Ausgangsprüfung](#ausgangsabbild-vor-der-übernahme-prüfen)
+erfasst auch die endgültige Worttabelle nach der Übergabe. Bei SFC
+erfolgt sie für [feste Schrittbilder in STOP](#geprüfte-schrittbilder-wiederverwenden),
+für dynamische Ergebnisse in jedem Scan. Ältere Messreihen enthalten
+diese zusätzliche Kontrolle noch nicht.
 
 Beim [begrenzten Vordergrunddienst](PROFIBUS.md#begrenzter-vordergrunddienst-für-mischprofile)
 liest derselbe Python-Terminaladapter vom ersten Konsolenbefehl bis
@@ -1275,7 +1276,9 @@ ausschließlich vor der Rückgabe aus Rust würde diesen Schritt auslassen.
   durchlaufen die Typ- und Bereichsprüfung vor dem Vergleich mit Python.
   Beispielsweise wäre `{True: 0} == {1: 0}` sonst wahr.
 
-Die Prüfung erkennt **keine logisch falschen, formal gültigen Wörter**.
+Die reine Typ- und Bereichsprüfung erkennt **keine logisch falschen,
+formal gültigen Wörter**. SFC vergleicht deshalb zusätzlich Aktion
+und Folgeschritt mit dem Plan.
 Sie ersetzt weder den Referenzvergleich noch einen Rückmeldekontakt.
 Die lokale Bibliothek bleibt vertrauenswürdig vorausgesetzt; gegen
 Speicherfehler oder einen nativen Prozessabsturz schützt die Prüfung nicht.
@@ -1295,6 +1298,10 @@ RUN lässt den nächsten gültigen Scan `M = FALSE` übernehmen. Der Fehler
 ist künstlich eingefügt, kein Nachweis eines Rust-Rechenfehlers.
 
 ### Aufwand der Ausgangsprüfung
+
+Die SFC-Zahlen in dieser Reihe betreffen den Zwischenstand `a1f7051`
+mit vollständigem Wortdurchlauf in RUN. Die aktuellen Werte stehen
+unter [Laufzeiten mit geprüften Schrittbildern](#laufzeiten-mit-geprüften-schrittbildern).
 
 Lokaler Vergleich vor und nach der Änderung, vollständige
 `Runtime.scan()`-Aufrufe einschließlich Datenübergabe, ohne `state()`
@@ -1370,12 +1377,84 @@ Aktion des Folgeschritts aus. STOP und Scanfehler löschen die Ausgänge
 und setzen die Kette auf den Initialschritt zurück. Weder die Tabelle
 noch der Schrittstand werden als Projekt gespeichert.
 
+### Geprüfte Schrittbilder wiederverwenden
+
+Ein Schritt schaltet entweder kein Ausgangsbit oder genau das in seiner
+Aktion angegebene Bit. Der Eingangspegel entscheidet nur über den
+**nächsten** Schritt. Daher kann die Runtime für alle zulässigen
+V5-Pläne bereits in STOP sämtliche möglichen Ausgangsbilder prüfen.
+
+1. `rust_sfc.compile_sfc()` liefert nach der Rust-Rechnung und dem
+   Referenzvergleich eine `sfc.StepTable` als Kandidaten. Das Ergebnis
+   jedes Rust-Aufrufs muss eine positive ganze Zahl im 48-Bit-Format
+   sein. Auch beim aktionslosen Schritt 1 gilt `True` nicht als ID 1.
+2. `Runtime._bind_steps()` prüft die exakte Menge der Schritt-IDs,
+   die Eingangsadresse und Bitmaske und mit `_native_outputs()` eine
+   eigene Kopie **jedes vollständigen Stationsbilds**. Für beide Pegel
+   müssen Folge-ID und Sollwörter mit dem installierten Plan übereinstimmen.
+   Die Runtime hält nur private, schreibgeschützte Zeilen. Der Aufrufer
+   kann seine Tabelle nach der Bindung ändern, ohne dass sich die
+   gebundene Tabelle ändert. Eine unterbrochene Kernwahl installiert
+   keine Teiltabelle.
+3. In RUN prüft `Runtime.scan()` die Identität des Plans, wählt eine
+   Zeile und kopiert die geprüften Wörter. Kein fremder Auswerter
+   liefert hier ein neues Ausgangsbild. Bei 32 Schritten und 125 Stationen
+   prüft die Runtime so einmal 4000 Wörter beim Binden statt z. B.
+   32 000 Wörter in 256 Scans. Die vollständige Eingangsprüfung, separate
+   Rückgabekopie und letzte Modus- und STOP-Prüfung bleiben pro Scan.
+4. Bei einem **dynamischen** SFC-Auswerter, z. B. der Messvariante mit
+   direktem Rust-Aufruf je Scan, gilt das nicht. Er erhält eine Kopie
+   der Eingänge. Jedes Ergebnis wird vor der Übernahme auf Typen,
+   Vollständigkeit, Aktion und richtigen Folgeschritt geprüft. Im
+   Testdoppel wurden zuvor bei `Wahl = 1` auch 3, 4711 und `2.0`
+   als Folgeschritt statt der ganzzahligen ID 2 übernommen. Jetzt endet
+   der Scan in diesen Fällen mit `ScanError` und STOP. Die Prüfung
+   ersetzt das Ergebnis nicht durch eine Python-Ausgabe.
+
+Zur Kontrolle nach dem lokalen Bau:
+`python3 -B -m unittest -v test_rust_sfc test_rust_scan test_sfc`.
+Insbesondere prüft `test_rust_sfc.py` Veränderungen am Kandidaten nach
+dem Binden, STOP beim Kopieren der letzten Zeile, falsche Ziele, Planwechsel,
+STOP/RUN vor der Übernahme sowie alle 65 536 Eingangswörter und alle
+64 Zweige eines 32-Schritt-Rings.
+
+### Laufzeiten mit geprüften Schrittbildern
+
+`MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B bench_rust_sfc.py` jeweils
+in einer separaten Kopie der Version `a1f7051` und dieser Fassung.
+Die folgende Auswahl nutzt `binding(32, n, rust)` und
+`compare(schritte, n, rust, display=…)` mit `rust = RustScan(force=True)`.
+Gleiche optimierte Bibliothek, gleiche Eingangsfolgen, x86-64, CPU 3,
+Python 3.14.10, Rust 1.100.1, `-O -C codegen-units=1`. Median in µs,
+je 256 Vergleichsbilder, dann acht rotierende Blöcke à 4096 vollständige
+Scans einschließlich E/A-Übergabe. Die letzten zwei Zeilen enthalten
+zusätzlich jeweils einen `state()`-Abruf.
+
+| Schritte / Stationen | Messung | Python direkt neu | Rust-Tabelle alt → neu | Python-Tabelle neu | Rust je Scan alt → neu |
+|---|---|---:|---:|---:|---:|
+| 1 / 1 | Scan | 1,32 | 1,34 → 1,18 | 1,19 | 2,15 → 2,94 |
+| 4 / 1 | Scan | 1,43 | 1,35 → 1,20 | 1,20 | 2,21 → 3,04 |
+| 32 / 1 | Scan | 1,49 | 1,35 → 1,20 | 1,21 | 2,26 → 3,17 |
+| 32 / 16 | Scan | 3,81 | 4,37 → 3,24 | 3,25 | 5,21 → 6,99 |
+| 32 / 125 | Scan | 18,02 | 25,15 → 16,43 | 16,30 | 26,05 → 29,05 |
+| 32 / 1 | Scan + Anzeige | 12,18 | 11,97 → 11,89 | 11,85 | 12,89 → 13,92 |
+| 32 / 125 | Scan + Anzeige | 39,96 | 47,12 → 38,35 | 38,24 | 48,42 → 50,84 |
+
+Der **einmalige Aufbau in STOP** ist langsamer. Median aus 101 Bindungen
+bei 32 Schritten: 84,77 → 152,40 µs für eine Station, 101,71 → 231,20 µs
+für 16 und 159,69 → 650,61 µs für 125 Stationen. Auch die dynamische
+Vergleichsvariante kostet mit der zusätzlichen Prüfung mehr Zeit.
+Der Vorteil im RUN kommt vom Wiederverwenden der geprüften Bilder,
+nicht von einem schnelleren Sprachwechsel. Die Python-Kontrolltabelle
+nutzt dafür denselben Bindungs- und Scanpfad. Kleine Differenzen sind
+kein belastbarer Geschwindigkeitsvorteil. Kein Pi-, Bus- oder
+Echtzeitnachweis.
+
 ### Vergleich der Ausführungswege
 
-Die folgende Messreihe stammt aus der Zeit vor der
-[zusätzlichen Ausgangsprüfung](#aufwand-der-ausgangsprüfung).
-Mit dieser Prüfung ist der Tabellenpfad in den beiden nachgemessenen
-Fällen langsamer als die Python-Referenz.
+Die folgende historische Messreihe stammt aus der Zeit vor der
+[zusätzlichen Ausgangsprüfung](#aufwand-der-ausgangsprüfung)
+und der Wiederverwendung geprüfter Schrittbilder.
 
 Nach dem lokalen Bau mit `-O -C codegen-units=1`:
 `taskset -c 3 python3 -B bench_rust_sfc.py` (hier Linux x86-64, Python

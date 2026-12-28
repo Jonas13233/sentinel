@@ -21,6 +21,16 @@ _Signal = tuple[int, int]
 _Transition = tuple[int, _Signal, bool]  # Ziel, aufgelöster Eingang, Negation
 
 
+class StepTable(NamedTuple):
+    """Statische SFC-Kandidaten; auch als gewöhnlicher Auswerter verwendbar."""
+
+    rows: dict[int, tuple[int, int, int, int, dict[int, int]]]
+
+    def __call__(self, active, inputs):
+        address, bit, low, high, outputs = self.rows[active]
+        return outputs.copy(), high if inputs[address] & bit else low
+
+
 class _ScanPlan(NamedTuple):
     initial: int
     steps: Mapping[int, tuple[_Signal | None, tuple[_Transition, ...]]]

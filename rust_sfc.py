@@ -1,6 +1,6 @@
 """Optionale SFC-Schritttabelle für das geprüfte V5-Simulatorprofil."""
 
-from sfc import scan_plan
+from sfc import StepTable, scan_plan
 
 
 def descriptor(active, action, transitions):
@@ -22,6 +22,8 @@ def compile_sfc(plan, addresses, execute):
         targets = []
         for word in (0, mask):
             result = execute(*args, word)
+            if type(result) is not int or not 0 < result < 1 << 48:
+                raise ValueError("Ungültiges Ergebnis für den SFC-Plan.")
             target = result & 65535
             output = result >> 16
             image = zeros.copy()
@@ -38,8 +40,4 @@ def compile_sfc(plan, addresses, execute):
         # Schritts und damit das vollständige Q-Abbild sind für beide gleich.
         rows[active] = source, mask, *targets, image
 
-    def scan(active, inputs):
-        address, bit, low, high, outputs = rows[active]
-        return outputs.copy(), high if inputs[address] & bit else low
-
-    return scan
+    return StepTable(rows)

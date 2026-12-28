@@ -13,7 +13,7 @@ from fup import (compile_graph as compile_fup, graph_state as fup_state,
                  observation_state as fup_observation, scan_plan as scan_fup)
 from kop import (GraphError, compile_graph as compile_kop, graph_state as kop_state,
                  observation_state as kop_observation, scan_plan as scan_kop)
-from sfc import compile_graph as compile_sfc, graph_state as sfc_state, scan_plan as scan_sfc
+from sfc import StepTable, compile_graph as compile_sfc, graph_state as sfc_state, scan_plan as scan_sfc
 from st_analog import SCALE_PINS, SCALE_U16, ScaleState, scale_u16
 from st_blocks import PINS, BlockState, advance
 from st_pid import PIDState, advance as advance_pid
@@ -1101,6 +1101,14 @@ class _StateImage:
                 and runtime._inputs == self._inputs and runtime.scan_error == self._scan_error)
 
 
+@dataclass(frozen=True)
+class _BoundSteps:
+    """Nur intern aus vollständig geprüften, abgetrennten Tabellenzeilen."""
+
+    plan: object
+    rows: Mapping
+
+
 class Runtime:
     """Konfigurierbare Stationen mit je 16 Bits. Leere Programme schalten nichts.
 
@@ -1216,7 +1224,16 @@ class Runtime:
             pending = self._locals
             observation = None
             if running:
-                if native is not None:
+                if sfc_plan is not None and type(native) is _BoundSteps:
+                    # In RUN kein Adapterergebnis: nur eine geprüfte Zeile
+                    # dieses Plans auswählen. Die Vorlage nie herausgeben.
+                    if native.plan is not sfc_plan:
+                        raise invalid("MODE", "SFC-Tabelle passt nicht zum Programm.")
+                    active, _ = sfc_cursor
+                    address, bit, low, high, template = native.rows[active]
+                    outputs = template.copy()
+                    sfc_cursor = (high if inputs[address] & bit else low), active
+                elif native is not None:
                     instructions, initial, evaluate = native
                     if instructions is not self._instructions or initial is not self._local_initial:
                         raise invalid("MODE", "Scankern passt nicht zum Programm.")
@@ -1225,7 +1242,7 @@ class Runtime:
                         inputs = self._copy_inputs(decoded, invalid)
                     elif sfc_plan is not None:
                         active, _ = sfc_cursor
-                        outputs, following = evaluate(active, inputs)
+                        outputs, following = evaluate(active, inputs.copy())
                         sfc_cursor = following, active
                     elif self._graph is not None:
                         outputs, sample = evaluate(inputs)
@@ -1235,6 +1252,11 @@ class Runtime:
                     else:
                         outputs, pending = evaluate(inputs, pending, now)
                     outputs = self._native_outputs(outputs)
+                    if sfc_plan is not None:
+                        # Dynamische Auswerter liefern keine feste Tabelle.
+                        if self._mode != mode or self._stop_generation != stop_generation:
+                            raise invalid("MODE", "Modus oder STOP-Generation hat sich während des Scans geändert.")
+                        self._verify_step(sfc_plan, active, inputs, outputs, following)
                 elif sfc_plan is not None:
                     active, _ = sfc_cursor
                     sfc_cursor = scan_sfc(sfc_plan, active, inputs, outputs), active
@@ -1400,6 +1422,34 @@ class Runtime:
         """Kernwahl im STOP, kein Nachweis für einen ausgeführten Scan."""
         return self._native_scan is not None
 
+    def _verify_step(self, plan, active, inputs, outputs, following):
+        expected = dict.fromkeys(self._addresses, 0)
+        if (type(following) is not int or scan_sfc(plan, active, inputs, expected) != following
+                or outputs != expected):
+            raise ValueError("SFC-Ergebnis weicht vom Schrittplan ab.")
+
+    def _bind_steps(self, plan, candidate):
+        # Nur die vom eigenen Plan vorgegebenen Zeilen und Eingangspegel
+        # prüfen. Vom Anbieter bleiben keine veränderlichen Referenzen.
+        source = candidate.rows
+        if (type(source) is not dict or len(source) != len(plan.steps)
+                or any(type(key) is not int or key not in plan.steps for key in source)):
+            raise ValueError("SFC-Schritttabelle passt nicht zum Plan.")
+        rows = {}
+        for active, (_, transitions) in plan.steps.items():
+            row = source[active]
+            if type(row) is not tuple or len(row) != 5 or any(type(n) is not int for n in row[:4]):
+                raise ValueError("Ungültige SFC-Tabellenzeile.")
+            address, bit, low, high, image = row
+            signal = transitions[0][1] if transitions else (self._addresses[0], 0)
+            if (address, bit) != signal:
+                raise ValueError("SFC-Eingang weicht vom Schrittplan ab.")
+            outputs = self._native_outputs(image)
+            self._verify_step(plan, active, {address: 0}, outputs, low)
+            self._verify_step(plan, active, {address: bit}, outputs, high)
+            rows[active] = address, bit, low, high, MappingProxyType(outputs)
+        return _BoundSteps(plan, MappingProxyType(rows))
+
     def enable_rust_scan(self, backend, *, verify_dp_words=False):
         """Geprüfte ST- oder Grafikpläne in STOP an den optionalen Kern binden."""
         if self._mode != "STOP":
@@ -1420,6 +1470,11 @@ class Runtime:
         if self._sfc_cursor is not None:
             bind = getattr(backend, "compile_sfc", None)
             evaluate = None if bind is None else bind(instructions, self.addresses)
+            if type(evaluate) is StepTable:
+                table = self._bind_steps(instructions, evaluate)
+                check_binding()
+                self._native_scan = table
+                return True
         elif self._graph is not None:
             evaluate = backend.compile_graph(self._graph[0], instructions, self.addresses)
         elif (analog or standard) and self._definitions:

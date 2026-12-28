@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from runtime import Runtime
 from rust_scan import RustScan
 from rust_sfc import descriptor
-from sfc import scan_plan
+from sfc import StepTable, scan_plan
 
 
 def ring(count, stations):
@@ -55,11 +55,7 @@ def python_table(plan, addresses):
         high = scan_plan(plan, active, {source: mask}, image)
         rows[active] = source, mask, low, high, image
 
-    def scan(active, inputs):
-        address, bit, low, high, outputs = rows[active]
-        return outputs.copy(), high if inputs[address] & bit else low
-
-    return scan
+    return StepTable(rows)
 
 
 def compare(count, stations, backend, *, display=False):

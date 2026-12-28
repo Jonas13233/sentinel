@@ -115,6 +115,10 @@ Nur `GET /api/state` liefert nach einem erfolgreichen SFC-Scan in RUN zusätzlic
 
 Mit dem [optionalen Rust-Kern](RUST.md#sfc-schritttabelle) wird in STOP
 für jeden Schritt die Aktion mit beiden möglichen Eingangspegeln geprüft.
+Die Runtime prüft dabei auch alle Stationswörter und beide Folgeschritte
+und bindet die [geprüften Schrittbilder](RUST.md#geprüfte-schrittbilder-wiederverwenden)
+an genau diesen Plan. RUN übernimmt eine Kopie des Bilds für den gerade
+ausgeführten Schritt. Bei einem Projektwechsel erlischt die Bindung.
 Zum Vergleich nach dem lokalen Bau ohne Dienst oder Gerät ausführen:
 `python3 -B -m unittest -v test_rust_sfc`. Ohne Bibliothek werden diese
 Tests übersprungen. Das Beispiel `examples/schrittkette.json` und die
