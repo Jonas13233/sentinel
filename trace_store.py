@@ -1,7 +1,9 @@
 """Flüchtige Simulatoraufzeichnung; der Aufrufer synchronisiert die Zugriffe."""
 
 from collections import deque
+from dataclasses import dataclass
 from itertools import count
+from types import MappingProxyType
 from uuid import uuid4
 
 from runtime import _validate_addresses
@@ -12,6 +14,28 @@ _MAX_SAFE_INTEGER = (1 << 53) - 1
 # Nur einmal beim Import Entropie lesen; jede Ringanlage danach arbeitet im RAM.
 _PROJECT_NAMESPACE = uuid4().int
 _PROJECT_SERIAL = count()
+
+
+@dataclass(frozen=True)
+class TraceWindow:
+    """Festgehaltener Ringstand. Auch nach Überlauf oder Projektwechsel lesbar."""
+
+    project_id: str
+    address: int
+    discarded: int
+    entries: tuple
+
+    def snapshot(self, recorder_error=False) -> dict:
+        samples = []
+        for seq, t_us, mode, generation, words in self.entries:
+            _, inputs, outputs = words[self.address] if words is not None else (None, None, None)
+            samples.append({"seq": seq, "t_us": t_us, "mode": mode, "stop_generation": generation,
+                            "inputs": inputs, "outputs": outputs})
+        result = {"version": 1, "project_id": self.project_id, "address": self.address,
+                  "capacity": CAPACITY, "discarded": self.discarded, "samples": samples}
+        if recorder_error:
+            result["recorder_error"] = True
+        return result
 
 
 class TraceStore:
@@ -96,22 +120,22 @@ class TraceStore:
             self._append_gap(seq, stop_generation)
             return
         now_ns, t_us, words = checked
-        self._samples.append((seq, t_us, mode, stop_generation, words))
+        # Nur hier entsteht die Zuordnung; alle Zeilen sind geprüfte Tupel.
+        self._samples.append((seq, t_us, mode, stop_generation, MappingProxyType(words)))
         if self._origin_ns is None:
             self._origin_ns = now_ns
         self._last_ns = now_ns
         self._seq = seq
 
-    def snapshot(self, address) -> dict:
-        """Liefert eine unabhängige API-Momentaufnahme für genau eine Station."""
+    def capture(self, address) -> TraceWindow:
+        """Unter dem Simulator-Lock nur unveränderliche Einträge festhalten."""
         if self._broken:
             raise RuntimeError("Signalaufzeichnung nicht verfügbar.")
         if type(address) is not int or address not in self._addresses:
             raise ValueError("Stationsadresse ist nicht für die Signalaufzeichnung konfiguriert.")
-        samples = []
-        for seq, t_us, mode, generation, words in self._samples:
-            _, inputs, outputs = words[address] if words is not None else (None, None, None)
-            samples.append({"seq": seq, "t_us": t_us, "mode": mode, "stop_generation": generation,
-                            "inputs": inputs, "outputs": outputs})
-        return {"version": 1, "project_id": self._project_id, "address": address,
-                "capacity": CAPACITY, "discarded": self._seq - len(samples), "samples": samples}
+        discarded = self.sequence - len(self._samples)
+        return TraceWindow(self._project_id, address, discarded, tuple(self._samples))
+
+    def snapshot(self, address) -> dict:
+        """Liefert eine unabhängige API-Momentaufnahme für genau eine Station."""
+        return self.capture(address).snapshot()

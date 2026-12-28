@@ -11,7 +11,7 @@ from unittest.mock import Mock, call, patch
 from project_store import build_runtime, project_of
 from runtime import Runtime
 from server import Handler, Simulator
-from trace_store import TraceStore
+from trace_store import TraceStore, TraceWindow
 
 
 TRACE = "/api/trace?address=5"
@@ -41,9 +41,9 @@ class MemoryHandler(Handler):
         self.connection = Mock()
         self.send_under_lock = []
 
-    def send(self, code, body, mime="application/json", *, event_project=None):
+    def _send_bytes(self, code, body, mime, *, event_project=None):
         self.send_under_lock.append(self.server.lock.locked())
-        return super().send(code, body, mime, event_project=event_project)
+        return super()._send_bytes(code, body, mime, event_project=event_project)
 
     def finish(self):
         pass
@@ -389,14 +389,14 @@ class SimulatorTraceTest(TraceAssertions):
                 self.assertFalse(self.server.lock.locked(), "JSON-Konvertierung im Simulator-Lock")
                 return encode(*args, **kwargs)
 
-            original_snapshot = TraceStore.snapshot
+            original_capture = TraceStore.capture
 
-            def snapshot_locked(store, address):
+            def capture_locked(store, address):
                 self.assertTrue(self.server.lock.locked(), "Momentaufnahme ohne Simulator-Lock")
-                return original_snapshot(store, address)
+                return original_capture(store, address)
 
             with (patch("server.json.dumps", side_effect=encode_unlocked),
-                  patch.object(TraceStore, "snapshot", autospec=True, side_effect=snapshot_locked) as take_snapshot):
+                  patch.object(TraceStore, "capture", autospec=True, side_effect=capture_locked) as take_snapshot):
                 self.assertEqual(self.api(TRACE), snapshot)
                 take_snapshot.assert_called_once_with(self.server.trace, 5)
             scan.assert_not_called()
@@ -405,6 +405,81 @@ class SimulatorTraceTest(TraceAssertions):
         drive_ticks(self.server, 1)
         self.assertEqual(self.assert_snapshot(self.api(TRACE), 5, [row(1, 0, "STOP", 0, 32768, 0)]),
                          project_id)
+
+    def test_snapshot_does_not_block_stop_or_mix_projects(self):
+        self._stop_during_export(None)
+
+    def _stop_during_export(self, encoder):
+        server = self.server
+        runtime = server.runtime
+        runtime.set_mode("RUN")
+        runtime.set_input(5, 15, True)
+        runtime.tick(record=server.trace.record)
+        self.assertEqual(runtime.state()["stations"][1]["outputs"], 32768)
+        for i in range(520):
+            server.trace.record("RUN", 0, (78_000 + i*1000, ((5, i, 65535-i), (125, 3, 0), (0, 1, 0))))
+        runtime._trace_error = "Recorderwarnung"
+        expected = server.trace.snapshot(5)
+        expected["recorder_error"] = True
+        self.assertEqual((len(expected["samples"]), expected["discarded"]), (512, 9))
+        entered, release = threading.Event(), threading.Event()
+        server.trace_encoder = encoder
+        owner, method = (TraceWindow, "snapshot") if encoder is None else (encoder, "_encode")
+        original = getattr(owner, method)
+
+        def paused(*args):
+            entered.set()
+            if not release.wait(3):
+                raise AssertionError("Aufbereitung wartete auf STOP.")
+            return original(*args)
+
+        result = []
+        with patch.object(owner, method, paused):
+            reader = threading.Thread(target=lambda: result.append(self.request_bytes(TRACE)), daemon=True)
+            reader.start()
+            try:
+                self.assertTrue(entered.wait(3))
+                self.assertFalse(server.lock.locked())
+                stopped = self.api("/api/mode", data={"mode": "STOP"})
+                self.assertEqual((stopped["mode"], stopped["stations"][1]["outputs"]), ("STOP", 0))
+                self.assertFalse(release.is_set())
+                for _ in range(512):
+                    server.trace.record_gap(runtime.stop_generation)
+                with patch("server.save_project"):
+                    self.api("/api/project", data={"addresses": [5], "program": "", "expected": project_of(runtime)})
+                self.assertNotEqual(server.trace.capture(5).project_id, expected["project_id"])
+            finally:
+                release.set()
+                reader.join(3)
+                self.assertFalse(reader.is_alive())
+        (status, headers, body), = result
+        self.assertEqual(status, 200)
+        self.assertEqual(body, json.dumps(expected, allow_nan=False).encode())
+        self.assertEqual(int(headers["Content-Length"]), len(body))
+        self.assertEqual(self.api(TRACE), server.trace.snapshot(5))
+
+    def test_frozen_ring_and_render_failure_do_not_disable_stop_or_recording(self):
+        trace = self.server.trace
+        drive_ticks(self.server, 1)
+        window = trace.capture(5)
+        with self.assertRaises(TypeError):
+            window.entries[0][4][5] = (5, 8, 1)
+        with patch.object(TraceWindow, "snapshot", side_effect=RuntimeError("intern")):
+            self.assertNotIn("intern", self.api(TRACE, status=503)["error"])
+        original = json.dumps
+
+        def fail_trace(body, **options):
+            if "samples" in body:
+                raise TypeError("intern")
+            return original(body, **options)
+
+        with patch("server.json.dumps", fail_trace):
+            self.assertNotIn("intern", self.api(TRACE, status=503)["error"])
+        self.assertFalse(trace.broken)
+        self.assertEqual(self.api("/api/mode", data={"mode": "STOP"})["mode"], "STOP")
+        drive_ticks(self.server, 1)
+        self.assertEqual(len(window.snapshot()["samples"]), 1)
+        self.assertEqual(len(self.api(TRACE)["samples"]), 2)
 
     def _check_recorder_exception(self, *, booked):
         runtime, trace = self.server.runtime, self.server.trace

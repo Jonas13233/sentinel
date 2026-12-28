@@ -351,8 +351,9 @@ class Simulator(ThreadingHTTPServer):
         return load_project(self._checkpoint_project)
 
     def __init__(self, port=_WEB_PORT, bind=None, project=None, hardware_status=None, *,
-                 local_alarms=False, local_recipes=False, rust_backend=None):
+                 local_alarms=False, local_recipes=False, rust_backend=None, trace_encoder=None):
         self.rust_backend = rust_backend
+        self.trace_encoder = trace_encoder
         self.local_recipes = bool(local_recipes)
         if self.local_recipes and bind != "127.0.0.1":
             raise ValueError("--local-recipes erfordert ein explizites --bind 127.0.0.1.")
@@ -510,6 +511,13 @@ class Simulator(ThreadingHTTPServer):
                         os.close(self._project_lease)
 
 
+class _TraceJSON:
+    """Nur intern erzeugte Trace-Antworten liegen bereits als JSON-Bytes vor."""
+
+    def __init__(self, data):
+        self.data = data
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_request(self, code="-", size="-"):
         # Frequent status reads from open tabs should not fill the Pi's journal.
@@ -519,7 +527,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def send(self, code, body, mime="application/json", *, event_project=None):
         if mime == "application/json":
-            body = json.dumps(body, allow_nan=False).encode()
+            body = body.data if type(body) is _TraceJSON else json.dumps(body, allow_nan=False).encode()
         self._send_bytes(code, body, mime, event_project=event_project)
 
     def _send_bytes(self, code, body, mime, *, event_project=None):
@@ -804,24 +812,36 @@ class Handler(BaseHTTPRequestHandler):
             with self.server.lock:
                 trace = getattr(self.server, "trace", None)
                 broken = trace is not None and _trace_broken(self.server, trace)
-                snapshot = None
+                window = None
                 if trace is not None and not broken:
                     try:
-                        snapshot = trace.snapshot(address)
+                        window = trace.capture(address)
                     except ValueError:
                         raise  # Nicht konfigurierte Stationsadresse.
                     except Exception:
                         _mark_trace_broken(self.server, trace)
                         broken = True
-                if snapshot is not None and getattr(self.server.runtime, "trace_error", None):
-                    snapshot["recorder_error"] = True
+                    warning = bool(getattr(self.server.runtime, "trace_error", None))
         except ValueError:
             return self.send(400, {"error": "Stationsadresse ist nicht konfiguriert."})
         if broken:
             return self.send(503, {"error": "Signalaufzeichnung wegen eines Recorderfehlers nicht verfügbar."})
-        if snapshot is None:
+        if window is None:
             return self.send(503, {"error": "Signalaufzeichnung nicht verfügbar."})
-        return self.send(200, snapshot)
+        encoder = getattr(self.server, "trace_encoder", None)
+        try:
+            if encoder is None:
+                response = json.dumps(window.snapshot(warning), allow_nan=False).encode()
+            else:
+                response = encoder(window, warning)
+        except Exception:
+            # Ein Ausgabefehler darf weder den Ring noch ein mittlerweile
+            # übernommenes anderes Projekt sperren.
+            response = None
+        del window, trace  # Während der Ausgabe keine alten Stationsbilder festhalten.
+        if type(response) is not bytes:
+            return self.send(503, {"error": "Signalaufzeichnung konnte nicht aufbereitet werden."})
+        return self.send(200, _TraceJSON(response))
 
     def _events(self):
         try:
@@ -1189,6 +1209,8 @@ def main(argv=None):
     parser.add_argument("--hardware-status", type=Path, default=ROOT.parent / "data/hardware.json")
     parser.add_argument("--rust-scan", action="store_true",
                         help="Lokal gebauten Rust-Kern für größere BOOL-, KOP-, FUP-, Analog- und PID-Programme nutzen")
+    parser.add_argument("--rust-trace", action="store_true",
+                        help="JSON der Simulator-Signalaufzeichnung in Rust bilden")
     parser.add_argument("--local-alarms", action="store_true", help="Alarmanzeige nur auf 127.0.0.1 freischalten")
     parser.add_argument("--local-recipes", action="store_true", help="Rezeptübernahme nur auf 127.0.0.1 freischalten")
     parser.add_argument("--local-modbus-port", type=int, metavar="PORT",
@@ -1283,6 +1305,14 @@ def main(argv=None):
         except (ImportError, ValueError) as exc:
             parser.exit(1, f"SENTINEL Simulator: MQTT-Codec nicht geladen: {exc}\n")
 
+    trace_encoder = None
+    if args.rust_trace:
+        try:
+            from rust_trace import RustTrace
+            trace_encoder = RustTrace()
+        except (ImportError, ValueError) as exc:
+            parser.exit(1, f"SENTINEL Simulator: Trace-Codec nicht geladen: {exc}\n")
+
     rust_backend = None
     if args.rust_scan:
         try:
@@ -1303,7 +1333,7 @@ def main(argv=None):
             previous[sig] = signal.signal(sig, request_stop)
         with Simulator(bind=bind, project=args.project, hardware_status=args.hardware_status,
                        local_alarms=args.local_alarms, local_recipes=args.local_recipes,
-                       rust_backend=rust_backend) as server:
+                       rust_backend=rust_backend, trace_encoder=trace_encoder) as server:
             print(f"SENTINEL Simulator: http://{server.server_address[0]}:{server.server_port}", flush=True)
             if rust_backend is not None:
                 print("Rust-Kern geladen · automatische Auswahl für BOOL, KOP, FUP, Analog und PID.", flush=True)

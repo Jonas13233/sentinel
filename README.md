@@ -25,6 +25,9 @@ Für größere BOOL-, KOP-, FUP-, Analog- und PID-Programme gibt es einen [optio
 Bei SFC berechnet er in STOP eine [geprüfte Schritttabelle](RUST.md#sfc-schritttabelle).
 Er wird lokal gebaut und nur mit `--rust-scan` geladen. Kleine Programme
 bleiben bei Python. Die Auswahl ändert weder den Simulatortakt noch den Bus.
+Unabhängig davon kann `--rust-trace` den
+[JSON-Abruf der Signalaufzeichnung](AUFZEICHNUNG.md#aufbereitung-und-stop)
+beschleunigen. Der Ring bleibt auch ohne diese Option aktiv.
 
 Für eine getrennte, rollenbeschränkte Bedienung eines festen V2-Projekts
 gibt es den [lokalen HMI-Simulator](HMI-DIENST.md). Er hat eine eigene

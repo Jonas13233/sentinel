@@ -9,6 +9,7 @@ mod scan_blocks;
 mod scan_dp;
 mod scan_sfc;
 mod station_image;
+mod trace_codec;
 
 const MAX_STATIONS: usize = 125;
 const MAX_PROGRAM: usize = 65_536;

@@ -60,6 +60,24 @@ Die normale erfolgreiche Antwort enthält genau die gezeigten Felder. Solange f�
 
 Für dieselbe `project_id` darf eine Antwort mit gleichem oder neuerem letzten `seq` bei vergleichbaren Zeitwerten und STOP-Generationen nicht hinter eine zuvor angenommene Aufnahme zurückfallen. Das gilt auch bei nicht überlappenden Tickfenstern und nach einem Stationswechsel, soweit Zeit und Generation vergleichbar sind. Widersprechen sich die Werte überlappender Ticks derselben Station, wird die neue Antwort abgelehnt.
 
+### Aufbereitung und STOP
+
+Unter der gemeinsamen Sperre hält der Simulator nur die unveränderlichen
+Ringeinträge, den zugehörigen Warnzustand und die Projektkennung fest.
+Das Auswählen der Stationswerte und der Aufbau der JSON-Zeilen blockieren
+die Sperre nicht. Ticks, STOP und Projektwechsel dürfen weiterlaufen.
+Eine begonnene Antwort bleibt die historische Aufnahme des damaligen
+Projekts, auch wenn der Ring inzwischen überschrieben wurde.
+
+Mit `python3 server.py --rust-trace` kann der Simulator die JSON-Antwort
+in Rust bilden. Dieser Start öffnet wie üblich den HTTP-Listener.
+Die Option ist standardmäßig aus und unabhängig von `--rust-scan`.
+Bedienung, V1-Format, Aufzeichnungstakt und Berechtigungen bleiben gleich.
+Fehlt der angeforderte Codec, startet der Server nicht. Ein Fehler bei
+der Aufbereitung ergibt HTTP 503 ohne automatische Wiederholung und
+ohne den intakten Ring zu löschen oder dauerhaft zu sperren. Der Browser
+behält die letzte gültige Aufnahme. [Bau, Offline-Prüfung und Messwerte](RUST.md#signalaufzeichnung-als-json).
+
 ## Reproduzierbare Referenzfolge
 
 Für einen groben Bediencheck im Simulator das [ST-Beispiel](README.md#ein-st-programm-ausprobieren) speichern, in RUN `S5.I0` umschalten und im Abschnitt **Signalaufzeichnung** Station 5 abrufen. `Q0` folgt `I0` in den zugehörigen RUN-Ticks. Danach STOP wählen und erneut abrufen: `Q0` bleibt in STOP-Ticks `0`, auch bei gesetztem `I0`. Zwei schnelle Browserklicks erzeugen **keinen** reproduzierbaren Einzel-Scan-Impuls; beide Änderungen können im selben Tickfenster liegen.

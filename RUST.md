@@ -45,7 +45,7 @@ BOOL-Bausteine verwenden weiterhin die bisherigen Schnittstellen.
 Für eigene Definitionen mit Skalierer oder PID, auch zusammen mit
 Standard-FBs, gilt dasselbe für `sentinel_pou_analog_scan_v1`.
 `scan_kernel.rs` bindet `scan_blocks.rs`, `scan_analog.rs`, `scan_dp.rs`, `scan_sfc.rs`, `modbus_codec.rs`,
-`mqtt_codec.rs`, `dp_diagnosis.rs` und `station_image.rs` aus demselben Verzeichnis ein.
+`mqtt_codec.rs`, `dp_diagnosis.rs`, `station_image.rs` und `trace_codec.rs` aus demselben Verzeichnis ein.
 Nur der [Modbus-Codec](MODBUS.md#optionaler-rust-codec) benötigt zusätzlich
 `sentinel_modbus_reply_v1`, nur der [MQTT-Encoder](MQTT.md#optionaler-rust-encoder)
 `sentinel_mqtt_publish_v1`. Sie teilen sich das Format für die Übergabe der
@@ -72,6 +72,65 @@ Ohne Option bleibt Python aktiv. Bei fehlender Bibliothek oder fehlendem
 Pflicht-Einstiegspunkt bricht der angeforderte Start vor dem Listener ab.
 Die Startmeldung bestätigt nur das Laden. Mit der Option verlangt jeder RUN
 den passenden Projektstand und die aktuelle RUN-Epoche. STOP bleibt unabhängig.
+
+## Signalaufzeichnung als JSON
+
+`--rust-trace` wählt nur den Encoder für die [V1-Zeitreihe](AUFZEICHNUNG.md#lese-api)
+des Simulators. Die Option erfordert `sentinel_trace_json_v1` vor dem
+Listenerstart. Ohne sie wird dieses Symbol nicht benötigt. Der Ring
+und seine Buchungsprüfung bleiben bei der Runtime in Python: Es gibt
+weder einen zweiten Recorder noch einen nativen Schreibvorgang pro Tick.
+
+`trace_store.py` hält unter dem Simulator-Lock die unveränderlichen
+Einträge fest. Erst danach packt `rust_trace.py` genau eine Station:
+32 ASCII-Bytes Projekt-ID, Adresse und Warnflag (je 1 Byte), Zahl der
+verworfenen Ticks (u64), danach bis zu 512 Zeilen zu 29 Bytes. Zahlen
+im Little-Endian-Format: Sequenz, µs und STOP-Generation (je u64),
+IW und QW (je u16), dann Modus (0 Lücke, 1 RUN, 2 STOP). In Lücken
+sind Zeit und Wörter intern nullgesetzt, im JSON stehen drei `null`.
+`trace_codec.rs` prüft u. a. Grenzen, Reihenfolge, Zeitbezug und
+Generationswechsel und schreibt direkt in einen privaten 96-KiB-Puffer.
+Python prüft Rückgabelänge, Hülle und Objektzahl, nicht erneut jede Zahl.
+Das ist keine Absicherung gegen eine manipulierte Bibliothek.
+
+### Lokaler Vergleich der Aufbereitung
+
+Nach dem oben beschriebenen Neubau mit `-O -C codegen-units=1`:
+
+    python3 -B -m unittest test_trace test_rust_trace
+    taskset -c 3 python3 -B bench_rust_trace.py
+
+Lokale µs, Linux x86-64, Python 3.14.10 und rustc 1.100.1. Die Referenz
+verwendet den Snapshot aus `9e1f504` mit den damaligen Dictionaries.
+Identische Zeitreihe, Station 125 und Projekt-ID, vorab bytegleich geprüft.
+Median der Mittelwerte aus zehn rotierenden, danach umgekehrten Blöcken.
+Lock-Pfad: 2048 Aufrufe je Block vom Sperren bis zur Rückkehr mit der
+Momentaufnahme, ohne deren Freigabe. Gesamt: einschließlich Lock-Pfad,
+Stationsauswahl, JSON-Bytes und ggf. FFI-Übergabe, 2048 Aufrufe bis
+16 Ticks, sonst 256. Bei 520 Ticks bleiben 512 Zeilen (52 067 Bytes).
+
+| Stationen | Ticks | Lock alt | Lock neu | Gesamt alt | Python neu | Rust neu |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 0 | 0,33 | 0,59 | 2,46 | 3,05 | 4,24 |
+| 1 | 1 | 0,50 | 0,70 | 3,31 | 4,04 | 4,73 |
+| 1 | 16 | 2,95 | 0,80 | 13,99 | 15,03 | 9,12 |
+| 1 | 520 | 86,34 | 2,68 | 324,83 | 328,30 | 129,59 |
+| 16 | 520 | 86,07 | 2,67 | 321,34 | 324,51 | 129,50 |
+| 125 | 520 | 88,94 | 3,03 | 323,22 | 327,03 | 137,57 |
+
+Die kürzere Sperre bei vollem Ring entsteht durch die Trennung von
+Momentaufnahme und Aufbereitung, **nicht** durch Rust. Python allein
+ist insgesamt etwas langsamer als vorher. Rust spart bei langen Reihen
+Zeit, kostet aber bei leerem Ring und einem Eintrag mehr.
+
+Separater Belastungsfall mit 125 Stationen: Die erste Stationsauswahl
+wird absichtlich 20 ms angehalten. Ein zweiter Thread fordert dann STOP
+an. Vom Sperrversuch bis zur Rückkehr aus `Runtime.set_mode("STOP")`
+(Median aus neun Versuchen, anschließend alle QW null geprüft):
+vorher 20 964,89 µs, neuer Python-Pfad 4,12 µs, mit Rust 6,66 µs.
+Das ist ein künstlicher Blockierfall, **keine normale STOP-Latenz**.
+Keine Messung von HTTP, Scans, Pi oder Bus; andere Lock-Nutzer, GIL und
+Betriebssystem können STOP weiterhin verzögern.
 
 ## DP-Standarddiagnose
 
