@@ -269,6 +269,11 @@ Solche verwaisten Referenzen machen den Entwurf ungültig; er lässt sich
 weder speichern noch in RUN ausführen. FUP läuft nur im Simulator. Siehe [FUP: grafischer Nachbau,
 Wahrheitstabelle, Diagnose und API](FUP.md).
 
+Separat lässt sich ein [Funktionsplan als Mischprofil prüfen](PROFIBUS.md#funktionsplan-als-mischprofil-prüfen):
+`python3 -B profile_map.py --fup examples/funktionsplan.json examples/funktionsplan.kanaele.json`
+vergleicht alle acht Bilder des Beispiels mit einem ausdrücklich zugeordneten
+ST-Ziel. Kein Start, keine Übernahme und kein Buszugriff.
+
 ### Online-Stromfluss im Projekteditor
 
 In **RUN** zeigen KOP und FUP den letzten bestätigten Simulator-Scan mit Scan-Nr.,

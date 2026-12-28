@@ -1,0 +1,17 @@
+{
+  "format": "sentinel-profile-map",
+  "version": 1,
+  "project_sha256": "ab10053a70e9f72fb92e98f53c7a677b4b6449dddadb4d98510649e4802ee32e",
+  "master": 0,
+  "stations": [
+    {"address": 5, "ident": 23},
+    {"address": 6, "ident": 23},
+    {"address": 7, "ident": 21}
+  ],
+  "links": [
+    {"symbol": "Wahl", "address": 7, "port": "I", "bit": 31},
+    {"symbol": "Links", "address": 5, "port": "I", "bit": 0},
+    {"symbol": "Rechts", "address": 7, "port": "I", "bit": 16},
+    {"symbol": "Lampe", "address": 6, "port": "Q", "bit": 15}
+  ]
+}

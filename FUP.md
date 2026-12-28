@@ -65,6 +65,15 @@ STOP-Probe: Bei Maske 7 **STOP** wählen. `Q0` und alle übrigen Sollausgänge s
 - V1 und V2 bleiben ST, V3 ist ausschließlich [KOP](KOP.md), V4 ausschließlich FUP und V5 ausschließlich [SFC](SFC.md). **Neuer Kontaktplan**, **Neuer Funktionsplan**, **Neue Schrittkette**, **Zu ST wechseln** oder der Import eines anderen Profils ersetzen nur den Entwurf, bei Verlust nach ausdrücklicher Bestätigung. Nicht übernommener Operandentext wird ebenfalls nicht stillschweigend verworfen. Ein Wechsel zu ST erzeugt einen leeren ST-Entwurf; es gibt keine automatische Übersetzung zwischen den Profilen und keinen parallelen ST-Text. Erst das Speichern des vollständigen Projekts in STOP wechselt den Serverstand. FUP wird in STOP bearbeitet, importiert oder ersetzt; in RUN ist der Plan nur lesbar.
 - FUP ist nur im Simulator verfügbar: kein Hardwarepfad, keine DP-CLI, kein Live-Prüfstand und keine Prüfstandsvorschau. ST-Bibliothek, grafischer ST-Logik-Assistent und virtuelle E/A-Zuordnung für ST stehen für FUP nicht zur Verfügung. Keine Timer, Zähler, lokale Werte, Remanenz, frei definierbaren Bausteine oder Ausgänge als Signalquelle.
 
+## Getrennter Offline-Vergleich mit dem Mischprofil
+
+`python3 -B profile_map.py --fup examples/funktionsplan.json examples/funktionsplan.kanaele.json`
+prüft am Terminal alle acht Eingangsbilder des Beispiels. Die Lampe ist
+bei den Masken 3, 4, 6 und 7 EIN. Der Abzweig von `Wahl` verwendet dieselbe
+Eingangsbindung an beiden Pins. Das [separat exportierbare Zielprofil](PROFIBUS.md#funktionsplan-als-mischprofil-prüfen)
+enthält nur ST, keinen FUP-Graphen. Der Vergleich benutzt zwei private
+Kerne, nicht das Projekt im Browser oder einen laufenden Dienst.
+
 ## Dateiformat und Grenzen
 
 Eine V4-Datei ist UTF-8-JSON ohne BOM, höchstens 65.536 Bytes einschließlich Hülle und Symbolen. Export und Speicherung schreiben sie kompakt ohne Schluss-LF. Eingerücktes JSON ist beim Import zulässig; seine Leerzeichen und Zeilenumbrüche zählen zum Limit. Doppelte Schlüssel, auch nach Auflösen von Escapes, und zusätzliche Felder sind auf keiner Ebene zulässig. Ganzzahlen müssen auch im Browserimport ohne Nachkomma oder Exponent geschrieben sein (`1`, nicht `1.0` oder `1e0`); Text in JSON-Zeichenketten wird dabei nicht als Zahl behandelt. Bei fehlerhaftem JSON oder einem strukturell ungültigen Graphen übernimmt der Import den Entwurf nicht. Soweit zuordenbar, nennen Strukturdiagnosen die Block-ID (sonst die Position in `nodes`) oder die Position in `wires`; Listenpositionen beginnen bei 1.

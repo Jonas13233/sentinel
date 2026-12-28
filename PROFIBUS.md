@@ -713,6 +713,96 @@ und die vollständigen Sollwörter, kein Stromfluss im Ziel-ST und keine
 reale Verdrahtung. Beide privaten Kerne gehen
 nach dem Vergleich in STOP. Fehler oder Abweichungen verhindern den Export.
 
+## Funktionsplan als Mischprofil prüfen
+
+`--fup` liest **nur am Terminal** einen vollständigen FUP V4 mit eigener
+Kanaldatei. Wie bei [KOP](#kontaktplan-als-mischprofil-prüfen) entsteht
+ein separates, zustandsloses ST-Profil. Der Funktionsplan bleibt unverändert.
+Kein Port, keine Installation und keine Freigabe. Die Webvorschau und die
+Paketfunktionen für V2 akzeptieren keine V4-Quelle.
+
+1. [Funktionsplan](examples/funktionsplan.json) mit der
+   [Kanaldatei](examples/funktionsplan.kanaele.json) vergleichen.
+   Der synthetische Plan verwendet Master 0, S5 und S6 mit je 16 DI/16 DO
+   sowie S7 mit 32 DI. Keine ermittelten Geräte.
+
+   | Maskenbit | Symbol | FUP-Quelle | Ziel |
+   |---|---|---|---|
+   | 0 | Wahl | S5.I0 | S7.I31 |
+   | 1 | Links | S5.I1 | S5.I0 |
+   | 2 | Rechts | S5.I2 | S7.I16 |
+   | – | Lampe | S5.Q0 | S6.Q15 |
+
+2. Beide Dateien vorprüfen. Die vier Verbindungen sind ausdrücklich
+   vorgegeben. Der Abzweig von `Wahl` braucht nur **eine** Zuordnung.
+
+   ```sh
+   python3 -B profile_map.py --fup examples/funktionsplan.json examples/funktionsplan.kanaele.json
+   ```
+
+   Erwartet: **8 von 8 Eingangsbildern gleich**, beide Prüfkerne in STOP.
+   Die Lampe folgt bei Wahl = 1 dem Eingang Links, sonst Rechts. Sie ist
+   nur bei den Masken **3, 4, 6 und 7** EIN. Bei Nulleingängen bleiben beide
+   Ausgangswörter null. Zieltext (UND bindet stärker als ODER):
+
+   ```st
+   S6.Q15 := S7.I31 AND S5.I0 OR NOT S7.I31 AND S7.I16;
+   ```
+
+   Optional nach [lokalem Rust-Bau](RUST.md#bauen-und-prüfen)
+   `--rust-scan` ergänzen. Beide [Kerne](RUST.md#fup-und-mischprofil-vergleichen)
+   werden unabhängig ausgewählt. Dieses kleine Beispiel bleibt bei Python.
+
+3. Nur nach Abgleich der Dateien, Kanalbelegung, Ergebnisse, Nullbildwarnung
+   und des Zieltexts exportieren. **PRÜFSUMME** durch die vollständige
+   **Prüfsumme für Export** aus Schritt 2 ersetzen. Es gelten dieselben
+   [Anforderungen an den Zielordner](#symbolisches-st-als-mischprofil-exportieren).
+   Der Export liest beide Dateien erneut, wiederholt alle Vergleiche und legt
+   nur eine neue `mischprofil.shadow.json` an. Die Prüfsumme bindet die
+   Dateibytes von Quelle, Zuordnung und Ziel, bestätigt aber keine Herkunft.
+
+   ```sh
+   ziel=$(mktemp -d)
+   python3 -B profile_map.py --fup examples/funktionsplan.json examples/funktionsplan.kanaele.json \
+       --export "$ziel" PRÜFSUMME
+   ```
+
+4. Im selben Terminal nur die Zieldatei mit künstlichen Eingängen prüfen:
+
+   ```sh
+   python3 -B dp_profile.py S5:0000 S6:0000 S7:00000100 < "$ziel/mischprofil.shadow.json"
+   python3 -B dp_profile.py S5:0000 S6:0000 S7:00000180 < "$ziel/mischprofil.shadow.json"
+   ```
+
+   S7.I16 ist in beiden Bildern EIN. S7.I31 wechselt von 0 auf 1.
+   Bei Links = 0 muss S6 deshalb von **32768** (Maske 4) auf **0**
+   (Maske 5) wechseln. Kein Nachweis einer physischen Rückmeldung.
+
+**Eigene Pläne:** Dieselbe Kanaldateistruktur wie für KOP verwenden.
+`project_sha256` muss zu den exakten V4-Dateibytes passen. Jede verwendete
+Eingangsadresse und jeder OUT braucht ein Symbol und eine eindeutige Bindung,
+auch bei direkten Operanden. Kein zusätzlicher Link für ungenutzte Symbole.
+Die Maskenbits folgen der aufsteigenden Quellstation und Bitnummer; bis zu
+zwölf verschiedene Eingänge werden vollständig geprüft, mehr werden abgewiesen.
+Bis vier zeigt der Bericht jede Maske, sonst die EIN-Anzahl je OUT.
+
+Nicht jeder gültige Simulatorgraph ist als ST-Profil darstellbar. Mehrere
+Abnehmer können im ST wiederholte Teilausdrücke erfordern. Die Übersetzung
+begrenzt bereits jeden Zwischenausdruck auf 256 Schritte und hebt unmittelbar
+aufeinanderfolgende Negationen paarweise auf. Der ST-Parser begrenzt die
+Schachtelung weiterhin auf 32 Ebenen. Quelle, Kanaldatei und Ziel dürfen
+jeweils höchstens 64 KiB groß sein. Fehler im Vergleich verhindern den Export.
+
+Für V2, KOP und FUP gilt: Vor dem Anlegen der Zieldatei muss die vollständige
+Berichtsausgabe gelungen sein. Fehlt die Standardausgabe oder scheitert sie,
+gibt es keine Erfolgsbestätigung. Scheitert erst die abschließende Ausgabe,
+kann die Datei schon vorhanden sein. Ziel prüfen, nicht blind wiederholen.
+
+Das Mischprofil prüft vor der Anzeige der berechneten Wörter auch reine
+Eingangsstationen. Ein unerwartetes Sollbit dort ist ein Scanfehler und
+beendet den Prüflauf. Im getrennten Nullversuch gelten weiterhin die
+Abschlussregeln und die Wiederanlaufsperre.
+
 ## Symbolisches ST als Mischprofil exportieren
 
 Nur Offline-Übersetzung. Anders als beim [festen Runner](KANALZUORDNUNG.md)

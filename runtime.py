@@ -1454,6 +1454,12 @@ class Runtime:
             raise ValidationError("KOP-Projekt Version 3 in STOP erforderlich.", "graph")
         return self._instructions
 
+    def fup_plan(self):
+        """Unveränderliche FUP-Blöcke in Auswertungsreihenfolge, keine Prozesswerte."""
+        if self._mode != "STOP" or self._graph is None or self._graph[0] != "FUP":
+            raise ValidationError("FUP-Projekt Version 4 in STOP erforderlich.", "graph")
+        return self._instructions
+
     def stateless_assignments(self):
         """Unveränderliche BOOL-Zuweisungen für den Offline-Übersetzungsvergleich."""
         if self.uses_locals:

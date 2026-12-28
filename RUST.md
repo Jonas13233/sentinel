@@ -252,6 +252,83 @@ schneller, der KOP-Scan langsamer. Der kleine Unterschied der gesamten
 Vorschau liegt hier innerhalb der Streuung der beiden Python-Varianten.
 Keine Messung am Pi, am Bus oder unter Echtzeitbedingungen.
 
+## FUP und Mischprofil vergleichen
+
+Bei der [V4-Prüfung](PROFIBUS.md#funktionsplan-als-mischprofil-prüfen)
+bleiben Parser, Bytebindung und begrenzte Übersetzung in Python. Vor der
+Übersetzung prüft `_check_fup_plan` Blöcke, Pinverbindungen, Reihenfolge
+der Abhängigkeiten und aufgelöste Operanden gegen das Originalprojekt.
+Die unabhängige Python-Referenz in `_compare_fup` berechnet die erwarteten
+OUT-Werte spaltenweise direkt über diesen Blockplan, nicht über die
+vervielfachten ST-Ausdrücke oder den gemeinsamen Rust-BOOL-Auswerter.
+Eine absichtlich in beiden nativen Pfaden von OR zu XOR geänderte
+Codierung fällt damit auf. Dateiinterpretation und Kanalwahl sind keine
+unabhängige Prüfung der Verdrahtung.
+
+Für die Scans dienen die vorhandenen Rust-Kerne für FUP-Stromfluss und
+DP-Eingangsbytes. Keine neue ABI, keine Änderung der Schwellen. Nach
+[dem Bau](#bauen-und-prüfen) in einer separaten Arbeitskopie:
+
+```sh
+python3 -B profile_map.py --fup --rust-scan examples/funktionsplan.json examples/funktionsplan.kanaele.json
+python3 -B -m unittest test_fup_profile test_dp_profile test_kop_profile
+taskset -c 3 python3 -B bench_kop_profile.py --fup
+```
+
+Lokaler Median auf x86-64, Python 3.14.10, rustc 1.100.1, optimiert mit
+`-C codegen-units=1`, ein Speicherbereich für malloc (`MALLOC_ARENA_MAX=1`).
+Sechs rotierende, auch umgekehrte Blöcke. Identische Eingänge und Zeitwerte,
+alle Ergebnisse vorab verglichen. Mindestens 512 ganze Aufrufe je Scanblock.
+Quelle: `Runtime.scan()` mit Eingangsübergabe und Ausgaberückgabe. Ziel:
+`ProfileScan.evaluate()` einschließlich Bytes, Scan und Wortabbildern.
+Vorschau: vollständiger Aufruf von `preview_fup` ab Originalbytes mit
+Übersetzung, Bindung, allen Masken, STOP und Bericht, ohne Dateizugriff,
+Laden der Bibliothek oder Terminalausgabe. Pro Block mindestens eine
+Vorschau und insgesamt mindestens 512 Masken je Variante.
+
+Je Zelle **Python / Automatik / Rust erzwungen**. Die Automatik verwendet
+in den ersten beiden Fällen Python, bei 256 Schritten nur im Ziel Rust
+und bei 64 Blöcken auf beiden Seiten Rust.
+
+| FUP / Bilder | Quelle µs | Ziel µs | Vorschau ms |
+|---|---|---|---|
+| Beispiel / 8 | 2,582 / 2,526 / 3,937 | 5,900 / 5,987 / 6,678 | 0,637 / 0,674 / 0,706 |
+| 12 Eingänge / 4096 | 3,812 / 3,813 / 4,247 | 7,995 / 8,065 / 6,753 | 94,020 / 94,380 / 100,507 |
+| 256 ST-Schritte / 2 | 2,845 / 2,836 / 4,054 | 37,355 / 7,500 / 7,352 | 1,541 / 1,654 / 1,667 |
+| 64 Blöcke, 15 OUT / 256 | 7,386 / 4,779 / 4,716 | 160,152 / 10,491 / 10,444 | 52,878 / 14,439 / 14,379 |
+
+Beim kleinen Beispiel kostet die native Übergabe mehr als die Rechnung
+spart. Auch ein schnellerer Zielscan verkürzt bei nur zwei Masken die
+gesamte Vorschau nicht. Nur der letzte Fall zeigt hier einen deutlichen
+Vorteil für die vollständige Vorschau.
+
+### Kosten der zusätzlichen Sollwortprüfung
+
+`ProfileScan.evaluate()` prüft jetzt **vor** dem Ausblenden reiner
+Eingangsstationen das gesamte Ergebnis, auch bei Python-Auswertung.
+Jede geplante Station benötigt genau ein ganzzahliges Sollwort, bei
+reinen Eingängen zwingend null. Ungültige Ergebnisse beenden den Lauf
+mit STOP. Diese Prüfung an der gemeinsamen Rückgabegrenze bleibt in
+Python, damit sie auch ohne native Bibliothek und nach der Rückgabe
+aus Rust greift. Die folgenden Werte ergänzen frühere Messungen.
+
+Vergleich mit `dp_profile.py` aus `2c71e57`, sonst derselbe Stand und
+dieselbe Bibliothek. Für die vier Fälle von `bench_rust_dp.scenario`
+je 256 Bilder vorab abgeglichen. Reihenfolge Python alt/neu, erzwungenes
+Rust alt/neu, pro Block um eine Position rotieren, ab Block fünf umkehren.
+Acht Blöcke à 2048 vollständige `evaluate(..., with_inputs=True)` je
+Variante auf CPU 3, Bild `i % 256`, Zeit `now_ns=i`, beginnend bei 256.
+Median in µs. Die zusätzliche Prüfung kostet in allen vier Fällen Zeit.
+
+| Stationen / Zuweisungen | Python alt → neu | Rust mit DP-Dekodierung alt → neu |
+|---|---|---|
+| 3 / 1 | 4,467 → 5,209 | 6,756 → 7,338 |
+| 3 / 32 | 12,193 → 13,239 | 6,963 → 7,692 |
+| 16 / 128 | 40,079 → 41,819 | 13,862 → 15,779 |
+| 32 / 256 | 74,253 → 77,838 | 21,233 → 25,073 |
+
+Kein Busverkehr, keine Messung auf dem Pi und kein Echtzeitnachweis.
+
 ## KOP-Stromfluss als JSON
 
 Nach dem lokalen Bau ist `python3 server.py --rust-kop-flow` die optionale

@@ -154,7 +154,18 @@ class ProfileScan:
             if self._ended or self.stop_generation != generation:
                 raise ValueError("STOP während der Eingangsübernahme.")
             result = self._core.scan(words, now_ns=now_ns)
-            calculated = {a: result[a] for a, layout in self.plan.stations if layout.output_bytes}
+            # Vor der Projektion auch reine Eingangsstationen prüfen: dort
+            # darf selbst ein später ausgeblendetes Sollbit nie gesetzt sein.
+            if (type(result) is not dict or len(result) != len(self.plan.stations)
+                    or any(type(a) is not int for a in result)):
+                raise ScanError("Unvollständiges Sollabbild im Mischprofil.")
+            calculated = {}
+            for address, layout in self.plan.stations:
+                word = result.get(address)
+                if type(word) is not int or not 0 <= word <= (65535 if layout.output_bytes else 0):
+                    raise ScanError(f"S{address}: Sollabbild passt nicht zum Stationsprofil.")
+                if layout.output_bytes:
+                    calculated[address] = word
             sample = (self._core._inputs.copy(), calculated) if with_inputs else calculated
             if self._ended or self.stop_generation != generation or self.mode != "RUN":
                 raise ValueError("STOP während der Profilauswertung.")

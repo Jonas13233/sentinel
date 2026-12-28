@@ -1,4 +1,4 @@
-"""Symbolisches V2-ST oder explizit KOP V3 als Mischprofil prüfen und separat exportieren. Kein Buszugriff."""
+"""V2-ST, KOP V3 oder FUP V4 als Mischprofil prüfen und separat exportieren. Kein Buszugriff."""
 
 import argparse
 from hashlib import sha256
@@ -10,8 +10,8 @@ import dp_profile as profile
 from project_store import MAX_FILE_BYTES, decode_project, parse_project_json, project_of
 from project_versions import _export_new, read_regular_file
 from runner_preview import _bindings, _check_types, _fields, _list, _name, _translate
-from runner_service import canonical_json
-from runtime import Runtime, ScanError
+from runner_service import _write, canonical_json
+from runtime import Runtime, ScanError, _MAX_EXPRESSION_STEPS
 
 
 _FILENAME = "mischprofil.shadow.json"
@@ -84,10 +84,69 @@ def _kop_assignments(rungs):
     return tuple(assignments)
 
 
-def _verified(source, mapping, *, kop=False, rust_backend=None):
+def _check_fup_plan(source, project, plan):
+    """Plan auf die ursprünglichen Blöcke, Pinverbindungen und Operanden zurückführen."""
+    def mismatch():
+        raise ValueError("FUP-Scanplan weicht von der Projektdatei ab. Kein Export.")
+
+    if parse_project_json(source.decode("utf-8")) != {"version": 4, **project}:
+        mismatch()
+    nodes = project["graph"]["nodes"]
+    pins = {(w["to"], w["pin"]): w["from"] for w in project["graph"]["wires"]}
+    aliases = {s["name"].upper(): f"S{s['address']}.{s['port']}{s['bit']}" for s in project["symbols"]}
+    seen = set()
+    for slot, kind, args in plan:
+        if slot in seen or not 0 <= slot < len(nodes) or kind != nodes[slot]["type"]:
+            mismatch()
+        node = nodes[slot]
+        if kind in ("IN", "OUT"):
+            # Nicht erneut resolve_operand aufrufen: beide Scans und die
+            # Solltabellen könnten sonst denselben vertauschten Alias benutzen.
+            operand = node["operand"].upper()
+            address, mask, *args = args
+            port = "I" if kind == "IN" else "Q"
+            if (not 0 < mask <= 32768 or mask & (mask - 1)
+                    or aliases.get(operand, operand) != _name((address, port, mask))):
+                mismatch()
+        for pin, driver in enumerate(args):
+            if driver not in seen or pins.pop((node["id"], pin), None) != nodes[driver]["id"]:
+                mismatch()
+        seen.add(slot)
+    if pins or len(seen) != len(nodes):
+        mismatch()
+
+
+def _fup_assignments(plan):
+    """Je Block einen begrenzten Postfix-Ausdruck aufbauen, nie Pfade rekursiv entfalten."""
+    expressions, assignments = {}, []
+    for slot, kind, args in plan:
+        if kind == "IN":
+            expressions[slot] = (args,)
+        elif kind == "OUT":
+            address, mask, driver = args
+            assignments.append((address, mask, expressions[driver]))
+        else:
+            parts = [expressions[driver] for driver in args]
+            # Aufeinanderfolgende Negationen paarweise aufheben. Selbst
+            # lange NOT-Ketten brauchen so keine zusätzliche ST-Schachtelung.
+            if kind == "NOT" and parts[0][-1] == "NOT":
+                expressions[slot] = parts[0][:-1]
+                continue
+            # Ein Treiber darf beide Pins speisen. Schon vor der Verdopplung
+            # begrenzen, selbst wenn erst viele Blöcke später ein OUT folgt.
+            if 1 + sum(map(len, parts)) > _MAX_EXPRESSION_STEPS:
+                raise ValueError(f"FUP-Verzweigung ergibt mehr als {_MAX_EXPRESSION_STEPS} "
+                                 "ST-Schritte pro Ausgang. Kein Export.")
+            expressions[slot] = tuple(step for part in parts for step in part) + (kind,)
+    return tuple(assignments)
+
+
+def _verified(source, mapping, *, kop=False, fup=False, rust_backend=None):
     """Gemeinsame Bytebindung, Übersetzung und Gegenprüfung für CLI und Simulator."""
+    if kop and fup:
+        raise ValueError("Nur eine Grafiksprache wählen.")
+    kind = "KOP" if kop else "FUP" if fup else "ST"
     if type(source) is not bytes or not 1 <= len(source) <= MAX_FILE_BYTES:
-        kind = "KOP" if kop else "ST"
         raise ValueError(f"{kind}-Projekt benötigt 1 Byte bis 64 KiB.")
     doc = _mapping(mapping)
     if doc["project_sha256"] != _digest(source):
@@ -98,16 +157,19 @@ def _verified(source, mapping, *, kop=False, rust_backend=None):
         project = project_of(runtime)
         if kop:
             instructions = _kop_assignments(runtime.kop_plan())
+        elif fup:
+            blocks = runtime.fup_plan()
+            _check_fup_plan(source, project, blocks)
+            instructions = _fup_assignments(blocks)
         else:
             if set(project) != {"addresses", "program", "symbols"}:
                 raise ValueError("Symbolisches ST-Projekt Version 2 erforderlich.")
             project["program"].encode("utf-8")
             instructions = runtime.stateless_assignments()
     except (UnicodeError, RecursionError) as exc:
-        kind = "KOP" if kop else "ST"
         raise ValueError(f"Ungültiges UTF-8-{kind}-Projekt.") from exc
-    # KOP darf weitere, nicht benutzte Aliase in der Projektdatei enthalten.
-    symbols = project["symbols"] if kop else _list(project["symbols"], 1, 256, "ST-Symbole")
+    # Grafikprojekte dürfen weitere, nicht benutzte Aliase enthalten.
+    symbols = project["symbols"] if kop or fup else _list(project["symbols"], 1, 256, "ST-Symbole")
     mapped, names = _bindings(doc["links"], symbols, _resolve(plan))
     program, expected = _translate(instructions, mapped, names)
     raw = canonical_json(dict(format="sentinel-dp-shadow", version=1, master=plan.master,
@@ -134,8 +196,10 @@ def _same_words(actual, expected):
             and all(type(a) is int and type(word) is int for a, word in actual.items()))
 
 
-def _coil_tables(rungs, inputs):
+def _input_tables(inputs, language):
     """Bit i jeder Spaltentabelle ist der Sollwert bei Eingangsmaske i."""
+    if len(inputs) > 12:
+        raise ValueError(f"{language}-Vergleich: höchstens 12 verschiedene benutzte Eingänge.")
     count = 1 << len(inputs)  # Auf höchstens 4096 Bilder begrenzt.
     all_on = (1 << count) - 1
     columns = {}
@@ -144,6 +208,11 @@ def _coil_tables(rungs, inputs):
         width = 1 << i
         columns[station, bit] = int(("1" * width + "0" * width) * (count // (2 * width)), 2)
 
+    return columns, all_on
+
+
+def _coil_tables(rungs, inputs):
+    columns, all_on = _input_tables(inputs, "KOP")
     # KOP- und Zielkern können denselben Rust-Auswerter verwenden.
     # Deshalb unabhängig von Postfix, ST und Scan-ABI alle Zeilen parallel prüfen.
     tables = []
@@ -164,17 +233,42 @@ def _coil_tables(rungs, inputs):
 
 def _compare_kop(job):
     """Alle belegten Eingänge variieren, keine Masken aus dem Zieltext ableiten."""
-    source, target = job.runtime, job.scan
-    rungs = source.kop_plan()
+    rungs = job.runtime.kop_plan()
     inputs = sorted({(station, "I", bit) for _, _, sections in rungs for branches in sections
                      for contacts in branches for station, bit, _ in contacts})
     coils = [(station, "Q", bit) for station, bit, _ in rungs]
+    return _compare_images(job, "KOP", 3, inputs, coils, _coil_tables(rungs, inputs))
+
+
+def _compare_fup(job):
+    """Erwartete OUT-Spalten direkt im Blockplan, ohne ST-Entfaltung oder Scan-ABI."""
+    plan = job.runtime.fup_plan()
+    inputs = sorted({(args[0], "I", args[1]) for _, kind, args in plan if kind == "IN"})
+    columns, all_on = _input_tables(inputs, "FUP")
+    values, coils, tables = {}, [], []
+    for slot, kind, args in plan:
+        if kind == "IN":
+            values[slot] = columns[args]
+        elif kind == "NOT":
+            values[slot] = all_on ^ values[args[0]]
+        elif kind == "AND":
+            values[slot] = values[args[0]] & values[args[1]]
+        elif kind == "OR":
+            values[slot] = values[args[0]] | values[args[1]]
+        elif kind == "OUT":
+            address, mask, driver = args
+            coils.append((address, "Q", mask))
+            tables.append(values[driver])
+        else:
+            raise ValueError("Unbekannter FUP-Block. Kein Export.")
+    return _compare_images(job, "FUP", 4, inputs, coils, tables)
+
+
+def _compare_images(job, language, version, inputs, coils, tables):
+    source, target = job.runtime, job.scan
     if set(inputs + coils) != job.mapped.keys():
-        raise ValueError("Kanalbelegung weicht vom KOP-Scanplan ab.")
-    if len(inputs) > 12:
-        raise ValueError("KOP-Vergleich: höchstens 12 verschiedene benutzte Eingänge.")
+        raise ValueError(f"Kanalbelegung weicht vom {language}-Scanplan ab.")
     count = 1 << len(inputs)
-    tables = _coil_tables(rungs, inputs)
     on = [0] * len(coils)
     examples = []
     try:
@@ -191,10 +285,10 @@ def _compare_kop(job):
             replies = {a: words[a].to_bytes(layout.input_bytes, "little")
                        for a, layout in target.plan.stations}
             reference = source.scan(image, now_ns=index)
-            # Nur die Spulen dürfen Bits setzen, auch im Quellabbild.
+            # Nur die belegten Ausgänge dürfen Bits setzen, auch im Quellabbild.
             allowed = dict.fromkeys(source.addresses, 0)
             expected = {a: 0 for a, layout in target.plan.stations if layout.output_bytes}
-            error = f"KOP-Vergleich bei Maske {index} nicht bestätigt. Kein Export."
+            error = f"{language}-Vergleich bei Maske {index} nicht bestätigt. Kein Export."
             row = 1 << index
             for i, key in enumerate(coils):
                 if tables[i] & row:
@@ -217,8 +311,8 @@ def _compare_kop(job):
         finally:
             target.stop()
     if source.mode != "STOP" or target.mode != "STOP" or any(q for _, _, q in source.station_words()):
-        raise ValueError("STOP nach KOP-Vergleich nicht bestätigt. Kein Export.")
-    lines = [f"KOP V3 · {count} von {count} Eingangsbildern gleich · beide Prüfkerne in STOP",
+        raise ValueError(f"STOP nach {language}-Vergleich nicht bestätigt. Kein Export.")
+    lines = [f"{language} V{version} · {count} von {count} Eingangsbildern gleich · beide Prüfkerne in STOP",
              "Maskenbits ab Bit 0: " + ", ".join(job.names[key] for key in inputs)]
     lines.extend(f"{job.names[key]}: EIN in {n} von {count} Bildern" for key, n in zip(coils, on))
     return lines + examples
@@ -227,11 +321,20 @@ def _compare_kop(job):
 def preview_kop(source, mapping, *, rust_backend=None):
     """Nur ausdrücklich gewählter Offline-Weg; keine V3-Annahme im V2-Paket."""
     job = _verified(source, mapping, kop=True, rust_backend=rust_backend)
-    comparison = _compare_kop(job)
+    return _graph_report(source, mapping, job, "KOP", _compare_kop(job), rust_backend)
+
+
+def preview_fup(source, mapping, *, rust_backend=None):
+    """FUP V4 nur offline und mit vollständigem Signalbildvergleich."""
+    job = _verified(source, mapping, fup=True, rust_backend=rust_backend)
+    return _graph_report(source, mapping, job, "FUP", _compare_fup(job), rust_backend)
+
+
+def _graph_report(source, mapping, job, language, comparison, rust_backend):
     if rust_backend is not None:
         source_kernel = "Rust" if job.runtime.native_scan_bound else "Python"
         target_kernel = "Rust" if job.scan.native else "Python"
-        comparison.append(f"Kernwahl im Vergleich: KOP {source_kernel} · Mischprofil {target_kernel}")
+        comparison.append(f"Kernwahl im Vergleich: {language} {source_kernel} · Mischprofil {target_kernel}")
     return _report(source, mapping, job, comparison)
 
 
@@ -321,20 +424,30 @@ def _export(directory, raw):
     _export_new(directory, _FILENAME, raw)
 
 
+def _output(text):
+    # print() meldet bei fehlendem stdout keinen Fehler.
+    if sys.stdout is None:
+        raise OSError("Standardausgabe fehlt.")
+    _write(sys.stdout, text)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("projekt", type=Path)
     parser.add_argument("kanaele", type=Path)
-    parser.add_argument("--kop", action="store_true",
-                        help="KOP V3 statt V2-ST; bis 12 benutzte Eingänge vollständig vergleichen")
+    graph = parser.add_mutually_exclusive_group()
+    graph.add_argument("--kop", action="store_true",
+                       help="KOP V3 statt V2-ST; bis 12 benutzte Eingänge vollständig vergleichen")
+    graph.add_argument("--fup", action="store_true",
+                       help="FUP V4 statt V2-ST; bis 12 benutzte Eingänge vollständig vergleichen")
     parser.add_argument("--rust-scan", action="store_true",
-                        help="Nur mit --kop: Rust laden, Kern je nach Plangröße auswählen")
+                        help="Nur mit --kop oder --fup: Rust laden, Kern je nach Plangröße auswählen")
     parser.add_argument("--export", nargs=2, action="append", metavar=("ORDNER", "PRÜFSUMME"))
     args = parser.parse_args(argv)
     if args.export and len(args.export) != 1:
         parser.error("Genau ein Exportziel zulässig.")
-    if args.rust_scan and not args.kop:
-        parser.error("--rust-scan erfordert --kop.")
+    if args.rust_scan and not (args.kop or args.fup):
+        parser.error("--rust-scan erfordert --kop oder --fup.")
     try:
         backend = None
         if args.rust_scan:
@@ -344,20 +457,22 @@ def main(argv=None):
         mapping = read_regular_file(args.kanaele, profile.MAX_BYTES)
         if args.kop:
             raw, report, review = preview_kop(source, mapping, rust_backend=backend)
+        elif args.fup:
+            raw, report, review = preview_fup(source, mapping, rust_backend=backend)
         else:
             raw, report, review = preview(source, mapping)
         if not args.export:
-            print(f"{report}\nPrüfsumme für Export: {review}", flush=True)
+            _output(f"{report}\nPrüfsumme für Export: {review}")
             return 0
         directory, confirmation = args.export[0]
         if not directory.strip():
             raise ValueError("Export erfordert einen ausdrücklich angegebenen Zielordner.")
         if confirmation != review:
             raise ValueError("Prüfsumme passt nicht. Projekt, Kanaldatei und Ziel erneut prüfen.")
-        print(report, flush=True)
+        _output(report)
         _export(Path(directory), raw)
         try:
-            print(f"{_FILENAME} neu angelegt. Keine Übernahme in die Konsole.", flush=True)
+            _output(f"{_FILENAME} neu angelegt. Keine Übernahme in die Konsole.")
         except (OSError, ValueError, KeyboardInterrupt) as exc:
             raise ValueError("Datei angelegt, Erfolgsausgabe fehlgeschlagen. Ziel prüfen.") from exc
         return 0

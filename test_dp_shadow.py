@@ -607,6 +607,24 @@ class ShadowTests(unittest.TestCase):
             self.assertNotIn("Versuch beendet", result + err)
         return code, result, err
 
+    def test_unexpected_output_on_input_only_station_keeps_lock_and_discards_report(self):
+        import runtime
+        original = runtime._scan_stateless
+
+        def inject(plan, inputs, outputs):
+            original(plan, inputs, outputs)
+            if inputs[3] & (1 << 31):
+                outputs[3] = 1
+
+        with patch.object(runtime, "_scan_stateless", inject):
+            code, _, err = self.confirmed()
+        self.assertEqual(code, 1)
+        self.assertIn("S3: Sollabbild passt nicht zum Stationsprofil.", err)
+        self.assertIn("Beide Abschlussrunden beantwortet", err)
+        self.assertTrue((self.root / cli.shadow_lock._NAME).is_file())
+        self.assertEqual(len(self.bus.dx_frames), 15)
+        self.assertEqual([r.du for r in self.bus.requests if r.kind == "dx"], [bytes(2), bytes(2), b""] * 5)
+
     def test_first_fault_and_shutdown_failure_are_separate_and_ordered(self):
         self.bus.before_reply = lambda req: setattr(self.bus, "lost", self.bus.dx >= 7)
         stamps = [2_999_999_999, 1_000_000_000] + [0]*6

@@ -1,4 +1,6 @@
-"""Lokale KOP- und Zielscans sowie vollständige Offline-Vorschauen ohne Geräte."""
+"""Lokale KOP-/FUP- und Zielscans sowie vollständige Offline-Vorschauen ohne Geräte."""
+
+import argparse
 
 from statistics import median
 from time import perf_counter_ns
@@ -22,10 +24,12 @@ def images(job):
                        for a, layout in job.scan.plan.stations}
 
 
-def compare(label, data):
+def compare(label, data, *, fup=False):
+    language = "FUP" if fup else "KOP"
+    preview = pm.preview_fup if fup else pm.preview_kop
     # Laden der Bibliothek wie beim CLI-Aufruf außerhalb der eigentlichen Vorschau.
     backends = (None, RustScan(), RustScan(force=True))
-    jobs = [pm._verified(*data, kop=True, rust_backend=b) for b in backends]
+    jobs = [pm._verified(*data, kop=not fup, fup=fup, rust_backend=b) for b in backends]
     samples = list(images(jobs[0]))
     source, target = zip(*samples)
     count = max(512, len(samples))
@@ -56,7 +60,7 @@ def compare(label, data):
                 repeats = max(1, 512 // len(samples))
                 start = perf_counter_ns()
                 for _ in range(repeats):
-                    raw, report, review = pm.preview_kop(*data, rust_backend=backends[index])
+                    raw, report, review = preview(*data, rust_backend=backends[index])
                 times[2][index].append((perf_counter_ns() - start) / repeats / 1e6)
                 if (raw, review) != (jobs[0].raw, jobs[0].review) or f"{len(samples)} von {len(samples)}" not in report:
                     raise ValueError("Abweichende Vorschau.")
@@ -64,15 +68,25 @@ def compare(label, data):
         for job in jobs:
             job.runtime.set_mode("STOP")
             job.scan.stop()
-    print(label, "Bilder:", len(samples), "Rust-Automatik KOP/Ziel:",
+    print(label, "Bilder:", len(samples), f"Rust-Automatik {language}/Ziel:",
           jobs[1].runtime.native_scan_bound, jobs[1].scan.native)
-    for name, row in zip(("KOP µs", "Ziel µs", "Vorschau ms"), times):
+    for name, row in zip((language + " µs", "Ziel µs", "Vorschau ms"), times):
         print(name, " / ".join(f"{median(values):.3f}" for values in row))
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--fup", action="store_true", help="FUP statt KOP vergleichen")
+    args = parser.parse_args()
     print("Python / automatische Kernwahl / Rust erzwungen")
-    compare("Kontaktplan", (PROJECT.read_bytes(), CHANNELS.read_bytes()))
-    compare("12 Eingänge", boundary(12))
-    compare("64 Kontakte", wide(1))
-    compare("1024 Kontakte", wide(16))
+    if args.fup:
+        import test_fup_profile as fp
+        compare("Funktionsplan", (fp.PROJECT.read_bytes(), fp.CHANNELS.read_bytes()), fup=True)
+        compare("12 Eingänge", fp.network(12), fup=True)
+        compare("256 ST-Schritte", fp.network(1, repeat=7, invert=1), fup=True)
+        compare("64 Blöcke, 15 OUT", fp.full(), fup=True)
+    else:
+        compare("Kontaktplan", (PROJECT.read_bytes(), CHANNELS.read_bytes()))
+        compare("12 Eingänge", boundary(12))
+        compare("64 Kontakte", wide(1))
+        compare("1024 Kontakte", wide(16))

@@ -36,6 +36,20 @@ class MixedProfileTests(unittest.TestCase):
             self.addCleanup(guard.stop)
             self.addCleanup(mock.assert_not_called)
 
+    def test_full_scan_result_before_input_only_stations_are_filtered(self):
+        for invalid in ({1: 0, 2: 0, 3: 1}, {1: 0, 2: 0}, {1: 0, 2: 0, 4: 0},
+                        {1: 65536, 2: 0, 3: 0}, {1: 0, 2: -1, 3: 0}, {1: 0, 2: 0, 3: False},
+                        {True: 0, 2: 0, 3: 0}, {1: 0, 2: 0, 3: 0, 4: 0}, None):
+            scan = profile.ProfileScan(encode())
+            scan.evaluate(data(128, 1), now_ns=0)
+            with self.subTest(invalid=invalid), patch.object(scan._core, "scan", return_value=invalid):
+                with self.assertRaisesRegex(ScanError, "Sollabbild"):
+                    scan.evaluate(data(), now_ns=1, with_inputs=True)
+            self.assertEqual(scan.mode, "STOP")
+            self.assertFalse(any(q for _, _, q in scan._core.station_words()))
+            with self.assertRaisesRegex(ValueError, "Prüflauf beendet"):
+                scan.evaluate(data(), now_ns=2)
+
     def test_explicit_mixed_layout_agrees_with_bench_but_preserves_all_bytes(self):
         scan = profile.ProfileScan(encode())
         plan = scan.plan
