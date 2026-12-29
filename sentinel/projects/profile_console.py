@@ -7,7 +7,7 @@ from pathlib import Path
 import secrets
 from typing import Optional
 
-from dp_profile import MAX_BYTES, ProfileScan, check
+from dp_profile import MAX_BYTES, ProfileScan, check, simulate
 import profile_map
 from sentinel.projects.project_store import MAX_FILE_BYTES, parse_project_json
 from sentinel.projects.revision_run import check_revision_hash, valid_revision
@@ -292,15 +292,26 @@ class ProfileStation(Station):
             raise ValueError("RAM-Stand während der Signalprobe ersetzt. Erneut abgleichen.")
         return result
 
+    def simulate(self, installation, sequence, rust_backend):
+        job = super().select(installation)
+        report = simulate(job.source, job.target, sequence, verify=lambda: self._verify(job),
+                          rust_backend=rust_backend)
+        if self.installed is not job:
+            raise ValueError("RAM-Stand während der Simulation ersetzt. Erneut abgleichen.")
+        return _status(job) + "\n" + report
+
     def select(self, installation, *, require_v2=False):
         job = super().select(installation)
         if require_v2 and (not isinstance(job, _PackageJob) or job.package.language != "V2"):
             raise ValueError("Signalprobe benötigt ein vollständiges V2-Paket im RAM.")
+        self._verify(job)
+        return job
+
+    def _verify(self, job):
         if isinstance(job, _PackageJob):
             job.verify()
-            if self.installed is not job:
-                raise ValueError("RAM-Stand während der Prüfung ersetzt. Erneut abgleichen.")
-        return job
+        if self.installed is not job:
+            raise ValueError("RAM-Stand während der Prüfung ersetzt. Erneut abgleichen.")
 
 
 def _comparison(source, target, *, label="Dateibytes"):
@@ -496,6 +507,9 @@ def _command(station, line, rust_backend=None, *, copies=None, receive=None):
         return _status(station.install(arg))
     if command == "empfang-sichern" and receive is not None:
         return _save_received(station, arg)
+    if command == "simuliere":
+        identity, _, sequence = arg.partition(" ")
+        return station.simulate(identity, sequence, rust_backend)
     if command in ("v2-probe", "kop-probe", "fup-probe"):
         language = command.partition("-")[0].upper()
         identity, _, signals = arg.partition(" ")
@@ -596,6 +610,7 @@ def select_profile(reader, writer, *, allow_shadow=False, rust_backend=None, rec
            "kop-vergleichen ID ORDNER | fup-vergleichen ID ORDNER\n"
            "v2-probe ID SYMBOL … (auch @S5.I0 für zugeordneten Quelleingang) | v2-probe ID - (alle Eingänge 0)\n"
            "kop-probe ID SYMBOL … | fup-probe ID SYMBOL … (auch @S5.I0 oder - wie bei v2-probe)\n"
+           "simuliere ID TAKT_MS BILD | BILD … (vollständige S…:HEX-Bilder, nur Speicher)\n"
            "pruefen PFAD | uebernehmen CODE | vergleichen PFAD | stand | stop | probe ID S…:HEX … | ende")
     if receive is not None:
         if allow_shadow:
@@ -611,6 +626,10 @@ def select_profile(reader, writer, *, allow_shadow=False, rust_backend=None, rec
             return None
         if len(line) > 4096 or not line.endswith("\n"):
             raise ValueError("Befehl zu lang oder unvollständig. Sitzung beendet.")
+        # Wie im Dienst: Am Linux-Zeilenlimit könnte das Terminal bereits
+        # weitere Bilder verworfen haben. Nicht ein gültiges Präfix ausführen.
+        if line.startswith("simuliere ") and (len(line) >= 4096 or not line.isascii()):
+            raise ValueError("Simulation benötigt eine ASCII-Zeile unter 4096 Byte. Sitzung beendet.")
         line = line.removesuffix("\n").removesuffix("\r")
         if line == "ende":
             return None

@@ -482,10 +482,66 @@ wechselnder Reihenfolge zu je 32 Aufrufen von
 Beispiel 0,141 → 0,164 ms, bei `wide(16)` 5,736 → 6,329 ms.
 Das sind statische Übersetzungen in STOP, keine Zykluszeiten.
 
+### Eingangsfolgen am installierten RAM-Ziel
+
+Der [Befehl simuliere](PROFIBUS.md#eingangsfolge-am-installierten-ziel-simulieren)
+verwendet denselben privaten `ProfileScan` wie die Mischprofilprüfung.
+Ohne `--rust-scan` bleibt die Berechnung in Python. Mit der Option prüft
+der Host das Ziel zuerst ohne native Auswertung, vergleicht Plan und
+Anweisungen vor der Bindung und nennt den gewählten Kern und die
+Eingangsdekodierung. Bei nativer DP-Bindung verarbeitet
+`sentinel_dp_scan_v1` die Bytes aller Stationen und berechnet die
+BOOL-Ausgänge gemeinsam. Kein Ersatzlauf nach einem Ausführungsfehler.
+
+Die Auswahl des RAM-Stands und die Prüfung des Konsolenbefehls bleiben
+beim Python-Befehlsleser. `dp_profile.checked_rounds()` gleicht wie
+beim historischen ST-Verlauf jede Übernahme mit den unabhängig
+dekodierten Eingangswörtern, den Sollwerten, Rundennummer und Startzeit
+ab. `private_preview()` verlangt vor Ausgabe auch den Kern-STOP mit
+unveränderten letzten Eingängen und Nullausgängen. Ein nativer
+Berechnungskern allein kann die Übernahme im Host nicht bestätigen.
+
+Lokaler Vergleich mit separat gebauter Bibliothek:
+
+```sh
+MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B -m benchmarks.bench_profile_simulation
+```
+
+Drei Stationen, eine oder 32 Bitzuweisungen, 40 ms simulierte
+Schrittweite. Identische Eingaben am selben installierten Einzelprofil.
+Gemessen wird der ganze Befehl ab der fertigen Eingabezeile,
+einschließlich neuer Übersetzung, eventueller nativer Bindung, aller
+`Runtime.scan()`-Aufrufe samt Datenübergabe, Prüfungen, STOP und
+Berichtserstellung. Ohne Bibliotheksladen, Installation und Terminal-I/O.
+Median aus sechs Blöcken in wechselnder Reihenfolge zu je 32 Befehlen
+(drei Runden) bzw. acht Befehlen (128 Runden). Die erzwungene Rust-Wahl
+dient nur dem Vergleich. Keine Aussage über Pi, Bus oder Echtzeit.
+
+Linux x86-64, Python 3.14.10, rustc 1.100.1 (`-O -C codegen-units=1`).
+Zeiten in µs für **die gesamte Folge**, nicht je Scan. Bei der Variante
+„verriegelt“ gilt für alle 32 Bits zusätzlich `AND S1.I0 AND NOT S2.I0`.
+Vor der Messung prüft das Skript die Ausgänge gegen separat berechnete
+Wortmasken und vergleicht alle drei Berichte ohne die Kernbezeichnungen.
+
+| Zuweisungen | Runden | Python | Automatik | Rust erzwungen |
+|---|---:|---:|---:|---:|
+| 1 direkt | 3 | 145,61 | 168,25 (Python) | 226,66 |
+| 1 direkt | 128 | 2366,62 | 2244,53 (Python) | 2971,48 |
+| 32 direkt | 3 | 377,22 | 661,92 (Rust) | 640,29 |
+| 32 direkt | 128 | 3599,39 | 3626,41 (Rust) | 3718,72 |
+| 32 verriegelt | 3 | 655,03 | 1120,36 (Rust) | 1140,03 |
+| 32 verriegelt | 128 | 7527,49 | 4166,06 (Rust) | 4406,63 |
+
+Nur bei der langen Folge mit Verriegelung war Rust hier schneller.
+Bei drei Runden überwog der Aufwand für die zusätzliche Übersetzung
+und Bindung. Die Automatik entscheidet nach dem Programm, nicht nach
+der Rundenzahl. Die Abweichung zwischen zwei Python-Läufen bei einer
+direkten Zuweisung ist kein Beleg für eine Beschleunigung durch Rust.
+
 ### ST-Verläufe ohne Revisionsbindung
 
 `profile_replay.replay()` prüft auch ohne Revisionsbeleg jede übernommene
-Runde mit `_checked_scan()`. `ProfileScan.ready_at_zero()` und
+Runde mit `dp_profile.checked_rounds()`. `ProfileScan.ready_at_zero()` und
 `stopped_at_zero()` prüfen den Anfangs- und Endzustand. Die Prüfung der
 vom Python-Host gehaltenen Wörter, Startzeiten und Zähler bleibt bei
 diesem Host. Die normale ST-Nachrechnung bleibt die Python-Referenz und

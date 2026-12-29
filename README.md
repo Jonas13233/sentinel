@@ -1684,10 +1684,14 @@ RUN im Projekteditor startet **nur die Simulation**. Entwurf, Vorschau,
 Bestätigung des Offline-Downloads und Import in den separaten Live-Editor
 schalten nichts. Es gibt keine automatische Zuordnung oder Umadressierung von
 Projektkanälen für den Bus. Die Masteradresse S2 bleibt als Stationsadresse
-im Simulator und in der DP-CLI gesperrt. V3-Kontaktpläne und V4-Funktionspläne
-bleiben im Simulator: Weder DP-CLI noch Live-Prüfstand, Prüfstandsvorschau,
-ST-Bibliothek, grafischer ST-Logik-Assistent oder virtuelle E/A-Zuordnung für ST
-führen sie aus oder übernehmen sie.
+im Simulator und in der festen DP-CLI gesperrt. Diese CLI und der Live-Prüfstand
+führen keine V3-Kontaktpläne oder V4-Funktionspläne aus. Für das getrennte
+Mischprofil lassen sich begrenzte [Kontaktpläne](docs/PROFIBUS.md#kontaktplan-als-mischprofil-prüfen)
+und [Funktionspläne](docs/PROFIBUS.md#funktionsplan-als-mischprofil-prüfen)
+nach manueller Kanalzuordnung in Ziel-ST übersetzen. Mit
+[`simuliere`](docs/PROFIBUS.md#eingangsfolge-am-installierten-ziel-simulieren)
+kannst du eine Folge künstlicher Eingangsbilder gegen das im RAM
+übernommene Ziel-ST prüfen, ohne den Bus zu öffnen.
 
 Der getrennte HTTPS-Dienst auf Port 8443 verarbeitet nur das feste
 V1-Prüfstandsprofil mit Master 0 und Stationen `[2, 3]`: eine boolesche

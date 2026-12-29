@@ -8,7 +8,7 @@ import sys
 from typing import NamedTuple, Optional
 
 from sentinel.services.console_output import check_output, write_line
-from dp_profile import MAX_BYTES, Plan, ProfileScan, stop_private
+from dp_profile import MAX_BYTES, Plan, ProfileScan, checked_rounds, stop_private
 from sentinel.projects.project_store import parse_project_json
 from sentinel.projects.revision_run import valid_revision
 from project_versions import PackageRevision, read_regular_file
@@ -255,33 +255,6 @@ def checked_revision_inputs(path, language, expected, history):
     return binding, checked
 
 
-def _checked_scan(scan, context):
-    from profile_map import _same_words
-
-    generation = scan.stop_generation
-    number = 0
-
-    def calculate(replies, *, now_ns):
-        nonlocal number
-        # Den Bericht nicht an einen veränderlichen Eingabepuffer binden.
-        expected = {a: int.from_bytes(data, "little") for a, data in replies.items()}
-        sample = scan.evaluate(replies.copy(), now_ns=now_ns, with_inputs=True)
-        if type(sample) is not tuple or len(sample) != 2:
-            raise ScanError(f"{context}: Unvollständige Rechenrunde.")
-        actual, result = sample
-        if (scan.mode != "RUN" or scan.stop_generation != generation
-                or not _same_words(actual, expected)):
-            raise ScanError("Eingangsübernahme bei der ST-Nachrechnung nicht bestätigt.")
-        if type(result) is not dict or any(type(a) is not int or type(q) is not int for a, q in result.items()):
-            raise ScanError("Ungültige Ausgangswörter bei der ST-Nachrechnung.")
-        number += 1
-        if scan.confirms_round(expected, result, scans=number, now_ns=now_ns) is not True:
-            raise ScanError(f"{context}: Prozessabbild nicht bestätigt.")
-        return result
-
-    return calculate
-
-
 def replay(raw, history, *, require_checksum=False, feedback=None):
     """Alle Rechenwörter vergleichen; optional FeedbackResult für ein (Q, I)-Paar."""
     return _replay(raw, history, require_checksum=require_checksum, feedback=feedback, capture=False)
@@ -302,7 +275,7 @@ def _replay(raw, history, *, require_checksum, feedback, capture, revision=None)
             raise ValueError("Für die Bildfolge ist die Originaldatei des ST-Mischprofils erforderlich.")
         samples = _samples(lines, scan.plan)
         context = "Revisionslauf" if revision else "ST-Nachrechnung"
-        result = _compare(raw, receipt, samples, _checked_scan(scan, context), _channels(scan, feedback))
+        result = _compare(raw, receipt, samples, checked_rounds(scan, context), _channels(scan, feedback))
     finally:
         stop_private(scan.stop)
     if scan.mode != "STOP":

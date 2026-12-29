@@ -360,6 +360,8 @@ class Native(Fixture):
                     commands.extend(f"{lang}-probe {identity} {signals}" for signals in ("-", high, "-"))
                 iw = "0000" if lang == "v2" else "0100"
                 commands.extend(f"probe {identity} S5:{iw} S6:0000 S7:000000{byte}" for byte in ("00", "80", "00"))
+                frames = [f"S5:{iw} S6:0000 S7:000000{byte}" for byte in ("00", "80", "00")]
+                commands.append(f"simuliere {identity} 40 " + " | ".join(frames))
                 out, err = proc.communicate(("\n".join(commands)+"\nende\n").encode(), timeout=6)
                 self.assertEqual((proc.returncode, err), (0, b""))
                 report = out.decode()
@@ -383,6 +385,13 @@ class Native(Fixture):
                 self.assertIn("Keine passende offene Prüfung", report)
                 self.assertIn("Unbekannter Befehl", report)
                 stand, probes = report.split("Unbekannter Befehl")
+                probes, simulation = probes.split("RAM-Simulation · Ziel-ST · 3 Runden · kein Buszugriff")
+                self.assertEqual(re.findall(r"^Runde (\d+) · \+(\d+) ms$", simulation, re.M),
+                                 [("1", "0"), ("2", "40"), ("3", "80")])
+                self.assertEqual(re.findall(r"^S6 IW=0 berechnet=(\d+)$", simulation, re.M),
+                                 ["0", "32768", "0"])
+                self.assertTrue(simulation.endswith("Simulation beendet · Kern-STOP · alle Sollwörter 0\n"))
+                self.assertNotIn("SENTINEL-", simulation)
                 self.assertEqual(re.findall(r"^S6 · Eingangsbytes=0000 · Soll-QW=(\d+)$", probes, re.M),
                                  ["0", "32768", "0"])
                 self.assertEqual(probes.count("Signalprobe SHA-256: "), 3)

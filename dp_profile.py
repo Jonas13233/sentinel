@@ -6,7 +6,7 @@ import sys
 from threading import RLock
 from typing import NamedTuple
 
-from sentinel.projects.project_store import parse_project_json
+from sentinel.projects.project_store import canonical_json, parse_project_json
 from runtime import ScanError, _profile_runtime
 
 
@@ -330,6 +330,81 @@ def stop_private(reset, *args):
     except KeyboardInterrupt:
         reset(*args)
         raise
+
+
+def checked_rounds(scan, context):
+    """Eine Zählung pro privatem Lauf. Der Aufrufer prüft Start und STOP."""
+
+    generation = scan.stop_generation
+    number = 0
+
+    def calculate(replies, *, now_ns):
+        nonlocal number
+        # Den Bericht nicht an einen veränderlichen Eingabepuffer binden.
+        expected = {a: int.from_bytes(data, "little") for a, data in replies.items()}
+        sample = scan.evaluate(replies.copy(), now_ns=now_ns, with_inputs=True)
+        if type(sample) is not tuple or len(sample) != 2:
+            raise ScanError(f"{context}: Unvollständige Rechenrunde.")
+        actual, result = sample
+        if (scan.mode != "RUN" or scan.stop_generation != generation
+                or type(actual) is not dict or actual != expected
+                or any(type(a) is not int or type(i) is not int for a, i in actual.items())):
+            raise ScanError("Eingangsübernahme bei der ST-Nachrechnung nicht bestätigt.")
+        if type(result) is not dict or any(type(a) is not int or type(q) is not int for a, q in result.items()):
+            raise ScanError("Ungültige Ausgangswörter bei der ST-Nachrechnung.")
+        number += 1
+        if scan.confirms_round(expected, result, scans=number, now_ns=now_ns) is not True:
+            raise ScanError(f"{context}: Prozessabbild nicht bestätigt.")
+        return result
+
+    return calculate
+
+
+def simulate(raw, target, sequence, *, verify, rust_backend=None):
+    """Manuelle Folge am installierten ST-Ziel. Keine Wartezeit, kein Bus."""
+    period, _, body = sequence.partition(" ")
+    frames = body.split("|")
+    if (len(sequence) > 4096 or not re.fullmatch(r"[1-9][0-9]{0,2}", period)
+            or not 1 <= int(period) < 300 or not 2 <= len(frames) <= 256
+            or (len(frames) - 1) * int(period) >= 10000):
+        raise ValueError("Takt 1–299 ms, 2–256 Bilder mit | trennen, letzte Runde vor 10000 ms.")
+    step = int(period)
+    reference = ProfileScan(raw)
+    if canonical_json(reference.document()) != target:
+        raise ValueError("Plan und ST passen nicht zum RAM-Ziel.")
+    images = []
+    for number, frame in enumerate(frames, 1):
+        try:
+            if not frame.strip():
+                raise ValueError("Vollständiges Eingangsbild erforderlich.")
+            replies = _inputs(frame.split(), reference.plan)
+            reference.plan.words(replies)  # Alle Längen und Adressen vor der ersten Runde prüfen.
+        except ValueError as exc:
+            raise ValueError(f"Bild {number}: {exc}") from exc
+        images.append(replies)
+
+    # Die vollständige Paketprüfung kann selbst viele Prüfbilder auswerten.
+    # Erst nach der letzten Eingabeprüfung, aber vor Bindung und Simulation.
+    verify()
+    scan = reference if rust_backend is None else ProfileScan(target, rust_backend=rust_backend,
+                                                             expected_scan=reference)
+    with private_preview(scan, images[-1], scans=len(images)):
+        if scan.ready_at_zero() is not True or canonical_json(scan.document()) != target:
+            raise ScanError("Kein frischer Prüfkern für das RAM-Ziel.")
+        calculate = checked_rounds(scan, "RAM-Simulation")
+        lines = [f"RAM-Simulation · Ziel-ST · {len(images)} Runden · kein Buszugriff",
+                 f"Simulierter Takt {step} ms · Kern {'Rust' if scan.native else 'Python'}"
+                 f" · Eingangsdekodierung {'Rust' if scan.native_inputs else 'Python'}"]
+        for index, replies in enumerate(images):
+            ms = index * step
+            result = calculate(replies, now_ns=ms * 1_000_000)
+            lines.append(f"Runde {index + 1} · +{ms} ms")
+            for address, layout in reference.plan.stations:
+                q = f"berechnet={result[address]}" if layout.output_bytes else "keine Ausgänge"
+                iw = int.from_bytes(replies[address], "little")
+                lines.append(f"S{address} IW={iw} {q}")
+    lines.append("Simulation beendet · Kern-STOP · alle Sollwörter 0")
+    return "\n".join(lines)
 
 
 def check(raw, args, *, rust_backend=None):

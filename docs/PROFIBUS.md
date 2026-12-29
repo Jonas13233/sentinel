@@ -1230,6 +1230,66 @@ Berechtigungsnachweis. Nur ein vertrauenswürdiger lokaler Bediener;
 kein Netzwerkzugang. `tests/projects/test_profile_console.py` prüft Dateitausch,
 veraltete IDs, Dialogabbruch und Nullanforderungen am Speichertransport.
 
+### Eingangsfolge am installierten Ziel simulieren
+
+`python3 -B dp_shadow.py --console` **ohne Port** starten. Wie
+[oben](#mischprofil-in-den-ram-übernehmen) das Beispiel
+`examples/mischprofil.shadow.json` prüfen, übernehmen und die ID mit
+`stand` kontrollieren. Diese Zeile **in der Konsole**, nicht in der
+Shell, mit der vollständigen ID eingeben:
+
+```text
+simuliere ID 40 S5:0000 S6:0000 S7:00000000 | S5:0000 S6:0100 S7:01000080 | S5:0000 S6:0000 S7:00000000
+```
+
+| Runde | Simulierter Start | S6.IW | S7.IW | S5 berechnet | S6 berechnet |
+|---|---:|---:|---:|---:|---:|
+| 1 | 0 ms | 0 | 0 | 0 | 0 |
+| 2 | 40 ms | 1 | 2147483649 | 32768 | 1 |
+| 3 | 80 ms | 0 | 0 | 0 | 0 |
+
+S7 hat keine Ausgänge. Die Eingaben sind Bytes in Empfangsreihenfolge,
+also niederwertiges Byte zuerst. Die Stationsreihenfolge beim Eingeben
+ist frei, die Anzeige folgt dem Plan. Pro Bild jede Station genau einmal
+und vollständig angeben, auch bei unverändertem Wert. Kein Fortschreiben
+fehlender Wörter. Bei einem Fehler in Bild 3 startet **keine** Runde der
+Folge. `Abgelehnt:` ist ein Befehlsfehler, auch wenn die Sitzung später
+mit Exit 0 endet.
+
+- Der erste Wert nach der ID ist der ganzzahlige Takt in Millisekunden
+  (1–299, ohne führende Null). 2–256 Bilder mit `|` trennen. Letzter
+  Start vor 10000 ms. Für diesen Befehl nur ASCII und höchstens **4095
+  Byte einschließlich Zeilenende** verwenden. Bei 4096 Byte könnte das
+  Terminal bereits weitere Bilder verworfen haben. Die Konsole beendet
+  dann die Sitzung, statt nur den Anfang zu simulieren. Die Zeilenlänge
+  begrenzt die Bildzahl zusätzlich: Bei drei Stationen wie im Beispiel,
+  Takt 40 und `|` ohne umgebende Leerzeichen passen 144 Bilder in eine
+  Zeile. Keine Wartezeit zwischen den Runden, keine Laufzeitmessung.
+- Anders als bei wiederholtem `probe` läuft die Folge auf **einem**
+  privaten Kern. Jedes Bild ergibt genau einen Scan. Die Folge ist nur
+  gültig mit vollständiger Ausgabe bis
+  **Simulation beendet · Kern-STOP · alle Sollwörter 0**. Die berechneten
+  Werte sind keine Busbefehle oder Rückmeldungen. Kein Zustandsübertrag
+  zum nächsten Befehl, kein Laufbeleg und keine automatische Wiederholung.
+- Auch nach Paket- oder Revisionsübernahme, einschließlich
+  `profile_transfer.py`, wird die aktuelle ID verlangt. Ein offener
+  Übernahmevorschlag verfällt und die Simulation wird abgelehnt. Die
+  Konsole prüft zuerst alle Eingaben, dann das vollständige Paket
+  einschließlich seiner Prüfscans. Simuliert wird danach nur
+  das übernommene Ziel-ST, nicht separat das Quellprojekt oder der
+  KOP-/FUP-Graph. `--rust-scan` erlaubt wie bei `probe` die automatische
+  Kernwahl. Der Befehl erteilt keine Start- oder Gerätefreigabe.
+- Ein Befehlsleser: `stop` in der nächsten Zeile unterbricht die endliche
+  Berechnung nicht. Erst nach ihrem STOP wird die Folge ausgegeben und
+  anschließend der nächste Befehl gelesen. Mit `ende` die Sitzung verlassen.
+
+Offline-Prüfung mit synthetischen Eingängen und lokal gebauter Bibliothek:
+
+```sh
+python3 -B -m unittest tests.projects.test_profile_simulation tests.projects.test_profile_console \
+  tests.profibus.test_dp_profile tests.projects.test_profile_replay tests.projects.test_profile_transfer
+```
+
 ### KOP und FUP mit dem RAM-Ziel vergleichen
 
 Ist das installierte Mischprofil noch das Ziel des aktuellen Kontakt- oder
