@@ -818,12 +818,10 @@ S5.Q0 := M.Aktiv;</code></pre>
             <p id="pm-bundle-status" role="status" aria-atomic="true" tabindex="-1"></p>
           </section>
           <section id="pm-past" hidden aria-labelledby="pm-past-title">
-            <strong id="pm-past-title">Historische Signalspuren · Paketvergleich</strong>
-            <p id="pm-past-hint">Für einen Revisionslauf die Originaldatei wählen und den vorab
-              notierten Sollwert einfügen. Ab #1 alle Runden, SENTINEL-REVISIONSLAUF und
-              SENTINEL-MISCHLAUF 2 kopieren. Nur nach bestätigtem Dienstende mit Exit 0.
-              Prüfung lokal, keine Übernahme oder Nachrechnung.</p>
-            <p id="pm-past-legacy">KOP/FUP: Oben zusätzlich den ST-Export wählen. Für ältere Kopien
+            <strong id="pm-past-title">Paketvergleich · Originalrevision</strong>
+            <p>Originaldatei wählen und den vorher getrennt notierten Sollwert einfügen.
+              Projekt, Kanaldatei und ST-Ziel müssen zur Revision passen.</p>
+            <p id="pm-past-legacy">KOP/FUP: Oben zusätzlich den ST-Export wählen. Für ältere Verläufe
               beide Revisionsfelder leer lassen und SENTINEL-GRAFIKPAKET vor #1 einfügen.</p>
             <p id="pm-past-v2" hidden>V2: Vergleich mit dem geprüften Zieltext der aktuellen Vorschau.</p>
             <div class="actions">
@@ -836,6 +834,22 @@ S5.Q0 := M.Aktiv;</code></pre>
               <textarea id="pm-past-hash" rows="3" spellcheck="false" autocomplete="off"
                 autocapitalize="off" placeholder="64 kleine Hexziffern"></textarea>
             </label>
+            <section id="pm-watch" aria-labelledby="pm-watch-title">
+              <strong id="pm-watch-title">Dienststand · Nur lesen</strong>
+              <p id="pm-watch-hint">Bis zu 15 Sekunden abfragen. Nur die beiden Prüfsummen
+                gehen an den lokalen Server. Keine Übernahme, kein Betriebs- oder AUS-Nachweis.</p>
+              <button type="button" id="pm-watch-toggle" aria-describedby="pm-watch-hint" disabled>Revisionsstand abfragen</button>
+              <p id="pm-watch-state" role="status" aria-atomic="true">Keine Abfrage aktiv.</p>
+              <div id="pm-watch-result" hidden>
+                <p id="pm-watch-file"></p>
+                <p id="pm-watch-plan"></p>
+                <p id="pm-watch-info"></p>
+              </div>
+            </section>
+            <strong>Historische Signalspuren · Paketvergleich</strong>
+            <p id="pm-past-hint">Erst nach bestätigtem Dienstende mit Exit 0: Ab #1 alle Runden,
+              SENTINEL-REVISIONSLAUF und SENTINEL-MISCHLAUF 2 kopieren.
+              Prüfung lokal, keine Übernahme oder Nachrechnung.</p>
             <label for="pm-past-text">Kopierter Verlauf mit Beleg</label>
             <textarea id="pm-past-text" rows="5" spellcheck="false" autocomplete="off"
               aria-describedby="pm-past-hint" disabled></textarea>

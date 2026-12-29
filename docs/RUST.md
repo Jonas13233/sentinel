@@ -93,6 +93,13 @@ Schlussprüfung bereit. Dieser Übergabepunkt gehört zum Python-HTTP-Server,
 nicht in die zyklische Berechnung. Keine zusätzliche FFI-Schnittstelle
 oder Aussage zur Übertragungsgeschwindigkeit.
 
+Für den [Revisionsstand des Pakets](PROFIBUS.md#revisionsstand-im-paketvergleich-abfragen)
+verwendet `web/profile-map.js` dieselbe Archivprüfung mit WebCrypto wie
+für historische Spuren und dieselbe Abfrage in `web/dp-profile.js` wie
+der Profilvergleich. Dateiauswahl, Abbruch, Tabwechsel und Prüfung vor
+dem nächsten Bild hängen am Browser. Eine zweite Rust- oder WASM-Prüfung
+würde diese Ereignisse nicht kontrollieren. Kein zusätzlicher Scan.
+
 Die [direkte Kopplung](PROFIBUS.md#lokale-standansicht-direkt-mit-dem-dienst-koppeln)
 in `sentinel/profibus/shadow_engineering.py` startet den vorhandenen Python-HTTP-Handler in
 einem getrennten Prozess. Deskriptorübergabe, Bestätigung und Aufräumen

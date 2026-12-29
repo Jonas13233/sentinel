@@ -42,7 +42,8 @@
   height: 8rem;
   background: linear-gradient(#eef5fb 50%, #faf2fc 50%);
 }
-.simulator #mp-watch {
+.simulator #pm-watch { margin: .8rem 0 1.1rem; }
+.simulator :is(#mp-watch, #pm-watch) {
   min-width: 0;
   display: grid;
   gap: .55rem;
@@ -52,12 +53,12 @@
   background: #f3f7fb;
   color: #162f47;
 }
-.simulator #mp-watch :is(h3, p) { margin: 0; line-height: 1.45; }
-.simulator #mp-watch-toggle { justify-self: start; border-color: #647c93; }
-.simulator #mp-watch-result { display: grid; min-width: 0; gap: .4rem; }
-.simulator #mp-watch-result p { padding: .45rem .6rem; background: white; }
-.simulator #mp-watch-result [data-equal] { border-left: .3rem solid #177164; }
-.simulator #mp-watch-result [data-equal="false"], .simulator #mp-watch-state[data-error="true"] {
+.simulator :is(#mp-watch, #pm-watch) :is(h3, p) { margin: 0; line-height: 1.45; }
+.simulator :is(#mp-watch-toggle, #pm-watch-toggle) { justify-self: start; border-color: #647c93; }
+.simulator :is(#mp-watch-result, #pm-watch-result) { display: grid; min-width: 0; gap: .4rem; }
+.simulator :is(#mp-watch-result, #pm-watch-result) p { padding: .45rem .6rem; background: white; }
+.simulator :is(#mp-watch-result, #pm-watch-result) [data-equal] { border-left: .3rem solid #177164; }
+.simulator :is(#mp-watch-result, #pm-watch-result) [data-equal="false"], .simulator :is(#mp-watch-state, #pm-watch-state)[data-error="true"] {
   color: #84243a;
   border-color: #a42b43;
   background: #fff3f4;

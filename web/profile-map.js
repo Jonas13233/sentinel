@@ -208,8 +208,42 @@
     return names.map(key => files[key]);
   }
 
+  async function revisionTarget(context, number, subtle) {
+    const {profile, proof:{language, mapping}, expected, revisionFile} = context;
+    const [source, map, target] = await revisionSource(revisionFile, expected, language, number, subtle);
+    if (source !== context.project || map !== mapping)
+      throw Error("Projekt oder Kanaldatei weichen von der Revision oder dem Beleg ab.");
+    const raw = bytes(target);
+    if (language === "V2") {
+      if (profile !== target) throw Error("Geprüftes ST-Ziel weicht von der Revision ab.");
+    } else {
+      const file = await readExport(profile);
+      if (file.length !== raw.length || !file.every((byte, i) => byte === raw[i]))
+        throw Error("Gewählter ST-Export weicht von der Revision ab.");
+    }
+    return target;
+  }
+
+  function revisionWatch(tools) {
+    return {
+      matches(before, now) {
+        return before.proof === now.proof && before.profile === now.profile &&
+          before.revisionFile === now.revisionFile && before.expected === now.expected;
+      },
+      async prepare(context, subtle) {
+        const number = /^(\d{4})\.sentinel-rev$/.exec(context.revisionFile?.name)?.[1];
+        if (!number || Number(number) < 1 || Number(number) > 256) throw Error();
+        const target = await revisionTarget(context, number, subtle);
+        const raw = bytes(target), doc = tools.decode(raw, bus);
+        if (!doc.program.trim() || doc.stations.length > 3 || planKey(doc) !== planKey(context.plan) ||
+            tools.canonicalProfile(doc) !== target) throw Error();
+        return {label:context.proof.language + " · Revision " + number, digest:await hashBytes(raw, subtle)};
+      },
+    };
+  }
+
   async function revisionHistory(lines, last, context, subtle, recordedExport) {
-    const {profile, proof, plan, expected, revisionFile} = context;
+    const {proof, plan, expected} = context;
     const {language, projectHash, mapping} = proof;
     const fields = lines.pop().split(" ");
     const [tag, version, kind, number, revision, project, channels, binding] = fields;
@@ -220,17 +254,9 @@
     if (revision !== expected) throw Error("Revisionsbeleg weicht vom SHA-256-Sollwert ab.");
     if (binding !== await hash(fields.slice(0,7).join(" ") + "\n" + last, subtle))
       throw Error("Revisionsbeleg und Laufzeile passen nicht zusammen.");
-    const [source, map, target] = await revisionSource(revisionFile, expected, language, number, subtle);
-    if (source !== context.project || project !== projectHash || map !== mapping || channels !== await hash(map, subtle))
+    if (project !== projectHash || channels !== await hash(mapping, subtle))
       throw Error("Projekt oder Kanaldatei weichen von der Revision oder dem Beleg ab.");
-    const raw = bytes(target);
-    if (language === "V2") {
-      if (profile !== target) throw Error("Geprüftes ST-Ziel weicht von der Revision ab.");
-    } else {
-      const file = await readExport(profile);
-      if (file.length !== raw.length || !file.every((byte, i) => byte === raw[i]))
-        throw Error("Gewählter ST-Export weicht von der Revision ab.");
-    }
+    const raw = bytes(await revisionTarget(context, number, subtle));
     const {doc, receipt} = recordedExport(raw, bus, last, await hashBytes(raw, subtle));
     if (!receipt.checksum || receipt.installation === "-" || !doc.program.trim())
       throw Error("V2-Laufzeile mit RAM-ID und ST-Ziel erforderlich.");
@@ -593,28 +619,40 @@
     const original = get("past-revision"), expected = get("past-hash");
     const historyReady = () => !!historyProof && available() &&
       (historyProof.language === "V2" || !!targetFile.files?.[0]);
-    const resetHistory = history?.mountView(root, "pm-past-", () => {
+    function packageSnapshot() {
       if (!historyReady()) throw Error("Paket oder ST-Export fehlt.");
       return {profile: historyProof.target ?? targetFile.files[0], proof:historyProof, plan,
         symbols:src.symbols, links, project:src.text, expected:expected.value, revisionFile:original.files?.[0]};
-    }, (source, context) => packageHistory(source, context, browser.crypto?.subtle, draft.recordedExport), historyReady);
+    }
+    const resetHistory = history?.mountView(root, "pm-past-", packageSnapshot,
+      (source, context) => packageHistory(source, context, browser.crypto?.subtle, draft.recordedExport), historyReady);
+    const tools = common ? require("./dp-profile.js") : draft;
+    const resetWatch = tools.watchPanel(get, browser, root.ownerDocument, packageSnapshot, bus,
+      "Paket", revisionWatch(tools));
+    function stopWatch() {
+      resetWatch(!historyReady() || !original.files?.[0] || !/^[0-9a-f]{64}$/.test(expected.value));
+    }
+    function resetComparison() {
+      stopWatch();
+      resetHistory?.();
+    }
     function updateRevision() {
       const file = original.files?.[0];
       get("past-name").textContent = !file ? "Keine Originalrevision gewählt." :
         /^\d{4}\.sentinel-rev$/.test(file.name) ? file.name : "Dateiname muss NNNN.sentinel-rev sein.";
-      resetHistory?.();
+      resetComparison();
     }
     function clearRevisionInputs() {
       original.value = expected.value = "";
       updateRevision();
     }
-    get("past-open").addEventListener("click", () => original.click());
+    get("past-open").addEventListener("click", () => { stopWatch(); original.click(); });
     original.addEventListener("change", updateRevision);
-    expected.addEventListener("input", () => resetHistory?.());
+    expected.addEventListener("input", resetComparison);
     get("past-clear").addEventListener("click", clearRevisionInputs);
     get("past-forget").addEventListener("click", clearRevisionInputs);
-    targetFile.addEventListener("change", () => resetHistory?.());
-    get("bundle-open").addEventListener("click", () => resetHistory?.());
+    targetFile.addEventListener("change", resetComparison);
+    get("bundle-open").addEventListener("click", resetComparison);
     const draftOnly = () => src?.graphic === fup && src.inputs.length > 12;
     const graphReady = () => !!src?.graphic && links.length === src.symbols.length && !draftOnly();
     const diagram = common ? require("./sfc-history.js") : browser.SentinelSfcHistory;
@@ -635,6 +673,7 @@
       if ((ready || reviewed) && keepReview && historyProof) {
         // Noch kein bestätigter Wechsel: keine fertigen Vergleiche,
         // Verlaufseingaben oder die manuelle ST-Dateiauswahl löschen.
+        stopWatch();
         graphCopy.cancelPending(true);
         bundleCopy.cancelPending(true);
         if (get("past-view").hidden) resetHistory?.();

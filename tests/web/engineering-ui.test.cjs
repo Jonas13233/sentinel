@@ -4311,6 +4311,229 @@ async function revisionPanel(language) {
   return {...panel,p,change:edit,show};
 }
 
+async function revisionWatchFixture(language="V2", example=revisionExample(language)) {
+  const panel = await revisionPanel(language);
+  const {p, field, pick, change, browser, requests} = panel;
+  const w = name=>field("watch-"+name);
+  const times = new Map();
+  let tick=0, now=0;
+  Object.assign(browser,{
+    location:{protocol:"http:",hostname:"127.0.0.1"}, AbortController,
+    Date:{now:()=>1700000000000+now}, performance:{now:()=>now},
+    setTimeout(cb, delay) { times.set(++tick,{cb,due:now+delay}); return tick; },
+    clearTimeout(id) { times.delete(id); },
+  });
+  async function advance(delta) {
+    now+=delta;
+    for (const [id,{cb,due}] of [...times]) if (due<=now && times.delete(id)) cb();
+    await flush();
+  }
+  const button=w("toggle"), view=w("result"), state=w("state");
+  const baseline=requests.length;
+  assert.ok(button.disabled && view.hidden);
+  await pick("past-revision",example.file);
+  assert.ok(button.disabled);
+  change("hash",example.digest);
+  assert.equal(requests.length,baseline);
+  const values={run:"a".repeat(16),phase:"NULL",scans:1,rounds:256,age_ns:0,
+    same_revision:true,same_plan:true};
+  const calls=()=>requests.slice(baseline);
+  return {...panel,w,button,view,state,times,advance,example,values,calls,
+    async start() { button.click(); await flush(); },
+    async answer(data={},status=200,request=calls().at(-1)) {
+      request.resolve({status,ok:status===200,arrayBuffer:async()=>new TextEncoder()
+        .encode(typeof data==="string" ? data : JSON.stringify({...values,...data})).buffer});
+      await flush();
+    },
+    empty() {
+      assert.ok(view.hidden);
+      for(const field of ["file","plan","info"]) assert.equal(w(field).textContent,"");
+      assert.equal(times.size,0);
+      assert.equal(button.textContent,"Revisionsstand abfragen");
+    },
+  };
+}
+
+test("Revisionsstand: erst auf Klick und nur zwei Hashes für V2, KOP und FUP",async()=>{
+  for (const language of ["V2","KOP","FUP"]) {
+    const f=await revisionWatchFixture(language);
+    const {w,p,button,view,state,example,files}=f;
+    assert.equal(button.disabled,false);
+    await f.start();
+    assert.equal(f.calls().length,1,state.textContent);
+    const [{url,options}]=f.calls();
+    assert.equal(url,"/api/shadow-revision");
+    assert.deepEqual(JSON.parse(options.body),{revision_sha256:example.digest,
+      plan_sha256:graphDigest(JSON.parse(example.raw).source["mischprofil.shadow.json"])});
+    assert.deepEqual([options.method,options.mode,options.cache,options.redirect],
+      ["POST","same-origin","no-store","error"]);
+    assert.deepEqual(options.headers,{"Content-Type":"application/json"});
+    await f.answer({same_revision:language!=="KOP"});
+    assert.equal(view.hidden,false,state.textContent);
+    assert.ok(w("file").textContent.startsWith(language+" · Revision 0256: "+(language==="KOP"?"abweichend":"gleich")));
+    assert.equal(w("file").dataset.equal,String(language!=="KOP"));
+    assert.match(w("plan").textContent,/Plan und ST: gleich/);
+    assert.match(w("info").textContent,/1 von 256/);
+    assert.ok(p("view").hidden);
+    assert.deepEqual(files,[]);
+    button.click();
+    f.empty();
+    assert.ok(options.signal.aborted);
+    assert.equal(p("hash").value,example.digest);
+  }
+});
+
+test("Revisionsstand: unpassende oder unvollständige Referenz bleibt lokal",async()=>{
+  const ex=revisionExample("V2"), src=JSON.parse(ex.raw).source;
+  for (const bad of [revisionExample("KOP"),revisionExample("V2",{project:src["projekt.json"]+" "}),
+    revisionExample("V2",{mapping:src["mischprofil.kanaele.json"]+" "}),
+    revisionExample("V2",{target:src["mischprofil.shadow.json"]+" "}),
+    revisionExample("V2",{fields:{sha256:"d".repeat(64)}}),
+    {...ex,digest:"0".repeat(64)}, {...ex,file:Object.assign(new Blob([ex.raw]),{name:"0000.sentinel-rev"})}]) {
+    const f=await revisionWatchFixture("V2",bad);
+    await f.start();
+    assert.deepEqual(f.calls(),[]);
+    f.empty();
+    assert.equal(f.state.dataset.error,"true");
+  }
+  const f=await revisionWatchFixture("FUP");
+  await f.pick("bundle-file",JSON.parse(f.example.raw).source["mischprofil.shadow.json"]+" ");
+  await f.start();
+  f.empty();
+  assert.deepEqual(f.calls(),[]);
+  f.field("bundle-open").click();
+  assert.ok(f.button.disabled);
+});
+
+test("Revisionsstand: keine Profilantwort, Prozesswerte oder Ausweichroute akzeptieren",async()=>{
+  for(const [data,code] of [[{same_file:true,same_revision:undefined},200],[{iw:1},200],
+    [{same_plan:false},200],[{same_revision:0},200],[{scans:256},200],[{age_ns:300000000},200],
+    [{},403],[{},404],[{},409]]) {
+    const f=await revisionWatchFixture();
+    await f.start();
+    await f.answer(data,code);
+    f.empty();
+    assert.equal(f.state.dataset.error,"true");
+    assert.deepEqual(f.calls().map(r=>r.url),["/api/shadow-revision"]);
+  }
+  for(const change of [f=>f.browser.location.hostname="192.0.2.1",f=>delete f.browser.crypto]) {
+    const f=await revisionWatchFixture();
+    change(f);
+    await f.start();
+    assert.deepEqual(f.calls(),[]);
+    f.empty();
+  }
+});
+
+test("Revisionsstand: Anfragezeit zählt, 503 nach Ergebnis löscht es, keine Verlängerung",async()=>{
+  const f=await revisionWatchFixture();
+  await f.start();
+  await f.advance(90);
+  await f.answer({age_ns:209000000});
+  assert.equal(f.view.hidden,false);
+  await f.advance(1);
+  f.empty();
+  await f.start();
+  await f.advance(90);
+  await f.answer({age_ns:210000000});
+  f.empty();
+  await f.start();
+  await f.answer({},503);
+  assert.match(f.state.textContent,/Warte/);
+  await f.advance(99);
+  assert.equal(f.calls().length,3);
+  await f.advance(1);
+  await f.answer({same_revision:false,same_plan:false});
+  assert.equal(f.w("plan").dataset.equal,"false");
+  await f.advance(100);
+  await f.answer({},503);
+  f.empty();
+  await f.start();
+  await f.answer();
+  await f.advance(100);
+  await f.answer();
+  await f.advance(200);
+  f.empty();
+});
+
+test("Revisionsstand: späte Antwortkörper, Submillisekunden und verzögerte Timer",async()=>{
+  for (const [elapsed,age] of [[300,0],[90,210000000],[90,209999999]]) {
+    const f=await revisionWatchFixture();
+    await f.start();
+    let finish;
+    f.calls()[0].resolve({ok:true,status:200,arrayBuffer:()=>new Promise(resolve=>{finish=resolve;})});
+    await flush();
+    f.browser.performance.now=()=>elapsed;
+    finish(new TextEncoder().encode(JSON.stringify({...f.values,age_ns:age})).buffer);
+    await flush();
+    f.empty();
+    assert.ok(f.calls()[0].options.signal.aborted);
+  }
+  const f=await revisionWatchFixture();
+  let paint;
+  f.browser.requestAnimationFrame=cb=>{paint=cb;return 1;};
+  f.browser.cancelAnimationFrame=()=>{paint=null;};
+  await f.start();
+  await f.answer({age_ns:100000001});
+  assert.equal(f.view.hidden,false);
+  assert.deepEqual([...f.times.values()].map(t=>t.due).sort(),[100,199]);
+  const first=paint;
+  first();
+  assert.ok(paint && paint!==first);
+  f.browser.performance.now=()=>200;
+  paint();
+  f.empty();
+  assert.equal(paint,null);
+  assert.equal(f.calls().length,1);
+});
+
+test("Revisionsstand: Projektbezug vor und nach jeder Antwort, Historie bleibt getrennt",async()=>{
+  const f=await revisionWatchFixture();
+  await f.show(f.example);
+  const sequence=f.p("sequences").textContent;
+  await f.start();
+  const old=f.calls()[0];
+  f.button.click();
+  await f.start();
+  await f.answer();
+  await f.answer({same_revision:false},200,old);
+  assert.equal(f.w("file").dataset.equal,"true");
+  assert.ok(!f.p("view").hidden && f.p("sequences").textContent===sequence);
+  f.p("clear").click();
+  f.empty();
+  assert.ok(f.button.disabled && f.p("view").hidden);
+  for(const mutate of [g=>g.p("hash").value="0".repeat(64),g=>g.p("revision").files=[],
+      g=>g.field("bundle-file").files=[],g=>g.plan.stations.reverse(),g=>g.notify(),
+      g=>g.browser.dispatchEvent(new Event("offline"))]) {
+    const g=await revisionWatchFixture("KOP");
+    await g.start();
+    await g.answer();
+    await g.advance(100);
+    mutate(g);
+    await g.answer({scans:2});
+    g.empty();
+    assert.ok(g.calls().at(-1).options.signal.aborted);
+  }
+});
+
+test("Revisionsstand: Änderung während des Einlesens und Abbruch nach 15 Sekunden",async()=>{
+  for(const cause of ["hash","clear","time"]) {
+    let release;
+    const ex=revisionExample("V2"), file=ex.file;
+    const f=await revisionWatchFixture("V2",{...ex,file:{name:file.name,size:file.size,
+      arrayBuffer:()=>new Promise(resolve=>{release=resolve;})}});
+    await f.start();
+    assert.ok(release);
+    if(cause==="hash") f.change("hash","a".repeat(64));
+    if(cause==="clear") f.p("forget").click();
+    if(cause==="time") await f.advance(15000);
+    f.empty();
+    release(await file.arrayBuffer());
+    await flush();
+    assert.deepEqual(f.calls(),[]);
+  }
+});
+
 test("Revisionslauf: ST, KOP, FUP nur lokal und bytegenau; Rückmeldung und Löschen",async()=>{
   for (const language of ["V2","KOP","FUP"]) {
     const {p,show,field,requests,files,edit} = await revisionPanel(language);

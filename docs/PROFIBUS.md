@@ -2635,8 +2635,9 @@ die lokal gebaute Bibliothek. Kein Nachweis einer realen HTTP-Verbindung.
 Soll eine andere Kanaldatei trotz identischem ST-Ziel auffallen, kann
 der Engineering-Simulator **statt des Profilvergleichs** die
 [Standpipe V2](#zwischenstand-mit-der-originalrevision-vergleichen)
-lesen. Die API vergleicht nur. Weder der Mischprofil-Editor noch die
-über `--local-engineering` gekoppelte Ansicht verwenden diesen Modus.
+lesen. Die API vergleicht nur. Die Abfrage im
+[Paketvergleich](#revisionsstand-im-paketvergleich-abfragen) verwendet
+diesen Modus, die über `--local-engineering` gekoppelte Ansicht nicht.
 
 1. Nur für einen gesondert freigegebenen lokalen Aufbau: dieselbe
    [Prozess- und Pipe-Trennung](#passiver-standvergleich-in-der-engineering-api)
@@ -2686,6 +2687,56 @@ getrennt prüfen.
 Offline-Nachweis: `python3 -B -m unittest -v tests.monitoring.test_shadow_status_api`
 prüft beide Varianten mit anonymen Pipes, kontrollierter Uhr, Speicherbus
 und HTTP im Speicher, **ohne Listener**.
+
+### Revisionsstand im Paketvergleich abfragen
+
+Ein Zwischenstand ist kein abgeschlossener Lauf. Für die Abfrage wird
+**kein** kopierter Verlauf benötigt. Voraussetzung ist die ausdrücklich
+freigegebene lokale [Revisions-API](#revisionsstand-in-der-engineering-api),
+nicht die Profil-API und nicht die gekoppelte Leseansicht.
+
+1. Im lokalen Engineering unter **ET 200L · Mischprofil** den Busplan
+   einstellen. In der Kanalzuordnung das Originalprojekt (V2, KOP V3
+   oder FUP V4) und seine Kanaldatei öffnen. Bei V2 **Übersetzung
+   vorprüfen**: Dieser gesonderte Schritt sendet beide Texte an den
+   Simulatorserver. Bei KOP/FUP stattdessen **ST-Export wählen** und
+   die zugehörige `mischprofil.shadow.json` öffnen. Das direkte ST im
+   Mischprofil-Editor ist nicht das Vergleichsziel.
+2. Unter **Paketvergleich · Originalrevision** die unveränderte
+   `NNNN.sentinel-rev` (0001–0256, höchstens 512 KiB) wählen und den
+   **zuvor getrennt notierten** SHA-256-Sollwert des Archivs einfügen
+   (64 kleine Hexziffern). Die Datei und der Sollwert werden auch für
+   den [historischen Vergleich](#revisionslauf-im-engineering-anzeigen)
+   verwendet. Eine Änderung verwirft angezeigte Ergebnisse.
+3. **Revisionsstand abfragen** anklicken. Der Browser prüft mit WebCrypto
+   Sollwert, Paketart, Nummer, interne Prüfsummen, Projekt und Kanaldatei
+   sowie den bytegleichen kanonischen ST-Export mit dem geordneten
+   Stationsplan (höchstens drei Stationen). Erst dann gehen **nur**
+   Archiv- und Zielhash an `/api/shadow-revision`. Es gibt keinen
+   Ausweichversuch über `/api/shadow-status`. Ist die lokale Serverreferenz
+   eine andere, gibt es keine Auskunft über den Dienst.
+4. **Revision abweichend** bei **Plan und ST: gleich** heißt: Trotz
+   gleichem Ziel meldet der Dienst nicht exakt das erwartete Archiv.
+   Die Nummer in der Anzeige bezeichnet die **Sollrevision**. Lauf-ID
+   und Scanzähler gehören nur zu diesem Zwischenstand. Weder ein
+   Vergleich noch seine Beendigung wirkt auf den Dienst.
+5. **Abfrage beenden** entfernt den Stand, nicht die historischen
+   Spuren. **Revisionsfelder leeren** und **Verlauf leeren** entfernen
+   auch die gemeinsame Revisionsauswahl. Keine automatische Übernahme.
+
+Die Abfrage dauert höchstens 15 Sekunden Browserzeit. Frühestens 100 ms
+nach einer Antwort folgt die nächste Anfrage. Ab 300 ms seit Scanstart
+einschließlich der gesamten Abrufzeit gilt eine Meldung nicht mehr. Die
+Revisionsanzeige rundet die Restzeit auf ganze Millisekunden ab; unter
+1 ms verwirft sie das Ergebnis. Dieselbe Runde verlängert die Frist nicht.
+Zusätzlich zum Timer prüft der Browser vor dem nächsten Bild erneut.
+Blockierte Tabs, Dialoge und verzögerte Bildschirmaktualisierungen können
+alte Bildpunkte länger sichtbar lassen. Bei 503 wird nur **vor** der
+ersten Meldung gewartet, danach die Anzeige zurückgezogen. STOP im Dienst
+ist vor Schließen der Pipe nicht sicher erkennbar. Kein Betriebs- oder
+AUS-Nachweis. Abschluss, Sperre und Dienstexit 0 separat prüfen.
+
+Offline prüfen: `node --test --test-name-pattern=Revisionsstand tests/web/engineering-ui.test.cjs`.
 
 ### Dienststand im Mischprofil-Editor abfragen
 
@@ -2966,12 +3017,13 @@ vollständig lassen. Die einfache ST-Nachschau ist kein Revisionsvergleich.
    Kanaldatei an den Simulator. Bei KOP/FUP stattdessen **ST-Export wählen**
    und die zugehörige `mischprofil.shadow.json` auswählen. Der Vergleich
    verwendet dieses Ziel, nicht das direkte ST aus dem Mischprofil-Editor.
-3. Unter **Historische Signalspuren · Paketvergleich** mit
+3. Unter **Paketvergleich · Originalrevision** mit
    **Originalrevision wählen** die unveränderte `NNNN.sentinel-rev`
    (0001–0256, höchstens 512 KiB) öffnen. Als Sollwert die **vor dem
    Versuch getrennt notierten** 64 kleinen Hexziffern einfügen. Nicht aus
    der vorliegenden Kopie ablesen oder aus der vorgelegten Datei ableiten.
-4. Ab `#1` alle Runden, direkt danach `SENTINEL-REVISIONSLAUF 1` und
+4. Unter **Historische Signalspuren · Paketvergleich** ab `#1` alle
+   Runden, direkt danach `SENTINEL-REVISIONSLAUF 1` und
    `SENTINEL-MISCHLAUF 2` einfügen. **Signalspuren lokal anzeigen** prüft
    mit WebCrypto die Originalrevision, ihre internen Prüfsummen, Sprache,
    Nummer, Projekt, Kanäle, ST-Ziel und die beiden zusammengehörigen Belege
@@ -3285,8 +3337,9 @@ verwenden.
    **Kanaldatei öffnen** die zugehörige Zuordnung laden. Bei vollständiger
    Belegung unter **Grafikpaket mit RAM-Kopie vergleichen** den
    **ST-Export wählen**: `mischprofil.shadow.json` aus demselben Paket.
-3. Unter **Historische Signalspuren · Paketvergleich** beide Revisionsfelder
-   leer lassen (**Revisionsfelder leeren**). Den ganzen Text aus
+3. Unter **Paketvergleich · Originalrevision** beide Revisionsfelder
+   leer lassen (**Revisionsfelder leeren**). Unter **Historische Signalspuren ·
+   Paketvergleich** den ganzen Text aus
    [kontaktplan.verlauf.txt](../examples/kontaktplan.verlauf.txt) oder
    [funktionsplan.verlauf.txt](../examples/funktionsplan.verlauf.txt)
    einfügen. Anders als bei der einfachen ST-Nachschau gehört die

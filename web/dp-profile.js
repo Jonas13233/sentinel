@@ -255,7 +255,11 @@
 
   // Der Dienst meldet nur Zwischenstände. Den Bezug zum Entwurf bis zur
   // Anzeige prüfen; weder eine neue Abfrage noch dieselbe Runde erneuert sie.
-  function watchPanel(get, browser, document, read, bus, subject = "Entwurf") {
+  function watchPanel(get, browser, document, read, bus, subject = "Entwurf", revision = null) {
+    // Gleiche Fristen und Abbruchregeln, aber nie von der Antwort auf den Modus schließen.
+    const path = revision ? "/api/shadow-revision" : "/api/shadow-status";
+    const field = revision ? "same_revision" : "same_file";
+    const startLabel = revision ? "Revisionsstand abfragen" : "Stand abfragen";
     const button = get("watch-toggle"), state = get("watch-state"), view = get("watch-result");
     const info = get("watch-info"), plan = get("watch-plan"), file = get("watch-file");
     const expired = "Stand nicht mehr frisch. Abfrage beendet.";
@@ -271,11 +275,12 @@
       active = null;
       view.hidden = true;
       info.textContent = plan.textContent = file.textContent = "";
-      button.textContent = "Stand abfragen";
+      button.textContent = startLabel;
       say(text, error);
       if (job) {
         browser.clearTimeout(job.expiry);
         browser.clearTimeout(job.next);
+        if (job.frame !== undefined) browser.cancelAnimationFrame?.(job.frame);
         job.controller.abort();
       }
     }
@@ -293,49 +298,64 @@
     function remaining(until, [now, wall]) {
       return Math.min(until[0] - now, until[1] - wall);
     }
-    function guard(job) {
+    function guard(job, schedule = true) {
       if (job !== active) return false;
-      if (document.hidden || job.profile !== read()) {
+      if (document.hidden || (revision ? !revision.matches(job.profile, read()) : job.profile !== read())) {
         end(subject + " oder Ansicht geändert. Abfrage beendet.");
         return false;
       }
       const stamp = time(job);
       const left = Math.min(remaining(job.limit, stamp), remaining(job.request, stamp),
         remaining(job.valid, stamp));
-      if (left <= 0) {
+      // Beim Revisionsvergleich keine Restfrist auf eine spätere Millisekunde aufrunden.
+      const delay = revision ? Math.floor(left) : Math.ceil(left);
+      if (delay <= 0) {
         end(remaining(job.limit, stamp) <= 0 ? "Abfrage nach 15 Sekunden beendet." : expired);
         return false;
       }
+      if (!schedule) return true;
       browser.clearTimeout(job.expiry);
       job.expiry = browser.setTimeout(() => {
         try { guard(job); }
         catch { if (job === active) end(rejected); }
-      }, Math.ceil(left));
+      }, delay);
       return true;
     }
+    // Timer können sich verzögern. Auch vor dem nächsten Bild prüfen, ohne
+    // die Frist zu erneuern oder eine weitere Serverabfrage zu starten.
+    function beforePaint(job) {
+      try {
+        if (guard(job, false)) job.frame = browser.requestAnimationFrame(() => beforePaint(job));
+      } catch { if (job === active) end(rejected); }
+    }
     function accept(job, data, start) {
-      if (!keys(data, ["run", "phase", "scans", "rounds", "age_ns", "same_file", "same_plan"])
+      if (!keys(data, ["run", "phase", "scans", "rounds", "age_ns", field, "same_plan"])
           || typeof data.run !== "string" || !/^[0-9a-f]{16}$/.test(data.run) || data.phase !== "NULL"
           || !Number.isInteger(data.scans) || !Number.isInteger(data.rounds)
           || data.scans < 1 || data.scans >= data.rounds || data.rounds > 256
           || !Number.isInteger(data.age_ns) || data.age_ns < 0 || data.age_ns >= 300000000
-          || typeof data.same_file !== "boolean" || typeof data.same_plan !== "boolean"
-          || (data.same_file && !data.same_plan)) throw Error();
+          || typeof data[field] !== "boolean" || typeof data.same_plan !== "boolean"
+          || (data[field] && !data.same_plan)) throw Error();
       const last = job.last;
       if (last && (last.run !== data.run || last.rounds !== data.rounds || last.scans > data.scans
-          || last.same_file !== data.same_file || last.same_plan !== data.same_plan
+          || last[field] !== data[field] || last.same_plan !== data.same_plan
           || (last.scans === data.scans && last.age_ns > data.age_ns))) throw Error();
       const ttl = 300 - data.age_ns / 1e6;
       job.valid = start.map((t, i) => last?.scans === data.scans
         ? Math.min(job.valid[i], t + ttl) : t + ttl);
       job.last = data;
       if (!guard(job)) return;
-      if (!last) say("Momentaufnahme aus dem Nullprüfbetrieb · Abfrage läuft.");
+      if (!last) {
+        const match = revision ? (data[field] ? "Revision gleich. " : "Revision abweichend. ") : "";
+        say(match + "Momentaufnahme aus dem Nullprüfbetrieb · Abfrage läuft.");
+        if (browser.requestAnimationFrame) job.frame = browser.requestAnimationFrame(() => beforePaint(job));
+      }
       info.textContent = "Lauf " + data.run + " · " + data.scans + " von " + data.rounds + " Scans";
       plan.dataset.equal = String(data.same_plan);
       plan.textContent = "Plan und ST: " + (data.same_plan ? "gleich" : "abweichend") + " · Dienst ↔ " + subject;
-      file.dataset.equal = String(data.same_file);
-      file.textContent = "Dateibytes: " + (data.same_file ? "gleich" : "abweichend") + " · Dienst ↔ Serverreferenz";
+      file.dataset.equal = String(data[field]);
+      file.textContent = (revision ? job.label : "Dateibytes") + ": " + (data[field] ? "gleich" : "abweichend")
+        + (revision ? " · Dienst ↔ Sollrevision" : " · Dienst ↔ Serverreferenz");
       view.hidden = false;
     }
     async function poll(job) {
@@ -344,7 +364,7 @@
         const start = time(job);
         job.request = start.map(t => t + 300);
         if (!guard(job)) return;
-        const response = await browser.fetch("/api/shadow-status", {
+        const response = await browser.fetch(path, {
           method: "POST", mode: "same-origin", cache: "no-store", redirect: "error",
           headers: {"Content-Type": "application/json"}, body: job.body, signal: job.controller.signal,
         });
@@ -382,14 +402,21 @@
         job.limit = job.request = job.valid = time(job).map(t => t + 15000);
         active = job;
         button.textContent = "Abfrage beenden";
-        say("Prüfe Plan und ST …");
+        say(revision ? "Prüfe Originalrevision und Paket …" : "Prüfe Plan und ST …");
         if (!guard(job)) return;
-        const digest = await hash(canonicalProfile(JSON.parse(profile)), browser.crypto.subtle);
+        if (revision) {
+          const {label, digest} = await revision.prepare(profile, browser.crypto.subtle);
+          job.label = label;
+          job.body = JSON.stringify({plan_sha256:digest, revision_sha256:profile.expected});
+        } else {
+          const digest = await hash(canonicalProfile(JSON.parse(profile)), browser.crypto.subtle);
+          job.body = JSON.stringify({plan_sha256: digest});
+        }
         if (job !== active) return;
-        job.body = JSON.stringify({plan_sha256: digest});
         await poll(job);
       } catch {
-        if (!job || job === active) end(subject + " oder Prüfsumme nicht verfügbar.");
+        if (!job || job === active) end(revision ? "Originalrevision, Sollwert und Paket nicht bestätigt."
+          : subject + " oder Prüfsumme nicht verfügbar.");
       }
     });
     function leave() {
@@ -999,6 +1026,9 @@
     say("Leerer Entwurf. Beispiel laden oder Master und Stationen eintragen.");
     return Object.freeze({
       encode,
+      decode,
+      canonicalProfile,
+      watchPanel,
       recordedExport,
       originalProfile,
       getPlan() {
@@ -1017,7 +1047,8 @@
     });
   }
 
-  const api = Object.freeze({ encode, decode, recordedExport, originalProfile, results, compareReceipt, compareStand, compareService, compareDiagnosis, directLink, mount, mountReader });
+  const api = Object.freeze({ encode, decode, canonicalProfile, watchPanel, recordedExport, originalProfile,
+    results, compareReceipt, compareStand, compareService, compareDiagnosis, directLink, mount, mountReader });
   if (typeof module === "object" && module.exports) module.exports = api;
   else {
     const root = document.getElementById("dp-profile");
