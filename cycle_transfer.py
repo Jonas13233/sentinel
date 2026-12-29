@@ -59,6 +59,12 @@ def _receive_pair(paths, expected):
 
     # Erst beide vollständigen Sendungen gemeinsam als Angebot zulassen.
     received = tuple(transfer(path, raw) for path, raw in zip(paths, checked))
+    return received, _rebuild_pair(received, expected, reference)
+
+
+def _rebuild_pair(received, expected, reference):
+    from mapped_cycle import prepare_project
+
     project = prepare_project(*received)
     if ((project.digest, project.channel_hash) != expected or project.core is reference.core
             or project.core.addresses != reference.core.addresses
@@ -66,12 +72,14 @@ def _receive_pair(paths, expected):
             or project.plan != reference.plan or project.incoming != reference.incoming
             or project.outgoing != reference.outgoing or project.description != reference.description):
         raise ValueError("Empfangenes E/A-Paar nicht bestätigt.")
-    return received, project
+    return project
 
 
 def session(path, language, expected, reader, writer, backend=None, *, channels=None, rust_io=False,
-            rust_clock=False):
-    """Genau ein Angebot, ein flüchtiger Stand und höchstens ein Startversuch."""
+            rust_clock=False, second=False):
+    """Ein Angebot und ein flüchtiger Stand. Optional ein zweiter, getrennter Kaltlauf."""
+    if type(second) is not bool:
+        raise ValueError("Zweiten Kaltlauf ausdrücklich wählen.")
     if language not in _LANGUAGES or not re.fullmatch(r"[a-f0-9]{64}", expected):
         raise ValueError("Sprache und Projekt-SHA-256 mit 64 kleinen Hexzeichen erforderlich.")
     check_output(writer)
@@ -85,52 +93,75 @@ def session(path, language, expected, reader, writer, backend=None, *, channels=
         files, project = _receive_pair(paths, hashes)
         title = "V2-ST und Kanaldatei empfangen · nur Speicher\n" + project.description
         status = f"V2-ST · SHA-256 {expected}\nKanaldatei SHA-256 {channel_hash}"
-        cycle = _dialog(reader, writer, paths, files, project.core, project.guard, title, status)
+        core, bound = project.core, project.guard
+    else:
+        if rust_io:
+            raise ValueError("--rust-ea benötigt ein E/A-Paar.")
+
+        def verify_source(raw):
+            _checked(raw, language, expected)
+
+        paths, hashes = (path,), (expected,)
+        files = (send_file(path, MAX_FILE_BYTES, before_send=verify_source),)
+        core, bound = _checked(files[0], language, expected)
+        project = None
+        stations = " ".join(f"S{a}" for a in core.addresses)
+        title = f"{language} empfangen · SHA-256 {expected}\nStationen: {stations}"
+        status = f"{language} · SHA-256 {expected}"
+
+    if second:
+        title += "\nZweiter Kaltlauf nur nach vollständigem Erstlauf und neuem Vergleich"
+    identity = _adopt(reader, writer, paths, files, core, bound, title)
+    if identity is None:
+        return
+
+    def launch(core, bound, project, previous=None):
+        def check_ram():
+            if previous is not None:
+                previous()
+            if not bound(core, reset=True) or tuple(sha256(data).hexdigest() for data in files) != hashes:
+                raise ValueError("RAM-Stand vor dem Lauf geändert.")
+
+        def fresh():
+            if previous is not None:
+                previous()
+            _fresh(core, bound)
+
+        cycle = _dialog(reader, writer, files, identity, status, fresh, cold=previous is not None)
         if cycle is None:
             return
+        capture = second and previous is None
+        if project is not None:
+            return project.run(reader, writer, backend, *cycle, rust_io=rust_io, check_source=check_ram,
+                               rust_clock=rust_clock, capture_stop=capture)
+        return run_bound(core, bound, language, expected, reader, writer, backend, *cycle,
+                         check_source=check_ram, rust_clock=rust_clock, capture_stop=capture)
 
-        def check_pair():
-            if (not project.guard(project.core, reset=True)
-                    or tuple(sha256(data).hexdigest() for data in files) != hashes):
-                raise ValueError("RAM-Paar vor dem Lauf geändert.")
-
-        project.run(reader, writer, backend, *cycle, rust_io=rust_io, check_source=check_pair,
-                    rust_clock=rust_clock)
+    stopped = launch(core, bound, project)
+    if not second or stopped is None:
         return
-    if rust_io:
-        raise ValueError("--rust-ea benötigt ein E/A-Paar.")
-
-    def verify_source(raw):
-        _checked(raw, language, expected)
-
-    received = send_file(path, MAX_FILE_BYTES, before_send=verify_source)
-    core, bound = _checked(received, language, expected)
-    stations = " ".join(f"S{a}" for a in core.addresses)
-    title = f"{language} empfangen · SHA-256 {expected}\nStationen: {stations}"
-    cycle = _dialog(reader, writer, (path,), (received,), core, bound, title, f"{language} · SHA-256 {expected}")
-    if cycle is None:
-        return
-
-    def check_ram():
-        if not bound(core, reset=True) or sha256(received).hexdigest() != expected:
-            raise ValueError("RAM-Projekt vor dem Lauf geändert.")
-
-    run_bound(core, bound, language, expected, reader, writer, backend, *cycle, check_source=check_ram,
-              rust_clock=rust_clock)
+    # Kein erneutes Senden oder Laden vom ursprünglichen Dateipfad.
+    # Der neue Kern wird ausschließlich aus den übernommenen Bytes aufgebaut.
+    stopped()
+    if project is not None:
+        project = _rebuild_pair(files, hashes, project)
+        core, bound = project.core, project.guard
+    else:
+        previous_core = core
+        core, bound = _checked(files[0], language, expected)
+        if core is previous_core:
+            raise ValueError("Kein unabhängiger Kaltstartkern.")
+    launch(core, bound, project, stopped)
 
 
-def _dialog(reader, writer, paths, files, core, bound, title, details):
-    pair = len(files) == 2
-    compare = "ea-vergleichen" if pair else "vergleichen"
-    arguments = "PROJEKTPFAD KANALPFAD" if pair else "PFAD"
-    start = "ea-ram-start" if pair else "ram-start"
+def _fresh(core, bound):
+    if (not bound(core, reset=True) or core.native_scan_bound
+            or core.confirms_start(core.addresses) is not True):
+        raise ValueError("Kein unveränderter RAM-Stand in STOP.")
 
-    def fresh():
-        if (not bound(core, reset=True) or core.native_scan_bound
-                or core.confirms_start(core.addresses) is not True):
-            raise ValueError("Kein unveränderter RAM-Stand in STOP.")
 
-    fresh()
+def _adopt(reader, writer, paths, files, core, bound, title):
+    _fresh(core, bound)
     offer = token_hex(8)
     write_line(writer, f"STOP · {title}"
                "\nNur flüchtiger Speicher · kein RETAIN · kein Bus"
@@ -143,12 +174,23 @@ def _dialog(reader, writer, paths, files, core, bound, title, details):
         raise ValueError("Übernahme nicht bestätigt.")
     if _read(paths) != files:
         raise ValueError("Quelle vor Übernahme geändert. Erneut übertragen.")
-    fresh()
+    _fresh(core, bound)
 
     # Erst jetzt ist das Angebot angenommen. Die Quelldatei ist kein Teil des
     # installierten Stands; spätere Vergleiche ändern weder bytes noch Kern.
-    identity = token_hex(8)
+    return token_hex(8)
+
+
+def _dialog(reader, writer, files, identity, details, fresh, *, cold):
+    fresh()
+    pair = len(files) == 2
+    prefix = "ea-" if pair else ""
+    compare = prefix + ("kalt-vergleichen" if cold else "vergleichen")
+    arguments = "PROJEKTPFAD KANALPFAD" if pair else "PFAD"
+    start = prefix + ("kalt-start" if cold else "ram-start")
     status = f"STOP · RAM-Stand {identity} · {details}"
+    if cold:
+        status += "\nZweiter Kaltlauf · frischer Kern · erneuter Vergleich erforderlich"
     write_line(writer, status + f"\nstand · {compare} {identity} {arguments} · stop")
     approval = None
     while True:
@@ -181,7 +223,8 @@ def _dialog(reader, writer, paths, files, core, bound, title, details):
                                for label, actual, installed in zip(labels, offline, files) if actual != installed]
                 write_line(writer, "Abweichung · RAM unverändert · Start gesperrt\n" + "\n".join(differences))
                 continue
-            approval = token_hex(8)
+            # Getrennte Befehle und disjunkte Codelängen für beide Läufe.
+            approval = token_hex(16 if cold else 8)
             result = ("Projekt und Kanaldatei bytegleich mit RAM\n" + details if pair else
                       f"RAM und Offline-Datei bytegleich · SHA-256 {sha256(files[0]).hexdigest()}")
             write_line(writer, result + f"\n{start} {identity} {approval} TAKT_MS ANZAHL oder stop")
@@ -203,7 +246,11 @@ def main(argv=None):
     parser.add_argument("--rust-ea", action="store_true", help="E/A-Paar mit Rust-Zuordnung ausführen")
     parser.add_argument("--rust-takt", action="count", default=0,
                         help="Zusätzlich das Zeitfenster jedes Scans mit Rust prüfen")
+    parser.add_argument("--zweiter-kaltlauf", action="count", default=0,
+                        help="Nach Erreichen der Scananzahl einen neuen Vergleich und Kaltstart anbieten")
     args = parser.parse_args(argv)
+    if args.zweiter_kaltlauf > 1:
+        parser.error("--zweiter-kaltlauf nur einmal angeben.")
     if args.rust_takt > 1:
         parser.error("--rust-takt nur einmal angeben.")
     if args.kanaele and (args.language != "ST" or len(args.kanaele) != 1):
@@ -218,7 +265,7 @@ def main(argv=None):
             backend = RustScan()
         session(args.project, args.language, args.expected, reader, sys.stdout, backend,
                 channels=args.kanaele[0] if args.kanaele else None, rust_io=args.rust_ea,
-                rust_clock=bool(args.rust_takt))
+                rust_clock=bool(args.rust_takt), second=bool(args.zweiter_kaltlauf))
         return 0
     except (OSError, ValueError, RuntimeError, RecursionError, KeyboardInterrupt) as exc:
         reason = "Abbruch" if isinstance(exc, KeyboardInterrupt) else str(exc)

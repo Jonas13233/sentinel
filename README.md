@@ -886,6 +886,52 @@ anderen RAM-Stand die Sitzung beenden und neu übertragen. Die Optionen
 `--rust-scan` und [`--rust-ea`](#rust-für-die-zuordnung-wählen) bleiben
 unabhängig. [Prüfungen und Messungen](docs/RUST.md#projektkanal-für-ein-ea-paar).
 
+## Zweiter Kaltlauf desselben RAM-Projekts
+
+Standardmäßig endet `cycle_transfer.py` nach einem Lauf. Mit
+`--zweiter-kaltlauf` kannst du **denselben übernommenen Stand** noch
+einmal mit den Anfangswerten prüfen. Kein neuer Versand, kein RETAIN,
+kein Bus. Die Option startet selbst keinen Scan.
+
+1. Wie beim [Originalprojekt](#originalprojekt-lokal-übertragen-und-im-ram-starten)
+   den Rust-Sender bauen und die geprüfte Projekt-SHA einsetzen:
+
+   ```sh
+   python3 -B cycle_transfer.py ST PROJEKT_SHA256 examples/zeitfreigabe.json --zweiter-kaltlauf
+   ```
+
+2. Übernehmen, vergleichen und mit `ram-start ID CODE 100 4` starten.
+   Nach **Speicher bereit** einmal `bild S5:0100` eingeben. Erwartet:
+   **1 → 7 → 3 → 3**. Alle vier Scans und die Abschlussmeldung
+   **Kern-STOP · alle Sollwörter 0** abwarten.
+3. Erst bei **Zweiter Kaltlauf · frischer Kern** die unveränderte RAM-ID
+   prüfen. Mit `stop` beenden oder erneut vergleichen:
+
+   ```text
+   kalt-vergleichen ID examples/zeitfreigabe.json
+   ```
+
+4. Nur bei Bytegleichheit erscheint ein neuer Code (32 statt 16 Hexzeichen).
+   Mit `kalt-start ID NEUER_CODE 100 4` starten. Erst nach erneuter
+   Bereitschaft `bild S5:0000` senden. Die Freigabe aus Lauf 1 ist gelöscht:
+   **0 → 0 → 0 → 0**. Beide Abschlussmeldungen und Exit 0 prüfen.
+
+Für das [E/A-Paar](#st-projekt-und-kanaldatei-gemeinsam-in-den-ram-übertragen)
+dieselbe Option ergänzen. Nach dem vollständigen ersten Lauf
+`ea-kalt-vergleichen ID PROJEKTPFAD KANALPFAD` und dann
+`ea-kalt-start ID NEUER_CODE 100 4` verwenden. Beim Beispiel
+`einschaltzeit.json` mit demselben ersten Bild in beiden Läufen
+beginnt der TON jeweils neu: S6 **0 → 32768 → 32768 → 32768**.
+
+Jeder Lauf hat seinen eigenen Takt, seine eigene 60-s-Grenze ab
+Bereitschaft und benötigt ein neues vollständiges Eingangsbild. In STOP
+wartet die Konsole auf Bedienung. Jeder neue Vergleich verwirft den
+vorherigen Code. Eine Abweichung sperrt den Start, ohne den RAM-Stand
+zu ändern. Bediener-`stop`, EOF, Fehler oder fehlender STOP-Nachweis
+beenden die Sitzung ohne weiteren Lauf. Auch bei zwei vollständigen
+Läufen gibt es keinen dritten Start.
+Offline-Test: `python3 -B -m unittest tests.projects.test_ram_cold`.
+
 ## V2-ST direkt am gemischten E/A-Abbild prüfen
 
 Vor dem ersten Lauf im Engineering unter **ET 200L · Mischprofil** die

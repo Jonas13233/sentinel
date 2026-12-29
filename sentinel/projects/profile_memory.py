@@ -190,7 +190,8 @@ def run(station, identity, reader, writer, backend, *, cycle=None, rust_clock=Fa
 
 
 def run_scans(scan, reader, writer, *, period, count, current, prepare, channels,
-              before_first=None, steps=None, after_stop=None, guard_projection=False, rust_clock=False):
+              before_first=None, steps=None, after_stop=None, guard_projection=False, rust_clock=False,
+              capture_stop=False):
     """Ein privater Kern pro Lauf. Der Adapter prüft Ziel, Eingangsformat und Übernahmen."""
     plan = scan.plan
     timing = ScanTiming()
@@ -318,3 +319,14 @@ def run_scans(scan, reader, writer, *, period, count, current, prepare, channels
         confirm_stop("Abschlussbild nach Speicherung nicht bestätigt.")
         report = receipt + "\n" + report
     write_line(writer, report)
+    if capture_stop and period is not None and len(samples) == count:
+        # Nur nach vollständiger Ausgabe, nie nach Bediener-STOP. Eine spätere
+        # Standprüfung darf weder die Uhr neu starten noch den alten Kern starten.
+        confirm_stop("Abschlussbild nach Bericht nicht bestätigt.")
+
+        def verify_stop():
+            if scan.stopped_at_zero(0, inputs=last, scans=count) is not True:
+                raise ScanError("Erster Kern nicht mehr im bestätigten STOP.")
+            current()
+
+        return verify_stop

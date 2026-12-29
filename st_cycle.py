@@ -246,14 +246,17 @@ def bind_scan(core, bound, language, digest, backend, *, retain=False):
 
 
 def run_bound(core, bound, language, digest, reader, writer, backend, period, count,
-              *, check_source, checkpoint=None, rust_clock=False):
+              *, check_source, checkpoint=None, rust_clock=False, capture_stop=False):
     """Bestätigten Stand ohne Dateiexport der Prozessdaten ausführen."""
-    _execute(core, bound, language, digest, reader, writer, backend, period, count,
-             check_source=check_source, checkpoint=checkpoint, rust_clock=rust_clock, publish=None)
+    if capture_stop and checkpoint is not None:
+        raise ValueError("Zweiter Kaltlauf nur ohne RETAIN.")
+    return _execute(core, bound, language, digest, reader, writer, backend, period, count,
+                    check_source=check_source, checkpoint=checkpoint, rust_clock=rust_clock,
+                    publish=None, capture_stop=capture_stop)
 
 
 def _execute(core, bound, language, digest, reader, writer, backend, period, count,
-             *, check_source, checkpoint, rust_clock, publish):
+             *, check_source, checkpoint, rust_clock, publish, capture_stop=False):
     if publish is not None and checkpoint is not None:
         raise ValueError("Taktspur nur ohne RETAIN.")
     check_source()
@@ -284,9 +287,10 @@ def _execute(core, bound, language, digest, reader, writer, backend, period, cou
         return receipt
 
     channels = tuple((a, True) for a in scan.plan.addresses)
-    run_scans(scan, reader, writer, period=period, count=count, current=scan.current,
-              prepare=scan.prepare, channels=channels, before_first=first, steps=scan.steps,
-              after_stop=save if checkpoint or publish is not None else None, rust_clock=rust_clock)
+    return run_scans(scan, reader, writer, period=period, count=count, current=scan.current,
+                     prepare=scan.prepare, channels=channels, before_first=first, steps=scan.steps,
+                     after_stop=save if checkpoint or publish is not None else None, rust_clock=rust_clock,
+                     capture_stop=capture_stop)
 
 
 def main(argv=None):

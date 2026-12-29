@@ -1131,6 +1131,18 @@ Bestätigung über `st_cycle.run_bound()`. Der Vergleich bindet den letzten
 geprüften Dateistand, nicht dessen künftige Änderungen. Keine Datei- oder
 Senderoperation pro Scan. Keine Erweiterung des STOP-only-Revisionsdialogs.
 
+Beim optionalen [zweiten Kaltlauf](../README.md#zweiter-kaltlauf-desselben-ram-projekts)
+bleibt der Rust-Sender auf die ursprüngliche Übertragung beschränkt.
+Der Python-Prozess besitzt die unveränderlichen Bytes, den Befehlsleser
+und den ersten STOP-Nachweis. Erst nach Erreichen der geplanten Anzahl,
+vollständiger Berichtsausgabe und erneuter STOP- und Fristprüfung baut
+er einen neuen Kern aus diesen Bytes auf. Beim E/A-Paar vergleicht er
+auch den Plan und beide Zuordnungen. Er prüft den ersten STOP nochmals
+vor dem ersten Bild des zweiten Laufs. Native Scans, Zeitprüfung und
+E/A-Projektion werden nach dem eigenen Startbefehl neu gebunden.
+Kein zusätzlicher ABI-Einstieg. Die folgenden Sitzungsmessungen gelten
+für Einzelläufe, nicht für den zweiten Kaltlauf.
+
 ```sh
 python3 -B -m unittest tests.projects.test_cycle_transfer tests.projects.test_profile_transfer
 MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B -m benchmarks.bench_st_cycle --kanal

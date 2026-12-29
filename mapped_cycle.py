@@ -194,13 +194,15 @@ class MappedProject(NamedTuple):
         original = bind_scan(self.core, self.guard, "ST", self.digest, backend)
         return _MappedScan(original, self.plan, self.incoming, self.outgoing)
 
-    def run(self, reader, writer, backend, period, count, *, rust_io, check_source, rust_clock=False):
+    def run(self, reader, writer, backend, period, count, *, rust_io, check_source, rust_clock=False,
+            capture_stop=False):
         check_source()
         scan = self.bind(backend)
         display = tuple((a, bool(layout.output_bytes)) for a, layout in self.plan.stations)
-        run_scans(scan, reader, writer, period=period, count=count, current=scan.current,
-                  prepare=scan.prepare_native if rust_io else scan.prepare, channels=display,
-                  before_first=check_source, guard_projection=True, rust_clock=rust_clock)
+        return run_scans(scan, reader, writer, period=period, count=count, current=scan.current,
+                         prepare=scan.prepare_native if rust_io else scan.prepare, channels=display,
+                         before_first=check_source, guard_projection=True, rust_clock=rust_clock,
+                         capture_stop=capture_stop)
 
 
 def prepare_project(source, mapping):
