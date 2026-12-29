@@ -1622,14 +1622,12 @@ class Runtime:
             rows = self.station_words()
         except (KeyError, TypeError):
             return False
-        if outputs is None:
-            # Das gehaltene Nullbild nach dem Kopieren gegenprüfen.
-            # Auch ein zusätzlicher oder als bool gespeicherter Schlüssel
-            # darf nicht in der geordneten Stationsauswahl verschwinden.
-            held = self._outputs
+        # Nach dem Kopieren auch die gehaltenen Abbildungen prüfen. Zusätzliche
+        # oder als bool gespeicherte Schlüssel fehlen in der Stationsauswahl.
+        for held, expected in ((self._inputs, inputs), (self._outputs, outputs)):
             if (type(held) is not dict or len(held) != len(self._addresses)
-                    or any(address not in held for address in self._addresses)
-                    or any(type(a) is not int or type(q) is not int or q != 0 for a, q in held.items())):
+                    or any(type(a) is not int or type(v) is not int for a, v in held.items())
+                    or (expected is not None and held != expected)):
                 return False
         if type(rows) is not tuple or len(rows) != len(self._addresses):
             return False
@@ -1638,6 +1636,7 @@ class Runtime:
                 return False
             a, iw, qw = row
             if (type(a) is not int or a != address or type(iw) is not int or type(qw) is not int
+                    or iw != self._inputs.get(address) or qw != self._outputs.get(address)
                     or (inputs is not None and iw != inputs.get(address))
                     or qw != (0 if outputs is None else outputs.get(address))):
                 return False

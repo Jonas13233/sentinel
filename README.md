@@ -717,6 +717,9 @@ nach Abgleich `uebernehmen CODE`, `stand`, dann
 `v2-revision-vergleichen ID PFAD`. Kein Entpacken oder automatischer Start.
 Für die [lokale Übergabe über einen separaten Rust-Sender](PROFIBUS.md#eine-v2-revision-über-einen-eigenen-projektkanal-empfangen)
 gibt es `python3 -B profile_transfer.py` mit `v2-empfangen SHA256 PFAD`.
+Über denselben Sender lassen sich [KOP- und FUP-Revisionen](PROFIBUS.md#eine-grafikrevision-über-den-projektkanal-empfangen)
+mit `kop-empfangen SHA256 PFAD` bzw. `fup-empfangen SHA256 PFAD`
+prüfen und nach Einzelbestätigung übernehmen.
 Diese STOP-Konsole kann keinen Buslauf starten.
 Die [32-Bit-Probe](PROFIBUS.md#32-eingänge-offline-nachrechnen) zeigt die
 Bytefolge und die berechneten Wörter mit und ohne Rust-Dekodierung.

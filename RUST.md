@@ -526,6 +526,75 @@ Vorgänger direkt / aktuell direkt / aktuell Rust-Kanal in ms:
 Messung erfasst unterschiedliche Übertragungswege, keinen isolierten
 Sprachvergleich. Keine Aussage zu Pi, Netzwerk, PROFIBUS oder Echtzeit.
 
+### KOP und FUP über denselben Sender
+
+[Bedienweg und Proben](PROFIBUS.md#eine-grafikrevision-über-den-projektkanal-empfangen).
+Der vorhandene Rust-Sender ist formatneutral. Keine weitere Transfer-ABI
+und kein zweiter Kommunikationsweg. Python bindet den gewählten Befehl
+an die jeweilige Paketart und vergleicht die vollständigen Originalbytes
+vor dem RAM-Wechsel. Mit `profile_transfer.py --rust-scan` müssen die
+lokale Scanbibliothek und ihre benötigten Symbole verfügbar sein.
+Die automatische Auswahl erfolgt für Grafik und übersetztes ST getrennt.
+Ein Fehler der gewählten nativen Ausführung bricht die Prüfung ab.
+Der zusätzliche Nullbildbericht bleibt wie bei der Dateiübernahme in Python.
+
+`profile_map._compare_images` prüft bei jeder Maske zusätzlich die
+gehaltenen E/A-Wörter beider Kerne einschließlich reiner Eingangsstationen.
+`Runtime.confirms_words` prüft auch die vollständigen Wörterbücher hinter
+der geordneten Kopie. Weder ein zusätzlicher Schlüssel noch ein als
+Wort ausgegebener Wahrheitswert ist zulässig. Die STOP-Zähler dürfen
+sich während des Vergleichs nicht ändern. Vor dem Bericht ist pro
+Prüfkern genau ein STOP mit vollständigem Soll-Nullbild erforderlich.
+Auch die getrennte Beispielrunde in `dp_profile.check` muss ihren STOP
+bestätigen. Bei einer Unterbrechung im STOP selbst wird nur das
+Rücksetzen einmal nachgeholt, der Abbruch bleibt bestehen. Das sind
+Prüfungen im privaten Prozess, keine elektrische Rückmeldung.
+
+Nach dem Bau von Sender und Scanbibliothek:
+
+```sh
+python3 -B -m unittest test_graph_transfer test_profile_transfer
+taskset -c 3 python3 -B bench_profile_transfer.py --grafik
+```
+
+Wie beim V2-Vergleich: vollständige Übernahme in STOP über Datei bzw.
+Rust-Kanal einschließlich aller Grafik- und ST-Scans mit Datenübergabe
+bei Angebot und Bestätigung. CPU 3, Linux x86-64, Python 3.14.10,
+rustc 1.100.1, Median aus sechs Blöcken je Weg (ABBA dreimal).
+Je Block acht Übernahmen für die Beispiele bzw. eine für die großen
+Fälle. KOP groß: 1 024 Kontakte, FUP groß: 64 Blöcke mit 15 Ausgängen,
+je 256 Eingangsbilder pro Prüfung. „Auto“ wählte bei den Beispielen
+zweimal Python, bei den großen Fällen zweimal Rust.
+
+| Revision | Datei Python ms | Kanal Python ms | Datei Auto ms | Kanal Auto ms |
+|---|---:|---:|---:|---:|
+| KOP Beispiel | 2,578 | 4,841 | 3,113 | 5,045 |
+| KOP groß | 244,386 | 245,719 | 76,085 | 79,953 |
+| FUP Beispiel | 2,694 | 4,770 | 2,847 | 4,960 |
+| FUP groß | 130,676 | 128,664 | 45,168 | 49,028 |
+
+Der Kanal war bis auf einen Messfall langsamer als die direkte Datei.
+Der Unterschied bei den großen Plänen zwischen Python und Auto kommt
+von den Prüfkernen, nicht vom Sender. Bei den kleinen Beispielen war
+die zusätzliche Kernwahl langsamer.
+
+Separater Vergleich der **direkten Dateiübernahme** vor und nach den
+zusätzlichen Abbild- und STOP-Prüfungen. Gleiche Quelldaten, CPU, Blockgrößen
+und Messgrenzen. Vorgänger mit `runtime.py`, `dp_profile.py`,
+`profile_console.py` und `profile_map.py` aus `33d0221`. Revisionsbytes,
+Berichte und Exportprüfsummen waren identisch.
+
+| Revision | Python vorher → jetzt ms | Auto vorher → jetzt ms |
+|---|---:|---:|
+| KOP Beispiel | 2,316 → 2,797 | 2,424 → 2,798 |
+| KOP groß | 248,683 → 256,969 | 73,484 → 79,628 |
+| FUP Beispiel | 2,336 → 2,564 | 2,343 → 2,609 |
+| FUP groß | 135,550 → 124,458 | 39,375 → 45,714 |
+
+Die stärkere Prüfung kostete in den meisten Fällen Zeit. Aus einzelnen
+Abweichungen folgt keine garantierte Beschleunigung. Kein Pi-, Bus-
+oder Echtzeitnachweis.
+
 ## Grafische Quellen mit dem RAM-Ziel vergleichen
 
 Bei [`kop-vergleichen` und `fup-vergleichen`](PROFIBUS.md#kop-und-fup-mit-dem-ram-ziel-vergleichen)

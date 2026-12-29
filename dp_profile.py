@@ -180,6 +180,19 @@ class ProfileScan:
                 raise primary from failure
             raise
 
+    def confirms_image(self, inputs, outputs):
+        """Beim Offline-Vergleich auch die gehaltenen Wörter reiner E-Stationen prüfen."""
+        if type(outputs) is not dict or any(type(a) is not int for a in outputs):
+            return False
+        full = outputs.copy()
+        for address, layout in self.plan.stations:
+            if not layout.output_bytes:
+                if address in full:
+                    return False
+                full[address] = 0
+        return (self._core.confirms_words(inputs=inputs, outputs=full) is True
+                and self._core.addresses == self.plan.addresses)
+
     def stopped_at_zero(self, generation):
         """Genau ein STOP seit der Bezugsmarke, kein physischer AUS-Nachweis."""
         if type(generation) is not int or generation < 0 or self._core.confirms_words() is not True:
@@ -249,11 +262,25 @@ def check_request(body):
         scan.stop()
 
 
+def stop_private(reset, *args):
+    """Einen unterbrochenen Prüf-STOP nachholen, niemals die Prüfung wiederholen."""
+    try:
+        reset(*args)
+    except KeyboardInterrupt:
+        reset(*args)
+        raise
+
+
 def check(raw, args, *, rust_backend=None):
     scan = ProfileScan(raw, rust_backend=rust_backend)
+    generation = scan.stop_generation
     try:
         replies = _inputs(args, scan.plan)
+        words = {a: int.from_bytes(data, "little") for a, data in replies.items()}
         result = scan.evaluate(replies, now_ns=0)
+        if (not scan.confirms_image(words, result) or scan.mode != "RUN"
+                or scan.stop_generation != generation):
+            raise ValueError("Prozessabbild der Beispielrunde nicht bestätigt.")
         lines = [f"Offline-Prüfung · Master {scan.plan.master} · kein Buszugriff",
                  "Manuelle Beispieldaten" if args else "Alle Eingänge 0"]
         if rust_backend is not None:
@@ -265,9 +292,12 @@ def check(raw, args, *, rust_backend=None):
                          f" · Eingang={replies[a].hex(' ')} · {value}")
         if not args and any(result.values()):
             lines.append("WARNUNG: Bei Eingängen 0 wären Ausgänge EIN.")
-        return "\n".join(lines)
+        report = "\n".join(lines)
     finally:
-        scan.stop()
+        stop_private(scan.stop)
+    if scan.stopped_at_zero(generation) is not True:
+        raise ValueError("STOP nach Beispielrunde nicht bestätigt.")
+    return report
 
 
 def main():

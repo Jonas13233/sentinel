@@ -1,4 +1,4 @@
-"""Lokale V2-Übergabe in die reine STOP-Konsole. Kein Hardware- oder Dienstmodus."""
+"""Lokale Übergabe von V2-, KOP- und FUP-Revisionen in STOP. Kein Hardware- oder Dienstmodus."""
 
 import argparse
 from hashlib import sha256
@@ -28,7 +28,7 @@ def _collect(child, size, started):
         nonlocal last
         now = monotonic_ns()
         if type(now) is not int or now < last or now - started >= _LIMIT_NS:
-            raise ValueError("Zeitgrenze des V2-Empfangs verletzt.")
+            raise ValueError("Zeitgrenze des Projektempfangs verletzt.")
         last = now
         return _LIMIT_NS - (now - started)
 
@@ -51,7 +51,7 @@ def _collect(child, size, started):
         if len(data) > size:
             raise ValueError("Zusatzdaten im Projektkanal.")
     if len(data) != size:
-        raise ValueError("V2-Empfang unvollständig.")
+        raise ValueError("Projektempfang unvollständig.")
     if child.wait(timeout=remaining() / 1e9) != 0:
         raise ValueError("V2-Sender nicht erfolgreich beendet.")
     remaining()
@@ -60,7 +60,7 @@ def _collect(child, size, started):
 
 def _send(fd, size):
     if type(size) is not int or not 1 <= size <= _MAX_CONTAINER:
-        raise ValueError("V2-Übertragung nur mit 1 Byte bis 512 KiB.")
+        raise ValueError("Projektübertragung nur mit 1 Byte bis 512 KiB.")
     if signal.getsignal(signal.SIGCHLD) != signal.SIG_DFL:
         raise ValueError("SIGCHLD muss für den Projektkanal auf Standard stehen.")
     started = monotonic_ns()
@@ -105,10 +105,20 @@ def receive(path, digest):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.parse_args(argv)
+    parser.add_argument("--rust-scan", action="store_true",
+                        help="Rust-Kernwahl für Grafikvergleiche und manuelle Profilproben")
+    args = parser.parse_args(argv)
     try:
         check_output(sys.stdout)
-        select_profile(sys.stdin, sys.stdout, receive=receive)
+        backend = None
+        if args.rust_scan:
+            from rust_scan import RustScan
+            try:
+                backend = RustScan()
+            except ValueError as exc:
+                write_line(sys.stderr, str(exc))
+                return 1
+        select_profile(sys.stdin, sys.stdout, receive=receive, rust_backend=backend)
         return 0
     except (OSError, ValueError, RuntimeError, KeyboardInterrupt) as exc:
         try:

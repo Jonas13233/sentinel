@@ -275,7 +275,29 @@ class Native(Fixture):
         self.assertTrue(out.getvalue().endswith("STOP · Kein Mischprofil im RAM.\n"))
 
     def test_cli_separate_command_pipe_and_single_use_confirmation(self):
-        with subprocess.Popen([sys.executable, "-B", "profile_transfer.py"], stdin=subprocess.PIPE,
+        self.dialog(self.line, self.path, self.raw)
+
+    def test_graph_cli_comparison_probes_and_no_start(self):
+        from rust_scan import LIBRARY
+        from test_graph_revision import CASES, GraphRevisions
+
+        graphs = GraphRevisions()
+        self.addCleanup(graphs.doCleanups)
+        graphs.setUp()
+        for case in CASES:
+            lang, graph, preview, _ = case
+            for native in ((False, True) if LIBRARY.exists() else (False,)):
+                path = graphs.save(lang, graph, preview)
+                raw = path.read_bytes()
+                line = f"{lang}-empfangen {sha(raw)} {path}"
+                with self.subTest(lang=lang, native=native):
+                    self.dialog(line, path, raw, lang=lang, native=native)
+
+    def dialog(self, line, path, raw, *, lang="v2", native=False):
+        args = [sys.executable, "-B", "profile_transfer.py"]
+        if native:
+            args.append("--rust-scan")
+        with subprocess.Popen(args, stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
             try:
                 def read_until(pattern):
@@ -293,20 +315,28 @@ class Native(Fixture):
                             return match[1].decode()
                     self.fail("Kein vollständiger Dialogschritt.")
 
-                proc.stdin.write((self.line+"\n").encode())
+                proc.stdin.write((line+"\n").encode())
                 proc.stdin.flush()
                 key = read_until(rb"Nach Abgleich: uebernehmen ([a-f0-9]{16})\n")
                 proc.stdin.write(f"uebernehmen {key}\n".encode())
                 proc.stdin.flush()
                 identity = read_until(rb"RAM-Stand ([a-f0-9]{32})\n")
-                self.path.unlink()
                 commands = ["stand", f"uebernehmen {key}", "nulllauf "+identity]
-                commands.extend(f"probe {identity} S5:0000 S6:0000 S7:000000{byte}" for byte in ("00", "80", "00"))
+                if lang == "v2":
+                    path.unlink()
+                else:
+                    commands.insert(1, f"{lang}-revision-vergleichen {identity} {path}")
+                iw = "0000" if lang == "v2" else "0100"
+                commands.extend(f"probe {identity} S5:{iw} S6:0000 S7:000000{byte}" for byte in ("00", "80", "00"))
                 out, err = proc.communicate(("\n".join(commands)+"\nende\n").encode(), timeout=6)
                 self.assertEqual((proc.returncode, err), (0, b""))
                 report = out.decode()
-                self.assertIn("SENTINEL-MISCHPAKET 1 "+identity, report)
-                self.assertIn("Revisionsdatei SHA-256: "+sha(self.raw), report)
+                prefix = "SENTINEL-MISCHPAKET 1 " if lang == "v2" else f"SENTINEL-GRAFIKPAKET 1 {lang.upper()} "
+                self.assertIn(prefix+identity, report)
+                if lang != "v2":
+                    self.assertEqual(report.count(": gleich"), 5)
+                    self.assertEqual("Kernwahl im Vergleich:" in report, native)
+                self.assertIn("Revisionsdatei SHA-256: "+sha(raw), report)
                 self.assertIn("Keine passende offene Prüfung", report)
                 self.assertIn("Unbekannter Befehl", report)
                 stand, probes = report.split("Unbekannter Befehl")

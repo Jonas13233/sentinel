@@ -329,8 +329,10 @@ def _compare_images(job, language, version, inputs, coils, tables):
     count = 1 << len(inputs)
     on = [0] * len(coils)
     examples = []
+    addresses = source.addresses
+    generation = source.stop_generation
+    target_generation = target.stop_generation
     try:
-        generation = source.stop_generation
         source.set_mode("RUN", expected_stop_generation=generation)
         for index in range(count):
             image = dict.fromkeys(source.addresses, 0)
@@ -342,7 +344,7 @@ def _compare_images(job, language, version, inputs, coils, tables):
                     words[address] |= mask
             replies = {a: words[a].to_bytes(layout.input_bytes, "little")
                        for a, layout in target.plan.stations}
-            reference = source.scan(image, now_ns=index)
+            reference = source.scan(image.copy(), now_ns=index)
             # Nur die belegten Ausgänge dürfen Bits setzen, auch im Quellabbild.
             allowed = dict.fromkeys(source.addresses, 0)
             expected = {a: 0 for a, layout in target.plan.stations if layout.output_bytes}
@@ -355,20 +357,25 @@ def _compare_images(job, language, version, inputs, coils, tables):
                     expected[address] |= mask
                     on[i] += 1
             actual, result = target.evaluate(replies, now_ns=index, with_inputs=True)
-            if (source.stop_generation != generation or source.mode != "RUN" or target.mode != "RUN"
-                    or not _same_words(reference, allowed)
-                    or source.station_words() != tuple((a, image[a], allowed[a]) for a in source.addresses)
-                    or not _same_words(actual, words) or not _same_words(result, expected)):
+            if (not _same_words(reference, allowed) or not _same_words(actual, words)
+                    or not _same_words(result, expected)
+                    or source.confirms_words(inputs=image, outputs=allowed) is not True
+                    or target.confirms_image(words, expected) is not True
+                    or source.addresses != addresses or source.mode != "RUN" or target.mode != "RUN"
+                    or source.stop_generation != generation or target.stop_generation != target_generation):
                 raise ValueError(error)
             if count <= 16:
                 active = [job.names[k] for k in coils if reference[k[0]] & k[2]]
                 examples.append(f"Maske {index} · EIN: " + (", ".join(active) or "–"))
     finally:
         try:
-            source.set_mode("STOP")
+            profile.stop_private(source.set_mode, "STOP")
         finally:
-            target.stop()
-    if source.mode != "STOP" or target.mode != "STOP" or any(q for _, _, q in source.station_words()):
+            profile.stop_private(target.stop)
+    if (source.confirms_words() is not True or target.stopped_at_zero(target_generation) is not True
+            or source.mode != "STOP" or source.addresses != addresses
+            or type(generation) is not int or generation < 0
+            or type(source.stop_generation) is not int or source.stop_generation != generation + 1):
         raise ValueError(f"STOP nach {language}-Vergleich nicht bestätigt. Kein Export.")
     lines = [f"{language} V{version} · {count} von {count} Eingangsbildern gleich · beide Prüfkerne in STOP",
              "Maskenbits ab Bit 0: " + ", ".join(job.names[key] for key in inputs)]

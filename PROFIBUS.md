@@ -1366,6 +1366,62 @@ Zum Weiterschreiben eines Archivs dient weiterhin
 
 Offline prüfen: `python3 -B -m unittest test_graph_export test_graph_revision test_graph_versions`.
 
+### Eine Grafikrevision über den Projektkanal empfangen
+
+Für KOP V3 und FUP V4 gibt es in `profile_transfer.py` je einen eigenen
+Empfangsbefehl. Beide nutzen den [lokalen Rust-Sender](RUST.md#lokaler-v2-projektkanal)
+wie V2. Der Name `sentinel-v2-send` bleibt erhalten. Der Sender kopiert
+nur die Datei. Die Konsole entscheidet anhand des **Befehls**, welche
+Sprache sie akzeptiert. Kein Erkennen anhand des Inhalts, kein SFC-Import.
+
+1. Den Sender bauen und eine [Grafikrevision erzeugen](#grafikrevision-aus-projekt-und-kanaldatei-erzeugen).
+   Am Ursprung die SHA-256 der **ganzen Datei** ermitteln, z. B.
+   `sha256sum "$ziel/0001.sentinel-rev"`. Nicht die Paket-SHA-256 oder
+   die Prüfsumme für den Export verwenden.
+2. `python3 -B profile_transfer.py` starten. Bei zusätzlich gebauter
+   Scanbibliothek erlaubt `--rust-scan` die automatische Kernwahl für
+   Grafik- und Zielprüfung. Diese Option ist unabhängig vom Sender.
+3. Für das Beispiel **FUP** folgende Befehle einzeln verwenden.
+   `SHA256` durch die 64 Hexzeichen ersetzen, `PFAD` durch den lokalen
+   Dateipfad (auch bei Leerzeichen ohne Anführungszeichen). Für **KOP**
+   stattdessen `kop-empfangen SHA256 PFAD` und
+   `kop-revision-vergleichen ID PFAD` mit der KOP-Datei verwenden.
+
+   ```text
+   fup-empfangen SHA256 PFAD
+   uebernehmen CODE
+   stand
+   fup-revision-vergleichen ID PFAD
+   probe ID S5:0100 S6:0000 S7:00000000
+   probe ID S5:0100 S6:0000 S7:00000080
+   probe ID S5:0100 S6:0000 S7:00000000
+   ende
+   ```
+
+4. **Vor** `uebernehmen`: Auf „FUP-Empfang mit Soll-SHA-256 geprüft“
+   bzw. „KOP-Empfang …“ achten. Wie bei der [direkten Übernahme](#eine-grafikrevision-direkt-in-stop-übernehmen)
+   Nummer, Prüfsummen, Belegung, übersetztes ST und Nullbild abgleichen.
+   Die Beispiele müssen **8 von 8** (FUP) bzw. **16 von 16** (KOP)
+   zeigen. Nur dann den Einmalcode als nächsten Befehl einsetzen.
+   `stop` verwirft das Angebot. Bei Bestätigung prüft die Konsole die
+   lokale Originaldatei erneut, einschließlich **aller** Eingangsbilder
+   und des abschließenden STOP. Kein weiteres Senden erforderlich.
+5. Mit der neuen RAM-ID aus `stand` muss der Vergleich fünfmal „gleich“
+   ergeben. Die drei Proben zeigen S6 **0 → 32768 → 0**. Die Vorschau
+   in `stand` enthält zusätzlich ihr eigenes Nullbild. Die Proben führen
+   den übersetzten ST-Zieltext aus, keine Grafik am Bus.
+
+Es gelten dieselben [Voraussetzungen und Grenzen wie beim V2-Empfang](#eine-v2-revision-über-einen-eigenen-projektkanal-empfangen).
+Der Projektkanal ist nur in der separaten STOP-Konsole verfügbar. Kein
+Fernzugriff, kein Busstart. Die lokale Originaldatei muss bis zur
+Bestätigung unverändert verfügbar bleiben. Bei fehlgeschlagener Ausgabe
+der Übernahmebestätigung nimmt die Konsole den RAM-Wechsel zurück und
+beendet die Sitzung. Auch ein bereits sichtbarer Teil der Antwort ist
+dann zu verwerfen. Ein Sitzungsende verwirft den gesamten flüchtigen Stand.
+
+Offline-Prüfung: `python3 -B -m unittest test_graph_transfer test_profile_transfer`
+nach dem Senderbau, für alle nativen Fälle zusätzlich die Scanbibliothek bauen.
+
 ### Eine Grafikrevision direkt in STOP übernehmen
 
 Für den [direkten Paketexport](#grafikrevision-aus-projekt-und-kanaldatei-erzeugen)

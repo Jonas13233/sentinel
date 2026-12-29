@@ -22,6 +22,7 @@ _PACKAGE_COMMANDS = {
 }
 
 
+_TRANSFER_COMMANDS = {"v2-empfangen": "V2", "kop-empfangen": "KOP", "fup-empfangen": "FUP"}
 _REVISION_COMMANDS = {
     f"{language.lower()}-revision-{action}": language
     for language in ("V2", "KOP", "FUP") for action in ("pruefen", "vergleichen")
@@ -405,10 +406,10 @@ def _command(station, line, rust_backend=None, *, copies=None, receive=None):
         return _compare_revision(station, arg, revision, rust_backend)
     station.stop()
     language = _PACKAGE_COMMANDS.get(command)
-    transfer = command == "v2-empfangen" and receive is not None
+    transfer = _TRANSFER_COMMANDS.get(command) if receive is not None else None
     if transfer:
         digest, _, path = arg.partition(" ")
-        offer = station.prepare_revision(path, "V2", rust_backend, read=lambda file: receive(file, digest))
+        offer = station.prepare_revision(path, transfer, rust_backend, read=lambda file: receive(file, digest))
     elif revision:
         offer = station.prepare_revision(arg, revision, rust_backend)
     elif language and arg:
@@ -430,7 +431,7 @@ def _command(station, line, rust_backend=None, *, copies=None, receive=None):
                     replacement += "\n" + _revision_comparison(job, p)
                 elif job.package.revision is not None:
                     replacement += "\nAchtung: Ordnerübernahme ersetzt auch die Revisionsdatei im RAM."
-        origin = "V2-Empfang mit Soll-SHA-256 geprüft · noch nicht übernommen.\n" if transfer else ""
+        origin = f"{transfer}-Empfang mit Soll-SHA-256 geprüft · noch nicht übernommen.\n" if transfer else ""
         return (f"{origin}{p.report}\nPrüfsumme für Export: {p.review}\n"
                 f"{replacement}\nNach Abgleich: uebernehmen {offer.confirmation}")
     if command == "pruefen" and arg:
@@ -482,7 +483,8 @@ def select_profile(reader, writer, *, allow_shadow=False, rust_backend=None, rec
     if receive is not None:
         if allow_shadow:
             raise ValueError("Projektkanal nur in der reinen STOP-Konsole erlaubt.")
-        _write(writer, "v2-empfangen SHA256 PFAD · eigener lokaler Projektkanal · kein Start möglich.")
+        _write(writer, "v2-empfangen SHA256 PFAD · eigener lokaler Projektkanal · kein Start möglich.\n"
+               "kop-empfangen SHA256 PFAD | fup-empfangen SHA256 PFAD · nur geprüfte Einzelrevisionen")
     if allow_shadow:
         _write(writer, "nulllauf ID → getrennter einmaliger Startdialog, danach Sitzungsende.")
     while True:
@@ -495,17 +497,29 @@ def select_profile(reader, writer, *, allow_shadow=False, rust_backend=None, rec
         if line == "ende":
             return None
         copies = []
+        previous = station.installed
+        writing = False
         try:
             if allow_shadow and line.startswith("nulllauf "):
                 return station.select(line.partition(" ")[2])
             message = _command(station, line, rust_backend, copies=copies, receive=receive)
-        except OSError:
+            writing = True
+            _write(writer, message)
+            # Erst nach vollständigem Schreiben und Flush des Berichts.
+            for copy in copies:
+                _write(writer, copy)
+        except BaseException as exc:
+            # Genau ein Befehlsleser. Kein Folgebefehl darf einen Wechsel
+            # ohne vollständige Bestätigung sehen. Ausgabefehler beenden die Sitzung.
+            if line.startswith("uebernehmen "):
+                station._installed = previous
             station.stop()
-            message = "Abgelehnt: Lokale Profildatei oder Paket nicht lesbar."
-        except (ValueError, ScanError) as exc:
-            station.stop()
-            message = "Abgelehnt: " + "".join(c if c.isprintable() else "?" for c in str(exc)[:400])
-        _write(writer, message)
-        # Erst nach vollständigem Schreiben und Flush des Berichts.
-        for copy in copies:
-            _write(writer, copy)
+            if writing:
+                raise
+            if isinstance(exc, OSError):
+                message = "Abgelehnt: Lokale Profildatei oder Paket nicht lesbar."
+            elif isinstance(exc, (ValueError, ScanError)):
+                message = "Abgelehnt: " + "".join(c if c.isprintable() else "?" for c in str(exc)[:400])
+            else:
+                raise
+            _write(writer, message)

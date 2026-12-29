@@ -1,5 +1,6 @@
 """Gesamtkosten einer lokalen STOP-Übernahme, nicht der SPS-Zyklus."""
 
+import argparse
 import json
 from pathlib import Path
 from statistics import median
@@ -23,13 +24,13 @@ def example():
         fixture.doCleanups()
 
 
-def sample(path, digest, channel):
+def sample(path, digest, channel, lang="v2", backend=None):
     station = console.ProfileStation()
     start = perf_counter_ns()
     if channel:
-        report = console._command(station, f"v2-empfangen {digest} {path}", receive=receive)
+        report = console._command(station, f"{lang}-empfangen {digest} {path}", backend, receive=receive)
     else:
-        report = console._command(station, f"v2-revision-pruefen {path}")
+        report = console._command(station, f"{lang}-revision-pruefen {path}", backend)
     if station.installed is not None:
         raise ValueError("Übernahme vor Bestätigung.")
     result = console._command(station, report.split("Nach Abgleich: ")[1])
@@ -40,27 +41,55 @@ def sample(path, digest, channel):
     return elapsed, job.package
 
 
-def measure(path, raw):
+def measure(path, raw, lang="v2", backend=None, repeats=16):
     path.write_bytes(raw)
     digest = sha(raw)
-    _, reference = sample(path, digest, False)
-    if reference.revision.raw != raw or sample(path, digest, True)[1] != reference:
+    _, reference = sample(path, digest, False, lang, backend)
+    if reference.revision.raw != raw or sample(path, digest, True, lang, backend)[1] != reference:
         raise ValueError("Abweichende Übernahme.")
     times = ([], [])
     for channel in (False, True, True, False)*3:
         total = 0
-        for _ in range(16):
-            elapsed, package = sample(path, digest, channel)
+        for _ in range(repeats):
+            elapsed, package = sample(path, digest, channel, lang, backend)
             if package != reference:
                 raise ValueError("Abweichende Übernahme.")
             total += elapsed
-        times[channel].append(total / 16e6)
+        times[channel].append(total / repeats / 1e6)
     print(len(raw), "Bytes · Datei / Rust-Kanal (ms):", *(f"{median(t):.3f}" for t in times))
 
 
+def graphics():
+    from project_versions import graph_revision
+    from test_graph_package import CASES
+
+    for lang, graph, preview, _ in CASES:
+        for large in (False, True):
+            if large:
+                project, channels = graph.wide(16) if lang == "kop" else graph.full()
+            else:
+                project, channels = graph.PROJECT.read_bytes(), graph.CHANNELS.read_bytes()
+            target = preview(project, channels)[0]
+            _, raw, _ = graph_revision(lang.upper(), project, channels, target)
+            record = json.loads(raw)
+            raw = encode(seal(dict(record, created_utc="2025-01-01T00:00:00Z")))
+            yield lang, large, raw
+
+
 if __name__ == "__main__":
-    data = example()
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--grafik", action="store_true", help="KOP und FUP mit und ohne Rust-Kernwahl")
+    args = parser.parse_args()
     with TemporaryDirectory() as folder:
         source = Path(folder) / "0001.sentinel-rev"
-        measure(source, data)
-        measure(source, data.ljust(512*1024))
+        if args.grafik:
+            from rust_scan import RustScan
+            native = RustScan()
+            for lang, large, data in graphics():
+                for backend in (None, native):
+                    print(lang, "groß" if large else "Beispiel", "automatisch" if backend else "Python")
+                    measure(source, data, lang, backend, 1 if large else 8)
+        else:
+            data = example()
+            measure(source, data)
+            measure(source, data.ljust(512*1024))
