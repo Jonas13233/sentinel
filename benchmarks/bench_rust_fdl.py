@@ -26,12 +26,12 @@ class FragmentBus(FrameBus):
 
 
 def sample(check, backend, zero=None, diag=None, setup=None, *, bus_type=FrameBus, rounds=2, prepare=None,
-           sfc_paths=None, timer=None, prepare_setup=None, prepare_diag=None):
+           sfc_paths=None, timer=None, mapped=None, prepare_setup=None, prepare_diag=None):
     scan = ProfileScan(encode(), rust_backend=backend)
     if scan.native != (backend is not None):
         raise ValueError("Unerwartete Kernwahl im Vergleich.")
     companion = None
-    if sfc_paths is not None and timer is not None:
+    if sum(option is not None for option in (sfc_paths, timer, mapped)) > 1:
         raise ValueError("Nur eine Nebenrechnung wählen.")
     if sfc_paths is not None:
         from sentinel.profibus.shadow_sfc import ShadowSfc
@@ -40,6 +40,12 @@ def sample(check, backend, zero=None, diag=None, setup=None, *, bus_type=FrameBu
         from sentinel.profibus.shadow_timer import ShadowTimer
         kind, paths = timer
         companion = ShadowTimer(kind, paths, scan, rounds, backend)
+    if mapped is not None:
+        from sentinel.profibus.shadow_mapped import ShadowMapped
+        paths, rust_io = mapped
+        companion = ShadowMapped(paths, scan, rounds, backend, rust_io=rust_io)
+        if companion._project.core.native_scan_bound != (backend is not None):
+            raise ValueError("Unerwarteter Kern der E/A-Probe.")
     bus = bus_type()
     link = bus.bind(dp_shadow._ShadowLink("synthetic", scan))
     link.fdl_check = check
@@ -65,6 +71,14 @@ def sample(check, backend, zero=None, diag=None, setup=None, *, bus_type=FrameBu
             link.__exit__(None, None, None)
     if companion is not None:
         companion.confirm(trace)
+    if mapped is not None:
+        rows = companion.result()
+        for i, row in enumerate(rows):
+            elapsed_ns = row.start_ns - rows[0].start_ns
+            expected = ((1, 32768, 8), (2, 32768, 32768 if elapsed_ns >= 60_000_000 else 0),
+                        (3, 0 if i else 2147483649, None))
+            if row.stations != expected:
+                raise ValueError("Zeit oder Zählfolge der E/A-Probe weicht ab.")
     exchanges = (rounds + 4) * 3
     if (not scan.stopped_at_zero(0) or trace.count != rounds or not bus.closed
             or len(bus.requests) != exchanges + 15 or bus.dx != exchanges
@@ -222,25 +236,36 @@ def compare_companion(kind):
     from tempfile import TemporaryDirectory
 
     native = RustScan(force=True)
-    print(f"µs je Speicherlauf · nur ST / ST und {kind}")
+    print("µs je Speicherlauf · nur ST / mit Python-E/A / mit Rust-E/A" if kind == "EA"
+          else f"µs je Speicherlauf · nur ST / ST und {kind}")
     with TemporaryDirectory() as folder:
         if kind == "SFC":
             from tests.profibus.test_shadow_sfc import files, mapping
             options = {"sfc_paths": files(Path(folder), mapping())[1:]}
+        elif kind == "EA":
+            from tests.monitoring.test_mapped_series import bus_pair
+            paths = Path(folder) / "original.json", Path(folder) / "kanäle.json"
+            for path, data in zip(paths, bus_pair()):
+                path.write_bytes(data)
+            options = {"mapped": (paths, False)}
         else:
             from tests.profibus.test_shadow_timer import pair
             paths = Path(folder) / "timer.json", Path(folder) / "timer.kanäle.json"
             for path, data in zip(paths, pair(kind)):
                 path.write_bytes(data)
             options = {"timer": (kind, paths)}
+        variants = [{}, options]
+        if kind == "EA":
+            variants.append({"mapped": (paths, True)})
+        order = (0, 1, 2, 2, 1, 0) if kind == "EA" else (0, 1, 1, 0)
         for rounds, repeats in ((2, 32), (64, 8)):
             ref = sample(None, None, rounds=rounds)[1]
             for backend in (None, native):
-                totals = [[], []]
-                for i in (0, 1, 1, 0) * 2:
+                totals = [[] for _ in variants]
+                for i in order * 2:
                     total = 0
                     for _ in range(repeats):
-                        elapsed, result = sample(None, backend, rounds=rounds, **(options if i else {}))
+                        elapsed, result = sample(None, backend, rounds=rounds, **variants[i])
                         if result != ref:
                             raise ValueError(f"{kind} verändert den ST-Verlauf oder die Busanfragen.")
                         total += elapsed
@@ -260,8 +285,11 @@ if __name__ == "__main__":
     mode.add_argument("--diag-plan", action="store_true", help="Slave_Diag und alle drei Pläne vergleichen")
     mode.add_argument("--sfc", action="store_true", help="Nullversuch mit und ohne SFC-Nebenrechnung vergleichen")
     mode.add_argument("--timer", choices=("TON", "TOF", "TP"), help="Nullversuch mit und ohne Timer vergleichen")
+    mode.add_argument("--ea", action="store_true", help="Nullversuch mit und ohne V2-Originalpaar vergleichen")
     args = parser.parse_args()
-    if args.sfc or args.timer:
+    if args.ea:
+        compare_companion("EA")
+    elif args.sfc or args.timer:
         compare_companion(args.timer or "SFC")
     elif args.dx_plan:
         compare_plan()

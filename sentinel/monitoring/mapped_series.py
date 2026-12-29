@@ -67,6 +67,9 @@ class MappedCycle:
         """Abbrechen. Auch das letzte Bild vor regulärem Kontextende ist vorläufig."""
         if self._state in ("discarded", "finished"):
             return
+        self._discard()
+
+    def _discard(self):
         self._state = "discarded"
         self._samples.clear()
         self._last = None

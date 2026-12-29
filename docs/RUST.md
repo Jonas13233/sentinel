@@ -3368,6 +3368,46 @@ kleine Schrittkette war auch der kombinierte Rust-Weg langsamer als der
 kombinierte Python-Weg. Das Erzwingen des nativen ST-Kerns gilt nur im
 Vergleich. Keine Pi-, Bus- oder Echtzeitmessung.
 
+## V2-Originalpaar im Nullversuch
+
+[Die E/A-Probe](PROFIBUS.md#v2-originalpaar-im-nullversuch) verwendet
+[MappedCycle](../sentinel/monitoring/mapped_series.py). Mit `--rust-scan`
+entscheidet die automatische Kernwahl für das installierte ST und das
+Original jeweils separat. Kleine Programme können in Python bleiben.
+`--rust-ea` verlangt unabhängig davon die native Bitzuordnung für beide
+Richtungen über `sentinel_mapped_io_v1`. Keine Wiederholung in Python
+bei Ausfall. Ohne diese Optionen rechnet Python. Keine neue ABI:
+Dateiabgleich, Bestätigung, Vergleich mit der ST-Aufzeichnung, Zeitgrenzen
+und Freigabe des Berichts gehören zum bestehenden Python-Dienst.
+
+Nach dem [lokalen Bau](#bauen-und-prüfen):
+
+```sh
+MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B -m benchmarks.bench_rust_fdl --ea
+```
+
+Linux x86-64, Python 3.14.10, rustc 1.100.1. Median von vier Blockmitteln
+in µs je `link.run()`, Reihenfolge ABC CBA zweimal, je 32 bzw. 8 Läufe
+pro Block. Beide ST-Kerne im Vergleich jeweils Python oder erzwungenes
+Rust. Identische Eingänge und simulierte Buszeiten. Enthalten sind alle
+Speichertelegramme, vollständige `Runtime.scan()`-Aufrufe samt Übergaben,
+Prüfungen im Rundenablauf und STOP. Nicht enthalten: Dateilesen, Bindung,
+Terminal, Adapterschluss und Bericht. Geprüft werden auch die tatsächlichen
+Anfragen, der ST-Verlauf und die Sollwörter der Zeit- und Zählfolge.
+
+| Runden | Scankerne | A: nur Haupt-ST | B: zusätzlich Original, Python-E/A | C: zusätzlich Original, Rust-E/A |
+|---:|---|---:|---:|---:|
+| 2 | Python | 1198,69 | 1522,23 | 1536,11 |
+| 2 | Rust | 1225,38 | 1515,64 | 1592,62 |
+| 64 | Python | 10442,66 | 17059,76 | 18662,07 |
+| 64 | Rust | 10751,28 | 17816,30 | 18670,44 |
+
+Die Nebenrechnung kostet in allen Fällen zusätzliche Zeit. Bei diesen
+fünf Verbindungen war die Rust-Zuordnung immer langsamer. Bei 64 Runden
+half auch das Erzwingen beider Rust-Scankerne nicht. Die [Einzelbildmessung](#gemischte-einzelbilder-mit-zeitstempel)
+enthält weitere Programmgrößen und separate vollständige Scanzeiten.
+Keine Aussage über Raspberry Pi, Buslatenzen oder Echtzeit.
+
 ## Timer im Mischprofil-Nullversuch
 
 [Die optionale Timerprobe](PROFIBUS.md#timer-nebenrechnung-im-nullversuch)

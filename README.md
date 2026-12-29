@@ -402,8 +402,10 @@ den Schritt bis zum nächsten Aufruf. Ergebnisse erst nach STOP und
 vollständigem Abschluss. Der [Mischprofil-Nullversuch](docs/PROFIBUS.md#sfc-nebenrechnung-im-nullversuch)
 kann mit `--sfc-probe` zusätzlich dieselben bestätigten Eingänge auswerten.
 Alternativ prüft [`--timer-probe`](docs/PROFIBUS.md#timer-nebenrechnung-im-nullversuch)
-eine direkte TON-, TOF- oder TP-Strecke. Beide Varianten rechnen nur mit:
-keine ST-Übersetzung, zusätzlichen Telegramme oder Busfreigabe.
+eine direkte TON-, TOF- oder TP-Strecke. Für ein ganzes symbolisches
+V2-ST-Original mit Kanaldatei gibt es [`--ea-probe`](docs/PROFIBUS.md#v2-originalpaar-im-nullversuch).
+Nur eine Nebenrechnung wählen. Keine ST-Übersetzung, zusätzlichen
+Telegramme oder Busfreigabe.
 
 ## Scan-Kern offline ausprobieren
 
@@ -915,8 +917,8 @@ weiter. [Optionale Rust-Auswahl und Messwerte](docs/RUST.md#gemischte-einzelbild
   Kontext prüfen. Nach einem Fehler einen neuen Adapter verwenden.
 - Kein Watchdog: Bleibt der Erzeuger stehen, läuft keine eigene Uhr,
   die den Kern anhalten könnte. Die Zeitstempel allein belegen weder
-  Frische noch Herkunft der Bytes. Keine Verbindung zu einem Dienst,
-  Gerät oder Bus. Ein fehlgeschlagener STOP kann den privaten Kern im
+  Frische noch Herkunft der Bytes. Das Beispiel hat keine Verbindung zu
+  Dienst, Gerät oder Bus. Ein fehlgeschlagener STOP kann den privaten Kern im
   RUN lassen; ein Ergebnis wird dann nicht freigegeben.
 
 Offline prüfen: `python3 -B -m unittest tests.monitoring.test_mapped_series`.

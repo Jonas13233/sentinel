@@ -266,6 +266,19 @@ class Series(unittest.TestCase):
                 self.rejected(c)
 
 
+def bus_pair():
+    source, mapping = (p.read_bytes() for p in pair())
+    source = source.replace(b"T#1s", b"T#60ms").replace(b"PV := 3", b"PV := 1")
+    doc = json.loads(mapping)
+    for row in doc["stations"] + doc["links"]:
+        row["address"] -= 4
+    doc["links"][0].update(address=1, bit=15)
+    doc["links"][1].update(address=3, bit=31)
+    doc["links"][2].update(address=2, bit=0)
+    doc["project_sha256"] = sha256(source).hexdigest()
+    return source, json.dumps(doc).encode()
+
+
 class MemoryImages(unittest.TestCase):
     def drive(self, *, enabled=True, backend=None, fault=None):
         # Nur im Test: Eingänge nach bestätigter Hauptrechnung weiterreichen.
@@ -277,16 +290,8 @@ class MemoryImages(unittest.TestCase):
         if not enabled:
             case.drive(4)
             return case.bus.dx_frames
-        source, mapping = (p.read_bytes() for p in pair())
-        source = source.replace(b"T#1s", b"T#60ms").replace(b"PV := 3", b"PV := 1")
-        doc = json.loads(mapping)
-        for row in doc["stations"] + doc["links"]:
-            row["address"] -= 4
-        doc["links"][0].update(address=1, bit=15)
-        doc["links"][1].update(address=3, bit=31)
-        doc["links"][2].update(address=2, bit=0)
-        doc["project_sha256"] = sha256(source).hexdigest()
-        c = MappedCycle(source, json.dumps(doc).encode(), master=0, stations=doc["stations"],
+        source, mapping = bus_pair()
+        c = MappedCycle(source, mapping, master=0, stations=json.loads(mapping)["stations"],
                         rounds=4, rust_backend=backend, rust_io=backend is not None)
 
         def hook(scan):

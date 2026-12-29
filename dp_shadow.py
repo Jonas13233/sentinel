@@ -803,6 +803,10 @@ def main(argv=None):
                        help="SFC V5 zusätzlich prüfen; aktiv nur im Dienst mit Rundenprüfsumme")
     probe.add_argument("--timer-probe", nargs=3, action="append", metavar=("TYP", "PROJEKT", "KANALDATEI"),
                        help="TON, TOF oder TP zusätzlich prüfen; aktiv nur im Dienst mit Rundenprüfsumme")
+    probe.add_argument("--ea-probe", type=Path, nargs=2, action="append", metavar=("PROJEKT", "KANALDATEI"),
+                       help="V2-ST-Original zusätzlich prüfen; aktiv nur im Dienst mit Rundenprüfsumme")
+    parser.add_argument("--rust-ea", action="count", default=0,
+                        help="Nur für --ea-probe: Rust-Bitzuordnung verlangen, unabhängig vom Scankern")
     parser.add_argument("--rust-timer", action="count", default=0,
                         help="Nur für --timer-probe: Rust-Timer verlangen, unabhängig vom ST-Kern")
     parser.add_argument("--rust-scan", action="store_true")
@@ -836,6 +840,11 @@ def main(argv=None):
     if args.rust_dx_plan > 1:
         parser.error("--rust-dx-plan nur einmal angeben.")
     active = args.port is not None or args.rounds is not None
+    if args.rust_ea and (args.rust_ea != 1 or not args.ea_probe):
+        parser.error("--rust-ea nur einmal zusammen mit --ea-probe angeben.")
+    if args.ea_probe and (len(args.ea_probe) != 1 or (not active and args.console)
+                          or (active and not (args.service and args.runden_pruefsumme))):
+        parser.error("--ea-probe einmal zur Plananzeige oder mit --service und --runden-pruefsumme angeben.")
     if args.rust_timer and (args.rust_timer != 1 or not args.timer_probe):
         parser.error("--rust-timer nur einmal zusammen mit --timer-probe angeben.")
     if args.timer_probe and (len(args.timer_probe) != 1 or args.timer_probe[0][0] not in ("TON", "TOF", "TP")
@@ -863,7 +872,7 @@ def main(argv=None):
         if sys.stdin is None or sys.stdout is None or not sys.stdin.isatty() or not sys.stdout.isatty():
             parser.error("Interaktive Terminalbestätigung erforderlich.")
         port, rounds = args.port[0], args.rounds[0]
-    job = engineering = pending_timer = None
+    job = engineering = pending_probe = None
     writer = sys.stdout
 
     def output(text):
@@ -951,7 +960,12 @@ def main(argv=None):
                 timer_backend = RustScan(force=True)
             kind, project, channels = args.timer_probe[0]
             companion = ShadowTimer(kind, (Path(project), Path(channels)), scan, rounds if active else 1, timer_backend)
-            pending_timer = companion
+            pending_probe = companion
+        elif args.ea_probe:
+            from sentinel.profibus.shadow_mapped import ShadowMapped
+            companion = ShadowMapped(args.ea_probe[0], scan, rounds if active else 1, backend,
+                                     rust_io=bool(args.rust_ea))
+            pending_probe = companion
         if companion is not None:
             output(companion.describe())
         if not active:
@@ -1018,6 +1032,8 @@ def main(argv=None):
                      else input(f"Zum einmaligen Start exakt eingeben: {key}\n") == key)
         if confirmed is not True:
             raise ValueError("Keine Bestätigung. Kein Adapter geöffnet.")
+        if args.ea_probe:
+            companion.check_files()
         if binding:
             binding.confirm(job, installation, scan)
         events = ShadowEvents(digest, job.installation if job else None, target_digest=target_digest)
@@ -1078,10 +1094,12 @@ def main(argv=None):
                 if terminal.read(0) is not None:
                     raise WireError("Ausstehende Terminaleingabe vor der Vergleichszeile.")
                 if companion is not None:
+                    if args.ea_probe:
+                        companion.confirm(completed_trace)
                     companion.confirm_stop()
                 _confirm_stop(scan, trace=completed_trace)
             output(receipt)
-            pending_timer = None
+            pending_probe = None
         except (Exception, KeyboardInterrupt, SystemExit):
             print("Vergleichszeile nicht bestätigt. Sperre bereits aufgehoben. Vor Ort prüfen.", file=sys.stderr)
             return 1
@@ -1093,11 +1111,12 @@ def main(argv=None):
         print(f"Prüflauf fehlgeschlagen: {exc}", file=sys.stderr)
         return 1
     finally:
-        if pending_timer is not None:
+        if pending_probe is not None:
             try:
-                pending_timer.discard_finished()
+                pending_probe.discard_finished()
             except (Exception, KeyboardInterrupt, SystemExit):
-                print("Timer-STOP nach Abbruch nicht bestätigt. Vor Ort prüfen.", file=sys.stderr)
+                kind = "E/A" if args.ea_probe else "Timer"
+                print(f"{kind}-STOP nach Abbruch nicht bestätigt. Vor Ort prüfen.", file=sys.stderr)
         if engineering is not None:
             try:
                 try:

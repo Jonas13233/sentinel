@@ -2905,7 +2905,7 @@ Die Beispielpläne sind synthetisch und keine Vorlagen für eine reale Anlage.
 Nullversuch gelten zusätzlich zu den bisherigen Schutzbedingungen:
 
 1. `--timer-probe TYP PROJEKT KANALDATEI` einmal mit `--console --service`
-   und `--runden-pruefsumme` angeben. Nicht mit `--sfc-probe` kombinieren.
+   und `--runden-pruefsumme` angeben. Nicht mit `--sfc-probe` oder `--ea-probe` kombinieren.
    Der Timer ersetzt weder das installierte ST-Programm noch dessen
    Prüfung. Auch reine Nulltelegramme können reale Ausgänge abschalten.
 2. Typ, Eingangs- und Zielbit, PT und die vollständigen SHA-256-Werte
@@ -2945,6 +2945,67 @@ ergibt sich für TON an einem durchgehend hohen Eingang Q = `0011`.
 Bei IN = `1000` ergeben sich für TOF `1110` und für TP `1100`.
 Mit und ohne Timer bleiben alle 24 Nullanforderungen gleich.
 Das prüft weder die Verdrahtung noch eine reale Abschaltung.
+
+#### V2-Originalpaar im Nullversuch
+
+**Nur Dateien prüfen, ohne Buszugriff:** Im Projektordner ausführen:
+
+```sh
+python3 -B dp_shadow.py examples/mischprofil.shadow.json \
+  --ea-probe examples/zeitzaehler.json examples/zeitzaehler.kanaele.json
+```
+
+Erwartet: `V2-ST-Original · getrennte Nebenrechnung (Kern Python, E/A Python)`,
+die SHA-256-Werte beider Dateien, der geordnete Plan und alle Zuordnungen,
+darunter `S7.I31 → Start (S5.I0)` und `ZeitFertig (S5.Q0) → S6.Q15`.
+Abschluss: `Nur Plananzeige. Kein Adapter geöffnet.` Die Anzeige führt
+keine Folge am Original aus. Fehlerprobe: nur die Kanaldatei durch
+`examples/impulszeit.kanaele.json` ersetzen. Die Projektbindung stimmt
+nicht mehr, Exit 1. Die Beispiele sind synthetisch, kein Anlagenplan.
+
+Im Unterschied zur [Timerprobe](#timer-nebenrechnung-im-nullversuch)
+läuft hier das [symbolische Originalprogramm](../README.md#v2-st-direkt-am-gemischten-ea-abbild-prüfen)
+mit seinen Merkern und Bausteinen. Keine Übersetzung, kein RETAIN.
+Beide Dateien dürfen jeweils höchstens 64 KiB groß sein. Master,
+Stationsreihenfolge und Typen müssen exakt zum installierten Mischprofil
+passen. Die Zuordnung ersetzt weder dessen ST noch dessen Freigabe.
+
+**Im Dienst** nur nach gesonderter Freigabe für den konkreten aktiven
+Nullversuch. Auch Nullanforderungen können reale Ausgänge abschalten.
+
+1. `--ea-probe PROJEKT KANALDATEI` einmal mit `--console --service` und
+   `--runden-pruefsumme` verwenden. Höchstens eine Nebenrechnung:
+   nicht mit `--timer-probe` oder `--sfc-probe` kombinieren.
+2. Geordnete Stationen, alle Signalwege, Kernwahl und beide vollständigen
+   SHA-256-Werte mit den vorgesehenen Originalen vergleichen. Vor dem
+   Zufallswert steht zusätzlich `EA-PP-PROJEKT-KANÄLE`: zuerst die
+   tatsächliche Kernwahl des Originals, dann die Bitzuordnung (jeweils
+   P für Python oder R für Rust), dann die ersten zwölf Hexzeichen der
+   beiden SHA-256-Werte. Die Kürzel sind kein Herkunftsnachweis.
+   [Rust-Auswahl und Messung](RUST.md#v2-originalpaar-im-nullversuch).
+3. Nach der Terminalbestätigung werden beide Dateien vor dem Versuch
+   erneut bytegenau verglichen. Änderung oder Lesefehler: kein Start.
+   Die Prüfung ist keine atomare Momentaufnahme; danach zählen nur die
+   geladenen Bytes. Keine Nachladung während der Runden.
+4. Der [Adapter](../sentinel/profibus/shadow_mapped.py) erhält nur Kopien
+   vollständig bestätigter Rechenrunden mit identischer Nummer und Startzeit.
+   Kein zweiter Takt, keine Rechnung in Vor- oder Abschlussrunden.
+   Die zusätzliche Laufzeit zählt gegen die bestehenden Fristen. Die
+   Sollwörter gehen weder an den Treiber noch an `stand` oder die Standpipe.
+5. Erst nach Kern-STOP und Adapterschluss erscheinen **vorläufige**
+   E/A-Zeilen vor dem ST-Verlauf. Nur nach abschließender Vergleichszeile
+   **und Prozessende mit Exit 0** verwenden. Bei einem späten Fehler
+   können die Zeilen bereits sichtbar oder die Sperre bereits entfernt sein.
+   Ab `#1 +` den ST-Verlauf einschließlich aller Belegzeilen kopieren.
+   Weder ST-Rundenprüfsumme noch Revisionsbeleg binden das Zusatzpaar,
+   seine Ausführung oder die E/A-Rechenwerte.
+
+Offline-Test: `python3 -B -m unittest tests.profibus.test_shadow_mapped`.
+Separates Speicherdoppel mit S1–S3, TON 60 ms und Zählschwelle 1:
+Bei 0/45/90/135 ms ergibt sich für S1 das Sollwort 8, für S2
+0/0/32768/32768 und für S3 kein Ausgang. Mit und ohne Nebenrechnung
+dieselben 24 Nullanforderungen. Kein Nachweis einer physischen Rückmeldung
+oder einer sicheren Abschaltung.
 
 #### Wenn der Busarbeiter nicht zurückkehrt
 
