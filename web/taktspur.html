@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Taktspur · SENTINEL</title>
+  <link rel="stylesheet" href="shadow-view.css">
+  <link rel="stylesheet" href="taktspur.css">
+  <script src="profile-history.js" defer></script>
+  <script src="taktspur.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <p class="brand">SENTINEL <span>Offline · Nur lesen</span></p>
+      <h1>Taktspur</h1>
+      <p>Ein- und Ausgänge eines Speicherlaufs. Keine Busdaten oder physischen Rückmeldungen.</p>
+    </header>
+    <section aria-labelledby="open-title">
+      <h2 id="open-title">Aufzeichnung öffnen</h2>
+      <p id="hint">Nur nach vollständiger STOP-Meldung und Exit 0. Die Datei (bis 512 KiB) bleibt im Browser.</p>
+      <div class="source">
+        <div>
+          <button id="choose" type="button" aria-describedby="chosen" disabled>Taktspur wählen</button>
+          <input id="file" type="file" accept=".taktspur" autocomplete="off" hidden disabled>
+          <p id="chosen">Datei bis 512 KiB</p>
+        </div>
+        <label>Spur-SHA-256 aus „Taktspur gespeichert“
+          <textarea id="digest" rows="2" spellcheck="false" autocomplete="off" autocapitalize="off"
+                    placeholder="64 kleine Hexzeichen" aria-describedby="hint" disabled></textarea>
+        </label>
+      </div>
+      <div class="actions">
+        <button id="check" type="button" disabled>Spur prüfen</button>
+        <button id="clear" type="button" disabled>Auswahl löschen</button>
+      </div>
+      <p id="status" role="status" aria-atomic="true">Lokale Ansicht wird vorbereitet …</p>
+      <noscript>Diese Ansicht benötigt JavaScript.</noscript>
+    </section>
+    <section id="result" aria-labelledby="title" hidden>
+      <h2 id="title"></h2>
+      <p id="stats"></p>
+      <div class="channels">
+        <label>Station<select id="station"></select></label>
+        <label>Eingang<select id="input"></select></label>
+        <label>Sollwert<select id="output"></select></label>
+      </div>
+      <div class="plot">
+        <div class="lanes"><strong id="iw"></strong><strong id="qw"></strong></div>
+        <div id="chart" aria-hidden="true"></div>
+        <div class="axis"><span id="first"></span><span id="last"></span></div>
+      </div>
+      <div class="cursor">
+        <button id="prev" type="button" aria-label="Vorheriges Bild">−</button>
+        <input id="index" type="range" min="1" step="1" aria-label="Bildnummer">
+        <button id="next" type="button" aria-label="Nächstes Bild">+</button>
+      </div>
+      <p id="reading" role="status" aria-atomic="true"></p>
+      <p class="stop">Danach: Kern-STOP · alle Sollwörter 0 · kein weiterer Messpunkt</p>
+      <details id="more">
+        <summary>Projekt und Zeitbasis</summary>
+        <p>Projekt-SHA-256 laut Datei</p>
+        <code id="project"></code>
+        <p>Zeit seit dem ersten Scan laut Laufzeitkern. Der Regler wählt eine Bildnummer,
+          keine Zeit. Punkte sind gespeicherte Bilder.
+          Die Treppenlinie verbindet die Werte, der Strich markiert die Auswahl.
+          Bei dichter Folge jedes Bild einzeln über die Tasten prüfen.</p>
+      </details>
+    </section>
+    <footer>Die Prüfung vergleicht Dateibytes und prüft das Format. Sie bestätigt weder
+      die Herkunft noch die Ausführung des Programms.</footer>
+  </main>
+</body>
+</html>

@@ -587,6 +587,37 @@ des Funktionsaufrufs. `stop_qw` enthält die bestätigten Nullwörter ohne
 zusätzlichen Messpunkt. Die Sollwerte sind keine physischen Rückmeldungen.
 Offline prüfen: `python3 -B -m unittest tests.projects.test_cycle_trace`.
 
+### Taktspur als Zeitdiagramm ansehen
+
+1. [Taktspur speichern](#taktspur-nach-stop-speichern) und die **Spur-SHA-256**
+   aus der Zeile „Taktspur gespeichert“ aufbewahren. Nicht die Projekt-SHA
+   oder die Prüfsumme einer erst später vorgefundenen Datei verwenden.
+2. [web/taktspur.html](web/taktspur.html) im lokalen Projektordner **als
+   Datei** öffnen (z. B. in Firefox mit Strg+O). Den Ordner `web/` zusammenlassen.
+   Die Seite benötigt JavaScript und WebCrypto, keinen Server. Sie ist nicht
+   Teil der Online-Bedienung. Keine privaten Spuren hochladen.
+3. **Taktspur wählen** → `speicher.taktspur` bis 512 KiB → die 64 kleinen
+   Hexzeichen der Quittung einfügen → **Spur prüfen**. Ein falscher Hash
+   oder ein widersprüchliches Format lässt das Diagramm leer.
+4. Station und je ein Bit aus IW und Soll-QW wählen. Beim Beispiel
+   `zeitfreigabe.json` mit vier Bildern und 100 ms Solltakt zeigt **S5 · Q2**
+   den Impuls **0 → 1 → 0 → 0**. Mit **−** und **+** oder dem Regler
+   bildweise gehen. Bild 2 zeigt IW 1 und Soll-QW 7. Bei SFC steht zusätzlich
+   der ausgeführte Schritt vor dem Pfeil und sein Folgeschritt dahinter.
+5. **Auswahl löschen** entfernt die Daten aus der Ansicht, nicht die Datei.
+
+Die horizontale Achse zeigt die gespeicherten Scanzeiten. Min, Mittel und
+Max beziehen sich auf die tatsächlichen Startabstände, nicht auf die
+Rechenzeit. Bei nur einem Bild gibt es keinen Abstand. Die Linien verbinden
+Messpunkte, sie belegen keine Zwischenwerte. STOP steht separat und hat
+keinen Zeitstempel. Bei dicht liegenden Punkten zählt die Einzelbildanzeige.
+
+Die Ansicht prüft unter anderem die Taktfenster, die Wortbreiten, das
+STOP-Nullbild und den Zusammenhang von SFC-Schritten. Ohne Originalprogramm
+prüft sie weder die tatsächlichen Übergangsbedingungen noch die Berechnung
+der Sollwerte. Kein Echtheits- oder Hardwarebeleg.
+Offline-Test: `node --test tests/web/taktspur.test.cjs`.
+
 ### Scanfenster von Originalprojekten
 
 Mit `--rust-takt` prüft Rust zusätzlich, ob Start und Bestätigung jedes

@@ -752,6 +752,14 @@ und die Veröffentlichung ohne Ersetzen bei einem Verantwortlichen. Keine
 zweite Zeitbasis und keine zusätzliche FFI pro Scan. Speicherung und
 Rücklesen kosten Zeit und sind in den folgenden Messwerten nicht enthalten.
 
+Die [lokale Diagrammansicht](../README.md#taktspur-als-zeitdiagramm-ansehen)
+bleibt als reiner Dateileser im Browser. [taktspur.js](../web/taktspur.js)
+verwendet WebCrypto für den Quittungsvergleich und die bestehende
+SVG-Darstellung aus [profile-history.js](../web/profile-history.js).
+Kein zweiter SPS-Kern, kein lokaler Dienst und keine native Bibliothek
+für die Anzeige. Eine zusätzliche Rust/Wasm-Schicht würde die Dateiauswahl
+und den DOM-Zugriff hier nicht ersetzen.
+
 ```sh
 MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B -m benchmarks.bench_st_cycle
 ```
