@@ -3417,6 +3417,70 @@ ergänzen; die separate [Rust-Gegenprobe](RUST.md#tof-und-tp-auf-historischen-ei
 muss dann ebenfalls gelingen. Fehlerprobe: im zweiten Aufruf nur `--tp`
 durch `--tof` ersetzen. Erwartet: Exit 1 ohne Ergebniszeilen.
 
+### Timer mit einzelnen Eingangsbildern prüfen
+
+Wenn die nächsten Eingänge noch nicht vorliegen, nimmt
+[`TimerCycle`](../sentinel/monitoring/timer_cycle.py) je Aufruf ein Bild
+entgegen. Der private Kern behält seinen Timerzustand zwischen den Bildern.
+Ein neues Projekt pro Aufruf würde die Zeit immer wieder bei null starten.
+Der Speicheradapter hat **keinen Buszugang** und ist kein Dienst. Für eine
+bestehende Aufzeichnung stattdessen [die Verlaufsprüfung](#einschaltverzögerung-mit-historischen-eingängen-prüfen)
+verwenden: Nur diese prüft die ursprüngliche ST-Rechnung und den Laufbeleg.
+
+Beispiel im Projektordner: S7.I31 wird dreimal hoch abgetastet. Der dritte
+Scan liegt genau auf der Einschaltschwelle von 60 ms.
+
+```sh
+python3 -B - <<'PY'
+from pathlib import Path
+from sentinel.monitoring.timer_cycle import TimerCycle
+
+projekt = Path("examples/einschaltzeit.json").read_bytes()
+kanaele = Path("examples/einschaltzeit.kanaele.json").read_bytes()
+stationen = [{"address": 5, "ident": 23}, {"address": 6, "ident": 23},
+             {"address": 7, "ident": 21}]
+with TimerCycle(projekt, kanaele, kind="TON", master=0, stations=stationen, rounds=3) as probe:
+    for nr, zeit in enumerate((0, 59_999_999, 60_000_000), 1):
+        bild = {5: bytes(2), 6: bytes(2), 7: bytes.fromhex("00000080")}
+        probe.feed(bild, number=nr, now_ns=zeit)
+
+for start, eingang, et, q, sollwort in probe.result():
+    print(start, eingang, et, q, sollwort)
+PY
+```
+
+Erwartet: Start in ns, IN, ET in ms, Q und berechnetes Sollwort für S6.
+Die Zeilen zeigen die abgeschlossenen Rechenrunden **vor** dem STOP.
+
+```text
+0 1 0 0 0
+59999999 1 59 0 0
+60000000 1 60 1 32768
+```
+
+- Genau eine [direkt zugeordnete Strecke](#ausschaltverzögerung-und-impuls-mit-historischen-eingängen-prüfen)
+  auswählen: `kind="TON"`, `"TOF"` oder `"TP"`. Master, Stationen,
+  Reihenfolge und Typen müssen dem separat angegebenen Plan entsprechen.
+  Jede Station benötigt die vollständige Eingangsantwort als `bytes` in
+  Little-Endian-Reihenfolge, auch wenn der Timer ihr Signal nicht nutzt.
+- Ein synchroner Aufrufer, 1 bis 256 Bilder, lückenlos ab Nummer 1.
+  Startzeiten als ganze Nanosekunden von 0 bis 2⁶⁴−1, nicht rückläufig;
+  gleiche Zeiten sind erlaubt. Abstand jeweils unter 300 ms, vom ersten
+  bis zum letzten Start unter 10 s. Das sind Prüfungen der **gelieferten**
+  Zeiten, kein eigener Takt oder Watchdog für ausbleibende Bilder.
+- `feed` liefert keine Prozesswerte. Nach dem letzten Bild sofort STOP:
+  letztes logisches Eingangsbild erhalten, Ausgänge null, Timer und
+  Scanzeit zurückgesetzt. Erst nach regulärem Kontextende ist `result()`
+  lesbar. Den Erfolg des Bildlieferanten noch **im** Kontext prüfen,
+  Fehler nicht verschlucken. Bei Abbruch `probe.stop()` aufrufen.
+  Für einen neuen Versuch eine neue Instanz erstellen.
+- Fehlerprobe: den letzten Start auf `359_999_999` setzen. Der Abstand
+  beträgt genau 300 ms. Erwartet: `Timer-Startabstand oder Gesamtdauer unzulässig.`,
+  keine Ergebniszeilen. Auch ein erst nachgeholter STOP verwirft die Folge.
+  Bei dauerhaftem Resetfehler ist selbst der private STOP nicht bestätigt.
+- [Rust-Variante und Messung](RUST.md#zyklische-timer-einzelbilder).
+  Offline-Tests: `python3 -B -m unittest tests.monitoring.test_timer_cycle`.
+
 ### Eingänge für eine getrennte SFC-Probe verwenden
 
 Mit [`sfc_profile.py --verlauf ST-PROFIL VERLAUF`](SFC.md#historische-eingänge-mit-einer-schrittkette-erproben)

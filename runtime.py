@@ -1634,7 +1634,9 @@ class Runtime:
 
     def confirms_timer(self, name, *, high, start_ns, et, q):
         """Pegel und Zeitursprung getrennt prüfen: Nachlauf und Impuls auch bei IN=0."""
-        if self.mode == "STOP" and self._last_scan_ns is not None:
+        # Die direkte Timerstrecke enthält kein RETAIN. STOP muss das
+        # ursprüngliche Abbild einsetzen, nicht nur dessen sichtbare Werte.
+        if self.mode == "STOP" and (self._last_scan_ns is not None or self._locals is not self._local_initial):
             return False
         if self.mode == "RUN" and self.native_scan_bound:
             from sentinel.native.rust_blocks import BlockImage

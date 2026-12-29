@@ -1037,6 +1037,8 @@ Für eine [TON-Probe mit historischen Mischprofil-Eingängen](docs/PROFIBUS.md#e
 gibt es `profile_replay.py --ton`: Im Beispiel erreicht die Einschaltzeit
 genau bei +150 ms den Sollwert von 60 ms. Mit [`--tof` und `--tp`](docs/PROFIBUS.md#ausschaltverzögerung-und-impuls-mit-historischen-eingängen-prüfen)
 lassen sich Nachlauf und Impulsdauer bei derselben Eingangsfolge vergleichen.
+Für [einzelne Eingangsbilder](docs/PROFIBUS.md#timer-mit-einzelnen-eingangsbildern-prüfen)
+hält der Speicheradapter den Timerzustand bis zum letzten Scan.
 Die Proben ändern weder den ST-Export noch den Busbetrieb.
 
 Alle Bausteine eines Scans verwenden denselben `now_ns`-Zeitpunkt. Timer

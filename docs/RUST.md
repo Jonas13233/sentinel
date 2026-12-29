@@ -2409,6 +2409,65 @@ Für TOF und TP gab es zuvor keine solche Verlaufsprobe. Bei allen drei
 Einzelstrecken dauerte der erzwungene Rust-Lauf länger als der Python-Lauf.
 Kein Pi-, Bus- oder Echtzeitnachweis.
 
+## Zyklische Timer-Einzelbilder
+
+[TimerCycle](PROFIBUS.md#timer-mit-einzelnen-eingangsbildern-prüfen)
+und die vollständige Verlaufsprobe verwenden dieselbe Einzelrunde in
+[`_TimerRun`](../sentinel/monitoring/ton_replay.py). Nach dem lokalen
+Bibliotheksbau im Beispiel zusätzlich
+`from sentinel.native.rust_scan import RustScan` importieren und dem
+Konstruktor `rust_backend=RustScan(force=True)` übergeben. Dann muss
+die native Bindung gelingen. Es gibt keinen Ersatzlauf. Für einen
+Vergleich beide Varianten mit je einem neuen Adapter ausführen.
+
+Der Rust-Kern führt die Timerlogik und BOOL-Zuweisung aus. Python
+prüft die Kanaldatei, die vollständigen Bilder und die Reihenfolge der
+Aufrufe. Vor jedem Folgebild prüft der Adapter den vorherigen Scan mit
+Zeit, E/A, Zähler und Timer einschließlich der nativen Rohbytes erneut.
+Diese Prüfungen benötigen den gehaltenen Zustand der gemeinsamen Runtime.
+STOP muss das anfängliche Timerabbild wieder einsetzen. Eine bloß gleich
+aussehende Projektion eines verbliebenen Rust-Puffers genügt nicht.
+Keine neue ABI und keine Änderung am Busdienst.
+
+```sh
+MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B -m benchmarks.bench_ton_replay --zyklisch
+```
+
+Median in µs pro Folge auf x86-64. Wie beim [bisherigen Vergleich](#ton-auf-historischen-eingängen)
+identische Eingänge und Startzeiten, aber **mit** Prüfung der Kanaldatei,
+Projektaufbau und Planvergleich. Enthalten sind Bindung, Übergabe der
+Bilddaten, alle `Runtime.scan()`-Aufrufe, Prüfungen, STOP und Ergebnis.
+Ohne Dateilesen, ST-Vorphase, Laden der Bibliothek, Wartezeiten oder
+Textausgabe. Vier Blöcke je Spalte, je zweimal vorwärts und rückwärts
+in Tabellenreihenfolge, je Block 200 kurze oder 20 lange Folgen.
+
+| Typ | Bilder | Gesamt Python | Gesamt Rust | Einzeln Python | Einzeln Rust |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| TON | 5 | 185,44 | 263,17 | 215,86 | 312,41 |
+| TON | 256 | 2 549,29 | 4 176,94 | 4 079,77 | 6 571,84 |
+| TOF | 5 | 184,32 | 251,40 | 205,25 | 266,76 |
+| TOF | 256 | 2 237,87 | 3 404,93 | 3 514,13 | 5 741,44 |
+| TP | 5 | 159,11 | 207,67 | 189,99 | 250,64 |
+| TP | 256 | 2 284,48 | 3 563,92 | 3 759,07 | 5 814,98 |
+
+Zur Kontrolle der bisherigen Gesamtfolge derselbe Befehl **ohne**
+`--zyklisch` auf `cc45f41` und dem neuen Stand mit identischer optimierter
+Bibliothek. Hier wie bisher **ohne** Projektaufbau, µs je Folge:
+
+| Typ | Bilder | Python vorher → jetzt | Rust vorher → jetzt |
+| --- | ---: | ---: | ---: |
+| TON | 5 | 66,80 → 73,64 | 112,17 → 132,51 |
+| TON | 256 | 2 061,43 → 2 097,58 | 3 411,22 → 3 424,98 |
+| TOF | 5 | 66,02 → 71,88 | 106,94 → 112,48 |
+| TOF | 256 | 1 868,28 → 2 033,40 | 3 199,11 → 3 390,56 |
+| TP | 5 | 67,31 → 73,44 | 106,67 → 117,35 |
+| TP | 256 | 2 224,59 → 2 375,27 | 3 571,20 → 4 123,10 |
+
+Die bisherigen Gesamtläufe waren hier nach dem Umbau langsamer.
+Die Einzelbildübergabe mit erneuter Zustandsprüfung kostete zusätzlich
+Zeit. Rust war für eine einzelne Timerstrecke in allen Messfällen
+langsamer. Kein Nachweis für Pi, Bus oder Echtzeit.
+
 ## SFC-Schritttabelle
 
 Im [SFC-Simulatorprofil V5](SFC.md) hat ein Schritt höchstens eine Aktion

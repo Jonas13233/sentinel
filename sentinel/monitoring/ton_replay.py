@@ -49,19 +49,6 @@ def _reset(core, name):
             and core.confirms_timer(name, high=False, start_ns=None, et=0, q=False) is True)
 
 
-def _stop(core, name, kind):
-    try:
-        stop_private(core.set_mode, "STOP")
-    finally:
-        if not _reset(core, name):
-            # Nur die Rücksetzung nachholen. Auch bei erfolgreichem zweiten
-            # STOP die Probe verwerfen, keinen Scan wiederholen.
-            stop_private(core.set_mode, "STOP")
-            if not _reset(core, name):
-                raise ScanError(f"{kind}-STOP auch beim zweiten Versuch nicht bestätigt.")
-            raise ScanError(f"{kind}-STOP erst beim zweiten Versuch bestätigt. Probe verworfen.")
-
-
 def _reference(kind, pt, stamp, high, previous, start):
     """Referenz mit absoluter Frist in ns, ohne st_blocks.advance oder natives Abbild."""
     if kind == "TON":
@@ -90,44 +77,96 @@ def _reference(kind, pt, stamp, high, previous, start):
     return start, et, expired if kind == "TON" else not expired
 
 
+class _TimerRun:
+    """Gemeinsame Einzelrunde für ganze Verläufe und den synchronen Speicheradapter."""
+
+    def __init__(self, core, circuit, backend):
+        self.core = core
+        self.circuit = circuit
+        self.native = backend is not None
+        self.high = self.q = False
+        self.et = 0
+        self.stop_attempts = 0
+        self.start = self.stamp = None
+        self.inputs = self.outputs = None
+        if self.native and core.enable_rust_scan(backend) is not True:
+            raise ScanError("Rust-Timer nicht verfügbar. Kein Ersatzlauf.")
+
+    def begin(self):
+        core = self.core
+        if (not _reset(core, self.circuit.name) or type(core.stop_generation) is not int
+                or core.stop_generation != 0 or core.confirms_words(scans=0) is not True
+                or core.native_scan_bound is not self.native):
+            raise ScanError(f"{self.circuit.kind}-Anfangszustand nicht bestätigt.")
+        core.set_mode("RUN", expected_stop_generation=0)
+
+    def confirmed(self, number):
+        core = self.core
+        return (core.native_scan_bound is self.native and core.confirms_run_at(self.stamp) is True
+                and core.confirms_words(inputs=self.inputs, outputs=self.outputs, scans=number) is True
+                and core.confirms_timer(self.circuit.name, high=self.high, start_ns=self.start,
+                                        et=self.et, q=self.q) is True)
+
+    def scan(self, number, stamp, high):
+        core = self.core
+        kind = self.circuit.kind
+        src, bit = self.circuit.source
+        out, mask = self.circuit.output
+        self.inputs = dict.fromkeys(core.addresses, 0)
+        self.inputs[src] = bit if high else 0
+        self.start, self.et, self.q = _reference(kind, self.circuit.pt, stamp, high, self.high, self.start)
+        self.high, self.stamp = high, stamp
+        self.outputs = dict.fromkeys(core.addresses, 0)
+        self.outputs[out] = mask if self.q else 0
+        if core.native_scan_bound is not self.native:
+            raise ScanError(f"{kind}-Kernwahl vor der Übernahme geändert.")
+        actual = core.scan(self.inputs.copy(), now_ns=stamp)
+        if not _same_words(actual, self.outputs) or not self.confirmed(number):
+            raise ScanError(f"{kind}-Runde {number}: Zeit, Timerzustand oder Prozessabbild nicht bestätigt.")
+        return stamp, int(high), self.et, int(self.q), self.circuit.lamp[2] if self.q else 0
+
+    def reset_once(self):
+        if self.stop_attempts >= 2:
+            raise ScanError(f"{self.circuit.kind}-STOP auch beim zweiten Versuch nicht bestätigt.")
+        self.stop_attempts += 1
+        self.core.set_mode("STOP")
+
+    def stop(self):
+        kind = self.circuit.kind
+        try:
+            stop_private(self.reset_once)
+        finally:
+            if not _reset(self.core, self.circuit.name):
+                # Nur die Rücksetzung nachholen. Auch bei erfolgreichem zweiten
+                # STOP die Probe verwerfen, keinen Scan wiederholen.
+                self.reset_once()
+                if not _reset(self.core, self.circuit.name):
+                    raise ScanError(f"{kind}-STOP auch beim zweiten Versuch nicht bestätigt.")
+                raise ScanError(f"{kind}-STOP erst beim zweiten Versuch bestätigt. Probe verworfen.")
+
+    def confirm_stop(self, count):
+        core = self.core
+        if (type(core.stop_generation) is not int or core.stop_generation != 1
+                or core.confirms_words(inputs=self.inputs, scans=count) is not True
+                or core.native_scan_bound is not self.native or not _reset(core, self.circuit.name)):
+            raise ScanError(f"{self.circuit.kind}-STOP oder letztes Eingangsbild nicht bestätigt.")
+
+
 def _run(core, circuit, checked, backend):
-    name, (src, bit), (out, mask), pt, (station, _, contact), (_, _, lamp), kind = circuit
     count = checked.summary.rounds
     if not 1 <= count <= 256 or len(checked.starts) != count or len(checked.images) != count:
-        raise ValueError(f"Unvollständige {kind}-Eingangsfolge.")
-    if backend is not None and core.enable_rust_scan(backend) is not True:
-        raise ScanError("Rust-Timer nicht verfügbar. Kein Ersatzlauf.")
-    if (not _reset(core, name) or type(core.stop_generation) is not int or core.stop_generation != 0
-            or core.confirms_words(scans=0) is not True):
-        raise ScanError(f"{kind}-Anfangszustand nicht bestätigt.")
-    start = None
-    previous = False
+        raise ValueError(f"Unvollständige {circuit.kind}-Eingangsfolge.")
+    run = _TimerRun(core, circuit, backend)
+    station, _, contact = circuit.contact
     samples = []
     try:
-        core.set_mode("RUN", expected_stop_generation=0)
+        run.begin()
         for number, (stamp, image) in enumerate(zip(checked.starts, checked.images), 1):
             high = bool(int.from_bytes(dict(image)[station], "little") & contact)
-            inputs = dict.fromkeys(core.addresses, 0)
-            inputs[src] = bit if high else 0
-            start, et, q = _reference(kind, pt, stamp, high, previous, start)
-            previous = high
-            expected = dict.fromkeys(core.addresses, 0)
-            expected[out] = mask if q else 0
-            native = backend is not None
-            if core.native_scan_bound is not native:
-                raise ScanError(f"{kind}-Kernwahl vor der Übernahme geändert.")
-            actual = core.scan(inputs.copy(), now_ns=stamp)
-            if (not _same_words(actual, expected) or core.native_scan_bound is not native
-                    or core.confirms_run_at(stamp) is not True
-                    or core.confirms_words(inputs=inputs, outputs=expected, scans=number) is not True
-                    or core.confirms_timer(name, high=high, start_ns=start, et=et, q=q) is not True):
-                raise ScanError(f"{kind}-Runde {number}: Zeit, Timerzustand oder Prozessabbild nicht bestätigt.")
-            samples.append((stamp, int(high), et, int(q), lamp if q else 0))
+            samples.append(run.scan(number, stamp, high))
     finally:
-        _stop(core, name, kind)
-    if (type(core.stop_generation) is not int or core.stop_generation != 1
-            or core.confirms_words(inputs=inputs, scans=count) is not True):
-        raise ScanError(f"{kind}-STOP oder letztes Eingangsbild nicht bestätigt.")
+        run.stop()
+    run.confirm_stop(count)
     return tuple(samples)
 
 
