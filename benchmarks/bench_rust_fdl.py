@@ -26,7 +26,7 @@ class FragmentBus(FrameBus):
 
 
 def sample(check, backend, zero=None, diag=None, setup=None, *, bus_type=FrameBus, rounds=2, prepare=None,
-           sfc_paths=None, timer=None):
+           sfc_paths=None, timer=None, prepare_setup=None):
     scan = ProfileScan(encode(), rust_backend=backend)
     if scan.native != (backend is not None):
         raise ValueError("Unerwartete Kernwahl im Vergleich.")
@@ -53,7 +53,10 @@ def sample(check, backend, zero=None, diag=None, setup=None, *, bus_type=FrameBu
             start = perf_counter_ns()
             if prepare is not None:
                 link.dx_plan = dp_shadow._prepare_dx(scan.plan, prepare, zero)
-            trace = link.run(rounds, lambda: False)
+            setup_plan = None
+            if prepare_setup is not None:
+                setup_plan = dp_shadow._prepare_setup(scan.plan, prepare_setup, setup)
+            trace = link.run(rounds, lambda: False, setup_plan=setup_plan)
             elapsed = perf_counter_ns() - start
         finally:
             link.__exit__(None, None, None)
@@ -101,6 +104,51 @@ def compare(bus_type=FrameBus):
           "alle drei / Einrichtung / alle vier")
     for start, label in ((0, "Python-Scan"), (len(variants), "Rust-Scan (erzwungen)")):
         print(label + ": " + " / ".join(f"{median(row):.2f}" for row in times[start:start + len(variants)]))
+
+
+def compare_setup():
+    """Vergleich am selben Speicherbus, jeweils einschließlich der Vorbereitung."""
+    from sentinel.native.rust_fdl import RustSetup, RustSetupPlan
+    from tests.profibus.test_setup_plan import SetupBus, reference
+
+    codec = SetupBus()
+    variants = (None, lambda m, a, ident: reference(codec, m, a, ident), RustSetupPlan())
+    verifier = RustSetup()
+    backend = RustScan(force=True)
+    plan = ProfileScan(encode()).plan
+    pairs = dp_shadow._prepare_setup(plan, variants[1])
+    print("µs nur Vorbereitung für drei Stationen · Speicher-Codec / Rust")
+    for check in (None, verifier):
+        times = [[], []]
+        for i in (0, 1, 1, 0) * 3:
+            encode_pair = variants[i + 1]
+            start = perf_counter_ns()
+            for _ in range(256):
+                if dp_shadow._prepare_setup(plan, encode_pair, check) != pairs:
+                    raise ValueError("Einrichtungspläne weichen voneinander ab.")
+            times[i].append((perf_counter_ns() - start) / 256_000)
+        validation = "Python + Rust" if check else "Python"
+        print(f"Prüfung {validation}: " + " / ".join(f"{median(t):.2f}" for t in times))
+    print("µs je Speicherlauf · je Anfrage / Speicher-Codec in STOP / Rust in STOP")
+    for rounds, repeats in ((2, 32), (64, 8)):
+        expected = sample(None, None, bus_type=SetupBus, rounds=rounds)[1]
+        for scan in (None, backend):
+            for check in (None, verifier):
+                totals = [[], [], []]
+                for order in ("012", "120", "201", "210", "021", "102"):
+                    for i in map(int, order):
+                        total = 0
+                        for _ in range(repeats):
+                            elapsed, result = sample(None, scan, setup=check, bus_type=SetupBus,
+                                                     rounds=rounds, prepare_setup=variants[i])
+                            if result != expected:
+                                raise ValueError("Einrichtungsplan verändert Anfragen oder Rechenrunden.")
+                            total += elapsed
+                        totals[i].append(total / repeats / 1000)
+                label = "Rust erzwungen" if scan else "Python"
+                validation = "Python + Rust" if check else "Python"
+                print(f"{rounds} Runden · Scan {label} · Prüfung {validation}: "
+                      + " / ".join(f"{median(t):.2f}" for t in totals))
 
 
 def compare_plan():
@@ -184,6 +232,7 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--fragments", action="store_true", help="Antworten byteweise liefern")
     mode.add_argument("--dx-plan", action="store_true", help="Null-DX mit und ohne Vorberechnung vergleichen")
+    mode.add_argument("--setup-plan", action="store_true", help="Vorbereitung von Set_Prm und Chk_Cfg vergleichen")
     mode.add_argument("--sfc", action="store_true", help="Nullversuch mit und ohne SFC-Nebenrechnung vergleichen")
     mode.add_argument("--timer", choices=("TON", "TOF", "TP"), help="Nullversuch mit und ohne Timer vergleichen")
     args = parser.parse_args()
@@ -191,5 +240,7 @@ if __name__ == "__main__":
         compare_companion(args.timer or "SFC")
     elif args.dx_plan:
         compare_plan()
+    elif args.setup_plan:
+        compare_setup()
     else:
         compare(FragmentBus if args.fragments else FrameBus)

@@ -720,7 +720,10 @@ kann Rust alle Nulltelegramme bereits im STOP vorbereiten. Ohne Port
 lässt sich der Plan ohne Buszugriff prüfen.
 Auch [Parametrierung und Konfiguration](docs/PROFIBUS.md#parametrierung-und-konfiguration-vor-dem-schreiben-prüfen)
 werden vor der Übergabe geprüft, mit `--rust-setup` zusätzlich in Rust.
-Eine Kurzquittung muss als einzelnes Byte `E5` empfangen worden sein.
+Mit [`--rust-setup-plan`](docs/PROFIBUS.md#einrichtungsaufträge-in-stop-vorbereiten)
+kann Rust beide Aufträge in STOP vorbereiten. Die Prüfung vor dem
+Schreiben bleibt Pflicht. Eine Kurzquittung muss als einzelnes Byte
+`E5` empfangen worden sein.
 
 Mit [Symbolprojekt und Kanaldatei](docs/PROFIBUS.md#symbolisches-st-als-mischprofil-exportieren)
 lässt sich ein neues Mischprofil offline erzeugen. Das Beispiel übersetzt

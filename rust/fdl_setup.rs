@@ -1,4 +1,4 @@
-//! Nur Prüfung der beiden Einrichtungsaufträge im Mischprofil. Keine E/A.
+//! Prüfung und optionale Vorbereitung der Einrichtungsaufträge im Mischprofil. Keine E/A.
 
 fn valid(raw: &[u8], master: u32, station: u32, fc: u32, dsap: u32, ident: u32) -> bool {
     if master > 125 || station > 125 || master == station || !matches!(fc, 0x6d | 0x5d | 0x7d) {
@@ -58,9 +58,111 @@ pub unsafe extern "C" fn sentinel_fdl_setup_v1(
     u32::from(valid(raw, master, station, fc, dsap, ident))
 }
 
+/// Erst nach zwei bestätigten Diagnoserunden verwendbar: Set_Prm (7D)
+/// und nach dessen SC Chk_Cfg (5D). Keine anderen FC- oder DU-Varianten.
+///
+/// # Safety
+/// Ist dst nicht null und len gleich 36, müssen 36 Bytes während des
+/// Aufrufs exklusiv beschreibbar sein. Bei Fehler keine Ausgabe.
+#[no_mangle]
+pub unsafe extern "C" fn sentinel_fdl_setup_plan_v1(
+    master: u32,
+    station: u32,
+    ident: u32,
+    dst: *mut u8,
+    len: usize,
+) -> usize {
+    if dst.is_null() || len != 36 || master > 125 || station > 125 || master == station {
+        return 0;
+    }
+    let cfg = match ident {
+        0x0017 => [0x21, 0x11],
+        0x0015 => [0x00, 0x13],
+        _ => return 0,
+    };
+    let da = 0x80 | station as u8;
+    let sa = 0x80 | master as u8;
+    let mut block = [0u8; 36];
+    let (prm, config) = block.split_at_mut(23);
+    // Gruppe und fünf Parameterbytes bleiben null.
+    prm[..15].copy_from_slice(&[
+        0x68,
+        17,
+        17,
+        0x68,
+        da,
+        sa,
+        0x7d,
+        61,
+        62,
+        0x88,
+        100,
+        1,
+        30,
+        0,
+        ident as u8,
+    ]);
+    config[..11].copy_from_slice(&[0x68, 7, 7, 0x68, da, sa, 0x5d, 62, 62, cfg[0], cfg[1]]);
+    for frame in [prm, config] {
+        let end = frame.len() - 2;
+        frame[end] = frame[4..end].iter().copied().fold(0u8, u8::wrapping_add);
+        frame[end + 1] = 0x16;
+    }
+    unsafe { std::ptr::copy_nonoverlapping(block.as_ptr(), dst, block.len()) };
+    len
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn setup_plan_all_addresses_and_identifiers() {
+        let mut block = [0; 36];
+        for m in 0..=125 {
+            for s in 0..=125 {
+                for id in [21, 23] {
+                    let n = unsafe { sentinel_fdl_setup_plan_v1(m, s, id, block.as_mut_ptr(), 36) };
+                    if m == s {
+                        assert_eq!(n, 0);
+                    } else {
+                        assert_eq!(n, 36);
+                        assert!(valid(&block[..23], m, s, 0x7d, 61, id));
+                        assert!(valid(&block[23..], m, s, 0x5d, 62, id));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn setup_plan_no_partial_or_wrapped_output() {
+        let mut dst = [0xa5; 38];
+        let ptr = dst[1..].as_mut_ptr();
+        for n in 0..=37 {
+            if n != 36 {
+                assert_eq!(unsafe { sentinel_fdl_setup_plan_v1(0, 1, 23, ptr, n) }, 0);
+            }
+        }
+        for (m, s, id) in [
+            (0, 0, 21),
+            (126, 1, 23),
+            (0, 126, 21),
+            (0, 257, 21),
+            (0, 1, 22),
+            (0, 1, 65559),
+            (u32::MAX, 1, 23),
+        ] {
+            assert_eq!(unsafe { sentinel_fdl_setup_plan_v1(m, s, id, ptr, 36) }, 0);
+        }
+        assert_eq!(
+            unsafe { sentinel_fdl_setup_plan_v1(0, 1, 23, std::ptr::null_mut(), 36) },
+            0
+        );
+        assert_eq!(dst, [0xa5; 38]);
+        assert_eq!(unsafe { sentinel_fdl_setup_plan_v1(0, 1, 23, ptr, 36) }, 36);
+        assert_eq!((dst[0], dst[37]), (0xa5, 0xa5));
+    }
 
     #[test]
     fn exact_setup_and_single_bit_errors() {

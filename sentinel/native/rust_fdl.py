@@ -1,4 +1,4 @@
-"""Optionale FDL-Prüfungen und Null-DX-Vorbereitung ohne Transport."""
+"""Optionale FDL-Prüfungen und Vorbereitung von Einrichtung und Null-DX ohne Transport."""
 
 import ctypes
 
@@ -50,6 +50,31 @@ class RustSetup:
             return False
         result = self._execute(raw, len(raw), master, station, fc, dsap, ident)
         return type(result) is int and result == 1
+
+
+class RustSetupPlan:
+    """Ein festes Set_Prm/Chk_Cfg-Paar je Station. Kein Zugriff auf den Bus."""
+
+    def __init__(self):
+        from sentinel.native.rust_scan import LIBRARY
+
+        try:
+            self._lib = ctypes.CDLL(str(LIBRARY))
+            self._execute = self._lib.sentinel_fdl_setup_plan_v1
+            self._execute.argtypes = [ctypes.c_uint32] * 3 + [ctypes.POINTER(ctypes.c_ubyte), ctypes.c_size_t]
+            self._execute.restype = ctypes.c_size_t
+        except (OSError, AttributeError) as exc:
+            raise ValueError("Rust-Einrichtungsplan nicht verfügbar. libsentinel_scan.so neu bauen.") from exc
+
+    def __call__(self, master, station, ident):
+        if (any(type(a) is not int or not 0 <= a <= 125 for a in (master, station))
+                or master == station or type(ident) is not int or ident not in (21, 23)):
+            raise ValueError("Ungültige Adresse oder Identnummer für den Rust-Einrichtungsplan.")
+        buffer = (ctypes.c_ubyte * 36)()
+        result = self._execute(master, station, ident, buffer, len(buffer))
+        if type(result) is not int or result != len(buffer):
+            raise ValueError("Rust-Einrichtungsplan unvollständig.")
+        return bytes(buffer)
 
 
 class RustDXPlan:

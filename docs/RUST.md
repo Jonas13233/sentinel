@@ -1370,6 +1370,75 @@ Rust-Gegenprüfung lag beim Python-Scan nahezu gleichauf, beim Rust-Scan
 war sie langsamer. Kein Beschleunigungsnachweis. Die Änderungen liegen
 außerhalb von `Runtime.scan()`. Keine Pi-, Bus- oder Echtzeitmessung.
 
+## Vorbereitete Einrichtungsaufträge
+
+[`--rust-setup-plan`](PROFIBUS.md#einrichtungsaufträge-in-stop-vorbereiten)
+nutzt `rust/fdl_setup.rs:sentinel_fdl_setup_plan_v1`. Pro Station ein
+Aufruf mit Master, Adresse, Identnummer (je `u32`), Zielzeiger und
+Länge (`usize`). Nur 36 beschreibbare Bytes, verschiedene Adressen
+0–125 und die beiden bekannten Typen sind zulässig. Ergebnis: 36 für
+das vollständige Paar (23 + 13 Bytes), sonst 0 ohne Teilausgabe.
+Keine freie Nutzlast und keine E/A in Rust.
+
+`RustSetupPlan` kopiert das Ergebnis in unveränderliche Bytes.
+`dp_shadow._prepare_setup` prüft beide Teile mit `_SetupRequest` und
+bindet sie an Station, Dienst und FC. Die zwei Diagnosen je Station
+verwenden `6D` und `5D`, die Einrichtung `7D` und `5D`, die
+Bereitschaftsdiagnose `7D`. Die erste Nullrunde beginnt bei `5D`,
+die Abschlussrunden nach dem FC-Reset bei `6D`. Die Auswahl erfolgt
+erst durch das aktuelle Steuerfeld in `_exchange`. Python behält den
+Quittungszustand, die erneute Byteprüfung, Fristen, STOP und die
+einzige Schreibstelle. Nur dieser Pfad kennt den aktuellen Buszustand.
+Der optionale Rust-Prüfer bleibt unabhängig vom Erzeuger wählbar.
+
+```sh
+python3 -B -m unittest tests.profibus.test_setup_plan tests.profibus.test_fdl_setup
+MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B -m benchmarks.bench_rust_fdl --setup-plan
+```
+
+Nach dem lokalen Bau: 126 × 125 Adresspaare × zwei Typen × zwei
+Dienste = **63.000 Rahmen** bytegleich zum Speicher-Codec und von
+beiden Prüfern bestätigt. Geprüft wurden auch manipulierte Bytes mit
+angepasster FCS, fehlende oder doppelte Kurzquittung, falsche FC-Auswahl,
+STOP und Fristüberschreitung vor jedem der beiden Aufträge.
+Zwei Rechenrunden am Speicherbus: weiterhin neun Diagnosen, sechs
+Einrichtungsaufträge, 18 Null-DX. Bei Dienst-STOP nach der ersten
+Rechenrunde 15 Null-DX, kein Beleg, Startsperre bleibt bestehen.
+Die Bibliothek aus `37d9e2a` erlaubte weiter `--rust-setup --rust-dx-plan`,
+aber nicht die neue Option. Kein Test mit installiertem pyprofibus.
+
+Linux x86-64, Python 3.14.10, rustc 1.100.1, `-O -C codegen-units=1`.
+Nur Vorbereitung für drei Stationen inklusive Prüfung und Planvergleich
+(Speicher-Codec → Rust, Median der sechs Blockmittel je 256 Pläne,
+Reihenfolge ABBA dreimal): **31,95 → 14,20 µs** mit Python-Prüfung,
+**46,20 → 27,44 µs** mit zusätzlicher Rust-Prüfung.
+
+Gesamter Speicherlauf in µs: identischer Speicherbus und kontrollierte
+Zeit, alle sechs Reihenfolgen, Median der Blockmittel aus je 32 Läufen
+bei zwei bzw. acht Läufen bei 64 Runden. Einschließlich etwaiger
+Vorbereitung, Einrichtung, Datenübergabe, vollständiger `Runtime.scan()`-
+Aufrufe, Aufzeichnung, STOP und Abschlussrunden. Ohne Projektaufbau,
+Bibliotheksladen, Bedienung, Schließen und Bericht. Jeder Lauf muss
+dieselben Anfragen, Zeitabstände und Rechenergebnisse liefern.
+
+| Runden | Scan | Einrichtungsprüfung | je Anfrage | Speicher-Codec in STOP | Rust in STOP |
+|---:|---|---|---:|---:|---:|
+| 2 | Python | Python | 1258,44 | 1250,66 | 1256,55 |
+| 2 | Python | Python + Rust | 1416,01 | 1298,97 | 1421,12 |
+| 2 | Rust erzwungen | Python | 1539,21 | 1496,92 | 1619,31 |
+| 2 | Rust erzwungen | Python + Rust | 1259,76 | 1384,80 | 1295,54 |
+| 64 | Python | Python | 9652,16 | 9740,02 | 9676,63 |
+| 64 | Python | Python + Rust | 9667,57 | 9643,78 | 9716,73 |
+| 64 | Rust erzwungen | Python | 9932,10 | 10029,47 | 9938,84 |
+| 64 | Rust erzwungen | Python + Rust | 9972,59 | 9997,01 | 10116,32 |
+
+Die Rust-Vorbereitung allein war schneller als das Vorbereiten mit dem
+Speicher-Codec. Jeder Auftrag wird aber nur einmal gebraucht und bei
+Vorbereitung zweimal geprüft. Gegenüber der Erzeugung je Anfrage waren
+sieben der acht Gesamtwerte höher; auch die Richtung kleiner Unterschiede
+schwankte zwischen Läufen. Kein belastbarer Geschwindigkeitsgewinn für
+den Gesamtlauf und keine Pi-, Bus- oder Echtzeitaussage.
+
 ## Diagnoseanforderungen
 
 `dp_diagnosis.MixedDiagnosticLink` bindet die Anforderung vor dem Aufruf

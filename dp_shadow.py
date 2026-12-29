@@ -73,6 +73,41 @@ class _SetupRequest(NamedTuple):
         return True
 
 
+def _prepare_setup(plan, encode, check=None):
+    """Je Station ein festes Paar nach zwei erfolgreichen Diagnoserunden."""
+    frames = {}
+    for address, layout in plan.stations:
+        try:
+            block = encode(plan.master, address, layout.ident)
+        except Exception as exc:
+            raise WireError(f"S{address}: Rust-Einrichtungsplan konnte nicht erstellt werden.") from exc
+        if type(block) is not bytes or len(block) != 36:
+            raise WireError(f"S{address}: Rust-Einrichtungsplan unvollständig.")
+        for dsap, fc, raw in ((61, 0x7D, block[:23]), (62, 0x5D, block[23:])):
+            expected = _SetupRequest(address, plan.master, fc, dsap, layout, check)
+            if expected.accepts(raw) is not True:
+                raise WireError(f"S{address}: Rust-Einrichtungsplan widerspricht {expected.service}.")
+            frames[address, dsap, fc] = raw
+    return MappingProxyType(frames)
+
+
+class _PlannedSetup:
+    """Nur der aktuelle FC aus _exchange kann den vorbereiteten Auftrag auswählen."""
+
+    __slots__ = ("da", "fc", "_dsap", "_frames")
+
+    def __init__(self, expected, frames):
+        self.da = expected.da
+        self._dsap = expected.dsap
+        self._frames = frames
+
+    def toFdlTelegram(self):
+        return self
+
+    def getRawData(self):
+        return self._frames[self.da, self._dsap, self.fc]
+
+
 class _ZeroDX(NamedTuple):
     """Erwartung aus dem bestätigten Plan, nicht aus dem Bibliotheksobjekt."""
 
@@ -268,24 +303,30 @@ class _ShadowLink(MixedDiagnosticLink):
             raise WireError(f"S{expected.da}: Kurzquittung fehlt.")
         self._accepted(expected)
 
-    def _configure(self, address, layout):
+    def _configure(self, address, layout, setup_plan):
         if type(address) is not int or (address, layout) not in self._plan.stations:
             raise WireError("Einrichtungsziel nicht im Prüfplan.")
         dp = self._dp
         expected = _SetupRequest(address, self._plan.master, self._fc.get(address, 0x6D),
                                  61, layout, self.setup_check)
-        prm = dp.DpTelegram_SetPrm_Req(address, self._master)
-        prm.identNumber = layout.ident
-        prm.stationStatus |= prm.STA_WD
-        prm.wdFact1, prm.wdFact2, prm.minTSDR = 100, 1, 30
-        prm.addUserPrmData(bytes(5))
+        if setup_plan is None:
+            prm = dp.DpTelegram_SetPrm_Req(address, self._master)
+            prm.identNumber = layout.ident
+            prm.stationStatus |= prm.STA_WD
+            prm.wdFact1, prm.wdFact2, prm.minTSDR = 100, 1, 30
+            prm.addUserPrmData(bytes(5))
+        else:
+            prm = _PlannedSetup(expected, setup_plan)
         self._ack(prm, expected)
         self._guard()
         expected = _SetupRequest(address, self._plan.master, self._fc.get(address, 0x6D),
                                  62, layout, self.setup_check)
-        cfg = dp.DpTelegram_ChkCfg_Req(address, self._master)
-        for value in layout.config:
-            cfg.addCfgDataElement(dp.DpCfgDataElement(value))
+        if setup_plan is None:
+            cfg = dp.DpTelegram_ChkCfg_Req(address, self._master)
+            for value in layout.config:
+                cfg.addCfgDataElement(dp.DpCfgDataElement(value))
+        else:
+            cfg = _PlannedSetup(expected, setup_plan)
         self._ack(cfg, expected)
 
     def _frames(self, raw, address):
@@ -473,7 +514,7 @@ class _ShadowLink(MixedDiagnosticLink):
         if self._ending:
             self._guard()
 
-    def run(self, rounds, cancel):
+    def run(self, rounds, cancel, *, setup_plan=None):
         with self._exclusive():
             self._open()
             generation = self._scan.stop_generation
@@ -509,7 +550,7 @@ class _ShadowLink(MixedDiagnosticLink):
                     if self._progress is not None:
                         self._progress.phase(f"{phase} · S{address}")
                     configuring = address
-                    self._configure(address, layout)
+                    self._configure(address, layout, setup_plan)
                     self._verify(address, layout, ready=True)
                     # Ident, Bindung und Watchdog stimmen. Auch bei STOP im
                     # Empfang die bisherigen Abschluss-Nullversuche erhalten,
@@ -583,7 +624,7 @@ class _ShadowLink(MixedDiagnosticLink):
 
 def _run(port, scan, rounds, *, events=None, service=False, diagnosis=None, fdl=None,
          zero=None, diag_request=None, setup=None, terminal=None, finish=None, status_fd=None,
-         engineering=None, dx_plan=None, status_revision=None, companion=None):
+         engineering=None, dx_plan=None, status_revision=None, companion=None, setup_plan=None):
     if (service != (terminal is not None) or (status_fd is not None and not service)
             or (companion is not None and not service)
             or (status_revision is not None and status_fd is None)
@@ -624,7 +665,7 @@ def _run(port, scan, rounds, *, events=None, service=False, diagnosis=None, fdl=
             link.setup_check = setup
             link._open_cancel = cancel
             with link:
-                return link.run(rounds, cancel)
+                return link.run(rounds, cancel, setup_plan=setup_plan)
 
     with shadow_lock.restart_lock() as arm:
         previous = {}
@@ -702,6 +743,8 @@ def main(argv=None):
                         help="Serialisierte Slave_Diag-Anfragen zusätzlich mit Rust prüfen")
     parser.add_argument("--rust-setup", action="store_true",
                         help="Set_Prm und Chk_Cfg vor der Übergabe zusätzlich mit Rust prüfen")
+    parser.add_argument("--rust-setup-plan", action="count", default=0,
+                        help="Set_Prm und Chk_Cfg vor dem Start in STOP mit Rust vorbereiten")
     parser.add_argument("--rust-zero-dx", action="store_true",
                         help="Serialisierte Data_Exchange-Nullanforderungen zusätzlich mit Rust prüfen")
     parser.add_argument("--rust-dx-plan", action="count", default=0,
@@ -712,6 +755,8 @@ def main(argv=None):
                 or len(args.revisionsbeleg[0]) != 64
                 or any(c not in "0123456789abcdef" for c in args.revisionsbeleg[0])):
             parser.error("--revisionsbeleg einmal mit 64 kleinen Hexzeichen, --service und --runden-pruefsumme.")
+    if args.rust_setup_plan > 1:
+        parser.error("--rust-setup-plan nur einmal angeben.")
     if args.rust_dx_plan > 1:
         parser.error("--rust-dx-plan nur einmal angeben.")
     active = args.port is not None or args.rounds is not None
@@ -798,6 +843,11 @@ def main(argv=None):
         output(f"Profil SHA-256: {digest} · Scankern: {'Rust' if scan.native else 'Python'}")
         if backend is not None:
             output("Eingangsdekodierung: " + ("Rust" if scan.native_inputs else "Python"))
+        setup_plan = None
+        if args.rust_setup_plan:
+            from sentinel.native.rust_fdl import RustSetupPlan
+            setup_plan = _prepare_setup(scan.plan, RustSetupPlan(), setup)
+            output(f"Rust-Einrichtungsplan · {len(setup_plan)} Aufträge vorbereitet und geprüft.")
         dx_plan = None
         if args.rust_dx_plan:
             from sentinel.native.rust_fdl import RustDXPlan
@@ -866,6 +916,8 @@ def main(argv=None):
                 output(f"Serverreferenz Datei SHA-256: {source_hash} · Plan und ST SHA-256: {plan_hash}")
                 output("Nur für diesen Versuch. Kein Bedienweg zum Dienst. Abfrage im Browser separat starten.")
                 key += f" ENGINEERING-{web_port}-{source_hash[:12]}"
+        if args.rust_setup_plan:
+            key += " RUST-SETUP"
         if args.rust_dx_plan:
             key += " RUST-DX"
         if binding:
@@ -921,7 +973,8 @@ def main(argv=None):
                 port, scan, rounds, events=events, service=args.service, terminal=terminal,
                 diagnosis=diagnosis, fdl=fdl, zero=zero, diag_request=diag_request, setup=setup,
                 finish=finish, status_fd=status_fd, engineering=engineering, dx_plan=dx_plan,
-                status_revision=binding if args.stand_revision else None, companion=companion)
+                status_revision=binding if args.stand_revision else None, companion=companion,
+                setup_plan=setup_plan)
         except (Exception, KeyboardInterrupt, SystemExit) as exc:
             events.failed(exc)
             print(events.report(), file=sys.stderr)

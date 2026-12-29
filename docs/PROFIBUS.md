@@ -480,6 +480,42 @@ noch die Wirksamkeit der Parameter. Die anschließende Diagnose und die
 unabhängige Abschaltung bleiben erforderlich. Kein neuer Sendeweg,
 keine Änderung am festen DPM1-Runner oder Live-Prüfstand.
 
+### Einrichtungsaufträge in STOP vorbereiten
+
+`--rust-setup-plan` bereitet für jede Station genau ein `Set_Prm` und ein
+`Chk_Cfg` vor. Das ist etwas anderes als `--rust-setup`: Diese Option
+**prüft** die Bytes zusätzlich in Rust, erzeugt sie aber nicht. Beide
+Optionen lassen sich einzeln oder zusammen verwenden. Ohne Planoption
+bleibt der bisherige DP-Codec für die Erzeugung zuständig.
+
+Nach dem [lokalen Bau](RUST.md#vorbereitete-einrichtungsaufträge) ohne Port:
+
+```sh
+python3 -B dp_shadow.py examples/mischprofil.shadow.json --rust-setup-plan
+python3 -B dp_shadow.py examples/mischprofil.shadow.json --rust-setup-plan --rust-setup
+```
+
+Beide Aufrufe melden **Rust-Einrichtungsplan · 6 Aufträge vorbereitet und
+geprüft.** und **Nur Plananzeige. Kein Adapter geöffnet.** Die sechs
+Vorlagen sind keine Sendungen. Eine doppelte Angabe von
+`--rust-setup-plan` ist ein Aufruffehler (Exit 2). Fehlt die neue
+Bibliotheksfunktion oder stimmt auch nur ein Auftrag nicht, kommt es
+weder zum Startdialog noch zum Öffnen des Adapters.
+
+Im [gesondert freizugebenden Nullversuch](#begrenzter-mischprofil-prüflauf)
+ergänzt die Planoption die einmalige Bestätigung um `RUST-SETUP`, bei
+Kombination vor `RUST-DX`. Sie erweitert keine Freigabe. Erst nach zwei
+erfolgreichen Diagnoserunden passt das Steuerfeld der Station zu
+`Set_Prm` (hex `7D`). Erst nach dessen Kurzquittung passt es zu
+`Chk_Cfg` (hex `5D`). Die Vorlagen schalten kein Steuerfeld weiter.
+
+Python prüft die Bytes sowohl beim Vorbereiten als auch unmittelbar
+vor der Übergabe. `--rust-setup` ergänzt an beiden Stellen die zweite
+Prüfung. Bei Abweichung gibt es keinen Ersatzversuch mit dem bisherigen
+Codec. Es gelten dieselben STOP-, Zeit-, Empfangs- und Abschlussregeln
+wie [ohne Plan](#parametrierung-und-konfiguration-vor-dem-schreiben-prüfen).
+Für den übrigen Busdialog ist der DP-Treiber weiterhin nötig.
+
 ### Nullanforderungen im Mischprofil prüfen
 
 Vor jedem `Data_Exchange` prüft `dp_shadow.py` die tatsächlich serialisierten
@@ -539,7 +575,7 @@ mit dem Rust-Prüfer. Sie ersetzt nicht die Python-Pflichtprüfung.
   nicht benutzte. Fehlt das neue Bibliothekssymbol oder ist der Plan
   fehlerhaft, gibt es keinen Startdialog und keinen Adapterzugriff.
 - Für einen **separat freigegebenen** Nullversuch ergänzt die Wahl die
-  einmalige Bestätigungszeile unmittelbar vor dem Zufallswert um
+  einmalige Bestätigungszeile um
   `RUST-DX`, auch in der RAM-Konsole und im Vordergrunddienst. Alle
   [Voraussetzungen und Grenzen](#begrenzter-mischprofil-prüflauf)
   bleiben bestehen. Die Option allein startet nichts.
