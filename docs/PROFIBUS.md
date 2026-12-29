@@ -1652,6 +1652,65 @@ Programme können trotz `--rust-scan` den Python-Kern verwenden. Übersetzung,
 Dateiprüfung und Übernahme teilen sich bewusst den bestehenden Python-Prüfweg
 außerhalb des Zyklus. Es gibt keinen zweiten, abweichenden Paketparser.
 
+### Symbolische Signalprobe im RAM
+
+Mit `v2-probe` lässt sich ein einzelnes künstliches Eingangsbild an der
+V2-Quelle und am **tatsächlich übernommenen** ST-Ziel vergleichen. Das
+funktioniert in der STOP-Konsole nach der Übernahme aus dem Paketordner,
+aus einer V2-Revision oder über den lokalen Projektkanal. Die vorherige
+Übernahme muss vollständig bestätigt sein. Kein Dateipfad, kein Busstart,
+kein Schreiben von Ausgängen. Ein Einzelprofil, KOP oder FUP genügt nicht.
+
+Beispiel mit dem [Paket aus dem vorherigen Abschnitt](#v2-paket-in-der-stop-konsole):
+vor `ende` die folgenden Befehle einzeln eingeben. `ID` jeweils durch die
+32-stellige RAM-ID aus `stand` ersetzen, nicht durch den Übernahmecode.
+
+```text
+stand
+v2-probe ID -
+v2-probe ID Start
+v2-probe ID -
+```
+
+| Aktive Quelle | S7 Eingangsbytes | Lampe (S5.Q0 → S6.Q15) | S6 Soll-QW |
+| --- | --- | ---: | ---: |
+| keine | 00000000 | 0 | 0 |
+| Start (S5.I0 → S7.I31) | 00000080 | 1 | 32768 |
+| keine | 00000000 | 0 | 0 |
+
+S7 hat **keinen Ausgang**. Die Eingangsbytes stehen in Übertragungsreihenfolge
+(niederwertiges Byte zuerst). `-` setzt nur alle künstlichen Eingänge auf 0.
+Eine Negation kann dann trotzdem ein Sollbit setzen; die Konsole warnt.
+Die Werte im Bericht sind aus dem Rechenschritt vor STOP, keine tatsächlichen
+Ausgänge oder physischen Rückmeldungen. Kein Pegel bleibt für die nächste Probe gesetzt.
+
+- Namen wie in der Zuordnung schreiben, einzeln durch genau ein Leerzeichen
+  trennen. Nur ausdrücklich zugeordnete Eingänge, jeweils einmal. Alle
+  nicht genannten Eingänge sind 0. Ohne Liste keine Probe.
+- Bei langen Namen darf in der Konsole statt des Namens `@<Quellkanal>`
+  stehen: `v2-probe ID @S5.I0` entspricht hier `v2-probe ID Start`.
+  Nur die exakte Schreibweise der **Quelle** aus der Zuordnung ist zulässig,
+  nicht etwa der Zielkanal `@S7.I31`. Name und Kurzform desselben Signals
+  zählen als Duplikat. Die Grenze von 4096 Zeichen einschließlich Zeilenende
+  bleibt bestehen; überlange oder unvollständige Zeilen beenden die Sitzung.
+- Ein offenes Angebot wird verworfen und die Probe abgelehnt. Nach einem
+  RAM-Wechsel mit `stand` neu abgleichen. Eine abgelehnte Probe installiert
+  nichts. Zum Prüfen kompletter Zielbytes bleibt `probe ID S…:HEX …` getrennt.
+- Die Auswahl prüft Paket und Nullbild erneut aus RAM. Erst nach Abgleich
+  der Zielbytes, Exportprüfsumme, Stationsfolge und Anweisungen folgen der
+  Quell- und Zielscan. Bestätigt werden die übernommenen Wörter, genau ein
+  RUN-Scan je Prüfkern und abschließend STOP mit letztem Eingang und Q=0.
+  Bei Abweichung gibt es kein bestätigtes Ergebnis. Nur einen vollständig
+  ausgegebenen Bericht einschließlich letzter Prüfzeile verwenden.
+- `Signalprobe SHA-256` entspricht `sample_sha256` aus
+  `/api/profile-map-probe` für dieselbe Übersetzung und dieselben aktiven
+  **Symbolnamen in derselben Reihenfolge**. Kurzformen werden vorher aufgelöst.
+  Die Prüfsumme bindet das Rechenbild, nicht RAM-ID, Herkunft oder Hardware.
+  Auch ein Treffer für ein Bild beweist keine Gleichheit für alle Bilder.
+
+Offline prüfen: `python3 -B -m unittest tests.projects.test_profile_probe tests.projects.test_profile_transfer`.
+Für die nativen Fälle siehe [Kernwahl und Messung](RUST.md#v2-signalprobe-aus-dem-ram).
+
 ### Eine V2-Revision über einen eigenen Projektkanal empfangen
 
 Für die **lokale Übergabe zwischen zwei Prozessen** gibt es eine eigene

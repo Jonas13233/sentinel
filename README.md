@@ -748,6 +748,10 @@ erkennt ausgelassene und zusätzliche Scans auch bei unveränderten Wörtern.
 Diese STOP-Konsole kann keinen Buslauf starten.
 Die [32-Bit-Probe](docs/PROFIBUS.md#32-eingänge-offline-nachrechnen) zeigt die
 Bytefolge und die berechneten Wörter mit und ohne Rust-Dekodierung.
+Mit der RAM-ID aus `stand` kannst du am [installierten V2-Paket](docs/PROFIBUS.md#symbolische-signalprobe-im-ram)
+`v2-probe ID -`, `v2-probe ID Start`, `v2-probe ID -` eingeben. Im Beispiel
+berechnen Quelle und Ziel für `Lampe` dieselbe Folge (S6 Soll-QW **0 → 32768 → 0**).
+Das ist eine Rechenprobe ohne Buszugriff und keine Rückmeldung vom Schütz.
 Nur bei einem V2-Paket liefert `stand` die Zeile `SENTINEL-MISCHPAKET`.
 Nach der Übersetzungsvorschau lassen sich damit [Projekt, Kanaldatei und
 Ziel getrennt vergleichen](docs/PROFIBUS.md#v2-paket-im-browser-vergleichen).

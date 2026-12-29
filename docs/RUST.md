@@ -640,6 +640,49 @@ sein. Im STOP läuft auch bei gebundenem Rust-Kern keine ST-Berechnung.
 Für dieses kleine Programm ist erzwungenes Rust in RUN langsamer.
 Keine Aussage über Pi, PROFIBUS oder Echtzeit.
 
+## V2-Signalprobe aus dem RAM
+
+Für [v2-probe](PROFIBUS.md#symbolische-signalprobe-im-ram) prüft
+`sentinel/projects/profile_console.py` den installierten Stand einschließlich
+seiner ursprünglichen Paketbytes. `profile_map.probe_package` übersetzt die
+Quelle unabhängig neu und kompiliert das tatsächliche Ziel aus den
+übernommenen Profilbytes. `dp_profile.ProfileScan` vergleicht Plan und
+Anweisungen bereits vor der optionalen nativen Bindung. Die HTTP-Probe
+und die Konsole verwenden dieselbe Bildprüfung und STOP-Freigabe.
+
+Die V2-Quelle bleibt eine unabhängige Python-Referenz. Nur für das RAM-Ziel
+gilt die mit dem Paket übernommene Kernwahl (`--rust-scan`). Bei hinreichend
+großen Plänen verarbeitet die aktuelle Bibliothek die Eingangsbytes und
+BOOL-Anweisungen mit `sentinel_dp_scan_v1`. Nullbild und DP-Prüfmuster bei
+der Bindung sind keine übernommenen RUN-Scans. Ein nativer Ausführungsfehler
+führt nicht zu einer Wiederholung in Python. Dialog, Validierung und
+Prüfsumme bleiben beim vorhandenen Python-Paketprüfer: keine zweite
+Implementierung der Projektregeln und keine neue ABI.
+
+**Kosten eines vollständigen Befehls**, nicht eines laufenden SPS-Zyklus.
+Linux x86-64, CPU 3, Python 3.14.10, rustc 1.100.1, `-O -C codegen-units=1`.
+Median in µs inklusive RAM-Abgleich, Neuübersetzung, Bindung, Scans mit
+Datenübergabe, STOP, Prüfsumme und Textaufbereitung, ohne Terminal-I/O:
+
+| V2-Paket | Python | Automatik | Rust erzwungen (nur Test) |
+| --- | ---: | ---: | ---: |
+| Start → Lampe | 374,68 | 382,33 (Python) | 421,29 |
+| 32 Signalpaare | 1828,53 | 1885,15 (Rust) | 1891,37 |
+
+Reproduktion: `tests.projects.test_profile_package.PackageTests.setUp()`
+für den Beispielordner, danach für den zweiten Fall `export_words(folder)`
+aus demselben Modul. Je Variante vorab in eine eigene `ProfileStation`
+übernehmen, mit `rust_backend=None`, `RustScan()` bzw. `RustScan(force=True)`.
+Je Block 32 vorbereitete Zeilen an `_command(station, zeile, backend)`:
+für i=0…31 abwechselnd `-` und `Start`, im zweiten Fall die gesetzten Bits
+von `(i * 0x9e3779b9) & 0xffffffff` aufsteigend als `SignalI0` bis
+`SignalI31` oder `-`. Ein Aufwärmblock je Variante, dann alle sechs
+Reihenfolgen mit einem Block je Variante. Blockzeit per `perf_counter_ns`
+durch 32 teilen, Berichte außerhalb der Messung bei gleicher Test-ID bis
+auf die Kernbezeichnung vergleichen. Die native Einzelprobe war hier
+langsamer. Kein Vergleich mit einer früheren Implementierung dieses neuen
+Befehls, kein Nachweis für Pi, PROFIBUS oder Echtzeit.
+
 ## Private Prüfkerne der Engineering-API
 
 Die [drei Mischprofilprüfungen](PROFIBUS.md#wann-ist-eine-vorschau-bestätigt)

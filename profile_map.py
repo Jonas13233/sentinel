@@ -445,17 +445,58 @@ def preview_request(body):
                 "at_zero": words, "zero_sha256": _digest(binding)}
 
 
+def probe_package(project, channels, installed, review, active, *, rust_backend=None):
+    """Einen V2-RAM-Stand gegen seine unabhängige Python-Quelle prüfen."""
+    job = _verified(project, channels)
+    if type(installed) is not bytes or installed != job.raw or review != job.review:
+        raise ValueError("V2-Paket und RAM-Ziel stimmen nicht überein.")
+    active = _active_inputs(job, active, shorthand=True)
+    # Das übernommene Ziel selbst ausführen, nicht die Neuübersetzung.
+    target = profile.ProfileScan(installed, rust_backend=rust_backend, expected_scan=job.scan)
+    answer = _probe(job._replace(scan=target), active)
+    rows = answer["stations"]
+    values = {a: (int.from_bytes(bytes.fromhex(iw), "little"), qw) for a, iw, qw in rows}
+    kernel = "Rust" if target.native else "Python"
+    lines = ["V2-Signalprobe · künstliche Eingänge · kein Buszugriff",
+             f"Quelle Python · RAM-Ziel {kernel} · beide Prüfkerne in STOP"]
+    for key in sorted(job.mapped):
+        dest = job.mapped[key]
+        a, port, mask = dest
+        word = values[a][0 if port == "I" else 1]
+        lines.append(f"{job.names[key]} · {_name(key)} → {_name(dest)} = {int(bool(word & mask))}")
+    for a, iw, qw in rows:
+        result = "ohne Q" if qw is None else f"Soll-QW={qw}"
+        lines.append(f"S{a} · Eingangsbytes={iw} · {result}")
+    if not active and any(qw for _, _, qw in rows):
+        lines.append("WARNUNG: Bei Eingängen 0 wären Ausgänge EIN.")
+    lines.append("Quelle und RAM-Ziel für dieses Bild gleich · keine physische Rückmeldung.")
+    lines.append("Signalprobe SHA-256: " + answer["sample_sha256"])
+    return "\n".join(lines)
+
+
 def probe_request(body):
     """Genau ein künstliches Signalbild auf zwei privaten, zustandslosen Kernen."""
     data, job = _request(body, "source mapping review active")
     # Vergleich mit CLI- oder Webvorschau, kein Ticket und keine Rechtevergabe.
     if data["review"] != job.review:
         raise ValueError("Übersetzung geändert. Erneut vorprüfen.")
-    active = _list(data["active"], 0, 256, "Eingeschaltete Symbole")
+    return _probe(job, _active_inputs(job, data["active"]))
+
+
+def _active_inputs(job, active, *, shorthand=False):
+    active = _list(active, 0, 256, "Eingeschaltete Symbole")
     allowed = {job.names[key] for key in job.mapped if key[1] == "I"}
+    if shorthand:
+        # Für lange Namen nur explizit gebundene Quell-Eingänge abkürzen.
+        aliases = {"@" + _name(key): job.names[key] for key in job.mapped if key[1] == "I"}
+        active = [aliases.get(name, name) if type(name) is str else name for name in active]
     if any(type(name) is not str or name not in allowed for name in active) or len(set(active)) != len(active):
         raise ValueError("Nur zugeordnete Eingangssymbole, jedes höchstens einmal.")
+    return active
 
+
+def _probe(job, active):
+    """Gemeinsamer Bildvergleich mit STOP-Freigabe für HTTP und RAM-Konsole."""
     source, target = job.runtime, job.scan
     inputs = dict.fromkeys(source.addresses, 0)
     words = dict.fromkeys(target.plan.addresses, 0)

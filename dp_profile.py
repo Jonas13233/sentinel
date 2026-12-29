@@ -86,7 +86,7 @@ def _plan(master, stations):
 class ProfileScan:
     """Getrennte Auswertung: keine editierbare Simulator-Runtime, kein Ausgangstreiber."""
 
-    def __init__(self, raw, *, rust_backend=None):
+    def __init__(self, raw, *, rust_backend=None, expected_scan=None):
         if type(raw) is not bytes or not 0 < len(raw) <= MAX_BYTES:
             raise ValueError("Prüfprofil benötigt 1 Byte bis 64 KiB.")
         try:
@@ -107,6 +107,10 @@ class ProfileScan:
             bits[address, "Q"] = layout.output_bytes * 8
         self._program = doc["program"]
         self._core = _profile_runtime(self._program, bits)
+        # Die native Bindung selbst wertet bereits Prüfmuster aus.
+        if expected_scan is not None and (self.plan != expected_scan.plan
+                                          or self.assignments() != expected_scan.assignments()):
+            raise ValueError("Scanplan des RAM-Ziels weicht von der Übersetzung ab.")
         self.native = rust_backend is not None and self._core.enable_rust_scan(rust_backend)
         self.native_inputs = self.native and hasattr(self._core._native_scan[2], "decode_scan")
         self._start_stop = RLock()

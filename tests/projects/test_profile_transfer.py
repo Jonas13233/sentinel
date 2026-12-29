@@ -324,6 +324,7 @@ class Native(Fixture):
                 commands = ["stand", f"uebernehmen {key}", "nulllauf "+identity]
                 if lang == "v2":
                     path.unlink()
+                    commands.extend(f"v2-probe {identity} {name}" for name in ("-", "Start", "-"))
                 else:
                     commands.insert(1, f"{lang}-revision-vergleichen {identity} {path}")
                 iw = "0000" if lang == "v2" else "0100"
@@ -340,6 +341,10 @@ class Native(Fixture):
                 self.assertIn("Keine passende offene Prüfung", report)
                 self.assertIn("Unbekannter Befehl", report)
                 stand, probes = report.split("Unbekannter Befehl")
+                if lang == "v2":
+                    self.assertEqual(re.findall(r"^S6 · Eingangsbytes=0000 · Soll-QW=(\d+)$", probes, re.M),
+                                     ["0", "32768", "0"])
+                    self.assertEqual(probes.count("Signalprobe SHA-256: "), 3)
                 self.assertEqual(re.findall(r"^S6 .*berechnet=(\d+)", stand, re.M), ["0"])
                 self.assertEqual(re.findall(r"^S6 .*berechnet=(\d+)", probes, re.M), ["0", "32768", "0"])
             finally:

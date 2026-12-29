@@ -232,8 +232,10 @@ class ProfileStation(Station):
             raise ValueError(f"Paket nicht übernehmbar: Profil weicht vom Export ab. {details}")
         return _package_comparison(job, project, channels, profile, expected, language)
 
-    def select(self, installation):
+    def select(self, installation, *, require_v2=False):
         job = super().select(installation)
+        if require_v2 and (not isinstance(job, _PackageJob) or job.package.language != "V2"):
+            raise ValueError("Signalprobe benötigt ein vollständiges V2-Paket im RAM.")
         if isinstance(job, _PackageJob):
             job.verify()
             if self.installed is not job:
@@ -396,6 +398,19 @@ def _command(station, line, rust_backend=None, *, copies=None, receive=None):
     command, _, arg = line.partition(" ")
     if command == "uebernehmen":
         return _status(station.install(arg))
+    if command == "v2-probe":
+        identity, _, signals = arg.partition(" ")
+        job = station.select(identity, require_v2=True)
+        if not signals:
+            raise ValueError("Eingangssymbole oder - für alle Eingänge 0 angeben.")
+        active = [] if signals == "-" else signals.split(" ")
+        p = job.package
+        report = profile_map.probe_package(p.project, p.channels, job.target, p.review, active,
+                                           rust_backend=job.rust_backend)
+        result = _status(job) + "\n" + report
+        if station.installed is not job:
+            raise ValueError("RAM-Stand während der Signalprobe ersetzt. Erneut abgleichen.")
+        return result
     if command in ("kop-vergleichen", "fup-vergleichen"):
         message, copy = _compare_graph(station, command, arg, rust_backend)
         if copies is not None:
@@ -479,6 +494,7 @@ def select_profile(reader, writer, *, allow_shadow=False, rust_backend=None, rec
            "kop-paket-pruefen ORDNER | kop-paket-vergleichen ORDNER\n"
            "fup-paket-pruefen ORDNER | fup-paket-vergleichen ORDNER\n"
            "kop-vergleichen ID ORDNER | fup-vergleichen ID ORDNER\n"
+           "v2-probe ID SYMBOL … (auch @S5.I0 für zugeordneten Quelleingang) | v2-probe ID - (alle Eingänge 0)\n"
            "pruefen PFAD | uebernehmen CODE | vergleichen PFAD | stand | stop | probe ID S…:HEX … | ende")
     if receive is not None:
         if allow_shadow:
