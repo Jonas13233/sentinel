@@ -1688,6 +1688,18 @@ class Runtime:
                 and self._last_scan_ns is None and self._observation is None
                 and self._observation_clock_ns is None)
 
+    def confirms_stop(self, addresses, generation, *, inputs=None):
+        """Genau ein neuer STOP mit vollständigem Null-Sollbild; keine Busbestätigung."""
+        addresses = tuple(addresses)
+        if (type(generation) is not int or generation < 0 or addresses != self._addresses
+                or any(type(a) is not int for a in addresses)
+                or self.confirms_words(inputs=inputs) is not True):
+            return False
+        current = self.stop_generation
+        return (type(current) is int and current == generation + 1 and self.mode == "STOP"
+                and self._last_scan_ns is None and self._observation is None
+                and self._observation_clock_ns is None)
+
     def confirms_run_at(self, now_ns):
         """Übernahmezeit im ersten RUN eines privaten Prüfkerns, keine Altersmessung."""
         stamp = self._last_scan_ns

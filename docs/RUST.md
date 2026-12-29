@@ -2196,6 +2196,50 @@ erzwungen. Zehn der zwölf Speicherlaufwerte stiegen. Im ersten einfachen
 Vorher-/Nachher-Durchgang stiegen alle zwölf. Kein Beleg für eine
 Beschleunigung durch die Startprüfung oder für reale Buszeiten.
 
+### STOP-Nachweis im festen Runner
+
+Der [Abschluss des festen Runners](PROFIBUS.md#abschluss-des-festen-runners)
+prüft den **gehaltenen** Zustand, nicht die letzte Rückgabe aus der
+Rust-Bibliothek. `Runtime.confirms_stop()` vergleicht den neuen STOP,
+das vollständige Null-Sollabbild und nach einem Scan auch die zuletzt
+übernommenen Eingänge. Das gilt ebenfalls im reinen Nullbetrieb mit
+STOP-Takten. Eine zuvor berechnete Eins im Prüfprotokoll ist kein Fehler:
+Die stationären Sollwörter im Kern müssen erst nach STOP sämtlich null sein.
+
+Die Referenz auf das letzte vollständige Eingangsbild, der Adapter,
+die Zeitgrenzen und die Sperre gehören in diesem Pfad Python. Eine
+zweite Kopie in Rust könnte den Zustand dieser Objekte nicht bestätigen.
+Deshalb keine neue ABI und kein weiterer Aufruf von `Runtime.scan()`.
+Das gilt auch für den expliziten Prüfbetrieb mit nativem Kern.
+
+Der Speicherlauf in `benchmarks/bench_rust_runner.py` enthält die
+Abschlussprüfung einschließlich der Nullpolls mit synthetischer Uhr.
+Der separat gemessene komplette Scan mit Datenübergabe enthält diese
+Prüfung nicht. Beide Messungen schließen das Öffnen des Adapters,
+Statusdatei, Terminalausgabe und Sperrdatei aus.
+
+Vergleich mit `5c0a20a` in zwei isolierten Kopien, je Feld **vorher → jetzt**
+in µs pro Runde. Linux x86-64, Python 3.14.10, rustc 1.100.1, jeweils
+lokal gebaut mit `-O -C codegen-units=1`. In der Reihenfolge alt, neu,
+neu, alt jeweils
+`MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B -m benchmarks.bench_rust_runner`.
+Pro Stand Mittel der beiden ausgegebenen Mediane aus jeweils acht Blöcken
+mit 2 048 Einzel-Scans bzw. 256 Runden im Speicherlauf. Rust erzwungen.
+
+| Stationen / Zuweisungen | Scan Python | Scan Rust | Speicherlauf Python | Speicherlauf Rust |
+|---|---:|---:|---:|---:|
+| 1 / 1 | 2,45 → 2,57 | 3,83 → 3,96 | 9,20 → 11,36 | 10,93 → 13,41 |
+| 1 / 6 | 6,03 → 6,17 | 4,00 → 4,09 | 13,05 → 15,22 | 11,17 → 13,49 |
+| 1 / 7 | 6,62 → 6,82 | 4,15 → 4,12 | 13,75 → 16,27 | 11,19 → 13,51 |
+| 2 / 16 | 12,97 → 13,41 | 4,58 → 4,75 | 22,99 → 26,24 | 14,72 → 17,70 |
+| 2 / 32 | 23,99 → 24,48 | 4,87 → 5,02 | 34,23 → 37,80 | 15,25 → 18,01 |
+| 16 / 256 | 176,78 → 180,20 | 12,38 → 12,23 | 251,63 → 261,68 | 87,53 → 95,67 |
+
+Alle zwölf Speicherlaufwerte stiegen. Die Kosten der Nullphase sind hier
+auf 256 Runden verteilt, nicht Teil jedes RUN-Scans. Die Schwankungen
+beim unveränderten Einzel-Scan sind kein Nachweis einer Beschleunigung.
+Keine Messung am Pi, am realen Bus oder unter Echtzeitbedingungen.
+
 ## DP-Eingangsabbild und BOOL in einem Aufruf
 
 Im [Mischprofil](PROFIBUS.md#32-eingänge-offline-nachrechnen) prüft

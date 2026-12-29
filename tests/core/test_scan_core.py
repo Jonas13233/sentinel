@@ -39,6 +39,29 @@ class ScanTest(unittest.TestCase):
         self.assertEqual(third, {6: 0, 5: 0, 0: 0})
         self.assertEqual(images(runtime), ([0, 1, 0], [0, 0, 0]))
 
+    def test_confirm_new_stop_accepts_stop_ticks_and_retains_last_nonzero_inputs(self):
+        for run in (False, True):
+            core = Runtime((1, 5))
+            core.set_mode("STOP")
+            if run:
+                core.set_mode("RUN")
+            held = {5: 65535, 1: 1}
+            core.scan(held, now_ns=5)
+            self.assertFalse(core.confirms_stop((1, 5), 1))
+            core.set_mode("STOP")
+            self.assertTrue(core.confirms_stop((1, 5), 1, inputs=held))
+            for addresses, generation in (((1, 5), 0), ((1, 5), True), ((True, 5), 1), ((5, 1), 1)):
+                self.assertFalse(core.confirms_stop(addresses, generation))
+            self.assertFalse(core.confirms_stop((1, 5), 1, inputs={1: 0, 5: 0}))
+            for field in ("_last_scan_ns", "_observation", "_observation_clock_ns"):
+                with patch.object(core, field, 0):
+                    self.assertFalse(core.confirms_stop((1, 5), 1))
+            for outputs in ({1: 0}, {1: 0, 5: 0, 6: 0}, {1: 0, 5: False}, {True: 0, 5: 0}, {1: 0, 5: 1}):
+                with patch.object(core, "_outputs", outputs):
+                    self.assertFalse(core.confirms_stop((1, 5), 1))
+            core.set_mode("RUN")
+            self.assertFalse(core.confirms_stop((1, 5), 1))
+
     def test_confirm_unused_private_core_before_and_after_first_run_switch(self):
         for fault in ("iw", "qw", "bool", "missing", "extra", "scan", "stop-tick", "restart",
                       "clock", "observation", "age", "generation", "error", "code", "sequence"):

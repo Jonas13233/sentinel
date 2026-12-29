@@ -5,9 +5,10 @@ from io import StringIO
 import json
 from pathlib import Path
 import signal
+import sys
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import PropertyMock, patch
 
 import dp_runner as dp
 from sentinel.profibus.hardware_report import read_hardware_report
@@ -58,6 +59,152 @@ class Shutdown(unittest.TestCase):
         self.assertTrue(all(mode == "STOP" for _, mode in self.closing))
         self.assertTrue(all(data == dp.ZERO for closing, data in self.bus.sent if closing))
         return message
+
+    def test_bad_stop_never_recovered_to_success_by_second_reset_or_zero_transfers(self):
+        for fault in ("missing", "extra", "interrupt", "restart", "generation", "qw", "iw", "proof", "exception"):
+            with self.subTest(fault=fault):
+                self.setUp()
+                change = self.core.set_mode
+                stops = []
+
+                def stop(mode, **kw):
+                    if mode != "STOP" or stops:
+                        if mode == "STOP":
+                            stops.append(mode)
+                        return change(mode, **kw)
+                    stops.append(mode)
+                    if fault == "missing":
+                        return
+                    if fault == "interrupt":
+                        raise KeyboardInterrupt
+                    change(mode, **kw)
+                    if fault == "extra":
+                        change(mode)
+                    elif fault == "restart":
+                        change("RUN")
+                    elif fault == "generation":
+                        self.core._stop_generation = True
+                    elif fault == "qw":
+                        self.core._outputs[5] = 7
+                    elif fault == "iw":
+                        self.core._inputs[5] = 0
+                    elif fault == "proof":
+                        self.core.confirms_stop = lambda *a, **k: 1
+                    elif fault == "exception":
+                        self.core.confirms_stop = lambda *a, **k: sys.exit(0)
+
+                self.core.set_mode = stop
+                code, msg = dp.run(self.bus, self.core, (5,), 0.1, enable_outputs=True,
+                                   publish=self.status.append, clock=self.timer.clock, pause=self.timer.pause)
+                self.assertEqual((code, len(stops), self.core.mode), (1, 2, "STOP"), msg)
+                self.assertIn("Kern-STOP und Nullabbild nicht bestätigt", msg)
+                self.assertNotIn("Nulltransfer nicht bestätigt", msg)
+                if fault == "interrupt":
+                    self.assertIn("KeyboardInterrupt", msg)
+                self.assertEqual(self.before_clear[0], "STOP")
+                self.assertEqual(self.status[-1]["stations"], [])
+                self.assertFalse(self.status[-1]["active"])
+                self.assertGreaterEqual(self.closing[-1][0], 0.58)
+                self.assertTrue(all(q == dp.ZERO for end, q in self.bus.sent if end))
+
+    def test_first_error_and_failed_reset_preserved_despite_confirmed_zero(self):
+        def fail(mode, **kw):
+            if mode == "STOP":
+                raise OSError("STOP kaputt")
+            change(mode, **kw)
+
+        def abort():
+            raise OSError("Primärfehler")
+
+        change = self.core.set_mode
+        self.core.set_mode = fail
+        self.bus.before_write = abort
+        code, msg = dp.run(self.bus, self.core, (5,), 0.1, enable_outputs=True,
+                           clock=self.timer.clock, pause=self.timer.pause)
+        self.assertEqual((code, self.core.mode), (1, "RUN"))
+        self.assertRegex(msg, "Primärfehler.*STOP kaputt.*Nullabbild.*Erneuter STOP fehlgeschlagen")
+        self.assertNotIn("Nulltransfer nicht bestätigt", msg)
+        self.assertGreaterEqual(self.closing[-1][0], 0.58)
+
+    def test_old_command_reference_cannot_change_zero_phase_or_status(self):
+        bus = FakeBus((5,))
+        read = bus.poll
+
+        def poll(words, **kw):
+            if bus.null_start is None:
+                words[5] = 7
+                raise OSError("Abbruch")
+            return read(words, **kw)
+
+        bus.poll = poll
+        code, msg = dp.run(bus, self.core, (5,), 1, enable_outputs=True, publish=self.status.append,
+                           clock=bus.clock, pause=bus.pause)
+        self.assertEqual((code, bus.null_start, len(bus.calls)), (1, 0, 60), msg)
+        self.assertTrue(all(q == {5: 0} for _, q in bus.calls))
+        self.assertEqual(self.status[-1]["stations"][0]["outputs"], 0)
+
+    def test_interrupted_initial_kernel_read_and_foreign_deadline_are_failures(self):
+        for stage in ("initial", "poll"):
+            with self.subTest(stage=stage):
+                bus = FakeBus((5,))
+                core = Runtime((5,))
+                read = bus.poll
+
+                def poll(*a, **kw):
+                    if bus.null_start is None and bus.calls:
+                        raise dp._RunDeadline
+                    return read(*a, **kw)
+
+                bus.poll = poll
+                with patch.object(Runtime, "native_scan_bound", new_callable=PropertyMock) as native:
+                    native.side_effect = KeyboardInterrupt if stage == "initial" else None
+                    native.return_value = False
+                    code, msg = dp.run(bus, core, (5,), 1, enable_outputs=True, clock=bus.clock, pause=bus.pause)
+                self.assertEqual((code, core.stop_generation, bus.null_start), (1, 1, int(stage == "poll")), msg)
+                self.assertIn("KeyboardInterrupt" if stage == "initial" else "_RunDeadline", msg)
+                self.assertEqual(len(bus.calls[bus.null_start:]), 60)
+
+    def test_last_stop_request_or_final_publisher_cannot_change_held_words_silently(self):
+        for stage in ("request", "final", "purge", "first", "last"):
+            with self.subTest(stage=stage):
+                bus = FakeBus()
+                core = Runtime(bus.addresses)
+                reports = []
+                read, clear = bus.poll, bus.discard_pending
+
+                def damage():
+                    core._outputs[6] = 3
+
+                def purge():
+                    clear()
+                    if stage == "purge":
+                        damage()
+
+                def poll(*a, **kw):
+                    result = read(*a, **kw)
+                    if bus.null_start is not None:
+                        n = len(bus.calls) - bus.null_start
+                        if (stage, n) in (("first", 1), ("last", 60)):
+                            damage()
+                    return result
+
+                def request():
+                    if stage == "request" and bus.null_start is not None:
+                        damage()
+                    return False
+
+                def final(status):
+                    reports.append(status)
+                    if stage == "final":
+                        damage()
+
+                bus.poll, bus.discard_pending = poll, purge
+                code, msg = dp.run(bus, core, bus.addresses, 1, publish_final=final,
+                                   stop_requested=request, clock=bus.clock, pause=bus.pause)
+                self.assertEqual((code, core.stop_generation, len(reports)), (1, 2, 1), msg)
+                self.assertIn("Kern-STOP", msg)
+                self.assertEqual(len(bus.calls[bus.null_start:]), 60)
+                self.assertEqual(bool(reports[0]["stations"]), stage == "final")
 
     def test_stop_and_zero_before_discard_full_window_despite_preparation(self):
         def late_reply(number):

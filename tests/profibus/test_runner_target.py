@@ -38,7 +38,7 @@ class Target(unittest.TestCase):
         self.path = self.folder / "runner-v1.json"
         self.status = self.folder / "status.json"
         self.pin = nullcontext
-        self.before_open = self.after_open = None
+        self.before_open = self.after_open = self.after_close = None
         self.openings = []
         self.handlers = {}
 
@@ -72,6 +72,8 @@ class Target(unittest.TestCase):
             if self.after_open:
                 self.after_open()
             yield self.bus
+            if self.after_close:
+                self.after_close()
 
         def drive(*a, **kw):
             return run(*a, **kw, clock=self.bus.clock, pause=self.bus.pause)
@@ -245,6 +247,153 @@ class Target(unittest.TestCase):
                                 self.assertTrue(self.bus.calls)
                                 self.assertTrue(all(q == {5: 0} for _, q in self.bus.calls))
                             self.marker.unlink()  # Nur die eigene temporäre Testsperre.
+
+    def assert_rejected_stop(self, flags, digest):
+        code, out, err = self.cli(*PORT, *flags, EXPECT, digest, "--status-file", str(self.status))
+        self.assertEqual(code, 1, err)
+        self.assertIn("Kern-STOP und Nullabbild nicht bestätigt", err)
+        self.assertNotIn("Nulltransfer nicht bestätigt", err)
+        self.assertTrue(self.marker.is_file())
+        closing = self.bus.calls[self.bus.null_start:]
+        self.assertEqual(len(closing), 60)
+        self.assertTrue(all(q == dict.fromkeys(self.bus.addresses, 0) for _, q in closing))
+        report = json.loads(self.status.read_bytes())
+        self.assertFalse(report["active"])
+        self.assertIn("Kern-STOP", report["message"])
+        self.assertEqual(report["stations"], [])
+        self.assertNotIn("target_sha256", report)
+        return out
+
+    def test_noop_stop_blocks_restart_even_when_already_in_stop(self):
+        digest = self.write(SINGLE)
+
+        def setup():
+            change = self.core.set_mode
+
+            def ignore(mode, **kw):
+                if mode != "STOP":
+                    change(mode, **kw)
+
+            self.core.set_mode = ignore
+
+        self.after_open = setup
+        for flags in ((), ("--shadow",), ("--enable-outputs",)):
+            with self.subTest(flags=flags):
+                self.assertEqual(self.assert_rejected_stop(flags, digest), "")
+                self.assertEqual(self.core.stop_generation, 0)
+                before = self.openings.copy()
+                code, _, err = self.cli(*PORT)
+                self.assertEqual((code, self.openings), (1, before))
+                self.assertIn("gesperrt", err)
+                self.marker.unlink()  # Nur Testfixture.
+
+    @unittest.skipUnless(rust_scan.LIBRARY.is_file(), "Optionalen Rust-Kern zuerst lokal bauen.")
+    def test_last_station_mutation_at_close_with_native_shadow(self):
+        digest = self.write(LARGE)
+        self.after_close = lambda: self.core._outputs.update({6: 7})
+        self.assertEqual(self.assert_rejected_stop(("--shadow", "--rust-scan"), digest), "")
+        self.assertTrue(self.core.native_scan_bound)
+        self.assertEqual(self.core.station_words(), ((5, 0, 0), (6, 0, 0)))
+
+    def test_invalidated_during_status_output_path_or_final_marker_check(self):
+        digest = self.write(SINGLE)
+        save, write, stat = dp.atomic_status, dp.write_line, os.stat
+        for stage in ("close", "status", "message", "trace", "path", "marker"):
+            with self.subTest(stage=stage):
+                hits = []
+
+                def damage(point):
+                    if point == stage and not hits:
+                        hits.append(point)
+                        self.core._outputs[5] = 7
+
+                def store(path, data):
+                    save(path, data)
+                    if data["message"] == "Laufzeit beendet.":
+                        damage("status")
+
+                def output(stream, line):
+                    write(stream, line)
+                    if line == "Laufzeit beendet.":
+                        damage("message")
+                    if "berechnet=" in line:
+                        damage("trace")
+
+                @contextmanager
+                def pin(path):
+                    yield path
+                    damage("path")
+
+                def inspect(path, *args, **kw):
+                    info = stat(path, *args, **kw)
+                    if path == dp._LOCK_NAME:
+                        damage("marker")
+                    return info
+
+                self.pin = pin
+                self.after_close = lambda: damage("close")
+                with (patch.object(dp, "atomic_status", store), patch.object(dp, "write_line", output),
+                      patch.object(os, "stat", inspect)):
+                    out = self.assert_rejected_stop(("--shadow",), digest)
+                self.assertEqual(hits, [stage])
+                if stage in ("close", "status", "message"):
+                    self.assertNotIn("berechnet=", out)
+                self.marker.unlink()  # Nur Testfixture.
+
+    def test_late_marker_check_does_not_replace_foreign_status(self):
+        self.write(SINGLE)
+
+        @contextmanager
+        def pin(path):
+            yield path
+            self.status.unlink()
+            self.status.write_bytes(b"fremd")
+            self.core._outputs[5] = 7
+
+        self.pin = pin
+        code, _, err = self.cli(*PORT, "--status-file", str(self.status))
+        self.assertEqual(code, 1, err)
+        self.assertIn("Kern-STOP", err)
+        self.assertTrue(self.marker.exists())
+        self.assertEqual(self.status.read_bytes(), b"fremd")
+
+    def test_lost_proof_on_output_without_file_and_with_write_failure(self):
+        self.write(SINGLE)
+        write = dp.write_line
+        for with_status in (False, True):
+            with self.subTest(with_status=with_status):
+                def emit(stream, line):
+                    if stream is dp.sys.stdout:
+                        self.core._outputs[5] = 7
+                        if with_status:
+                            raise OSError("Schreibabbruch")
+                    write(stream, line)
+
+                flags = ("--status-file", str(self.status)) if with_status else ()
+                with patch.object(dp, "write_line", emit):
+                    code, _, err = self.cli(*PORT, *flags)
+                self.assertEqual((code, self.core.station_words()), (1, ((5, 0, 0),)))
+                self.assertTrue(self.marker.is_file())
+                self.assertIn("Kern-STOP", err)
+                self.assertNotIn("free variable", err)
+                if with_status:
+                    self.assertIn("Schreibabbruch", err)
+                    self.assertEqual(json.loads(self.status.read_bytes())["stations"], [])
+                self.marker.unlink()  # Nur Testfixture.
+
+    def test_change_during_unlink_is_an_error_but_cannot_restore_lock(self):
+        self.write(SINGLE)
+        remove = os.unlink
+
+        def unlink(name, **kw):
+            remove(name, **kw)
+            if name == dp._LOCK_NAME:
+                self.core.set_mode("RUN")
+
+        with patch.object(os, "unlink", unlink):
+            code, _, err = self.cli(*PORT)
+        self.assertEqual((code, self.core.mode, self.marker.exists()), (1, "STOP", False))
+        self.assertIn("Sperre möglicherweise bereits entfernt", err)
 
     def test_target_check_and_legacy_loader_reject_before_pin_and_marker(self):
         digest = self.write(SINGLE)

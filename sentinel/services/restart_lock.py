@@ -21,7 +21,7 @@ def directory(root, error):
 
 @contextmanager
 def restart_lock(root, name, label, error, *, release_if):
-    """Erst bei Startfreigabe anlegen. Nur nach fehlerfreier Rückkehr entfernen."""
+    """Erst bei Startfreigabe anlegen. release_if muss erneut prüfbar sein."""
     with ExitStack() as stack:
         folder = marker = marker_stack = None
 
@@ -58,6 +58,9 @@ def restart_lock(root, name, label, error, *, release_if):
             if (not os.path.samestat(os.stat(root, follow_symlinks=False), os.fstat(folder))
                     or not os.path.samestat(os.stat(name, dir_fd=folder, follow_symlinks=False), owned)):
                 raise error(f"{label}-Sperre ausgetauscht. Vor Ort prüfen.")
+            # Auch Schließen und Identitätsprüfung können den Zustand überholen.
+            if not release_if():
+                return
             os.unlink(name, dir_fd=folder)
             os.fsync(folder)
         except OSError as exc:

@@ -18,6 +18,7 @@ import signal
 import sys
 from tempfile import NamedTemporaryFile
 from time import monotonic, sleep, time
+from types import MappingProxyType
 from typing import NamedTuple
 
 from sentinel.services.console_output import check_output, write_line
@@ -484,7 +485,41 @@ def _reason(exc):
         return type(exc).__name__
 
 
-def _shutdown(bus, runtime, zeros, clock, pause):
+class _StopProof:
+    """Ein Abschlussergebnis bis zum Entsperren, unabhängig von den Busantworten."""
+
+    def __init__(self, runtime, addresses):
+        self.runtime = runtime
+        self.addresses = tuple(addresses)
+        self.generation = None
+        self.inputs = None
+        self.error = None
+
+    def check(self):
+        if self.error is not None:
+            return False
+        try:
+            if self.runtime.confirms_stop(self.addresses, self.generation, inputs=self.inputs) is True:
+                return True
+        except _FAILURES:
+            pass
+        self.error = "Kern-STOP und Nullabbild nicht bestätigt."
+        # Ein Resetversuch, niemals den Erfolg nachholen oder den Bus neu starten.
+        try:
+            self.runtime.set_mode("STOP")
+        except _FAILURES:
+            self.error += " Erneuter STOP fehlgeschlagen."
+        return False
+
+    def result(self, code, message):
+        if self.check():
+            return code, message
+        if self.error not in message:
+            message += " " + self.error
+        return 1, message
+
+
+def _shutdown(bus, runtime, zeros, clock, pause, proof, expected_generation):
     """STOP vor dem Verwerfen der Queue, danach das volle Fenster für Nulltransfers."""
     confirmed = set()
     errors = []
@@ -500,14 +535,23 @@ def _shutdown(bus, runtime, zeros, clock, pause):
         errors.append(exc)
         started = None
     try:
+        # Auch im Nullbetrieb muss genau dieser STOP die Generation erhöhen.
+        proof.generation = runtime.stop_generation
+        if expected_generation is not None and proof.generation != expected_generation:
+            errors.append(RunnerError("Unerwarteter Runtime-STOP vor der Nullphase."))
+    except _FAILURES as exc:
+        errors.append(exc)
+    try:
         runtime.set_mode("STOP")
     except _FAILURES as exc:
         errors.append(exc)
+    proof.check()
     if isinstance(bus, DPBus):
         bus._before_zero_send = check_time
     try:
         # Auch ohne Uhr die alte Sendewarteschlange sperren und verwerfen.
         bus.discard_pending()
+        proof.check()
         ready = clock()
         if started is not None and ready >= started + ZERO_SECONDS:
             errors.append(_TimeError("Umstellung auf Nullbetrieb zu spät."))
@@ -516,13 +560,14 @@ def _shutdown(bus, runtime, zeros, clock, pause):
         end = ready + ZERO_SECONDS
         check_time()
         first_error = None
+        commands = MappingProxyType(zeros)
         # Auch eine stehengebliebene Uhr darf den Abschluss nicht endlos
         # verlängern. Jeder Poll fordert eine Pause von 1 ms an.
         for _ in range(1 + math.ceil(ZERO_SECONDS / 0.001)):
             if clock() >= end:
                 break
             try:
-                sample = bus.poll(zeros)
+                sample = bus.poll(commands)
                 if sample is not None:
                     a, data = sample
                     if (type(a) is not int or a not in zeros or
@@ -537,6 +582,7 @@ def _shutdown(bus, runtime, zeros, clock, pause):
                     first_error = exc
                     errors.append(exc)
                 sample = None
+            proof.check()
             check_time()
             if sample is not None:
                 confirmed.add(a)
@@ -552,27 +598,18 @@ def _shutdown(bus, runtime, zeros, clock, pause):
         # Auch nach einer zunächst eindeutigen Antwort kann ein späterer
         # ausstehender Request die weitere Zuordnung unklar machen.
         confirmed.difference_update(bus.ambiguous_dx)
-    if runtime.mode != "STOP":
-        errors.append(RunnerError("Runtime nach Nullphase nicht in STOP."))
-        try:
-            runtime.set_mode("STOP")
-        except _FAILURES as exc:
-            errors.append(exc)
+    proof.check()
     return confirmed, errors
 
 
 def run(bus, runtime, addresses, duration, *, enable_outputs=False, publish=None, publish_final=None, shadow=None,
-        stop_requested=lambda: False, clock=monotonic, pause=sleep, expected_target=None):
+        stop_requested=lambda: False, clock=monotonic, pause=sleep, expected_target=None, _proof=None):
     """Ein Lauf ohne Wiederfreigabe. Nach discard_pending liefert poll nur bestätigte Nulltransfers."""
-    # Die initiale Runtime steht ohne STOP-Kommando in STOP. Ein ausdrücklicher
-    # STOP (auch STOP -> RUN zwischen Prüfungen) verhindert die Freigabe.
-    stop_generation = runtime.stop_generation
-    startup_stop = stop_generation != 0 and runtime.mode == "STOP"
-    native = runtime.native_scan_bound
-    plan = None if runtime.uses_locals else runtime.stateless_assignments()
+    deadline_reached = _RunDeadline()
     zeros = dict.fromkeys(addresses, 0)
     latest_inputs = zeros.copy()
-    outputs = zeros
+    outputs = zeros.copy()  # Kein vom laufenden Poll gehaltenes Objekt für den Abschluss.
+    proof = _StopProof(runtime, addresses)
     evaluate = enable_outputs or shadow is not None
     # Die CLI bindet immer ein V1-Ziel. Nur ein direkter reiner Nullbetrieb
     # darf wie bisher einen laufenden Kern vor seinem ersten STOP-Tick anhalten.
@@ -587,11 +624,14 @@ def run(bus, runtime, addresses, duration, *, enable_outputs=False, publish=None
         send = publish_final if closed and publish_final is not None else publish
         if send is not None:
             # Busstatus ist keine Scanrunde: Er zeigt die jüngsten Einzelantworten.
-            send({"timestamp": time(), "active": active, "message": message,
-                  "scan_timing": timing.snapshot(),
-                  "stations": [dict(address=a, inputs=latest_inputs[a], outputs=outputs[a],
-                                    online=not closed and a in last_seen and
-                                    now < last_seen[a] + INPUT_TIMEOUT) for a in addresses]})
+            status = dict(timestamp=time(), active=active, message=message, scan_timing=timing.snapshot(),
+                          stations=[dict(address=a, inputs=latest_inputs[a], outputs=outputs[a],
+                                         online=not closed and a in last_seen and
+                                         now < last_seen[a] + INPUT_TIMEOUT) for a in addresses])
+            if closed and not proof.check():
+                status = dict(timestamp=status["timestamp"], active=False, stations=[],
+                              message=proof.result(1, message)[1])
+            send(status)
 
     def active_time(*, require_round=False):
         if stop_requested():
@@ -623,7 +663,7 @@ def run(bus, runtime, addresses, duration, *, enable_outputs=False, publish=None
                 if now >= last_seen[a] + INPUT_TIMEOUT:
                     raise RunnerError(f"Station {a}: keine frischen Eingangsdaten.")
         if now >= deadline:
-            raise _RunDeadline
+            raise deadline_reached
         return now
 
     def before_live_send():
@@ -636,6 +676,17 @@ def run(bus, runtime, addresses, duration, *, enable_outputs=False, publish=None
     failure = None
     interrupted = False
     try:
+        if _proof is not None:
+            if (type(_proof) is not _StopProof or _proof.runtime is not runtime
+                    or _proof.addresses != proof.addresses or _proof.generation is not None
+                    or _proof.error is not None):
+                raise RunnerError("Falscher oder bereits benutzter Abschlussnachweis.")
+            proof = _proof
+        # Auch eine unterbrochene Kernabfrage nach Busöffnung erfordert den Nullabschluss.
+        stop_generation = runtime.stop_generation
+        startup_stop = stop_generation != 0 and runtime.mode == "STOP"
+        native = runtime.native_scan_bound
+        plan = None if runtime.uses_locals else runtime.stateless_assignments()
         # Bei einer Änderung während der Öffnung bleibt der reguläre
         # STOP-/Nullabschluss Pflicht. Danach schützt active_time den Plan.
         if expected_target is not None:
@@ -692,6 +743,7 @@ def run(bus, runtime, addresses, duration, *, enable_outputs=False, publish=None
                 if native and now_ns >= 1 << 64:
                     raise RunnerError("Scanzeit außerhalb des Rust-Zeitbereichs.")
                 scanned = runtime.scan(round_inputs, now_ns=now_ns)
+                proof.inputs = round_inputs  # Nächste Runde bekommt ein neues Wörterbuch.
                 # Ein Scan darf abgelaufene Eingangsdaten oder Freigaben nicht verlängern.
                 active_time(require_round=True)
                 ready = True
@@ -709,8 +761,9 @@ def run(bus, runtime, addresses, duration, *, enable_outputs=False, publish=None
                         outputs = scanned
                 round_inputs = {}
             pause(0.001)
-    except _RunDeadline:
-        pass
+    except _RunDeadline as exc:
+        if exc is not deadline_reached:
+            code, failure = 1, exc
     except _RunSignal:
         interrupted = True
         code, message = 1, "Abbruchsignal erhalten."
@@ -719,7 +772,9 @@ def run(bus, runtime, addresses, duration, *, enable_outputs=False, publish=None
     finally:
         # Erst STOP und Nullanforderungen, dann Fehlertexte und Statusdatei.
         outputs = zeros
-        confirmed, errors = _shutdown(bus, runtime, zeros, clock, pause)
+        # Fehlerpfade und die direkte Nullübernahme dürfen schon STOP ausgelöst haben.
+        expected = stop_generation if check_start and not code else None
+        confirmed, errors = _shutdown(bus, runtime, zeros, clock, pause, proof, expected)
     if failure is not None:
         message = f"Abbruch: {_reason(failure)}"
     if errors:
@@ -733,11 +788,12 @@ def run(bus, runtime, addresses, duration, *, enable_outputs=False, publish=None
             code, message = 1, f"{message} Abbruchsignal erhalten."
     except _FAILURES as exc:
         code, message = 1, f"{message} Abbruchprüfung fehlgeschlagen: {_reason(exc)}"
+    code, message = proof.result(code, message)
     try:
         report(False, message, clock.last, closed=True)
     except _FAILURES as exc:
         code, message = 1, f"{message} Abschlussfehler: {_reason(exc)}"
-    return code, message
+    return proof.result(code, message)
 
 
 def _load_expected(path, expected):
@@ -843,10 +899,38 @@ def main(argv=None):
 
     message = None
     final_status = {}
+    proof = _StopProof(runtime, addresses)
+    published = None
     code = 1
 
-    def attempt(arm, paths):
+    def failed_status(save):
+        # Kein bestätigtes Stationsabbild und kein Zielbeleg. Den alten
+        # Aufnahmezeitpunkt auch bei nachträglicher Entwertung erhalten.
+        if final_status:
+            save(dict(timestamp=final_status["timestamp"], active=False, stations=[], message=message))
+
+    def recheck():
         nonlocal code, message
+        if proof.generation is None or proof.error is not None or proof.check():
+            return
+        if not code:
+            message += " DP-Runner bleibt gesperrt. Vor Ort prüfen."
+        code, message = proof.result(code, message)
+        if published is not None:
+            # Auch nach Schließen der Pfadkontexte, aber nur unter der Sperre:
+            # eine fremde oder zwischenzeitlich geänderte Datei nicht ersetzen.
+            from project_versions import read_regular_file
+
+            with _status_destination(status_path, args.project, status_parent) as save:
+                current = status_path.lstat()
+                if os.path.samestat(published, current) and published.st_ctime_ns == current.st_ctime_ns:
+                    original = dict(final_status, target_sha256=expected.digest)
+                    raw = (json.dumps(original, ensure_ascii=False, allow_nan=False) + "\n").encode()
+                    if read_regular_file(status_path, MAX_PROJECT_BYTES) == raw:
+                        failed_status(save)
+
+    def attempt(arm, paths):
+        nonlocal code, message, published
         selection = None
         publish = None
         with ExitStack() as handlers:
@@ -880,23 +964,31 @@ def main(argv=None):
                     code, message = run(bus, runtime, addresses, args.duration,
                                         enable_outputs=args.enable_outputs, publish=publish,
                                         publish_final=final_status.update if publish is not None else None,
-                                        shadow=shadow, stop_requested=stop_requested, expected_target=expected)
+                                        shadow=shadow, stop_requested=stop_requested, expected_target=expected,
+                                        _proof=proof)
             except _FAILURES as exc:
                 code = 1
                 if message is None:
                     message = f"PROFIBUS-Fehler: {_reason(exc)}"
                 else:
                     message += f" Fehler beim Schließen des Adapters: {_reason(exc)}"
+        if proof.generation is not None or not code:
+            code, message = proof.result(code, message)
         if stopped and code == 0:
             code, message = 1, f"{message} Abbruchsignal erhalten."
         if code:
             message += " DP-Runner bleibt gesperrt. Vor Ort prüfen."
+
+
         if final_status:
-            # Noch unter der Sperre schreiben. Der Zeitstempel bleibt der
-            # Aufnahmezeitpunkt vor dem Schließen des Adapters.
             final_status["message"] = message
             try:
-                publish(final_status, final=True)
+                if proof.error is not None:
+                    failed_status(save)
+                else:
+                    publish(final_status, final=True)
+                    published = status_path.lstat()
+                    recheck()
             except _FAILURES as exc:
                 if not code:
                     message += " DP-Runner bleibt gesperrt. Vor Ort prüfen."
@@ -906,18 +998,42 @@ def main(argv=None):
         # nachfolgenden Start freigeben. Erst nach dem Adapterabschluss.
         if sys.stdout is not output:
             raise RunnerError("Standardausgabe gewechselt.")
-        write_line(sys.stderr if code else output, message)
-        if selection is not None:
-            write_line(output, f"Scankern für den Prüfbetrieb: {selection}")
-        if shadow is not None and shadow.count:
-            write_line(output, shadow.report())
+
+        def emit(line):
+            recheck()
+            if proof.error is None:
+                try:
+                    write_line(output, line)
+                finally:
+                    recheck()
+            if proof.error is not None:
+                raise RunnerError("Abschlussausgabe nicht bestätigt.")
+
+        if code:
+            write_line(sys.stderr, message)
+        else:
+            emit(message)
+        if proof.error is None and selection is not None:
+            emit(f"Scankern für den Prüfbetrieb: {selection}")
+        if proof.error is None and shadow is not None and shadow.count:
+            emit(shadow.report())
+
+    def release():
+        if code:
+            return False
+        recheck()
+        if code:
+            raise RunnerError("Keine Freigabe zum Wiederanlauf.")
+        return True
 
     try:
         # run() meldet auch Fehler ohne Ausnahme. Nur Exitcode 0 nach dem
         # vollständigen Versuch darf den eigenen Eintrag wieder entfernen.
         with restart_lock(_LOCK_ROOT, _LOCK_NAME, "DP-Runner", RunnerError,
-                          release_if=lambda: code == 0) as arm, ExitStack() as paths:
+                          release_if=release) as arm, ExitStack() as paths:
             attempt(arm, paths)
+        if not code and not proof.check():
+            raise RunnerError(proof.error + " Sperre möglicherweise bereits entfernt.")
     except _FAILURES as exc:
         code = 1
         if message is None:

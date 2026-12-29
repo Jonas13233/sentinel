@@ -4525,8 +4525,15 @@ belegt nicht, dass die Datei unverändert ist.
 
 ### Abschluss des festen Runners
 
-1. **STOP und Sollwörter null**, dann ausstehende Sendungen aus der
-   PHY-Warteschlange verwerfen. Ein Abbruchsignal während der Uhrabfrage
+1. **Neuer Kern-STOP und alle Sollwörter null.** Auch wenn der Kern im
+   Nullbetrieb bereits in STOP taktet, muss der STOP beim Abschluss die
+   Generation genau einmal erhöhen. Der Runner prüft die Stationsfolge,
+   die gehaltenen Wörter, die zurückgesetzte Scanzeit und die gelöschte
+   Beobachtung. Die Eingänge der letzten vollständig übernommenen Runde
+   bleiben erhalten und dürfen ungleich null sein. Sie sind nicht zwingend
+   mit den jüngsten Einzelantworten in der Statusdatei identisch.
+   Danach ausstehende Sendungen aus der PHY-Warteschlange verwerfen.
+   Ein Abbruchsignal während der Uhrabfrage
    an der Schreibgrenze sperrt ebenfalls den Nichtnull-Schreibversuch.
    Brauchen STOP und Queue zusammen 600 ms oder länger, ist der Lauf
    fehlgeschlagen. Die Vorbereitung verkürzt aber nicht den Nullversuch.
@@ -4540,7 +4547,12 @@ belegt nicht, dass die Datei unverändert ist.
    Bereits begonnene Aufrufe lassen sich damit nicht abbrechen. Die Frist
    ist keine Obergrenze für die gesamte Abschaltung.
 3. **Fehler auswerten.** Ein Abbruchsignal verhindert die Nullversuche
-   nicht. Kann die Uhr während der Nulltransfers nicht mehr gelesen werden,
+   nicht. Bei fehlendem Kernnachweis versucht der Runner genau einmal,
+   den Kern nochmals auf STOP zu setzen. Das startet keinen Scan, erneuert
+   keine Zeitgrenze und macht den Lauf auch bei erfolgreichem Rücksetzen
+   nicht gültig. Die Nullanforderungen bleiben vom gehaltenen Sollbild
+   getrennt. Umgekehrt beweisen erfolgreiche Nulltransfers keinen Kern-STOP.
+   Kann die Uhr während der Nulltransfers nicht mehr gelesen werden,
    ist sie ungültig oder rückläufig, werden keine weiteren Versuche begonnen.
    Bei ausbleibendem Fortschritt begrenzen zusätzlich 601 Polls mit je
    1 ms angeforderter Pause die Schleife. Eine später uneindeutige Zuordnung
@@ -4549,14 +4561,36 @@ belegt nicht, dass die Datei unverändert ist.
    gilt: **kein Nachweis für elektrische Abschaltung**.
 4. **Exitcode und Status prüfen.** Ein Fehler oder eine fehlende
    Nullbestätigung führt zu Exitcode 1. Die optionale Abschlussmeldung
-   enthält `active: false`, keine online gemeldete Station und Sollwerte
-   null. Die CLI schreibt sie erst nach Verlassen des Buskontexts, damit
+   enthält `active: false`, bei bestätigtem Kernabschluss Sollwerte null
+   und keine online gemeldete Station. Bei **Kern-STOP und Nullabbild
+   nicht bestätigt** fehlen Stationswerte, Zielprüfsumme und Scanstatistik.
+   Die CLI schreibt die Meldung erst nach Verlassen des Buskontexts, damit
    sie auch einen Schließfehler meldet. Der Zeitstempel bleibt der der
    Aufnahme **vor** dem Schließen. Bei blockiertem Treiber oder Dateifehler
    kann die letzte Meldung fehlen oder noch der vorherige Stand sichtbar
    sein. Bei unklarem Ausgang unabhängig abschalten und vor Ort prüfen.
 
-Offline-Nachweis: `python3 -B -m unittest -v tests.profibus.test_runner_shutdown`.
+Die Prüfung läuft über die Nullphase, das Schließen des Adapters und
+die Abschlussausgabe bis unmittelbar vor dem Entfernen der
+[Wiederanlaufsperre](#wiederanlaufsperre-des-festen-runners). Wird ein
+ungültiges Bild erst nach der Statusausgabe erkannt, versucht die CLI
+unter bestehender Sperre, ihre unveränderte Meldung ohne Stationswerte
+zu ersetzen. Der Zeitstempel wird nicht aufgefrischt. Wer beide Fassungen
+im Browser liest, kann deshalb „Ältere oder widersprüchliche Busmeldung.“
+sehen. Bereits ausgegebenen Text kann die CLI nicht zurückholen.
+Prüfung und Entfernen der Sperre sind nicht atomar. Eine erst **nach**
+dem Entfernen erkannte Änderung führt ebenfalls zu Exit 1, aber nicht
+zu einer automatischen Wiederherstellung der Sperre oder Statuskorrektur.
+**Keinesfalls allein aufgrund einer Datei, einer Nullantwort oder einer
+fehlenden Sperre erneut starten.**
+
+Offline-Nachweis:
+
+```sh
+python3 -B -m unittest -v tests.core.test_scan_core tests.profibus.test_runner_shutdown \
+  tests.profibus.test_runner_target tests.profibus.test_runner_restart tests.profibus.test_shadow_lock
+```
+
 Die Tests verwenden eine kontrollierte Uhr, Speichertransport und temporäre
 Statusdateien. Der Vergleich mit dem nativen Prüfbetrieb benötigt die
 [lokal gebaute Bibliothek](RUST.md#bauen-und-prüfen).
