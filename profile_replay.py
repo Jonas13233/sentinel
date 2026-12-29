@@ -10,6 +10,7 @@ from typing import NamedTuple, Optional
 from sentinel.services.console_output import check_output, write_line
 from dp_profile import MAX_BYTES, Plan, ProfileScan, stop_private
 from sentinel.projects.project_store import parse_project_json
+from sentinel.projects.revision_run import valid_revision
 from project_versions import PackageRevision, read_regular_file
 from runner_service import canonical_json
 from runtime import ScanError
@@ -239,10 +240,6 @@ class CheckedInputs(NamedTuple):
 def checked_inputs(raw, history):
     """Nur die bytegleiche ST-Datei und einen vollständigen, widerspruchsfreien V2-Verlauf zulassen."""
     return _replay(raw, history, require_checksum=True, feedback=None, capture=True)
-
-
-def valid_revision(language, expected):
-    return language in ("V2", "KOP", "FUP") and re.fullmatch("[0-9a-f]{64}", expected) is not None
 
 
 def _read_revision(path, language, expected):

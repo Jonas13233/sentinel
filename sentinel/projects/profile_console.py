@@ -10,6 +10,7 @@ from typing import Optional
 from dp_profile import MAX_BYTES, ProfileScan, check
 import profile_map
 from sentinel.projects.project_store import MAX_FILE_BYTES, parse_project_json
+from sentinel.projects.revision_run import check_revision_hash, valid_revision
 from project_versions import (ExportUnconfirmed, PackageRevision, _directory, _export_new,
                               graph_package_files, read_regular_file)
 from runner_service import Station, _write, canonical_json
@@ -117,7 +118,8 @@ class _PackageOffer:
     path: Path
     package: _Package
     rust_backend: object
-    received_sha256: Optional[str] = None
+    expected_sha256: Optional[str] = None
+    via_channel: bool = False
 
 
 @dataclass(frozen=True, repr=False)
@@ -183,11 +185,15 @@ class ProfileStation(Station):
     def prepare_revision(self, path, language="V2", rust_backend=None, *, read=None, expected=None):
         self.stop()
         path = _revision_path(path)
+        if expected is not None and not valid_revision(language, expected):
+            raise ValueError("V2, KOP oder FUP und Soll-SHA-256 mit 64 kleinen Hexzeichen angeben.")
         revision = PackageRevision.read(path) if read is None else read(path)
-        if expected is not None and (read is None or expected != sha256(revision.raw).hexdigest()):
-            raise ValueError("Soll-SHA-256 des Projektempfangs nicht bestätigt.")
+        if expected is not None:
+            check_revision_hash(revision, expected)
         package = _Package.from_revision(revision, language, rust_backend)
-        self._offer = _PackageOffer(secrets.token_hex(8), path, package, rust_backend, expected)
+        if read is None and expected is not None:
+            _confirm_revision(path, revision)
+        self._offer = _PackageOffer(secrets.token_hex(8), path, package, rust_backend, expected, read is not None)
         return self._offer
 
     def _recheck(self, offer):
@@ -195,12 +201,19 @@ class ProfileStation(Station):
             return super()._recheck(offer)
         language = offer.package.language
         if offer.package.revision is not None:
-            package = _Package.from_revision(PackageRevision.read(offer.path), language, offer.rust_backend)
+            revision = PackageRevision.read(offer.path)
+            if offer.expected_sha256 is not None:
+                if revision != offer.package.revision:
+                    raise ValueError("Paket oder Prüfergebnis geändert. Erneut prüfen.")
+                check_revision_hash(revision, offer.expected_sha256)
+            package = _Package.from_revision(revision, language, offer.rust_backend)
         else:
             package = _Package.checked(*_read_package(offer.path, language), language, offer.rust_backend)
         if package != offer.package:
             raise ValueError("Paket oder Prüfergebnis geändert. Erneut prüfen.")
-        job = _PackageJob(secrets.token_hex(16), package, offer.rust_backend, offer.received_sha256)
+        # Der direkte Sollvergleich ist kein Empfang und verleiht kein Sicherungsrecht.
+        received = offer.expected_sha256 if offer.via_channel else None
+        job = _PackageJob(secrets.token_hex(16), package, offer.rust_backend, received)
         if package.revision is not None:
             _confirm_revision(offer.path, package.revision)
         return job
@@ -469,6 +482,10 @@ def _command(station, line, rust_backend=None, *, copies=None, receive=None):
         digest, _, path = arg.partition(" ")
         offer = station.prepare_revision(path, transfer, rust_backend, read=lambda file: receive(file, digest),
                                          expected=digest.lower())
+    elif command == "revision-pruefen":
+        kind, _, rest = arg.partition(" ")
+        digest, _, path = rest.partition(" ")
+        offer = station.prepare_revision(path, kind, rust_backend, expected=digest)
     elif revision:
         offer = station.prepare_revision(arg, revision, rust_backend)
     elif language and arg:
@@ -490,7 +507,10 @@ def _command(station, line, rust_backend=None, *, copies=None, receive=None):
                     replacement += "\n" + _revision_comparison(job, p)
                 elif job.package.revision is not None:
                     replacement += "\nAchtung: Ordnerübernahme ersetzt auch die Revisionsdatei im RAM."
-        origin = f"{transfer}-Empfang mit Soll-SHA-256 geprüft · noch nicht übernommen.\n" if transfer else ""
+        origin = ""
+        if offer.expected_sha256 is not None:
+            source = "Empfang" if offer.via_channel else "Revisionsdatei"
+            origin = f"{p.language}-{source} mit Soll-SHA-256 geprüft · noch nicht übernommen.\n"
         return (f"{origin}{p.report}\nPrüfsumme für Export: {p.review}\n"
                 f"{replacement}\nNach Abgleich: uebernehmen {offer.confirmation}")
     if command == "pruefen" and arg:
@@ -534,6 +554,7 @@ def select_profile(reader, writer, *, allow_shadow=False, rust_backend=None, rec
         "Übernahme nur in den RAM. Sicherung nur auf eigenen Befehl.")
     _write(writer, f"Mischprofil · STOP · {scope}\n"
            "paket-pruefen ORDNER | paket-vergleichen ORDNER\n"
+           "revision-pruefen SPRACHE SHA256 PFAD · V2, KOP oder FUP · Sollwert der ganzen Datei\n"
            "v2-revision-pruefen PFAD | v2-revision-vergleichen ID PFAD\n"
            "kop-revision-pruefen PFAD | kop-revision-vergleichen ID PFAD\n"
            "fup-revision-pruefen PFAD | fup-revision-vergleichen ID PFAD\n"

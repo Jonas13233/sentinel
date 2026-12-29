@@ -768,7 +768,10 @@ mit `kop-empfangen SHA256 PFAD` bzw. `fup-empfangen SHA256 PFAD`
 prüfen und nach Einzelbestätigung übernehmen.
 Mit [`empfang-sichern ID SHA256 ORDNER`](docs/PROFIBUS.md#empfangene-einzelrevision-aus-dem-ram-sichern)
 kannst du die übernommene Revision aus dem RAM bytegleich sichern.
-Ein neuer Prozess startet weiterhin ohne Projekt.
+Ein neuer Prozess startet weiterhin ohne Projekt. Mit
+[`revision-pruefen SPRACHE SHA256 PFAD`](docs/PROFIBUS.md#einzelrevision-vor-der-übernahme-mit-dem-sollwert-prüfen)
+prüfst du die Originaldatei gegen den zuvor notierten Sollwert, bevor
+du sie mit einem Einmalcode in den RAM übernimmst.
 Die [Scanprüfung vor der RAM-Übernahme](docs/PROFIBUS.md#scanprüfung-vor-der-ram-übernahme)
 erkennt ausgelassene und zusätzliche Scans auch bei unveränderten Wörtern.
 Diese STOP-Konsole kann keinen Buslauf starten.

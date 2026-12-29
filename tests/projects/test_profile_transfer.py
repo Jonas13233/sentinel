@@ -293,6 +293,46 @@ class Native(Fixture):
                 with self.subTest(lang=lang, native=native):
                     self.dialog(line, path, raw, lang=lang, native=native)
 
+    def read_until(self, proc, pattern):
+        output = bytearray()
+        end = monotonic() + 5
+        while len(output) < 65536 and monotonic() < end:
+            if not select.select([proc.stdout], [], [], max(0, end-monotonic()))[0]:
+                break
+            block = os.read(proc.stdout.fileno(), 8192)
+            if not block:
+                break
+            output.extend(block)
+            match = re.search(pattern, output)
+            if match:
+                return match[1].decode()
+        self.fail("Kein vollständiger Dialogschritt.")
+
+    def reopen(self, saved, raw, lang):
+        # Der Sollwert stammt aus dem Original, nicht aus der neuen Kopie.
+        check = f"revision-pruefen {lang.upper()} {sha(raw)} {saved}"
+        with subprocess.Popen([sys.executable, "-B", "dp_shadow.py", "--console"],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+            try:
+                proc.stdin.write(f"stand\n{check}\n".encode())
+                proc.stdin.flush()
+                start = ("STOP · Kein Mischprofil im RAM.\n"
+                         f"{lang.upper()}-Revisionsdatei mit Soll-SHA-256 geprüft").encode()
+                code = self.read_until(proc, rb"(?s)"+re.escape(start)+rb".*Nach Abgleich: uebernehmen ([a-f0-9]{16})\n")
+                proc.stdin.write(f"uebernehmen {code}\n".encode())
+                proc.stdin.flush()
+                identity = self.read_until(proc, rb"RAM-Stand ([a-f0-9]{32})\n")
+                saved.unlink()
+                out, err = proc.communicate(f"uebernehmen {code}\nstand\nende\n".encode(), timeout=6)
+                self.assertEqual((proc.returncode, err), (0, b""))
+                text = out.decode()
+                self.assertIn("Keine passende offene Prüfung", text)
+                self.assertIn("STOP · RAM-Stand "+identity, text)
+                self.assertIn("Revisionsdatei SHA-256: "+sha(raw), text)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+
     def dialog(self, line, path, raw, *, lang="v2", native=False):
         args = [sys.executable, "-B", "profile_transfer.py"]
         if native:
@@ -300,27 +340,12 @@ class Native(Fixture):
         with subprocess.Popen(args, stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
             try:
-                def read_until(pattern):
-                    output = bytearray()
-                    end = monotonic() + 5
-                    while len(output) < 65536 and monotonic() < end:
-                        if not select.select([proc.stdout], [], [], max(0, end-monotonic()))[0]:
-                            break
-                        block = os.read(proc.stdout.fileno(), 8192)
-                        if not block:
-                            break
-                        output.extend(block)
-                        match = re.search(pattern, output)
-                        if match:
-                            return match[1].decode()
-                    self.fail("Kein vollständiger Dialogschritt.")
-
                 proc.stdin.write((line+"\n").encode())
                 proc.stdin.flush()
-                key = read_until(rb"Nach Abgleich: uebernehmen ([a-f0-9]{16})\n")
+                key = self.read_until(proc, rb"Nach Abgleich: uebernehmen ([a-f0-9]{16})\n")
                 proc.stdin.write(f"uebernehmen {key}\n".encode())
                 proc.stdin.flush()
-                identity = read_until(rb"RAM-Stand ([a-f0-9]{32})\n")
+                identity = self.read_until(proc, rb"RAM-Stand ([a-f0-9]{32})\n")
                 path.unlink()
                 folder = path.parent / "Privates Ziel"
                 folder.mkdir(mode=0o700)
@@ -346,6 +371,7 @@ class Native(Fixture):
                 self.assertIn("Revisionsdatei SHA-256: "+sha(raw), other.stdout)
                 self.assertEqual(other.stdout.count("STOP · Kein Mischprofil im RAM."), 2)
                 self.assertNotIn("STOP · RAM-Stand ", other.stdout)
+                self.reopen(saved, raw, lang)
                 prefix = "SENTINEL-MISCHPAKET 1 " if lang == "v2" else f"SENTINEL-GRAFIKPAKET 1 {lang.upper()} "
                 self.assertIn(prefix+identity, report)
                 if lang != "v2":

@@ -1856,11 +1856,9 @@ selbst bei gleichen Bytes nicht als Empfang.
    Bestätigung einzelner Befehle. Bei Abbruch, unklarer Ausgabe oder
    spätem Fehler kann die Datei bereits vorliegen. Ziel vor Ort prüfen,
    nicht automatisch löschen oder wiederholen.
-6. Ein neuer Prozess startet ohne installierten Stand. Zum erneuten
-   Prüfen dort z. B. `stand`, `v2-revision-pruefen ZIELORDNER/0001.sentinel-rev`,
-   `stop`, `ende` verwenden. Der Vergleich mit dem ursprünglichen Sollwert
-   bleibt erforderlich. Keine automatische Übernahme, kein RUN, keine
-   Übertragung auf den Pi.
+6. Ein neuer Prozess startet ohne installierten Stand. Dort die
+   [Einzelrevision mit dem ursprünglichen Sollwert prüfen](#einzelrevision-vor-der-übernahme-mit-dem-sollwert-prüfen).
+   Keine automatische Übernahme, kein RUN, keine Übertragung auf den Pi.
 
 Die Datei enthält auch Quelltexte und Kommentare. Privat halten, nicht
 hochladen. Nur auf einem vertrauenswürdigen lokalen Linux-Dateisystem
@@ -1874,6 +1872,68 @@ für Stromausfallsicherheit.
 
 Offline-Prüfung nach dem Senderbau:
 `python3 -B -m unittest tests.projects.test_received_revision tests.projects.test_profile_transfer tests.projects.test_graph_transfer tests.projects.test_graph_export`.
+
+### Einzelrevision vor der Übernahme mit dem Sollwert prüfen
+
+Mit `revision-pruefen SPRACHE SHA256 PFAD` lässt sich etwa eine
+[gesicherte Empfangsdatei](#empfangene-einzelrevision-aus-dem-ram-sichern)
+in einem neuen Prozess prüfen. Dafür braucht die Konsole weder den
+Rust-Sender noch die ursprüngliche Projektdatei außerhalb des Pakets.
+
+**Vorbereiten:** Die Paketart und den SHA-256 der **gesamten ursprünglichen
+Revisionsdatei** unabhängig am Ursprung festhalten. Nicht den Zielhash,
+die interne Paketprüfsumme oder einen erst aus der vorgelegten Kopie
+ermittelten Wert einsetzen. Der Sollwert besteht aus 64 kleinen
+Hexzeichen (0–9, a–f). Die Datei muss ihren Namen behalten:
+`0001.sentinel-rev` bis `0256.sentinel-rev`, höchstens 512 KiB.
+
+**Ohne Port** mit `python3 -B dp_shadow.py --console` starten. Beispiel
+für V2, Zeilen einzeln eingeben. `SHA256` und `PFAD` ersetzen; bei
+Leerzeichen im Pfad keine Anführungszeichen. Für KOP oder FUP statt
+`V2` die Paketart `KOP` oder `FUP` und beim letzten Vergleich
+`kop-revision-vergleichen` bzw. `fup-revision-vergleichen` verwenden.
+
+```text
+stand
+revision-pruefen V2 SHA256 PFAD
+uebernehmen CODE
+stand
+v2-revision-vergleichen ID PFAD
+ende
+```
+
+1. Der erste Stand muss **STOP · Kein Mischprofil im RAM** zeigen.
+   Bereits ein zusätzliches Leerzeichen im Archiv ändert den Hash.
+   Bei abweichendem Sollwert gibt es keinen Übernahmecode, auch wenn
+   Projekt, Kanäle und Ziel-ST gleich geblieben sind. Kein automatischer
+   Wechsel zum Dateibefehl ohne Sollwert.
+2. Auf **V2-Revisionsdatei mit Soll-SHA-256 geprüft · noch nicht
+   übernommen** achten. Nummer, Hash, Quellprojekt, Zuordnung, Ziel-ST
+   und Nullbild prüfen, bei Grafik auch alle Eingangsbilder. Erst dann
+   als nächsten Befehl den angezeigten Einmalcode bestätigen. Für eine
+   reine Prüfung stattdessen `stop` und `ende` verwenden.
+3. Bei Bestätigung liest die Konsole die Datei erneut, prüft die exakten
+   Bytes und den Sollwert vor der Neuübersetzung und liest die Datei
+   danach nochmals zurück. Ein erkannter Wechsel verwirft den Code und
+   lässt den bisherigen RAM-Stand bestehen. Nur mit stabilen lokalen
+   Pfaden arbeiten: Rücklesen und RAM-Wechsel sind nicht atomar.
+4. Mit der neuen RAM-ID aus `stand` vergleichen. Erwartet: fünfmal
+   **gleich**. Der Code ist auch bei Erfolg verbraucht. Auf vollständige
+   Antworten achten, nicht nur auf den Exitcode der Konsole. Beim
+   Beenden geht der RAM-Stand verloren.
+5. Fehlerprobe: Eine Hexziffer **im eingegebenen Sollwert** ändern.
+   Erwartet: `Abgelehnt: Revisionsdatei SHA-256 weicht vom Sollwert ab.`
+   Keine Übernahme. Keine Originaldateien verändern.
+
+Der Befehl überprüft die Übereinstimmung mit dem angegebenen Wert, nicht
+die Herkunft oder Berechtigung. Er löst keinen Buslauf aus, ersetzt keine
+Dienstfreigabe und verleiht auch in der Empfangskonsole **kein** Recht auf
+`empfang-sichern`. Die älteren sprachgebundenen Prüfbefehle bleiben
+verfügbar; sie zeigen den Hash nur an, ohne einen Sollwert zu verlangen.
+
+[Messung und Rust-Kernwahl](RUST.md#direkter-sollvergleich-von-einzelrevisionen).
+Offline prüfen: `python3 -B -m unittest tests.projects.test_expected_revision tests.projects.test_profile_transfer`
+(nach lokalem Bau von Sender und Scanbibliothek für alle Fälle).
 
 ### Eine V2-Paketrevision direkt in STOP übernehmen
 

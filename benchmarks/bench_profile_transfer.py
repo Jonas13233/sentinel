@@ -24,11 +24,13 @@ def example():
         fixture.doCleanups()
 
 
-def sample(path, digest, channel, lang="v2", backend=None):
+def sample(path, digest, channel, lang="v2", backend=None, *, verify=False):
     station = console.ProfileStation()
     start = perf_counter_ns()
     if channel:
         report = console._command(station, f"{lang}-empfangen {digest} {path}", backend, receive=receive)
+    elif verify:
+        report = console._command(station, f"revision-pruefen {lang.upper()} {digest} {path}", backend)
     else:
         report = console._command(station, f"{lang}-revision-pruefen {path}", backend)
     if station.installed is not None:
@@ -41,22 +43,27 @@ def sample(path, digest, channel, lang="v2", backend=None):
     return elapsed, job.package
 
 
-def measure(path, raw, lang="v2", backend=None, repeats=16):
+def measure(path, raw, lang="v2", backend=None, repeats=16, *, verify=False):
     path.write_bytes(raw)
     digest = sha(raw)
-    _, reference = sample(path, digest, False, lang, backend)
-    if reference.revision.raw != raw or sample(path, digest, True, lang, backend)[1] != reference:
+
+    def run(alternative):
+        return sample(path, digest, alternative and not verify, lang, backend, verify=alternative and verify)
+
+    _, reference = run(False)
+    if reference.revision.raw != raw or run(True)[1] != reference:
         raise ValueError("Abweichende Übernahme.")
     times = ([], [])
-    for channel in (False, True, True, False)*3:
+    for alternative in (False, True, True, False)*3:
         total = 0
         for _ in range(repeats):
-            elapsed, package = sample(path, digest, channel, lang, backend)
+            elapsed, package = run(alternative)
             if package != reference:
                 raise ValueError("Abweichende Übernahme.")
             total += elapsed
-        times[channel].append(total / repeats / 1e6)
-    print(len(raw), "Bytes · Datei / Rust-Kanal (ms):", *(f"{median(t):.3f}" for t in times))
+        times[alternative].append(total / repeats / 1e6)
+    label = "Datei mit Sollwert" if verify else "Rust-Kanal"
+    print(len(raw), f"Bytes · Datei / {label} (ms):", *(f"{median(t):.3f}" for t in times))
 
 
 def graphics():
@@ -79,6 +86,7 @@ def graphics():
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--grafik", action="store_true", help="KOP und FUP mit und ohne Rust-Kernwahl")
+    parser.add_argument("--sollwert", action="store_true", help="Direkten Sollabgleich statt Sender messen")
     args = parser.parse_args()
     with TemporaryDirectory() as folder:
         source = Path(folder) / "0001.sentinel-rev"
@@ -88,8 +96,8 @@ if __name__ == "__main__":
             for lang, large, data in graphics():
                 for backend in (None, native):
                     print(lang, "groß" if large else "Beispiel", "automatisch" if backend else "Python")
-                    measure(source, data, lang, backend, 1 if large else 8)
+                    measure(source, data, lang, backend, 1 if large else 8, verify=args.sollwert)
         else:
             data = example()
-            measure(source, data)
-            measure(source, data.ljust(512*1024))
+            measure(source, data, verify=args.sollwert)
+            measure(source, data.ljust(512*1024), verify=args.sollwert)

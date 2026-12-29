@@ -1,6 +1,7 @@
 """Einzelrevision mit einer vollständigen V2-Laufzeile verbinden, ohne Dateizugriff."""
 
 from hashlib import sha256
+import re
 from typing import NamedTuple
 
 from sentinel.projects.project_store import canonical_json
@@ -8,6 +9,15 @@ from sentinel.projects.project_store import canonical_json
 
 def _digest(data):
     return sha256(data).hexdigest()
+
+
+def valid_revision(language, expected):
+    return language in ("V2", "KOP", "FUP") and re.fullmatch("[0-9a-f]{64}", expected) is not None
+
+
+def check_revision_hash(revision, expected):
+    if _digest(revision.raw) != expected:
+        raise ValueError("Revisionsdatei SHA-256 weicht vom Sollwert ab.")
 
 
 class RevisionBinding(NamedTuple):
@@ -20,8 +30,7 @@ class RevisionBinding(NamedTuple):
 
     @classmethod
     def read(cls, revision, language, expected):
-        if _digest(revision.raw) != expected:
-            raise ValueError("Revisionsdatei SHA-256 weicht vom Sollwert ab.")
+        check_revision_hash(revision, expected)
         _, files = revision.unpack(language)
         return cls(language, revision.number, expected, *map(_digest, files)), files[2]
 

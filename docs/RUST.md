@@ -524,8 +524,9 @@ taskset -c 3 python3 -B -m benchmarks.bench_profile_transfer
 
 [`empfang-sichern`](PROFIBUS.md#empfangene-einzelrevision-aus-dem-ram-sichern)
 benötigt keinen zweiten Transfer. Der Rust-Sender hat die unveränderten
-Bytes bereits geliefert und ist beendet. Nur bei Empfang mit bestätigtem
-Sollwert tragen `_PackageOffer` und danach `_PackageJob` den
+Bytes bereits geliefert und ist beendet. `_PackageOffer.expected_sha256`
+enthält den Sollwert, `via_channel` unterscheidet den Empfang vom direkten
+Dateiabgleich. Nur nach bestätigtem Empfang erhält `_PackageJob` den
 `received_sha256`. Dieser Wert gehört zum Übernahmevorgang, nicht zum
 Paketformat. `ProfileStation.select` bestätigt ID und Paket einschließlich
 der Signalprobe erneut. Die gewählte Kernbindung bleibt erhalten.
@@ -541,6 +542,50 @@ solcher Export scheitert während der Sperre oder trifft auf einen
 belegten Ordner. Nicht kooperierende Schreiber bleiben möglich.
 Ein später Fehler bricht die Bestätigung ab; nichts wird zurückgelöscht.
 Keine Änderung an `Runtime.scan()`, am Sender oder am Bus.
+
+### Direkter Sollvergleich von Einzelrevisionen
+
+[`revision-pruefen`](PROFIBUS.md#einzelrevision-vor-der-übernahme-mit-dem-sollwert-prüfen)
+liest ohne Sender. Konsole und historische Nachrechnung verwenden
+`sentinel.projects.revision_run.valid_revision` und `check_revision_hash`.
+Der Abgleich erfolgt vor dem Entpacken. Er bleibt zusammen mit
+Revisionsleser, Angebotsverwaltung und RAM-Wechsel in Python. Ein zweiter
+Parser oder eine weitere Transfer-ABI ist nicht nötig. KOP/FUP nutzen
+weiter die optionale native Kernwahl, die Prüfung des V2-Nullbilds
+bleibt in Python. Ein Fehler im gewählten Kern erlaubt keinen Ersatzlauf.
+
+Lokal auf x86-64, CPU 3, nach [dem Bau](#bauen-und-prüfen):
+
+```sh
+MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B -m benchmarks.bench_profile_transfer --sollwert
+MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B -m benchmarks.bench_profile_transfer --grafik --sollwert
+```
+
+Median von sechs Blockmitteln je Variante, Reihenfolge ABBA dreimal,
+16 Übernahmen je Block für V2, acht für die Grafikbeispiele und eine
+für große Grafiken. A = bisheriger Dateibefehl, B = Datei mit Sollwert.
+Identische Revisionsbytes und Paketvergleich je Übernahme. Gemessen
+werden Angebot und Bestätigung in STOP einschließlich Lesen, Übersetzung,
+vollständigen `Runtime.scan()`-Aufrufen mit Datenübergabe und Prüfung,
+Rücklesen, Berichtsbildung und RAM-Wechsel. Ohne Erzeugen des Archivs,
+Beschaffen des Sollwerts, Terminalausgabe oder Bedienzeit.
+
+| Paket | Python A → B (ms) | automatische Kernwahl A → B (ms) |
+| --- | ---: | ---: |
+| V2, 1.306 Bytes | 1,125 → 1,164 | – |
+| V2, 512 KiB | 3,014 → 3,734 | – |
+| KOP, Beispiel | 3,094 → 3,222 | 3,119 → 3,210 |
+| KOP, groß | 267,800 → 265,092 | 82,309 → 83,055 |
+| FUP, Beispiel | 2,626 → 2,707 | 2,618 → 2,686 |
+| FUP, groß | 120,793 → 121,793 | 53,350 → 55,250 |
+
+Der Sollvergleich war bis auf einen Messfall langsamer. Bei den großen
+Grafiken war die automatische Kernwahl deutlich schneller als Python,
+nicht generell bei den kleinen Beispielen. Zusätzlich derselbe V2-Aufruf
+ohne Optionen gegen `6b815ed`: Datei / Rust-Kanal bei 1.306 Bytes
+1,393 / 3,315 → 1,111 / 3,323 ms, bei 512 KiB 3,307 / 6,651 →
+2,963 / 7,078 ms. Keine Beschleunigung des Dateilesers aus den
+Schwankungen ableiten. Keine Pi-, Bus- oder Echtzeitmessung.
 
 ### Kosten der lokalen Übernahme
 
