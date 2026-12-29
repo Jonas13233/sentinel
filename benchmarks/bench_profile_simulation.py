@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 from time import perf_counter_ns
 from unittest.mock import patch
 
+from dp_profile import ProfileScan, _inputs
 from sentinel.native.rust_scan import RustScan
 from sentinel.projects import profile_memory
 from sentinel.projects.profile_console import ProfileStation, _command
@@ -45,7 +46,8 @@ class _CyclicCommands(_Commands):
         return self.stamp
 
 
-def compare(path, count, rounds, *, gated=False, memory=False, cyclic=False):
+def compare(path, count, rounds, *, gated=False, memory=False, cyclic=False, clock=False):
+    cyclic = cyclic or clock
     condition = " AND S1.I0 AND NOT S2.I0" if gated else ""
     program = "\n".join(f"S{1 + i // 16}.Q{i % 16} := S3.I{i}{condition};" for i in range(count))
     path.write_bytes(encode(program=program))
@@ -66,17 +68,67 @@ def compare(path, count, rounds, *, gated=False, memory=False, cyclic=False):
     reader = _CyclicCommands(frames) if cyclic else _Commands(frames)
     cycle = f"40 {rounds}" if cyclic else None
 
-    def invoke(backend):
+    def invoke(backend, rust_clock=False):
         if not (memory or cyclic):
             return _command(station, line, backend)
         reader.index = 0
         reader.stamp = 0
         out = StringIO()
-        profile_memory.run(station, job.installation, reader, out, backend, cycle=cycle)
+        profile_memory.run(station, job.installation, reader, out, backend, cycle=cycle,
+                           rust_clock=rust_clock)
         return out.getvalue()
 
     with patch.object(profile_memory, "monotonic_ns", reader.now):
-        measure(invoke, backends, expected, count, rounds, gated)
+        if clock:
+            measure_clock(invoke, job.source, frames, expected, count, gated, (backends[0], backends[2]))
+        else:
+            measure(invoke, backends, expected, count, rounds, gated)
+
+
+def measure_clock(invoke, source, frames, expected, count, gated, kernels):
+    """Je Kern gleiche Scans, vollständige Läufe ohne und mit Rust-Zeitprüfung."""
+    rounds = len(frames)
+    target = [{1: a, 2: b, 3: 0} for a, b in zip(expected[::2], expected[1::2])]
+    plan = ProfileScan(source).plan
+    inputs = [_inputs(frame.split(), plan) for frame in frames]
+    reports = [invoke(backend) for backend in kernels]
+    if ([int(q) for q in re.findall(r"berechnet=(\d+)", reports[0])] != expected
+            or "Kern Rust · Eingangsdekodierung Rust" not in reports[1]
+            or reports[1].replace("Rust", "Python") != reports[0]):
+        raise ValueError("Referenzlauf abweichend.")
+
+    def scans(i):
+        scan = ProfileScan(source, rust_backend=kernels[i])
+        if scan.native_inputs is not bool(i):
+            raise ValueError("Falsche Dekodierung.")
+        scan._core.set_mode("RUN")
+        start = perf_counter_ns()
+        results = [scan._core.scan(plan._image(frame, packed=scan.native_inputs), now_ns=n * 40_000_000)
+                   for n, frame in enumerate(inputs)]
+        elapsed = perf_counter_ns() - start
+        scan.stop()
+        if results != target or not scan.stopped_at_zero(0, inputs=plan.words(inputs[-1]), scans=rounds):
+            raise ValueError("Scan oder STOP abweichend.")
+        return elapsed / rounds
+
+    def session(i, check):
+        start = perf_counter_ns()
+        report = invoke(kernels[i], check)
+        elapsed = perf_counter_ns() - start
+        marker = " · Taktprüfung Rust"
+        if report.count(marker) != int(check) or report.replace(marker, "") != reports[i]:
+            raise ValueError("Zeitprüfung oder Bericht abweichend.")
+        return elapsed
+
+    times = [[] for _ in range(6)]
+    repeats = 32 if rounds == 3 else 8
+    for order in (range(6), range(5, -1, -1)) * 2:
+        for slot in order:
+            run, args = (scans, (slot,)) if slot < 2 else (session, (slot % 2, slot >= 4))
+            times[slot].append(sum(run(*args) for _ in range(repeats)) / repeats / 1000)
+    kind = "verriegelt" if gated else "direkt"
+    print(f"{count} {kind}, {rounds} Runden · je Python/Rust in µs: Scan, Lauf, Lauf mit Rust-Takt:",
+          " / ".join(f"{median(t):.2f}" for t in times))
 
 
 def measure(invoke, backends, expected, count, rounds, gated):
@@ -109,9 +161,10 @@ if __name__ == "__main__":
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--speicher", action="store_true", help="Getrennte Bilder und STOP statt simuliere")
     modes.add_argument("--takt", action="store_true", help="Zyklischer Speicherlauf mit absoluten Terminen")
+    modes.add_argument("--taktvergleich", action="store_true", help="Absolute Termine ohne/mit Rust-Prüfung")
     args = parser.parse_args()
     with TemporaryDirectory() as folder:
         for size, gated in ((1, False), (32, False), (32, True)):
             for length in (3, 128):
                 compare(Path(folder) / "profil.json", size, length, gated=gated,
-                        memory=args.speicher, cyclic=args.takt)
+                        memory=args.speicher, cyclic=args.takt, clock=args.taktvergleich)

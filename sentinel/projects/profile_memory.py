@@ -22,7 +22,8 @@ class _Deadline:
     def __init__(self):
         self.last = 0
         self.end = None
-        self.end = self.now() + _LIMIT_NS
+        self.ready = self.now()
+        self.end = self.ready + _LIMIT_NS
 
     def now(self):
         stamp = monotonic_ns()
@@ -159,9 +160,11 @@ def _wait_frame(reader, deadline, plan, due, previous):
         update = frame
 
 
-def run(station, identity, reader, writer, backend, *, cycle=None):
+def run(station, identity, reader, writer, backend, *, cycle=None, rust_clock=False):
     """Erst nach ID- und Paketprüfung einen eigenen Lauf zulassen. Kein Wiederanlauf."""
     period, count = (None, None) if cycle is None else schedule(cycle)
+    if rust_clock and cycle is None:
+        raise ValueError("Rust-Taktprüfung erfordert takt-start.")
     job = station.select(identity)
     reference = ProfileScan(job.source)
     if canonical_json(reference.document()) != job.target:
@@ -183,11 +186,11 @@ def run(station, identity, reader, writer, backend, *, cycle=None):
 
     channels = tuple((a, bool(layout.output_bytes)) for a, layout in plan.stations)
     run_scans(scan, reader, writer, period=period, count=count, current=current,
-              prepare=prepare, channels=channels)
+              prepare=prepare, channels=channels, rust_clock=rust_clock)
 
 
 def run_scans(scan, reader, writer, *, period, count, current, prepare, channels,
-              before_first=None, steps=None, after_stop=None, guard_projection=False):
+              before_first=None, steps=None, after_stop=None, guard_projection=False, rust_clock=False):
     """Ein privater Kern pro Lauf. Der Adapter prüft Ziel, Eingangsformat und Übernahmen."""
     plan = scan.plan
     timing = ScanTiming()
@@ -216,6 +219,15 @@ def run_scans(scan, reader, writer, *, period, count, current, prepare, channels
     try:
         confirm()
         header, calculate = prepare()
+        if rust_clock:
+            from sentinel.native.rust_clock import bind_window
+            if period is None:
+                raise ValueError("Rust-Taktprüfung erfordert takt-start.")
+            window = bind_window(period, count)
+            if not callable(window):
+                raise ScanError("Rust-Taktprüfung nicht gebunden. Kein Ersatzlauf.")
+            header += " · Taktprüfung Rust"
+            confirm()
         deadline = _Deadline()
         hint = ("bild S…:HEX … (vollständig) oder stop · höchstens 256 Bilder in 60 s · kein Bus"
                 if period is None else
@@ -260,8 +272,18 @@ def run_scans(scan, reader, writer, *, period, count, current, prepare, channels
             deadline.now()
             confirm()
             if period is not None:
-                if deadline.now() >= due:
+                finish = deadline.now()
+                if finish >= due:
                     raise ScanError("Speichertakt überschritten. Kein Nachholen.")
+                if rust_clock:
+                    # Kein zusätzlicher Rust-Aufruf zwischen Eingabe und
+                    # Scanstart. Die Gegenprüfung selbst zählt zum Intervall.
+                    end = window(deadline.ready, timing.first, len(samples), stamp, finish)
+                    if type(end) is not int or end != due:
+                        raise ScanError("Rust-Taktende weicht vom Speichertakt ab.")
+                    confirm()
+                    if deadline.now() >= due:
+                        raise ScanError("Speichertakt bei Rust-Prüfung überschritten. Kein Nachholen.")
                 if len(samples) == count:
                     break
         complete = True

@@ -584,7 +584,8 @@ Rust-Kern für Eingangsdekodierung und BOOL-Auswertung. Der Python-Prozess
 besitzt den einzigen Eingabedeskriptor und das installierte Projekt. Er
 verwaltet auch die absoluten Termine, die Wartezeit bis zur nächsten
 Eingabe oder zum nächsten Termin und die STOP-Prüfung. Kein zweiter
-Leser oder nativer Hintergrundtakt, keine neue ABI.
+Leser oder nativer Hintergrundtakt. Die folgende Messreihe enthält
+noch keine [zusätzliche Rust-Taktprüfung](#absolute-taktprüfung-im-speicherlauf).
 
 ```sh
 MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B -m benchmarks.bench_profile_simulation --takt
@@ -610,6 +611,67 @@ Nur bei 128 Scans mit 32 verriegelten Ausgängen war das native Rechnen
 hier insgesamt schneller (Automatik rund 28 % kürzer als Python).
 Die Automatik bei einer Zuweisung verwendet Python. Die Messung belegt
 weder Weckgenauigkeit noch Pi-, Bus- oder Echtzeitleistung.
+
+### Absolute Taktprüfung im Speicherlauf
+
+`dp_shadow.py --speicher --rust-takt` verlangt zusätzlich zur bisherigen
+Python-Prüfung eine zweite Rechnung nach jedem bestätigten Scan.
+[Bedienweg und Fehlerprobe](PROFIBUS.md#zyklischer-speicherlauf-ohne-browser).
+Die Option ist unabhängig von der automatischen Kernwahl `--rust-scan`.
+Ohne `--rust-takt` bleibt die bisherige Bibliothek verwendbar.
+
+- [Python](../sentinel/projects/profile_memory.py) setzt die Gesamtfrist
+  vor Ausgabe der Bereitschaft, addiert ab dem ersten Start je eine Periode
+  zum nächsten Solltermin und prüft das Zeitfenster schon **vor** dem Scan.
+- [Rust](../rust/scan_clock.rs) erhält über [die Bindung](../sentinel/native/rust_clock.py)
+  sieben vor der Übergabe auf `u64` geprüfte Ganzzahlen: Beginn der
+  Bereitschaft, erster Start, Periode, geplante Anzahl, Rundennummer ab 1,
+  aktueller Start und Zeitpunkt nach Bildbestätigung. Zeiten in ns.
+  `sentinel_scan_window_v1` prüft die Grenzen des Plans und der 60 s,
+  die Zeitreihenfolge und ermittelt durch Ganzzahldivision, in welchem
+  Intervall Start und Bestätigung liegen. Beide müssen zur angeforderten
+  Runde gehören. Rückgabe: exklusives Intervallende **relativ zum ersten
+  Start** oder 0 bei Fehler. Geordnete Differenzen statt Addition zum
+  absoluten Zeitstempel vermeiden einen Umbruch nahe `u64::MAX`.
+- Python vergleicht den rekonstruierten Endtermin mit seinem eigenen.
+  Nach dem Aufruf müssen RAM-Bindung, RUN, gehaltenes Bild und Frist
+  weiterhin stimmen. Der Aufruf selbst zählt zum Takt. Ein bereits
+  gelesenes `stop` löst keine weitere Prüfung in Rust aus. Beide
+  Prüfungen verwenden dieselben Zeitstempel; keine unabhängige Uhr,
+  keine Unterbrechung eines blockierten Aufrufs, keine Busfunktion.
+
+Nach dem [lokalen Bau](#bauen-und-prüfen):
+
+```sh
+python3 -B -m unittest tests.native.test_rust_clock tests.projects.test_profile_memory
+MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B -m benchmarks.bench_profile_simulation --taktvergleich
+```
+
+Wie [im zyklischen Speicherlauf](#zyklischer-speicherlauf): drei Stationen,
+40-ms-Raster, kontrollierte Uhr ohne Warten. Hier **Python / erzwungener
+Rust-Kern**, µs, CPU 3, Linux x86-64, Python 3.14.10, rustc 1.100.1.
+Median von vier Blockmitteln (sechs Varianten vorwärts und rückwärts,
+zweimal; je 32 kurze oder 8 lange Läufe). Pro Scan: vollständiges
+`Runtime.scan()` einschließlich Aufbau und Übergabe des Eingangsabbilds.
+Pro Lauf: vom RAM-Abruf über Kernwahl, Eingabe, Scans und Prüfungen bis
+STOP und Textbericht im Speicher. Die letzte Spalte enthält zusätzlich
+die Bindung und die Zeitprüfung mit Rust. Gleiches Programm, gleiche
+Eingänge und Startzeiten, vollständige Sollwort- und Berichtskontrolle.
+
+| Zuweisungen | Scans | Je Scan | Lauf ohne Zusatzprüfung | Lauf mit Zusatzprüfung |
+|---|---:|---:|---:|---:|
+| 1 direkt | 3 | 5,04 / 8,28 | 207,35 / 298,81 | 290,94 / 368,68 |
+| 1 direkt | 128 | 3,15 / 5,55 | 4753,18 / 5745,33 | 6062,40 / 6927,89 |
+| 32 direkt | 3 | 12,19 / 9,15 | 408,20 / 681,20 | 485,28 / 753,67 |
+| 32 direkt | 128 | 10,11 / 6,05 | 6115,65 / 6176,77 | 7387,47 / 7483,97 |
+| 32 verriegelt | 3 | 33,15 / 9,69 | 665,43 / 1120,85 | 738,28 / 1182,48 |
+| 32 verriegelt | 128 | 30,99 / 6,33 | 9097,78 / 6627,09 | 10479,12 / 7849,67 |
+
+Die Zusatzprüfung kostete in dieser Reihe bei beiden Kernen Zeit.
+Bei 32 verriegelten Zuweisungen und 128 Scans verkürzte der Rust-**Scankern**
+den Lauf mit Zusatzprüfung um rund 25 % gegenüber dem Python-Kern.
+Bei allen anderen vollständigen Läufen war Python schneller. Keine
+Aussage über reale Weckzeiten, Raspberry Pi, Bus oder Echtzeit.
 
 ### Direkter ST-Speicherlauf
 

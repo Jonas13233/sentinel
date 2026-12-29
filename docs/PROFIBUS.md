@@ -1343,7 +1343,7 @@ python3 -B -m unittest tests.projects.test_profile_simulation tests.projects.tes
 ### Speicherlauf mit einzelnen Eingaben und STOP
 
 Mit `python3 -B dp_shadow.py --speicher` öffnest du eine **eigene
-Offline-Konsole**. Die einzige Zusatzoption ist `--rust-scan`.
+Offline-Konsole**. Für den manuellen Lauf ist nur `--rust-scan` optional.
 Kein Port, kein Projektkanal und kein Start eines Busversuchs. Hier
 bestimmst du den Zeitpunkt jedes einzelnen Scans. Anders als bei
 [`simuliere`](#eingangsfolge-am-installierten-ziel-simulieren) müssen
@@ -1413,7 +1413,8 @@ Testdoppel. [Messweg und Rust-Auswahl](RUST.md#einzelbilder-im-speicherlauf).
 
 Der Befehl `takt-start ID TAKT_MS ANZAHL` lässt das übernommene Ziel-ST
 selbsttätig laufen. Er ist **nur** in `python3 -B dp_shadow.py --speicher`
-verfügbar, wahlweise mit `--rust-scan`. Kein Port, keine Busfreigabe.
+verfügbar, wahlweise mit `--rust-scan`, `--rust-takt` oder beiden.
+Kein Port, keine Busfreigabe.
 Wie beim [manuellen Speicherlauf](#speicherlauf-mit-einzelnen-eingaben-und-stop)
 zuerst das Projekt prüfen, übernehmen und die RAM-ID mit `stand` abgleichen.
 Dann **anstelle** von `speicher-start` zum Beispiel:
@@ -1453,6 +1454,20 @@ ab dem ersten Bild. Eingabe- und Abschlusszeit einplanen.
   sich damit nicht unterbrechen. Zwischen letzter Eingabeprüfung und Scan
   können neue Befehle eintreffen. Das ist weder ein unabhängiger Watchdog
   noch ein Nachweis für reale Zykluszeiten oder eine elektrische Abschaltung.
+
+**Zeitfenster zusätzlich in Rust prüfen:** Nach dem [lokalen Bau](RUST.md#bauen-und-prüfen)
+die Konsole mit `python3 -B dp_shadow.py --speicher --rust-takt` öffnen.
+Die Schritte oben bleiben gleich. Bei **Speicher bereit** muss
+**Taktprüfung Rust** stehen. Der Scankern darf dabei Python sein.
+Nach jedem bestätigten Bild prüft Rust die Zeitstempel gegen das feste
+Raster. Auch die Prüfung selbst muss vor dem nächsten Termin enden.
+Fehlt die Funktion in der Bibliothek oder weichen die Prüfungen
+voneinander ab, endet der Versuch ohne Ersatzlauf und ohne Ergebnisbericht.
+Fehlerprobe in einer eigenen Sitzung: Mit `--rust-takt` nach der Übernahme
+`speicher-start ID` statt `takt-start` eingeben. Erwartet: Abbruch vor
+Bereitschaft mit `Rust-Taktprüfung erfordert takt-start.` und Exit 1.
+Die Zusatzprüfung ist kein eigener Taktgeber.
+[Verfahren, Grenzen und Messung](RUST.md#absolute-taktprüfung-im-speicherlauf).
 
 Prüfung: `python3 -B -m unittest tests.projects.test_profile_memory.CyclicTests`
 mit lokaler Rust-Bibliothek. [Messweg und Grenzen](RUST.md#zyklischer-speicherlauf).

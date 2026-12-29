@@ -592,8 +592,11 @@ def _command(station, line, rust_backend=None, *, copies=None, receive=None):
     raise ValueError("Unbekannter Befehl oder fehlendes Argument.")
 
 
-def select_profile(reader, writer, *, allow_shadow=False, rust_backend=None, receive=None, memory=False):
+def select_profile(reader, writer, *, allow_shadow=False, rust_backend=None, receive=None, memory=False,
+                   rust_clock=False):
     """Liefert höchstens einmal einen Stand für den getrennten Bestätigungsdialog."""
+    if rust_clock and not memory:
+        raise ValueError("Rust-Taktprüfung nur im Speicherbetrieb.")
     if memory and (allow_shadow or receive is not None):
         raise ValueError("Speicherlauf nur in der getrennten Offline-Konsole.")
     station = ProfileStation()
@@ -622,7 +625,10 @@ def select_profile(reader, writer, *, allow_shadow=False, rust_backend=None, rec
                "kop-empfangen SHA256 PFAD | fup-empfangen SHA256 PFAD · nur geprüfte Einzelrevisionen\n"
                "empfang-sichern ID SHA256 ORDNER · nur in einen leeren privaten Ordner")
     if memory:
-        _write(writer, "speicher-start ID → ein Speicherlauf mit bild und stop, danach Sitzungsende.")
+        if rust_clock:
+            _write(writer, "Rust-Taktprüfung gewählt · nur takt-start, kein manueller Speicherlauf.")
+        else:
+            _write(writer, "speicher-start ID → ein Speicherlauf mit bild und stop, danach Sitzungsende.")
         _write(writer, "takt-start ID TAKT_MS ANZAHL → zyklisch ab erstem bild, stop jederzeit, kein Bus.")
     if allow_shadow:
         _write(writer, "nulllauf ID → getrennter einmaliger Startdialog, danach Sitzungsende.")
@@ -647,7 +653,7 @@ def select_profile(reader, writer, *, allow_shadow=False, rust_backend=None, rec
             cycle = None
             if command == "takt-start":
                 identity, _, cycle = identity.partition(" ")
-            run(station, identity, reader, writer, rust_backend, cycle=cycle)
+            run(station, identity, reader, writer, rust_backend, cycle=cycle, rust_clock=rust_clock)
             return None
         copies = []
         previous = station.installed

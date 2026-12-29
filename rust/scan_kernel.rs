@@ -12,6 +12,7 @@ mod modbus_codec;
 mod mqtt_codec;
 mod scan_analog;
 mod scan_blocks;
+mod scan_clock;
 mod scan_dp;
 mod scan_sfc;
 mod station_image;

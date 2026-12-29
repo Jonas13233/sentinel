@@ -2149,6 +2149,9 @@ gibst du jedes Bild einzeln ein und beendest die Sitzung mit `stop`.
 Mit [`takt-start`](docs/PROFIBUS.md#zyklischer-speicherlauf-ohne-browser)
 berechnet der Kern das letzte Eingangsbild dagegen selbsttätig im gewählten
 Takt, bis die vereinbarte Scananzahl erreicht ist oder du `stop` eingibst.
+Mit [`--speicher --rust-takt`](docs/RUST.md#absolute-taktprüfung-im-speicherlauf)
+prüft Rust zusätzlich, ob Start und Bestätigung jedes Scans im vorgesehenen
+Zeitfenster lagen. Ein verpasster Takt führt zum Abbruch, nicht zum Nachholen.
 
 Der getrennte HTTPS-Dienst auf Port 8443 verarbeitet nur das feste
 V1-Prüfstandsprofil mit Master 0 und Stationen `[2, 3]`: eine boolesche

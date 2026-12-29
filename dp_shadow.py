@@ -782,7 +782,9 @@ def main(argv=None):
     source.add_argument("profile", type=Path, nargs="?")
     source.add_argument("--console", action="store_true", help="Mischprofil explizit in den RAM übernehmen")
     source.add_argument("--speicher", action="store_true",
-                        help="Eigene Offline-Konsole mit einem manuell getakteten Speicherlauf")
+                        help="Eigene Offline-Konsole für manuellen oder zyklischen Speicherlauf")
+    parser.add_argument("--rust-takt", action="count", default=0,
+                        help="Nur --speicher mit takt-start: zusätzlich jedes Scanfenster mit Rust prüfen")
     parser.add_argument("--service", action="store_true",
                         help="Begrenzter Vordergrunddienst mit stand/stop während des bestätigten Nullversuchs")
     status = parser.add_mutually_exclusive_group()
@@ -825,9 +827,12 @@ def main(argv=None):
     parser.add_argument("--rust-dx-plan", action="count", default=0,
                         help="Nullanforderungen im STOP mit Rust vorbereiten, keine Sollwerte übertragen")
     args = parser.parse_args(argv)
+    if args.rust_takt and (not args.speicher or args.rust_takt != 1):
+        parser.error("--rust-takt nur einmal mit --speicher verwenden.")
     if args.speicher and any(value is not None and value is not False and value != 0
-                             for name, value in vars(args).items() if name not in ("speicher", "rust_scan")):
-        parser.error("--speicher nur allein oder mit --rust-scan verwenden.")
+                             for name, value in vars(args).items()
+                             if name not in ("speicher", "rust_scan", "rust_takt")):
+        parser.error("--speicher nur mit den Zusatzoptionen --rust-scan und --rust-takt kombinierbar.")
     if args.revisionsbeleg is not None:
         if (not args.service or not args.runden_pruefsumme or len(args.revisionsbeleg) != 1
                 or len(args.revisionsbeleg[0]) != 64
@@ -911,7 +916,8 @@ def main(argv=None):
         if args.speicher:
             from sentinel.projects.profile_console import select_profile
             from sentinel.projects.profile_memory import MemoryInput
-            select_profile(MemoryInput(sys.stdin), writer, memory=True, rust_backend=backend)
+            select_profile(MemoryInput(sys.stdin), writer, memory=True, rust_backend=backend,
+                           rust_clock=bool(args.rust_takt))
             return 0
         terminal = None
         if args.service:
