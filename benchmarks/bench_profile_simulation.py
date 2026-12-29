@@ -28,7 +28,24 @@ class _Commands:
         return self.index * 40_000_000
 
 
-def compare(path, count, rounds, *, gated=False, memory=False):
+class _CyclicCommands(_Commands):
+    """Ein Wechsel jeweils in der Mitte des Intervalls, kein echtes Warten."""
+
+    def readline(self, limit, *, deadline, until_ns=None):
+        if until_ns is None:
+            self.stamp = 0
+        elif self.stamp == until_ns - 20_000_000:
+            self.stamp = until_ns
+            return None
+        else:
+            self.stamp = until_ns - 20_000_000
+        return super().readline(limit, deadline=deadline)
+
+    def now(self):
+        return self.stamp
+
+
+def compare(path, count, rounds, *, gated=False, memory=False, cyclic=False):
     condition = " AND S1.I0 AND NOT S2.I0" if gated else ""
     program = "\n".join(f"S{1 + i // 16}.Q{i % 16} := S3.I{i}{condition};" for i in range(count))
     path.write_bytes(encode(program=program))
@@ -46,14 +63,16 @@ def compare(path, count, rounds, *, gated=False, memory=False):
     if len(line) >= 4096:
         raise ValueError("Keine zulässige Konsolenzeile.")
     backends = (None, RustScan(), RustScan(force=True))
-    reader = _Commands(frames)
+    reader = _CyclicCommands(frames) if cyclic else _Commands(frames)
+    cycle = f"40 {rounds}" if cyclic else None
 
     def invoke(backend):
-        if not memory:
+        if not (memory or cyclic):
             return _command(station, line, backend)
         reader.index = 0
+        reader.stamp = 0
         out = StringIO()
-        profile_memory.run(station, job.installation, reader, out, backend)
+        profile_memory.run(station, job.installation, reader, out, backend, cycle=cycle)
         return out.getvalue()
 
     with patch.object(profile_memory, "monotonic_ns", reader.now):
@@ -87,9 +106,12 @@ def measure(invoke, backends, expected, count, rounds, gated):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--speicher", action="store_true", help="Getrennte Bilder und STOP statt simuliere")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--speicher", action="store_true", help="Getrennte Bilder und STOP statt simuliere")
+    modes.add_argument("--takt", action="store_true", help="Zyklischer Speicherlauf mit absoluten Terminen")
     args = parser.parse_args()
     with TemporaryDirectory() as folder:
         for size, gated in ((1, False), (32, False), (32, True)):
             for length in (3, 128):
-                compare(Path(folder) / "profil.json", size, length, gated=gated, memory=args.speicher)
+                compare(Path(folder) / "profil.json", size, length, gated=gated,
+                        memory=args.speicher, cyclic=args.takt)

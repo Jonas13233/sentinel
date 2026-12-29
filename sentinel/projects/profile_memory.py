@@ -1,6 +1,7 @@
-"""Ein einziger, vom Bediener getakteter Speicherlauf. Keine Bus- oder Dateiausgabe."""
+"""Ein manueller oder zyklischer Speicherlauf. Keine Bus- oder Dateiausgabe."""
 
 import os
+import re
 import select
 import stat
 import termios
@@ -60,7 +61,25 @@ class MemoryInput:
             if not flags & termios.ICANON or flags & _EXTPROC:
                 raise ValueError("Speicherbetrieb benötigt ein Terminal im Zeilenmodus.")
 
-    def readline(self, limit, *, deadline=None):
+    def _wait(self, deadline, until_ns):
+        if until_ns is None:
+            if not self.poll.poll(deadline.remaining_ms()):
+                raise ValueError("Zeitgrenze des Speicherlaufs erreicht.")
+        else:
+            remaining = min(until_ns, deadline.end) - deadline.now()
+            timeout = max(0, (remaining + 999_999) // 1_000_000)
+            if not self.poll.poll(timeout):
+                if deadline.now() < until_ns:
+                    raise ValueError("Speicheruhr vor dem Takt stehen geblieben.")
+                # Auch am Termin noch lesbare Befehle vor dem Scan übernehmen.
+                if not timeout or not self.poll.poll(0):
+                    if self.pending:
+                        raise ValueError("Unvollständiger Speicherbefehl am Takt.")
+                    return False
+        deadline.now()
+        return True
+
+    def readline(self, limit, *, deadline=None, until_ns=None):
         # Auch eine nur teilweise geschriebene Pipe-Zeile darf die Grenze
         # nicht verlängern. Bei einem Terminal könnte ab 4096 Byte Text fehlen.
         size = min(limit, 4095)
@@ -68,10 +87,8 @@ class MemoryInput:
             if len(self.pending) >= size:
                 raise ValueError("Speicherbefehl zu lang.")
             self._check_terminal()
-            if deadline is not None:
-                if not self.poll.poll(deadline.remaining_ms()):
-                    raise ValueError("Zeitgrenze des Speicherlaufs erreicht.")
-                deadline.now()
+            if deadline is not None and not self._wait(deadline, until_ns):
+                return None  # Termin ohne Eingabe, nicht EOF
             data = os.read(self.fd, size + 1 - len(self.pending))
             self._check_terminal()
             if not data:
@@ -102,8 +119,46 @@ def _report(scan, samples, timing):
     return "\n".join(lines)
 
 
-def run(station, identity, reader, writer, backend):
+def _schedule(cycle):
+    if not re.fullmatch(r"[1-9][0-9]{1,3} [1-9][0-9]{0,2}", cycle):
+        raise ValueError("takt-start ID TAKT_MS ANZAHL erforderlich.")
+    period, count = map(int, cycle.split())
+    if not 10 <= period <= 1000 or not 2 <= count <= 256 or (count - 1) * period >= 60_000:
+        raise ValueError("10–1000 ms, 2–256 Scans, letzter Start vor 60 s erforderlich.")
+    return period * 1_000_000, count
+
+
+def _frame(line, plan):
+    if not line:
+        raise ValueError("Eingabe vor stop beendet.")
+    if line == "stop\n":
+        return None
+    if (not line.startswith("bild ") or not line.isascii() or not line.endswith("\n")
+            or not line[5:-1].isprintable() or not line[5:-1].strip()):
+        raise ValueError("Vollständiges bild oder stop erforderlich.")
+    replies = _inputs(line[5:-1].split(), plan)
+    return replies, plan.words(replies)
+
+
+def _wait_frame(reader, deadline, plan, due, previous):
+    """Ein neuer Eingangssatz pro Intervall. STOP verwirft auch ein vorgemerktes Bild."""
+    update = None
+    while True:
+        line = reader.readline(4096, deadline=deadline, until_ns=due)
+        deadline.now()
+        if line is None:
+            return previous if update is None else update
+        frame = _frame(line, plan)
+        if frame is None:
+            return None
+        if update is not None:
+            raise ValueError("Mehr als ein neues Bild vor demselben Takt.")
+        update = frame
+
+
+def run(station, identity, reader, writer, backend, *, cycle=None):
     """Erst nach ID- und Paketprüfung einen eigenen Lauf zulassen. Kein Wiederanlauf."""
+    period, count = (None, None) if cycle is None else _schedule(cycle)
     job = station.select(identity)
     reference = ProfileScan(job.source)
     if canonical_json(reference.document()) != job.target:
@@ -136,35 +191,50 @@ def run(station, identity, reader, writer, backend):
             raise ScanError("Prüfkern passt nicht zum RAM-Ziel.")
         calculate = checked_rounds(scan, "Speicherlauf")
         deadline = _Deadline()
+        hint = ("bild S…:HEX … (vollständig) oder stop · höchstens 256 Bilder in 60 s · kein Bus"
+                if period is None else
+                f"Takt ab erstem bild · {period // 1_000_000} ms · {count} Scans oder stop · 60 s · kein Bus")
         write_line(writer, f"Speicher bereit · RAM-Stand {identity} · Kern {'Rust' if scan.native else 'Python'}"
                    f" · Eingangsdekodierung {'Rust' if scan.native_inputs else 'Python'}"
-                   "\nbild S…:HEX … (vollständig) oder stop · höchstens 256 Bilder in 60 s · kein Bus")
+                   f"\n{hint}")
+        frame = due = None
         while True:
             deadline.now()
             current()
-            line = reader.readline(4096, deadline=deadline)
-            deadline.now()
-            if not line:
-                raise ValueError("Eingabe vor stop beendet.")
-            if line == "stop\n":
+            if due is None:
+                line = reader.readline(4096, deadline=deadline)
+                deadline.now()
+                if len(samples) >= 256 and line and line != "stop\n":
+                    raise ValueError("Nach 256 Bildern nur noch stop.")
+                frame = _frame(line, plan)
+            else:
+                frame = _wait_frame(reader, deadline, plan, due, frame)
+            if frame is None:
                 confirm()
+                if due is not None and deadline.now() >= due + period:
+                    raise ScanError("Speichertakt vor STOP verpasst. Kein Nachholen.")
                 break
-            if len(samples) >= 256:
-                raise ValueError("Nach 256 Bildern nur noch stop.")
-            if (not line.startswith("bild ") or not line.isascii() or not line.endswith("\n")
-                    or not line[5:-1].isprintable() or not line[5:-1].strip()):
-                raise ValueError("Vollständiges bild oder stop erforderlich.")
-            replies = _inputs(line[5:-1].split(), plan)
-            inputs = plan.words(replies)
+            replies, inputs = frame
             confirm()
             stamp = deadline.now()
             current()
+            if period is not None:
+                if due is None:
+                    due = stamp
+                if not due <= stamp < due + period:
+                    raise ScanError("Speichertakt verpasst. Kein Nachholen.")
+                due += period
             outputs = calculate(replies, now_ns=stamp)
             last = inputs
             samples.append((stamp, inputs, outputs.copy()))
             timing.add(stamp)
             deadline.now()
             confirm()
+            if period is not None:
+                if deadline.now() >= due:
+                    raise ScanError("Speichertakt überschritten. Kein Nachholen.")
+                if len(samples) == count:
+                    break
         complete = True
     finally:
         # Im Fehlerfall können sowohl Runtime.scan als auch evaluate bereits
@@ -179,6 +249,9 @@ def run(station, identity, reader, writer, backend):
             raise ScanError("Kern-STOP nach Speicherlauf nicht bestätigt.")
     deadline.now()
     report = _report(scan, samples, timing)
+    if period is not None:
+        reason = "Anzahl erreicht" if len(samples) == count else "Bediener-STOP"
+        report = f"Zyklischer Speicherlauf · Solltakt {period // 1_000_000} ms · {reason}\n" + report
     if scan.stopped_at_zero(0, inputs=last, scans=len(samples)) is not True:
         raise ScanError("Abschlussbild des Speicherlaufs nicht bestätigt.")
     deadline.now()

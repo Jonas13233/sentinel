@@ -1,4 +1,4 @@
-"""Mischprofil im lokalen RAM. Keine Geräte, kein Start, ein Befehlsleser."""
+"""Mischprofil im lokalen RAM. Keine Geräte, ein Befehlsleser."""
 
 from dataclasses import dataclass, replace
 from hashlib import sha256
@@ -623,6 +623,7 @@ def select_profile(reader, writer, *, allow_shadow=False, rust_backend=None, rec
                "empfang-sichern ID SHA256 ORDNER · nur in einen leeren privaten Ordner")
     if memory:
         _write(writer, "speicher-start ID → ein Speicherlauf mit bild und stop, danach Sitzungsende.")
+        _write(writer, "takt-start ID TAKT_MS ANZAHL → zyklisch ab erstem bild, stop jederzeit, kein Bus.")
     if allow_shadow:
         _write(writer, "nulllauf ID → getrennter einmaliger Startdialog, danach Sitzungsende.")
     while True:
@@ -638,11 +639,15 @@ def select_profile(reader, writer, *, allow_shadow=False, rust_backend=None, rec
         line = line.removesuffix("\n").removesuffix("\r")
         if line == "ende":
             return None
-        if memory and line.partition(" ")[0] == "speicher-start":
+        if memory and line.partition(" ")[0] in ("speicher-start", "takt-start"):
             # Auch ein abgelehnter Start beendet diese Sitzung. Keine
             # Folgezeile als neuen Auftrag oder Übernahme auslegen.
             from sentinel.projects.profile_memory import run
-            run(station, line.partition(" ")[2], reader, writer, rust_backend)
+            command, _, identity = line.partition(" ")
+            cycle = None
+            if command == "takt-start":
+                identity, _, cycle = identity.partition(" ")
+            run(station, identity, reader, writer, rust_backend, cycle=cycle)
             return None
         copies = []
         previous = station.installed

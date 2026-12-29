@@ -1694,6 +1694,9 @@ kannst du eine Folge künstlicher Eingangsbilder gegen das im RAM
 übernommene Ziel-ST prüfen, ohne den Bus zu öffnen. Im separaten
 [Speicherlauf](docs/PROFIBUS.md#speicherlauf-mit-einzelnen-eingaben-und-stop)
 gibst du jedes Bild einzeln ein und beendest die Sitzung mit `stop`.
+Mit [`takt-start`](docs/PROFIBUS.md#zyklischer-speicherlauf-ohne-browser)
+berechnet der Kern das letzte Eingangsbild dagegen selbsttätig im gewählten
+Takt, bis die vereinbarte Scananzahl erreicht ist oder du `stop` eingibst.
 
 Der getrennte HTTPS-Dienst auf Port 8443 verarbeitet nur das feste
 V1-Prüfstandsprofil mit Master 0 und Stationen `[2, 3]`: eine boolesche

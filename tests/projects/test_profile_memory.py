@@ -34,7 +34,7 @@ class Reader:
         return line
 
 
-class MemoryTests(unittest.TestCase):
+class MemoryFixture(unittest.TestCase):
     def setUp(self):
         for name in ("dp_runner.open_bus", "dp_shadow._run", "dp_shadow._pinned_port",
                      "dp_shadow.shadow_lock.check_available"):
@@ -72,6 +72,19 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(len(self.stops), 1)
         self.assertEqual(self.stops[0].mode, "STOP")
 
+    def pipe(self, raw, *, close=True):
+        r, w = os.pipe()
+        stream = os.fdopen(r, "rb")
+        self.addCleanup(stream.close)
+        os.write(w, raw)
+        if close:
+            os.close(w)
+        else:
+            self.addCleanup(os.close, w)
+        return memory.MemoryInput(stream)
+
+
+class MemoryTests(MemoryFixture):
     def test_intervals_held_images_and_stop_without_next_scan(self):
         report = self.execute([(0, OFF), (40_000_000, ON), (130_000_000, OFF), (130_000_000, "stop\n")])
         self.assertIn("40.000000 / 65.000000 / 90.000000", report)
@@ -168,17 +181,6 @@ class MemoryTests(unittest.TestCase):
                 self.execute([(1, ON), (2, "stop\n")])
             self.assertNotIn("berechnet=", self.out.getvalue())
             self.original_stop(seen[0])
-
-    def pipe(self, raw, *, close=True):
-        r, w = os.pipe()
-        stream = os.fdopen(r, "rb")
-        self.addCleanup(stream.close)
-        os.write(w, raw)
-        if close:
-            os.close(w)
-        else:
-            self.addCleanup(os.close, w)
-        return memory.MemoryInput(stream)
 
     def test_terminal_double_requires_canonical_complete_line(self):
         reader = self.pipe(b"")
@@ -336,3 +338,194 @@ class MemoryTests(unittest.TestCase):
                 finally:
                     if proc.poll() is None:
                         proc.kill()
+
+
+class CyclicTests(MemoryFixture):
+    def drive(self, events, cycle="40 4", backend=None):
+        self.now = 0
+        self.stops.clear()
+        self.out = StringIO()
+        queue = iter(events)
+        case = self
+
+        class ClockInput:
+            def readline(self, limit, *, deadline, until_ns=None):
+                case.assertNotIn("berechnet=", case.out.getvalue())
+                at, line = next(queue, (until_ns, None))
+                case.now = at
+                return line
+
+        memory.run(self.station, self.identity, ClockInput(), self.out, backend, cycle=cycle)
+        return self.out.getvalue()
+
+    def test_fixed_grid_with_late_wakeup_and_held_input(self):
+        report = self.drive([(0, OFF), (23_000_000, ON), (42_000_000, None),
+                             (80_000_000, None), (90_000_000, OFF)])
+        self.assertIn("Solltakt 40 ms · Anzahl erreicht", report)
+        self.assertIn("38.000000 / 40.000000 / 42.000000", report)
+        self.assertEqual(report.count("berechnet=32768"), 2)
+        self.assertIn("Bild 4 · +120.000000 ms\nS5 IW=0 berechnet=0", report)
+        self.assertTrue(report.endswith(END))
+        self.assertTrue(self.stops[0].stopped_at_zero(0, inputs={5: 0, 6: 0, 7: 0}, scans=4))
+
+    def test_stop_before_first_or_with_pending_change(self):
+        self.assertIn("0 Bilder", self.drive([(1, "stop\n")]))
+        for at in (20_000_000, 40_000_000, 79_999_999):
+            report = self.drive([(0, OFF), (1, ON), (at, "stop\n")])
+            self.assertIn("Bediener-STOP", report)
+            self.assertNotIn("berechnet=32768", report)
+            self.assertTrue(self.stops[0].stopped_at_zero(0, scans=1))
+
+    def test_overrun_never_catches_up_or_reports_success(self):
+        for line in (None, "stop\n"):
+            with self.assertRaisesRegex(ScanError, "verpasst"):
+                self.drive([(0, ON), (80_000_000, line)])
+            self.aborted()
+            self.assertTrue(self.stops[0].stopped_at_zero(0, scans=1))
+        original = ProfileScan.evaluate
+
+        def slow(scan, *args, **kwargs):
+            result = original(scan, *args, **kwargs)
+            self.now = 80_000_000 if self.now else 39_999_999
+            return result
+
+        with patch.object(ProfileScan, "evaluate", slow), self.assertRaisesRegex(ScanError, "überschritten"):
+            self.drive([(0, OFF)], "40 2")
+        self.aborted()
+        self.assertTrue(self.stops[0].stopped_at_zero(0, scans=2))
+
+    def test_period_count_and_absolute_window(self):
+        for bad in ("", "40", "40  3", "040 3", "+40 3", "40 03", "9 3", "1001 2",
+                    "40 1", "40 257", "1000 61", "10 ２", "40 2 "):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.drive([], bad)
+            self.assertFalse(self.stops)
+            self.assertFalse(self.out.getvalue())
+        self.assertIn("Bild 256 · +2550.000000 ms", self.drive([(0, ON)], "10 256"))
+        self.assertIn("Bild 60 · +59000.000000 ms", self.drive([(999_999_999, ON)], "1000 60"))
+        with self.assertRaisesRegex(ValueError, "Zeitgrenze"):
+            self.drive([(1_000_000_000, ON)], "1000 60")
+        self.aborted()
+
+    def test_bad_input_eof_and_double_update(self):
+        for commands in ([""], ["bild S5:0000\n"], ["stand\n"], [ON, OFF], [ON, ""]):
+            with self.assertRaises(ValueError):
+                self.drive([(0, OFF)] + [(1, line) for line in commands])
+            self.aborted()
+            self.assertTrue(self.stops[0].stopped_at_zero(0, scans=1))
+
+    def test_wait_boundary_and_partial_pipe(self):
+        for data, error in ((b"bild ", "Unvollständig"), (b"", "stehen geblieben")):
+            reader = self.pipe(data, close=False)
+            deadline = memory._Deadline()
+            with self.assertRaisesRegex(ValueError, error):
+                reader.readline(4096, deadline=deadline, until_ns=self.now + int(not data))
+        reader = self.pipe(b"stop\n")
+        waits = []
+
+        def poll(timeout):
+            waits.append(timeout)
+            self.now = 40_000_000
+            return [] if timeout else [(reader.fd, memory.select.POLLIN)]
+
+        with patch.object(reader, "poll") as clock:
+            clock.poll.side_effect = poll
+            self.assertEqual(reader.readline(4096, deadline=memory._Deadline(), until_ns=40_000_000), "stop\n")
+        self.assertEqual(waits, [40, 0])
+
+    def test_wait_cannot_hide_replacement_or_lost_stop(self):
+        for defect in ("swap", "stop"):
+            self.station._installed = self.job
+            reader = self.pipe(ON.encode(), close=False)
+
+            def wait(timeout):
+                if timeout == 60_000:
+                    return [(reader.fd, memory.select.POLLIN)]
+                if not timeout:
+                    return []
+                self.now = 40_000_000
+                if defect == "swap":
+                    self.station._installed = self.job._replace()
+                return []
+
+            def reset(scan):
+                self.stops.append(scan)
+                if defect != "stop":
+                    self.original_stop(scan)
+
+            self.now = 0
+            self.stops.clear()
+            with (patch.object(reader, "poll") as clock,
+                  patch.object(ProfileScan, "stop", reset),
+                  self.assertRaisesRegex(ScanError, "ersetzt" if defect == "swap" else "Kern-STOP")):
+                clock.poll.side_effect = wait
+                memory.run(self.station, self.identity, reader, self.out, None, cycle="40 2")
+            self.assertNotIn("berechnet=", self.out.getvalue())
+            self.assertEqual(len(self.stops), 1)
+            if defect == "stop":
+                self.original_stop(self.stops[0])
+            self.assertTrue(self.stops[0].stopped_at_zero(0, scans=1 if defect == "swap" else 2))
+
+    def test_buffered_stop_and_single_attempt_only(self):
+        start = f"takt-start {self.identity} 40 4\n"
+        with patch.object(cli, "ProfileStation", return_value=self.station):
+            reader = self.pipe((start + OFF + ON + "stop\n" + start).encode())
+            cli.select_profile(reader, self.out, memory=True)
+            self.assertIn("Bediener-STOP", self.out.getvalue())
+            self.assertNotIn("berechnet=32768", self.out.getvalue())
+            self.assertEqual(reader.readline(4096), start)
+            for bad in ("takt-start", "takt-start falsch 40 4", f"takt-start {self.identity} 0 2"):
+                reader = self.pipe((bad + "\n" + start).encode())
+                with self.assertRaises(ValueError):
+                    cli.select_profile(reader, StringIO(), memory=True)
+                self.assertEqual(reader.readline(4096), start)
+            with patch.object(memory, "run", side_effect=AssertionError):
+                cli.select_profile(StringIO(start + "ende\n"), StringIO())
+
+    @unittest.skipUnless(LIBRARY.is_file(), "Rust-Bibliothek fehlt")
+    def test_rust_repeated_scans_and_forced_failure(self):
+        events = [(1, OFF), (3, ON)]
+        expected = self.drive(events, "20 256")
+        report = self.drive(events, "20 256", RustScan(force=True))
+        self.assertIn("Kern Rust", report)
+        self.assertEqual(report.replace("Rust", "Python"), expected)
+        from sentinel.native.rust_scan import _ProfileProgram
+
+        decode = _ProfileProgram.decode_scan
+        calls = []
+
+        def fail(program, data):
+            if "Speicher bereit" in self.out.getvalue():
+                calls.append(data)
+                if len(calls) >= 2:
+                    raise ValueError("Taktfehler")
+            return decode(program, data)
+
+        with (patch.object(_ProfileProgram, "decode_scan", fail),
+              self.assertRaisesRegex(ScanError, "Taktfehler")):
+            self.drive([(0, ON)], backend=RustScan(force=True))
+        self.assertEqual(calls, [bytes.fromhex("0000010001000080")] * 2)
+        self.aborted()
+
+    def test_process_runs_without_further_input(self):
+        helper = transfer.Native()
+        with subprocess.Popen([sys.executable, "-B", "dp_shadow.py", "--speicher"], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+            try:
+                proc.stdin.write(f"pruefen {FILE}\n".encode())
+                proc.stdin.flush()
+                code = helper.read_until(proc, rb"uebernehmen ([a-f0-9]{16})\n")
+                proc.stdin.write(f"uebernehmen {code}\n".encode())
+                proc.stdin.flush()
+                identity = helper.read_until(proc, rb"RAM-Stand ([a-f0-9]{32})\n")
+                proc.stdin.write((f"takt-start {identity} 100 3\n" + ON).encode())
+                proc.stdin.flush()
+                # Schreibende absichtlich offen halten: kein EOF und kein zweites Bild.
+                self.assertEqual(proc.wait(timeout=6), 0)
+                data = proc.stdout.read().decode()
+                self.assertIn("Anzahl erreicht", data)
+                self.assertEqual(data.count("berechnet=32768"), 3)
+                self.assertTrue(data.endswith(END))
+            finally:
+                if proc.poll() is None:
+                    proc.kill()

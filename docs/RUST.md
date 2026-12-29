@@ -576,6 +576,41 @@ Nur beim langen Lauf mit 32 verriegelten Ausgängen war Rust hier schneller.
 Die zusätzliche Bindung lohnt nicht bei jeder Befehlsfolge. Keine Zeitangaben
 für Raspberry Pi oder reale Stationen.
 
+### Zyklischer Speicherlauf
+
+Für [takt-start](PROFIBUS.md#zyklischer-speicherlauf-ohne-browser)
+nutzt `sentinel/projects/profile_memory.py` den vorhandenen optionalen
+Rust-Kern für Eingangsdekodierung und BOOL-Auswertung. Der Python-Prozess
+besitzt den einzigen Eingabedeskriptor und das installierte Projekt. Er
+verwaltet auch die absoluten Termine, die Wartezeit bis zur nächsten
+Eingabe oder zum nächsten Termin und die STOP-Prüfung. Kein zweiter
+Leser oder nativer Hintergrundtakt, keine neue ABI.
+
+```sh
+MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B -m benchmarks.bench_profile_simulation --takt
+```
+
+Wie [bei den Einzelbildern](#einzelbilder-im-speicherlauf): sechs
+abwechselnde Blöcke, drei Stationen, identische Eingaben und Sollwortprüfung,
+vollständige Läufe in µs einschließlich aller `Runtime.scan()`-Aufrufe,
+Datenübergaben, STOP und Textbericht. Kontrolliertes 40-ms-Raster, jeweils
+ein Update nach 20 ms, ohne wirkliche Wartezeit oder Betriebssystem-Poll.
+Linux x86-64, Python 3.14.10, rustc 1.100.1, CPU 3.
+
+| Zuweisungen | Scans | Python | Automatik | Rust erzwungen |
+|---|---:|---:|---:|---:|
+| 1 direkt | 3 | 169,01 | 202,87 (Python) | 245,06 |
+| 1 direkt | 128 | 3940,29 | 3887,55 (Python) | 4674,84 |
+| 32 direkt | 3 | 336,40 | 554,83 (Rust) | 545,10 |
+| 32 direkt | 128 | 5005,19 | 5076,11 (Rust) | 5056,32 |
+| 32 verriegelt | 3 | 556,62 | 934,74 (Rust) | 928,95 |
+| 32 verriegelt | 128 | 7663,18 | 5537,75 (Rust) | 5583,67 |
+
+Nur bei 128 Scans mit 32 verriegelten Ausgängen war das native Rechnen
+hier insgesamt schneller (Automatik rund 28 % kürzer als Python).
+Die Automatik bei einer Zuweisung verwendet Python. Die Messung belegt
+weder Weckgenauigkeit noch Pi-, Bus- oder Echtzeitleistung.
+
 ### ST-Verläufe ohne Revisionsbindung
 
 `profile_replay.replay()` prüft auch ohne Revisionsbeleg jede übernommene

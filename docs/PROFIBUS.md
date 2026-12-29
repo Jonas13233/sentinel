@@ -1359,6 +1359,54 @@ tests.projects.test_profile_console tests.profibus.test_dp_shadow`.
 Die Prozessprüfung verwendet anonyme Pipes, die Terminalprüfung ein
 Testdoppel. [Messweg und Rust-Auswahl](RUST.md#einzelbilder-im-speicherlauf).
 
+### Zyklischer Speicherlauf ohne Browser
+
+Der Befehl `takt-start ID TAKT_MS ANZAHL` lässt das übernommene Ziel-ST
+selbsttätig laufen. Er ist **nur** in `python3 -B dp_shadow.py --speicher`
+verfügbar, wahlweise mit `--rust-scan`. Kein Port, keine Busfreigabe.
+Wie beim [manuellen Speicherlauf](#speicherlauf-mit-einzelnen-eingaben-und-stop)
+zuerst das Projekt prüfen, übernehmen und die RAM-ID mit `stand` abgleichen.
+Dann **anstelle** von `speicher-start` zum Beispiel:
+
+1. `takt-start ID 500 20` mit der aktuellen ID eingeben, **Speicher bereit**
+   abwarten. Das erste vollständige Bild startet den ersten Scan sofort:
+   `bild S5:0000 S6:0000 S7:00000000`.
+2. Ohne weitere Eingaben wird dasselbe Bild alle 500 ms neu berechnet.
+   Für `examples/mischprofil.shadow.json` sind S5 und S6 zunächst 0.
+   Etwa zur Hälfte der Laufzeit
+   `bild S5:0000 S6:0100 S7:01000080` mit Enter abschicken. Ab dem
+   nächsten Scan mit diesem Bild berechnet S5 **32768**, S6 **1**.
+   S7 hat keine Ausgänge. Der genaue Umschaltpunkt hängt von der Eingabe ab.
+3. Nach 20 Scans (letzter Sollstart bei +9500 ms) folgt automatisch
+   Kern-STOP. Alternativ mit `stop` früher beenden, auch vor dem ersten
+   Bild. Erst nach bestätigtem STOP erscheinen Grund (**Anzahl erreicht**
+   oder **Bediener-STOP**), tatsächliche Startabstände und Rechenwerte.
+   Die vollständige Schlusszeile und Exit 0 sind weiterhin erforderlich.
+   Für einen neuen Lauf Sitzung neu starten, prüfen und übernehmen.
+
+**Taktregeln:** 10–1000 ms, 2–256 Scans, nur ganze Dezimalzahlen ohne
+führende Nullen. `(ANZAHL − 1) × TAKT_MS` muss unter 60000 ms liegen.
+Die 60-s-Gesamtfrist läuft bereits ab Bereitschaftsausgabe, nicht erst
+ab dem ersten Bild. Eingabe- und Abschlusszeit einplanen.
+
+- Pro Intervall höchstens ein neues vollständiges Bild. Ein gelesenes
+  `stop` verwirft auch eine vorgemerkte Änderung. Eine zweite Änderung,
+  ein ungültiges Bild, eine am Takt nur teilweise gelesene Pipe-Zeile oder
+  EOF während der Eingabewartezeit bricht den Lauf ohne Erfolgsbericht ab.
+  Eine Pipe deshalb bis zum Abschluss offen halten oder `stop` senden.
+- Alle Solltermine beziehen sich auf den ersten Scanstart. Es gibt keine
+  nachträgliche Verschiebung des Rasters. Jeder Scan muss im eigenen
+  Intervall beginnen und **vor** dessen Ende bestätigt sein. Bei einem
+  verpassten Intervall: Abbruch und STOP statt Nachholen. Ein verspäteter
+  Start kann den Abstand zum nächsten Scan verkürzen.
+- STOP wird in den Wartezeiten gelesen. Bereits gestartete Aufrufe lassen
+  sich damit nicht unterbrechen. Zwischen letzter Eingabeprüfung und Scan
+  können neue Befehle eintreffen. Das ist weder ein unabhängiger Watchdog
+  noch ein Nachweis für reale Zykluszeiten oder eine elektrische Abschaltung.
+
+Prüfung: `python3 -B -m unittest tests.projects.test_profile_memory.CyclicTests`
+mit lokaler Rust-Bibliothek. [Messweg und Grenzen](RUST.md#zyklischer-speicherlauf).
+
 ### KOP und FUP mit dem RAM-Ziel vergleichen
 
 Ist das installierte Mischprofil noch das Ziel des aktuellen Kontakt- oder
