@@ -4510,6 +4510,30 @@ belegt nicht, dass die Datei unverändert ist.
   aus. `now_ns` stammt aus der monotonen Runner-Uhr vor dem Scan, nach
   Übernahme der letzten Antwort und ggf. RUN-Wechsel. Der Scan prüft damit die
   Zeitreihenfolge in RUN, nicht die Busfristen.
+- Der feste Runner prüft jede RUN-Runde gegen den Kern: genau eine neue
+  Übernahme seit der vorherigen Runde, derselbe Startzeitstempel, alle
+  empfangenen Eingänge und alle zurückgegebenen U16-Sollwörter. So kann
+  auch bei zwei identischen Bildern und gleicher Uhrzeit ein ausgelassener
+  Scan nicht als neuer Scan zählen. Vor der Übernahme in die Prüfspur und
+  vor einem Nichtnull-Schreibversuch müssen die gehaltenen Wörter noch
+  stimmen. Der Adapter arbeitet mit einer vom Rückgabeobjekt getrennten,
+  schreibgeschützten Sollwertkopie.
+- Bei **RUN-Scan, E/A-Abbild oder Übernahmezeit nicht bestätigt** wird
+  keine neue Runde freigegeben. Der Runner geht in den
+  [STOP- und Nullabschluss](#abschluss-des-festen-runners). Frühere
+  bestätigte Prüfrunden können im Bericht stehen. Die Prüfung ersetzt
+  weder eine unabhängige Berechnung der ST-Logik noch die Rückmeldung
+  vom Aktor. Sie kann eine bereits begonnene Übertragung nicht zurückholen.
+- Die Schreibprüfung berücksichtigt auch die Zeit für die Bildprüfung
+  und die letzte Abbruchabfrage. Das Abbruchsignal der CLI bleibt bis
+  zur letzten Prüfung gespeichert. Diese Prüfung und der tatsächliche
+  Schreibbeginn sind **nicht atomar**. Für direkte Python-Aufrufer gilt:
+  privater Kern, nur ein Treiber, unveränderte Zeitbasis und kurze,
+  nebenwirkungsfreie Uhr- und Abbruchabfragen. Ein externer Abbruch
+  zwischen zwei Abfragen ist nicht unmittelbar sichtbar.
+- Vor dem regulären STOP wird die letzte RUN-Runde nochmals geprüft,
+  nach STOP auch die unveränderte Anzahl der RUN-Übernahmen. Die
+  absichtlichen STOP-Takte im reinen Nullbetrieb sind keine RUN-Runden.
 - `--duration` (Standard 5 s, zulässig 1–60 s) umfasst die Synchronisation,
   nicht die anschließende Nullphase. Die Synchronisation endet spätestens
   nach 4 s oder am früheren Laufzeitende. Ein Eingangswort gilt ab 300 ms

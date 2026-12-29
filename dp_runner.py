@@ -21,6 +21,7 @@ from time import monotonic, sleep, time
 from types import MappingProxyType
 from typing import NamedTuple
 
+from runtime import Runtime
 from sentinel.services.console_output import check_output, write_line
 from sentinel.profibus.live_wire import _pinned_port
 from sentinel.projects.project_store import build_runtime, canonical_json
@@ -492,6 +493,8 @@ class _StopProof:
         self.runtime = runtime
         self.addresses = tuple(addresses)
         self.generation = None
+        self.cancelled = False
+        self.scans = None
         self.inputs = None
         self.error = None
 
@@ -499,7 +502,8 @@ class _StopProof:
         if self.error is not None:
             return False
         try:
-            if self.runtime.confirms_stop(self.addresses, self.generation, inputs=self.inputs) is True:
+            if self.runtime.confirms_stop(self.addresses, self.generation,
+                                          inputs=self.inputs, scans=self.scans) is True:
                 return True
         except _FAILURES:
             pass
@@ -519,7 +523,7 @@ class _StopProof:
         return 1, message
 
 
-def _shutdown(bus, runtime, zeros, clock, pause, proof, expected_generation):
+def _shutdown(bus, runtime, zeros, clock, pause, proof, expected_generation, before_stop):
     """STOP vor dem Verwerfen der Queue, danach das volle Fenster für Nulltransfers."""
     confirmed = set()
     errors = []
@@ -541,6 +545,13 @@ def _shutdown(bus, runtime, zeros, clock, pause, proof, expected_generation):
             errors.append(RunnerError("Unerwarteter Runtime-STOP vor der Nullphase."))
     except _FAILURES as exc:
         errors.append(exc)
+    if before_stop is not None:
+        # Die erste Abschalt-Uhrabfrage darf keine zusätzliche Übernahme
+        # verbergen. Auch bei Widerspruch STOP und Nullversuche fortsetzen.
+        try:
+            before_stop()
+        except _FAILURES as exc:
+            errors.append(exc)
     try:
         runtime.set_mode("STOP")
     except _FAILURES as exc:
@@ -608,7 +619,9 @@ def run(bus, runtime, addresses, duration, *, enable_outputs=False, publish=None
     deadline_reached = _RunDeadline()
     zeros = dict.fromkeys(addresses, 0)
     latest_inputs = zeros.copy()
-    outputs = zeros.copy()  # Kein vom laufenden Poll gehaltenes Objekt für den Abschluss.
+    outputs = MappingProxyType(zeros.copy())  # Unabhängig vom Nullabschluss.
+    scans = 0
+    calculated = stamp = None
     proof = _StopProof(runtime, addresses)
     evaluate = enable_outputs or shadow is not None
     # Die CLI bindet immer ein V1-Ziel. Nur ein direkter reiner Nullbetrieb
@@ -620,6 +633,17 @@ def run(bus, runtime, addresses, duration, *, enable_outputs=False, publish=None
     clock = _Clock(clock)
     timing = ScanTiming() if publish is not None or publish_final is not None else None
 
+    def confirm_run():
+        if not scans:
+            return
+        if (runtime.confirms_words(inputs=proof.inputs.copy(), outputs=calculated.copy(), scans=scans) is not True
+                or runtime.addresses != proof.addresses or runtime.confirms_run_at(stamp) is not True):
+            raise RunnerError("RUN-Scan, E/A-Abbild oder Übernahmezeit nicht bestätigt. STOP erforderlich.")
+
+    def check_held():
+        if Runtime.holds_run_image(runtime, proof.addresses, proof.inputs, calculated, scans, stamp) is not True:
+            raise RunnerError("RUN-Scan oder gehaltenes E/A-Abbild überholt. STOP erforderlich.")
+
     def report(active, message, now, closed=False):
         send = publish_final if closed and publish_final is not None else publish
         if send is not None:
@@ -628,18 +652,24 @@ def run(bus, runtime, addresses, duration, *, enable_outputs=False, publish=None
                           stations=[dict(address=a, inputs=latest_inputs[a], outputs=outputs[a],
                                          online=not closed and a in last_seen and
                                          now < last_seen[a] + INPUT_TIMEOUT) for a in addresses])
-            if closed and not proof.check():
+            if not closed and scans:
+                active_time(require_round=True)
+            elif closed and not proof.check():
                 status = dict(timestamp=status["timestamp"], active=False, stations=[],
                               message=proof.result(1, message)[1])
             send(status)
 
-    def active_time(*, require_round=False):
+    def active_time(*, require_round=False, writing=False):
         if stop_requested():
             raise _RunSignal
         now = clock()
         # Auch ein Signal während der Zeitabfrage sperrt diesen Schreibversuch.
         if stop_requested():
             raise _RunSignal
+        if writing:
+            # Auch die letzte Abbruchabfrage verbraucht Zeit. Das Signal
+            # der CLI bleibt bis zur Übergabe separat ablesbar.
+            now = clock()
         # Auch Aufrufer ohne CLI-Lader dürfen kein VAR-Programm betreiben.
         if runtime.uses_locals:
             raise RunnerError(_VAR_UNSUPPORTED)
@@ -662,6 +692,12 @@ def run(bus, runtime, addresses, duration, *, enable_outputs=False, publish=None
             for a in addresses:
                 if now >= last_seen[a] + INPUT_TIMEOUT:
                     raise RunnerError(f"Station {a}: keine frischen Eingangsdaten.")
+        if scans and (require_round or enable_outputs or now >= deadline):
+            # Nach den fremden Rückrufen keine weitere Zustandsprobe oder
+            # Uhrabfrage. Auch das Laufzeitende darf keinen Defekt verdecken.
+            check_held()
+        if proof.cancelled:
+            raise _RunSignal
         if now >= deadline:
             raise deadline_reached
         return now
@@ -669,7 +705,11 @@ def run(bus, runtime, addresses, duration, *, enable_outputs=False, publish=None
     def before_live_send():
         if shadow is not None or not enable_outputs or not ready:
             raise RunnerError("Keine Sollausgänge freigegeben.")
+        confirm_run()
         active_time()
+        confirm_run()
+        # Die zweite Bestätigung selbst kann Zeit kosten oder STOP auslösen.
+        active_time(writing=True)
 
     code = 0
     message = "Laufzeit beendet."
@@ -742,23 +782,28 @@ def run(bus, runtime, addresses, duration, *, enable_outputs=False, publish=None
                     _check_start_image(runtime, addresses, running=evaluate)
                 if native and now_ns >= 1 << 64:
                     raise RunnerError("Scanzeit außerhalb des Rust-Zeitbereichs.")
-                scanned = runtime.scan(round_inputs, now_ns=now_ns)
+                # Der Kern bekommt nicht das Referenzbild der Busantworten.
+                scanned = runtime.scan(round_inputs.copy(), now_ns=now_ns)
                 proof.inputs = round_inputs  # Nächste Runde bekommt ein neues Wörterbuch.
-                # Ein Scan darf abgelaufene Eingangsdaten oder Freigaben nicht verlängern.
+                if evaluate:
+                    if (type(scanned) is not dict or scanned.keys() != zeros.keys()
+                            or any(type(a) is not int or type(q) is not int or not 0 <= q <= 65535
+                                   for a, q in scanned.items())):
+                        raise RunnerError("Ungültiges Sollabbild im RUN.")
+                    scans += 1
+                    stamp, calculated = now_ns, scanned.copy()
+                    confirm_run()
+                # Auch nach Uhr- und Abbruchabfrage noch dasselbe übernommene Bild verlangen.
                 active_time(require_round=True)
                 ready = True
                 if shadow is not None:
                     # Nur der private Puffer erhält die Rechenergebnisse. Bus und Status bleiben null.
-                    if (type(scanned) is not dict or scanned.keys() != zeros.keys()
-                            or any(type(a) is not int or type(q) is not int or not 0 <= q <= 65535
-                                   for a, q in scanned.items())):
-                        raise RunnerError("Ungültiges Sollabbild im Prüfbetrieb.")
-                    shadow.record(now_ns, {a: round_inputs[a] for a in addresses}, scanned)
+                    shadow.record(now_ns, {a: round_inputs[a] for a in addresses}, calculated.copy())
                 else:
                     if timing is not None:
                         timing.add(now_ns)
                     if enable_outputs:
-                        outputs = scanned
+                        outputs = MappingProxyType(calculated)
                 round_inputs = {}
             pause(0.001)
     except _RunDeadline as exc:
@@ -774,7 +819,10 @@ def run(bus, runtime, addresses, duration, *, enable_outputs=False, publish=None
         outputs = zeros
         # Fehlerpfade und die direkte Nullübernahme dürfen schon STOP ausgelöst haben.
         expected = stop_generation if check_start and not code else None
-        confirmed, errors = _shutdown(bus, runtime, zeros, clock, pause, proof, expected)
+        if scans and not code:
+            proof.scans = scans
+        confirmed, errors = _shutdown(bus, runtime, zeros, clock, pause, proof, expected,
+                                      check_held if proof.scans is not None else None)
     if failure is not None:
         message = f"Abbruch: {_reason(failure)}"
     if errors:
@@ -883,23 +931,21 @@ def main(argv=None):
         parser.error(str(exc))
 
     shadow = ShadowTrace() if args.shadow else None
-    stopped = False
+    proof = _StopProof(runtime, addresses)
 
     def request_stop(signum, frame):
-        nonlocal stopped
-        stopped = True
+        proof.cancelled = True
 
     def stop_requested():
-        return stopped
+        return proof.cancelled
 
     def opening_stop():
-        if not stopped:
+        if not proof.cancelled:
             expected.check_start(runtime, addresses)
-        return stopped
+        return proof.cancelled
 
     message = None
     final_status = {}
-    proof = _StopProof(runtime, addresses)
     published = None
     code = 1
 
@@ -974,7 +1020,7 @@ def main(argv=None):
                     message += f" Fehler beim Schließen des Adapters: {_reason(exc)}"
         if proof.generation is not None or not code:
             code, message = proof.result(code, message)
-        if stopped and code == 0:
+        if proof.cancelled and code == 0:
             code, message = 1, f"{message} Abbruchsignal erhalten."
         if code:
             message += " DP-Runner bleibt gesperrt. Vor Ort prüfen."

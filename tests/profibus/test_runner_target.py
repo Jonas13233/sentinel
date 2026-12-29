@@ -264,6 +264,28 @@ class Target(unittest.TestCase):
         self.assertNotIn("target_sha256", report)
         return out
 
+    def test_uncommitted_return_never_reaches_status_trace_or_restart(self):
+        digest = self.write(SINGLE)
+        for flags in (("--enable-outputs",), ("--shadow",)):
+            with self.subTest(flags=flags):
+                def setup():
+                    self.core.scan = lambda *a, **kw: {5: 7}
+
+                self.after_open = setup
+                code, out, err = self.cli(*PORT, *flags, EXPECT, digest, "--status-file", str(self.status))
+                self.assertEqual((code, self.core.mode, self.bus.null_start), (1, "STOP", 1), err)
+                self.assertIn("RUN-Scan", err)
+                self.assertNotIn("berechnet=", out)
+                self.assertTrue(self.marker.is_file())
+                self.assertEqual(len(self.bus.calls), 61)
+                self.assertTrue(all(q == {5: 0} for _, q in self.bus.calls))
+                final = json.loads(self.status.read_bytes())
+                self.assertFalse(final["active"])
+                self.assertIn("RUN-Scan", final["message"])
+                self.assertTrue(all(not row["outputs"] for row in final["stations"]))
+                self.assertNotIn("scan_timing", final)  # Kein bestätigtes IW nach dem übersprungenen Scan.
+                self.marker.unlink()  # Nur Testfixture.
+
     def test_noop_stop_blocks_restart_even_when_already_in_stop(self):
         digest = self.write(SINGLE)
 

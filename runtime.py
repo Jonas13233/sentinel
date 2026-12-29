@@ -1688,12 +1688,12 @@ class Runtime:
                 and self._last_scan_ns is None and self._observation is None
                 and self._observation_clock_ns is None)
 
-    def confirms_stop(self, addresses, generation, *, inputs=None):
+    def confirms_stop(self, addresses, generation, *, inputs=None, scans=None):
         """Genau ein neuer STOP mit vollständigem Null-Sollbild; keine Busbestätigung."""
         addresses = tuple(addresses)
         if (type(generation) is not int or generation < 0 or addresses != self._addresses
                 or any(type(a) is not int for a in addresses)
-                or self.confirms_words(inputs=inputs) is not True):
+                or self.confirms_words(inputs=inputs, scans=scans) is not True):
             return False
         current = self.stop_generation
         return (type(current) is int and current == generation + 1 and self.mode == "STOP"
@@ -1706,6 +1706,25 @@ class Runtime:
         generation = self.stop_generation
         return (type(stamp) is int and type(now_ns) is int and stamp == now_ns
                 and self.mode == "RUN" and type(generation) is int and generation == 0)
+
+    def holds_run_image(self, addresses, inputs, outputs, scans, stamp):
+        """Schlussvergleich eines bereits geprüften RUN-Bilds ohne Uhr oder Stationskopie.
+
+        Der Adapter besitzt die abgetrennten, typgeprüften Referenzwörter.
+        Auch hier keine gleichzeitige Bearbeitung des privaten Kerns zulässig.
+        """
+        if (self._mode != "RUN" or type(self._stop_generation) is not int or self._stop_generation != 0
+                or self._has_stop_scan is not False or self._scan_error is not None
+                or type(self._scan_seq) is not int or self._scan_seq != scans
+                or type(self._last_scan_ns) is not int or self._last_scan_ns != stamp
+                or self._addresses != addresses or any(type(a) is not int for a in self._addresses)):
+            return False
+        for held, reference in ((self._inputs, inputs), (self._outputs, outputs)):
+            if (type(held) is not dict or len(held) != len(addresses)
+                    or any(type(a) is not int or type(v) is not int for a, v in held.items())
+                    or held != reference):
+                return False
+        return True
 
     def confirms_words(self, *, inputs=None, outputs=None, scans=None):
         """Ohne IW-Vorgabe nur Form, ohne Q-Vorgabe überall 0.

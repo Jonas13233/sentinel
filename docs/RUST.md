@@ -2240,6 +2240,52 @@ auf 256 Runden verteilt, nicht Teil jedes RUN-Scans. Die Schwankungen
 beim unveränderten Einzel-Scan sind kein Nachweis einer Beschleunigung.
 Keine Messung am Pi, am realen Bus oder unter Echtzeitbedingungen.
 
+### RUN-Übernahme im festen Runner
+
+Die [Prüfung der RUN-Runden](PROFIBUS.md#scan-fristen-und-fehler-in-der-dp-cli)
+verwendet `Runtime.confirms_words()` und `Runtime.confirms_run_at()`.
+Der Rust-Kern kann die Berechnung im Prüfbetrieb übernehmen, nicht aber
+bestätigen, ob Python nach der Rückgabe das richtige Prozessabbild
+gespeichert hat. Der Adapter hält deshalb unabhängig vom Kern die
+vollständigen Eingangswörter **der letzten Runde**, eine Sollwertkopie,
+die Rundennummer und den Zeitstempel. `Runtime.holds_run_image()` vergleicht
+diese Referenz nach den Uhr- und Abbruchabfragen direkt mit dem gehaltenen
+Zustand. Kein weiterer Scan und keine neue FFI. Die Freigabe realer
+Ausgänge mit nativem Kern bleibt gesperrt.
+
+Offline mit lokal gebauter Bibliothek und Speicherbus:
+
+```sh
+python3 -B -m unittest -v tests.profibus.test_dp_runner tests.profibus.test_runner_shutdown \
+  tests.profibus.test_runner_target tests.profibus.test_runner_shadow \
+  tests.native.test_rust_runner tests.profibus.test_hardware_report
+```
+
+Vergleich mit `b689e2c`, je Feld **vorher → jetzt**, µs pro Runde.
+Linux x86-64, Python 3.14.10 und rustc 1.100.1, zwei getrennte Kopien mit
+jeweils lokal gebauter Bibliothek (`-O -C codegen-units=1`). Wie beim
+[STOP-Nachweis](#stop-nachweis-im-festen-runner) je Stand Mittel der beiden
+ausgegebenen Mediane in der Reihenfolge alt, neu, neu, alt:
+`MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B -m benchmarks.bench_rust_runner`.
+Der Einzel-Scan enthält die Datenübergabe. Der Speicherlauf enthält zusätzlich
+die Rundennachweise, die Prüfspur und den Nullabschluss, aber **keinen**
+Nichtnull-Schreibversuch und keine CLI. Rust jeweils erzwungen.
+
+| Stationen / Zuweisungen | Scan Python | Scan Rust | Speicherlauf Python | Speicherlauf Rust |
+|---|---:|---:|---:|---:|
+| 1 / 1 | 1,81 → 1,82 | 2,84 → 2,88 | 8,19 → 15,86 | 9,49 → 18,41 |
+| 1 / 6 | 4,40 → 4,42 | 2,94 → 2,96 | 10,91 → 19,41 | 9,68 → 18,30 |
+| 1 / 7 | 4,88 → 4,96 | 2,95 → 2,96 | 11,53 → 19,58 | 9,66 → 18,34 |
+| 2 / 16 | 9,66 → 9,80 | 3,43 → 3,46 | 18,84 → 29,97 | 12,57 → 23,94 |
+| 2 / 32 | 17,69 → 17,74 | 3,65 → 3,68 | 27,18 → 38,55 | 13,12 → 23,95 |
+| 16 / 256 | 130,76 → 134,29 | 8,95 → 8,93 | 189,95 → 217,23 | 68,09 → 90,66 |
+
+Die zusätzliche Kontrolle verteuerte alle zwölf Speicherläufe. Bei nur
+einer Zuweisung war Python auch mit der Prüfung schneller als Rust.
+Bei 16 Stationen und 256 Zuweisungen blieb der Speicherlauf mit Rust
+schneller als der mit Python. Keine Änderung der Berechnung in
+`Runtime.scan()`, kein Nachweis für Pi, reale Buszeiten oder Echtzeit.
+
 ## DP-Eingangsabbild und BOOL in einem Aufruf
 
 Im [Mischprofil](PROFIBUS.md#32-eingänge-offline-nachrechnen) prüft

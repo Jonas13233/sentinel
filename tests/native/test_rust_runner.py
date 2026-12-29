@@ -245,6 +245,41 @@ class Native(Harness):
                                     for row in status))
                 self.assertTrue(all(not q for _, _, q in core.station_words()))
 
+    def test_wrong_native_return_or_changed_held_image_cannot_enter_shadow_trace(self):
+        for fault in ("return", "time", "clock", "next", "deadline"):
+            with self.subTest(fault=fault):
+                addresses, core = dp.decode_project(json.dumps(LARGE).encode())
+                self.assertTrue(core.enable_rust_scan(rust_scan.RustScan(), verify_dp_words=True))
+                bus, trace = FakeBus(), dp.ShadowTrace()
+                original = core.scan
+
+                def scan(words, *, now_ns):
+                    result = original(words, now_ns=now_ns)
+                    if fault == "return":
+                        result[6] ^= 1
+                    if fault == "time":
+                        core._last_scan_ns += 1
+                    return result
+
+                def clock():
+                    if core.mode == "RUN" and core._scan_seq and fault == "clock":
+                        core._outputs[6] ^= 1
+                    return bus.clock()
+
+                def pause(step):
+                    bus.pause(step)
+                    if fault in ("next", "deadline") and trace.count and bus.null_start is None:
+                        core._outputs[6] = 7
+                        if fault == "deadline":
+                            bus.now = 1
+
+                core.scan = scan
+                code, msg = dp.run(bus, core, addresses, 1, shadow=trace, clock=clock, pause=pause)
+                self.assertEqual((code, core.mode, core._scan_seq), (1, "STOP", 1), msg)
+                self.assertEqual(trace.count, int(fault in ("next", "deadline")))
+                self.assertTrue(all(not any(q.values()) for _, q in bus.calls))
+                self.assertTrue(bus.calls[bus.null_start:])
+
     def test_program_replaced_in_initial_status_no_silent_fallback(self):
         for rebind in (False, True):
             with self.subTest(rebind=rebind):

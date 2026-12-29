@@ -135,6 +135,218 @@ class RunnerTest(unittest.TestCase):
         self.assertFalse(any(s["active"] for s in self.status))
         self.assert_null_phase()
 
+    def test_return_must_match_exactly_one_held_scan_in_both_run_modes(self):
+        for shadow in (False, True):
+            for fault in ("return", "skip", "double", "time", "source", "iw", "qw", "extra",
+                          "missing", "bool", "negative", "overflow", "type", "words", "stamp"):
+                with self.subTest(shadow=shadow, fault=fault):
+                    bus = FakeBus((5,))
+                    core = Runtime((5,))
+                    trace = dp.ShadowTrace() if shadow else None
+                    original = core.scan
+                    status = []
+
+                    def scan(words, *, now_ns):
+                        if fault == "skip":
+                            return {5: 1}
+                        if fault == "double":
+                            original(words, now_ns=now_ns)
+                        if fault == "source":
+                            words[5] = 0
+                        result = original(words, now_ns=now_ns + int(fault == "time"))
+                        if fault == "iw":
+                            core._inputs[5] = 0
+                        if fault == "qw":
+                            core._outputs[5] = 7
+                        if fault == "words":
+                            core.confirms_words = lambda **kw: 1
+                        if fault == "stamp":
+                            core.confirms_run_at = lambda ns: 1
+                        return {"return": {5: 7}, "extra": {5: 1, 6: 0}, "missing": {}, "bool": {5: True},
+                                "negative": {5: -1}, "overflow": {5: 65536}, "type": [(5, 1)]}.get(fault, result)
+
+                    core.scan = scan
+                    code, msg = dp.run(bus, core, (5,), 1, enable_outputs=not shadow, shadow=trace,
+                                       clock=bus.clock, pause=bus.pause, publish=status.append)
+                    self.assertEqual((code, bus.null_start, core.mode), (1, 1, "STOP"), msg)
+                    self.assertRegex(msg, "RUN-Scan|Sollabbild")
+                    self.assertEqual(len(bus.calls[bus.null_start:]), 60)
+                    self.assertTrue(all(q == {5: 0} for _, q in bus.calls))
+                    self.assertFalse(any(row["active"] for row in status))
+                    if trace:
+                        self.assertEqual((trace.count, len(trace.samples)), (0, 0))
+
+    def test_skipped_second_scan_with_identical_words_and_time(self):
+        for shadow in (False, True):
+            bus, core = FakeBus((5,)), Runtime((5,))
+            trace = dp.ShadowTrace() if shadow else None
+            original = core.scan
+            first = []
+
+            def scan(words, *, now_ns):
+                if not first:
+                    first.append(original(words, now_ns=now_ns))
+                return first[0]
+
+            def pause(step):
+                if bus.null_start is not None or len(bus.calls) > 1:
+                    bus.pause(step)
+
+            core.scan = scan
+            code, msg = dp.run(bus, core, (5,), 1, enable_outputs=not shadow, shadow=trace,
+                               clock=bus.clock, pause=pause)
+            self.assertEqual((code, core._scan_seq, bus.null_start), (1, 1, 2), msg)
+            self.assertIn("RUN-Scan", msg)
+            self.assertTrue(all(q == {5: 0} for _, q in bus.calls[2:]))
+            if trace:
+                self.assertEqual(trace.count, 1)
+
+    def test_active_command_and_held_words_are_independent_of_scan_argument_and_result(self):
+        handed = []
+
+        def capture(scan, words, ns):
+            result = scan(words, now_ns=ns)
+            handed.append((words, result))
+            return result
+
+        def pause(step):
+            if handed:
+                words, result = handed[-1]
+                words.clear()
+                result[5] = 7
+            advance(step)
+
+        advance, self.bus.pause = self.bus.pause, pause
+        code, msg = self.drive(True, scan_hook=capture)
+        self.assertEqual(code, 0, msg)
+        self.assertEqual(self.bus.calls[2][1], {5: 32768, 6: 1})
+        self.assertTrue(all(q[5] != 7 for _, q in self.bus.calls))
+        self.assert_null_phase()
+
+    def test_changed_held_image_at_poll_and_immediately_before_write(self):
+        for stage in ("pause", "write", "clock", "deadline"):
+            with self.subTest(stage=stage):
+                bus, core, timer = WriteBoundaryBus(), Runtime((5,)), FakeBus()
+                attempts = []
+
+                def intervene():
+                    attempts.append(timer.now)
+                    if stage == "write":
+                        core._outputs[5] = 0
+
+                def clock():
+                    if stage == "clock" and attempts and not bus.closing:
+                        core._outputs[5] = 0
+                    return timer.clock()
+
+                def pause(step):
+                    timer.pause(step)
+                    if stage in ("pause", "deadline") and not bus.closing:
+                        core._outputs[5] = 0
+                        if stage == "deadline":
+                            timer.now = 0.1
+
+                bus.before_write = intervene
+                code, msg = dp.run(bus, core, (5,), 0.1, enable_outputs=True, clock=clock, pause=pause)
+                self.assertEqual((code, core.mode), (1, "STOP"), msg)
+                self.assertIn("RUN-Scan", msg)
+                self.assertEqual(len(attempts), int(stage in ("write", "clock")))
+                self.assertTrue(all(data == dp.ZERO for _, data in bus.sent))
+                self.assertGreaterEqual(sum(closing for closing, _ in bus.sent), 59)
+
+    def test_intervention_during_second_write_check_and_last_abort_query(self):
+        for fault in ("duration", "freshness", "request", "stop", "iw", "qw", "extra", "type",
+                      "abort-delay", "abort-expiry", "signal-in-clock"):
+            with self.subTest(fault=fault):
+                bus, core, timer = WriteBoundaryBus(), Runtime((5,)), FakeBus()
+                proof = dp._StopProof(core, (5,))
+                check = core.confirms_run_at
+                writing, stamps, requests = [], [], []
+                bus.before_write = lambda: writing.append(True)
+
+                def verify(stamp):
+                    result = check(stamp)
+                    if writing and not bus.closing:
+                        stamps.append(stamp)
+                        if len(stamps) == 2:
+                            if fault == "duration":
+                                timer.now = 0.1
+                            elif fault == "freshness":
+                                timer.now = dp.INPUT_TIMEOUT
+                            elif fault == "stop":
+                                core.set_mode("STOP")
+                            elif fault == "iw":
+                                core._inputs[5] = 0
+                            elif fault == "qw":
+                                core._outputs[5] = 7
+                            elif fault == "extra":
+                                core.scan({5: 1}, now_ns=stamp)
+                            elif fault == "type":
+                                core._outputs[5] = True
+                    return result
+
+                def stopping():
+                    if len(stamps) == 2 and not bus.closing:
+                        requests.append(True)
+                        if len(requests) == 2:
+                            if fault == "abort-delay":
+                                timer.now = 0.1
+                            elif fault == "abort-expiry":
+                                timer.now = dp.INPUT_TIMEOUT
+                        return fault == "request"
+                    return False
+
+                def clock():
+                    if len(requests) == 2 and not bus.closing and fault == "signal-in-clock":
+                        proof.cancelled = True
+                    return timer.clock()
+
+                core.confirms_run_at = verify
+                code, msg = dp.run(bus, core, (5,), 0.1, enable_outputs=True, stop_requested=stopping,
+                                   clock=clock, pause=timer.pause, _proof=proof)
+                self.assertEqual(stamps, [0, 0])
+                self.assertEqual(code, int(fault not in ("duration", "abort-delay")), msg)
+                self.assertEqual(core.mode, "STOP")
+                self.assertTrue(all(data == dp.ZERO for _, data in bus.sent))
+                self.assertGreaterEqual(sum(closing for closing, _ in bus.sent), 59)
+                if fault == "signal-in-clock":
+                    self.assertTrue(proof.cancelled)
+                    self.assertIn("Abbruchsignal", msg)
+
+    def test_last_shadow_round_still_bound_at_shutdown_and_after_stop(self):
+        for fault in ("extra", "iw", "qw", "time", "purge"):
+            with self.subTest(fault=fault):
+                bus, core, trace = FakeBus((5,)), Runtime((5,)), dp.ShadowTrace()
+                deadline = []
+                purge = bus.discard_pending
+
+                def clock():
+                    if bus.now >= 0.1 and core.mode == "RUN":
+                        deadline.append(True)
+                        if len(deadline) == 2:
+                            if fault == "extra":
+                                core.scan({5: 1}, now_ns=200_000_000)
+                            elif fault == "iw":
+                                core._inputs[5] = 0
+                            elif fault == "qw":
+                                core._outputs[5] = 7
+                            elif fault == "time":
+                                core._last_scan_ns = 0
+                    return bus.clock()
+
+                def discard():
+                    purge()
+                    if fault == "purge":
+                        core.scan({5: 1}, now_ns=200_000_000)
+
+                bus.discard_pending = discard
+                code, msg = dp.run(bus, core, (5,), 0.1, shadow=trace, clock=clock, pause=bus.pause)
+                self.assertEqual((code, core.mode, len(deadline)), (1, "STOP", 2), msg)
+                self.assertIn("Kern-STOP" if fault == "purge" else "RUN-Scan", msg)
+                self.assertTrue(all(q == {5: 0} for _, q in bus.calls))
+                self.assertGreaterEqual(len(bus.calls[bus.null_start:]), 59)
+                self.assertEqual(core._scan_seq, trace.count + int(fault == "extra"))
+
     def test_waits_for_both_then_updates_little_endian_inputs(self):
         self.bus.missing = lambda address: address == 6 and self.bus.now < 0.10
         self.assertEqual(self.drive(True)[0], 0)
