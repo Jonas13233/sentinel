@@ -2999,6 +2999,7 @@ Nullversuch. Auch Nullanforderungen können reale Ausgänge abschalten.
    Ab `#1 +` den ST-Verlauf einschließlich aller Belegzeilen kopieren.
    Weder ST-Rundenprüfsumme noch Revisionsbeleg binden das Zusatzpaar,
    seine Ausführung oder die E/A-Rechenwerte.
+   Dieselben Eingänge lassen sich mit einem [separaten Originalpaar nachrechnen](#v2-originalpaar-an-historischen-eingängen-prüfen).
 
 Offline-Test: `python3 -B -m unittest tests.profibus.test_shadow_mapped`.
 Separates Speicherdoppel mit S1–S3, TON 60 ms und Zählschwelle 1:
@@ -4007,6 +4008,79 @@ Eine passend geänderte Kombination aus Eingang und Ergebnis kann die
 Nachrechnung bestehen. Geprüft wird die Konsistenz mit der heutigen
 Python-Auswertung, nicht die Herkunft der Daten, ein tatsächlicher
 Busbefehl oder die Stellung eines Kontakts.
+
+### V2-Originalpaar an historischen Eingängen prüfen
+
+Mit `--ea-probe` rechnest du ein eigenes [symbolisches ST-Programm](../README.md#v2-st-direkt-am-gemischten-ea-abbild-prüfen)
+auf den Eingängen eines abgeschlossenen Nullversuchs nach. Das geht auch,
+wenn damals **keine** [E/A-Probe im Dienst](#v2-originalpaar-im-nullversuch)
+lief. Kein Buszugriff, keine Installation, keine Ausgangsfreigabe.
+
+**Synthetisches Beispiel** im Projektordner:
+
+```sh
+python3 -B profile_replay.py \
+  --ea-probe examples/zeitzaehler.json examples/zeitzaehler.kanaele.json \
+  examples/mischprofil.shadow.json examples/zeitzaehler.verlauf-v2.txt
+```
+
+Der [Beispielverlauf](../examples/zeitzaehler.verlauf-v2.txt) enthält nur
+die sieben Eingangsabbilder und Rechenwerte des [Ziel-ST](../examples/mischprofil.shadow.json)
+samt Laufzeile. Alle 14 Zielwörter sind 0. Erst nach deren Bestätigung
+und `ST-STOP bestätigt.` lädt der Leser das [V2-Original](../examples/zeitzaehler.json)
+und dessen [Kanaldatei](../examples/zeitzaehler.kanaele.json). S7.I31
+bleibt hoch, S5.I0 liefert die Zählimpulse, S6.I15 setzt den Zähler zurück.
+
+| Start in ms | 0 | 250 | 500 | 750 | 1000 | 1250 | 1500 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Zählimpuls | 1 | 0 | 1 | 0 | 1 | 0 | 1 |
+| Reset | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
+| Neues Sollwort S5 (CTU, Q3) | 0 | 0 | 0 | 0 | 8 | 8 | 0 |
+| Neues Sollwort S6 (TON, Q15) | 0 | 0 | 0 | 0 | 32768 | 32768 | 32768 |
+
+Bei 1000 ms trifft die dritte steigende Flanke mit dem Ablauf des TON
+zusammen. Bei 1500 ms hat Reset Vorrang vor der vierten Flanke. S7 hat
+keine Ausgänge. Die neuen Sollwörter sind **keine** Abweichungen des
+Ziel-ST, keine Busbefehle und keine Rückmeldungen. Beim abschließenden
+`E/A-STOP` sind alle berechneten Ausgänge wieder null.
+
+**Eigene Kopie prüfen:**
+
+1. Erfolgreichen damaligen Abschluss einschließlich Adapterschluss,
+   Sperrfreigabe und Exit 0 separat prüfen. Ab `#1 +` bis einschließlich
+   `SENTINEL-MISCHLAUF 2` kopieren. Keine vorläufigen E/A-Zeilen einfügen.
+   Für gewöhnliche Verläufe die bytegleiche ursprüngliche ST-Profildatei
+   verwenden. Alle vier Dateien jeweils höchstens 64 KiB.
+2. **Bei Revisionsbindung** beide Belegzeilen in Originalreihenfolge
+   erhalten und statt der Profildatei das unveränderte Archiv verwenden.
+   Ein entfernter Revisionsbeleg ist an der V2-Laufzeile allein nicht
+   erkennbar. Sprache des Pakets (`V2`, `KOP` oder `FUP`), Archivname
+   und vorab unabhängig festgehaltenen SHA-256 wie bei der
+   [Timerprobe](#timer-mit-einer-paketrevision-nachrechnen) einsetzen.
+   Beispiel mit privaten Pfaden:
+
+   ```sh
+   python3 -B profile_replay.py --revision KOP "$SOLLSHA" \
+     --ea-probe original.json kanaele.json 0001.sentinel-rev verlauf.txt
+   ```
+
+   Vom Paket wird nur das Ziel-ST nachgerechnet, nicht die Grafik.
+   Die Planreihenfolge, Typen und der Master des separaten Paars müssen
+   passen. Die Rundenprüfsumme und ein Revisionsbeleg belegen weder
+   eine frühere Verwendung dieses Paars noch die neuen Ergebnisse.
+3. Beide angezeigten SHA-256-Werte des Paars und alle Signalwege mit den
+   vorgesehenen Dateien vergleichen. Die Probe startet ohne RETAIN und
+   übernimmt nur vollständige Eingänge und Startzeiten. Zwischenwerte
+   sind unbekannt. Optional [`--rust-vergleich`](RUST.md#historische-ea-probe)
+   ergänzen, nicht `--rust-scan`, `--rust-ea`, Timer-, Grafik- oder
+   Rückmeldeoptionen.
+4. Nur die vollständige Ausgabe mit E/A-STOP und Exit 0 verwenden.
+   Bei ungültiger Kombination (Exit 2) oder Prüf- bzw. Ausgabefehler
+   (Exit 1) den Bericht verwerfen. Fehlerprobe: im Beispiel nur die
+   Kanaldatei gegen `examples/impulszeit.kanaele.json` tauschen.
+   Der Projekt-Hash passt nicht, es gibt keinen Ergebnisbericht.
+
+Offline-Test: `python3 -B -m unittest tests.monitoring.test_mapped_replay`.
 
 ### Einschaltverzögerung mit historischen Eingängen prüfen
 

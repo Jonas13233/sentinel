@@ -1324,6 +1324,10 @@ kannst du die Originalgrafik und das Ziel-ST direkt aus der Revision
 nachrechnen und die Symbolfolgen mit den Berichtswerten vergleichen.
 Mit `profile_replay.py` lassen sich alle Ausgangswörter
 [lokal nachrechnen](docs/PROFIBUS.md#historische-rechenwerte-lokal-nachrechnen).
+[`--ea-probe`](docs/PROFIBUS.md#v2-originalpaar-an-historischen-eingängen-prüfen)
+prüft danach ein separates V2-ST-Original an denselben Eingängen.
+Das [Beispiel mit TON und CTU](examples/zeitzaehler.verlauf-v2.txt) zeigt
+den gemeinsamen Schaltzeitpunkt und den Vorrang des Zähler-Resets.
 Für einen V2-Verlauf vergleicht [`--rueckmeldung S5.Q15 S7.I30`](docs/PROFIBUS.md#rückmeldeeingang-mit-der-nullvorgabe-vergleichen)
 den ausdrücklich gewählten Eingang mit der Nullvorgabe. Im
 [Beispiel](examples/mischprofil.rueckmeldung.txt) stimmen alle Rechenwerte,

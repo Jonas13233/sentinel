@@ -3368,6 +3368,51 @@ kleine Schrittkette war auch der kombinierte Rust-Weg langsamer als der
 kombinierte Python-Weg. Das Erzwingen des nativen ST-Kerns gilt nur im
 Vergleich. Keine Pi-, Bus- oder Echtzeitmessung.
 
+## Historische E/A-Probe
+
+[`profile_replay.py --ea-probe`](PROFIBUS.md#v2-originalpaar-an-historischen-eingängen-prüfen)
+prüft zuerst das Ziel-ST in Python. Danach rechnet ein separater Kern
+das Originalprogramm in Python. `--rust-vergleich` verlangt zusätzlich
+einen frischen Rust-Scankern und beide nativen Bitprojektionen, auch für
+kleine Programme. Verglichen werden die Zuordnung und alle Startzeiten,
+Eingänge und berechneten Stationswörter. Beide Kerne müssen ihren STOP
+bestätigen. Der Vergleich prüft keine nicht ausgegebenen Zwischenzustände.
+Keine Ersatzrechnung bei fehlender Bindung oder Fehler.
+
+[MappedProbe](../sentinel/monitoring/mapped_probe.py) benutzt dieselbe
+Bildprüfung wie der Nullversuch, ohne Terminal, Treiber oder Bus.
+Python prüft Dateiformate und Belege, verwaltet die unabhängigen
+Laufzeitobjekte und vergleicht die bestätigten Ergebnisse. Der ST-Kern
+und `sentinel_mapped_io_v1` bleiben unverändert. Keine zusätzliche ABI.
+
+Nach dem [lokalen Bau](#bauen-und-prüfen):
+
+```sh
+MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B -m benchmarks.bench_mapped_replay
+```
+
+Linux x86-64, Python 3.14.10, rustc 1.100.1, µs, Median von vier
+Blockmitteln mit je 32 bzw. 8 Folgen, Reihenfolge ABCD DCBA zweimal.
+Gleiche 20-ms-Startzeiten, Eingangsmuster und 40-ms-Timer wie bei den
+[Einzelbildern](#gemischte-einzelbilder-mit-zeitstempel). A/B: je
+vollständigem `Runtime.scan()` einschließlich Datenübergabe. C/D: je
+gesamter Nebenrechnung ab geprüften Eingängen und vorliegenden
+Originalbytes, einschließlich Aufbau, Bindung, E/A, aller Scans,
+Ergebnisprüfung und STOP. `RustScan` ist vorab angelegt, der Zugriff auf
+die native E/A-Funktion pro Folge ist enthalten. Ohne Ziel-ST,
+Dateilesen und Textausgabe.
+
+| TON | Bilder | A: Scan Python | B: Scan Rust | C: Folge Python | D: Folge Rust einschließlich E/A |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 4 | 5,70 | 7,28 | 501,18 | 631,43 |
+| 1 | 128 | 3,54 | 4,61 | 9629,94 | 11105,09 |
+| 16 | 4 | 28,92 | 9,39 | 1142,54 | 1275,42 |
+| 16 | 128 | 26,39 | 5,35 | 14754,58 | 12538,45 |
+
+Nur bei 16 TON und 128 Bildern war die gesamte Rust-Folge kürzer
+(rund 15 %). Die Option führt **beide** Folgen aus, beschleunigt also
+nicht die CLI. Keine Pi-, Bus- oder Echtzeitmessung.
+
 ## V2-Originalpaar im Nullversuch
 
 [Die E/A-Probe](PROFIBUS.md#v2-originalpaar-im-nullversuch) verwendet

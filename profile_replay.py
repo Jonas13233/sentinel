@@ -444,8 +444,10 @@ def main(argv=None):
     for timer in timers:
         probe.add_argument(f"--{timer}", nargs=2, metavar=("PROJEKT", "KANALDATEI"), action="append",
                            help=f"Direkten {timer.upper()} mit bestätigter V2-Kopie prüfen, auch mit --revision")
+    probe.add_argument("--ea-probe", nargs=2, metavar=("PROJEKT", "KANALDATEI"), action="append",
+                       help="Symbolisches V2-ST-Original an geprüften Eingängen nachrechnen, auch mit --revision")
     parser.add_argument("--rust-vergleich", action="store_true",
-                        help="Nur mit --ton, --tof oder --tp: dieselbe Probe zusätzlich mit Rust ausführen")
+                        help="Timer oder V2-ST-Original mit Bitzuordnung zusätzlich mit Rust nachrechnen")
     parser.add_argument("--rust-scan", action="store_true",
                         help="Automatische Kernwahl für Grafik und ST; kleine Pläne bleiben in Python")
     parser.add_argument("--runden-pruefsumme", action="store_true",
@@ -469,35 +471,42 @@ def main(argv=None):
         parser.error("Timerprobe nicht mit --grafik-revision kombinieren.")
     if timer and args.language:
         parser.error("Timerprobe nur mit ST-Profil oder --revision, nicht mit Grafikordner.")
-    if timer and args.revision:
-        # Kein bisheriger Aufruf mit loser Profildatei wird zum Revisionsmodus.
+    if args.ea_probe and (len(args.ea_probe) != 1 or args.rueckmeldung or args.grafik_revision or args.language):
+        parser.error("--ea-probe einmal mit ST-Profil oder --revision, ohne --rueckmeldung verwenden.")
+    pair = args.ea_probe or (getattr(args, timer) if timer else None)
+    if pair and args.revision:
+        # Keine lose Profildatei anstelle des Revisionsoriginals.
         try:
             PackageRevision.file_number(Path(args.profil))
         except ValueError as exc:
             parser.error(str(exc))
-    if args.rust_vergleich and not timer:
-        parser.error("--rust-vergleich erfordert --ton, --tof oder --tp.")
+    if args.rust_vergleich and not pair:
+        parser.error("--rust-vergleich erfordert --ton, --tof, --tp oder --ea-probe.")
     feedback = tuple(args.rueckmeldung[0]) if args.rueckmeldung else None
     if args.rust_scan and not (args.language or args.grafik_revision):
         parser.error("--rust-scan erfordert --kop-paket, --fup-paket oder --grafik-revision.")
     try:
         history = read_regular_file(args.verlauf, MAX_BYTES)
-        if timer:
-            from sentinel.monitoring.ton_replay import compare
-
+        if pair:
             if args.revision:
                 language, expected = args.revision[0]
                 binding, checked = checked_revision_inputs(args.profil, language, expected, history)
-                prefix = (binding.describe() + "\nRevisionsbeleg stimmt · nur Ziel-ST nachgerechnet.\n"
-                          "Die Revision bindet weder Timerprojekt noch Timerergebnis.\n")
+                prefix = binding.describe() + "\nRevisionsbeleg stimmt · nur Ziel-ST nachgerechnet.\n"
+                prefix += ("Die Revision bindet weder das separate Originalpaar noch dessen Ergebnisse.\n"
+                           if args.ea_probe else "Die Revision bindet weder Timerprojekt noch Timerergebnis.\n")
                 target = binding.target
             else:
                 raw = read_regular_file(args.profil, MAX_BYTES)
                 checked = checked_inputs(raw, history)
                 prefix, target = "", sha256(raw).hexdigest()
             # Erst nach vollständig bestätigter Zielrechnung und STOP das unabhängige Paar laden.
-            source, mapping = (read_regular_file(path, MAX_BYTES) for path in getattr(args, timer)[0])
-            values = compare(source, mapping, checked, kind=timer.upper(), rust=args.rust_vergleich)
+            source, mapping = (read_regular_file(path, MAX_BYTES) for path in pair[0])
+            if args.ea_probe:
+                from sentinel.monitoring.mapped_probe import compare
+                values = compare(source, mapping, checked, rust=args.rust_vergleich)
+            else:
+                from sentinel.monitoring.ton_replay import compare
+                values = compare(source, mapping, checked, kind=timer.upper(), rust=args.rust_vergleich)
             result = checked.summary
             report = (prefix + result.report() + f"\nST-Mischprofil SHA-256: {target}"
                       f"\nVerlaufsdatei SHA-256: {sha256(history).hexdigest()}\nST-STOP bestätigt.\n\n" + values)
@@ -529,6 +538,8 @@ def main(argv=None):
             report = result.report()
     except OSError:
         return _failure("Nachrechnung abgelehnt: Datei nicht lesbar.")
+    except (RecursionError, OverflowError):
+        return _failure("Nachrechnung abgelehnt: Verschachtelung oder Wertebereich zu groß.")
     except (ValueError, ScanError) as exc:
         return _failure(f"Nachrechnung abgelehnt: {exc}")
     try:
