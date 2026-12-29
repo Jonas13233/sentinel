@@ -482,6 +482,59 @@ wechselnder Reihenfolge zu je 32 Aufrufen von
 Beispiel 0,141 → 0,164 ms, bei `wide(16)` 5,736 → 6,329 ms.
 Das sind statische Übersetzungen in STOP, keine Zykluszeiten.
 
+### Revisionsnachrechnung und bestätigte Runden
+
+Bei [--grafik-revision](PROFIBUS.md#signalfolgen-direkt-aus-der-originalrevision-nachrechnen)
+liefert `RevisionBinding.read_files()` nach dem Sollvergleich die drei
+Originale aus derselben Kopie. Die Archivprüfung, Belegprüfung mit
+`hashlib` und Bitspalten der Grafik bleiben in Python. Sie sind unabhängig
+vom gemeinsamen nativen BOOL-Auswerter. Ordner und Revision nutzen
+`profile_replay._graph_files()`: dieselben privaten Kerne, dieselbe
+Rückzuordnung, vollständige Wörter, relative Zeit und exakter Zähler je
+Runde. Nach STOP muss das letzte Eingangsbild erhalten und Q null sein.
+`Runtime.confirms_words(scans=…)` verlangt im STOP auch gelöschte Scanzeit
+und Beobachtung. Die normale Simulatorabfrage ohne Zählervorgabe bleibt
+unverändert. Kein neuer nativer Einstiegspunkt.
+
+Lokaler Vergleich mit `078202b`: CPU 3, Linux x86-64, Python 3.14.10,
+Rust 1.100.1, `-O -C codegen-units=1`. Median der sechs Blockmittel,
+85 Wiederholungen für sechs Runden, zwei für 256. Dieselben Runden,
+gleiche optimierte Bibliothek, vollständige Aufrufe einschließlich
+Übersetzung, Wahrheitstabelle, E/A-Übergabe, beider `Runtime.scan()`,
+Symbolfolgen und STOP. Revision zusätzlich ab den gesamten Archivbytes
+mit Sollhash und beiden Belegen. Ohne Dateizugriff, Bibliotheksladen
+oder Terminalausgabe. Keine Messung am Pi oder Bus.
+
+| Projekt / Runden | Ordner vorher ms | Ordner jetzt ms | Originalrevision ms |
+| --- | ---: | ---: | ---: |
+| KOP / 6 | 0,503 / 0,524 / 0,631 | 0,574 / 0,602 / 0,704 | 0,934 / 0,954 / 1,076 |
+| KOP / 256 | 113,010 / 28,123 / 28,318 | 112,982 / 31,105 / 31,323 | 123,741 / 39,704 / 39,719 |
+| FUP / 6 | 0,539 / 0,566 / 0,670 | 0,645 / 0,669 / 0,782 | 1,074 / 1,095 / 1,220 |
+| FUP / 256 | 53,855 / 15,242 / 15,339 | 56,638 / 19,045 / 18,951 | 62,276 / 23,486 / 24,001 |
+
+Jeweils **Python / Automatik / Rust erzwungen**. Die zusätzlichen
+Bestätigungen kosteten gegenüber dem alten Ordnerweg meist Zeit.
+Bei sechs Runden war Python am schnellsten, bei den großen Plänen
+(KOP 16 × 64 Kontakte, FUP 64 Blöcke) waren beide Rust-Varianten schneller
+als Python. Die Automatik wählte dort beide Rust-Kerne. Das ist keine
+Beschleunigung durch die Revisionsprüfung.
+
+```sh
+taskset -c 3 python3 -B -m benchmarks.bench_graph_replay
+taskset -c 3 python3 -B -m benchmarks.bench_graph_replay --revision
+```
+
+Für den exakten Versionsvergleich in beiden Wegwerfkopien die zufällige
+Lauf-ID der großen synthetischen Beispiele vor dem Erstellen der Belege
+fixieren. Das folgende Beispiel ersetzt nur im Messprozess die ID-Quelle.
+Für den Ordnerweg das letzte Argument weglassen:
+
+```sh
+MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B -c 'import runpy;from unittest.mock import patch
+with patch("sentinel.profibus.shadow_events.urandom",return_value=bytes.fromhex("0000000000000005")):
+ runpy.run_module("benchmarks.bench_graph_replay",run_name="__main__")' --revision
+```
+
 ## Lokaler V2-Projektkanal
 
 Der [V2-Empfang in STOP](PROFIBUS.md#eine-v2-revision-über-einen-eigenen-projektkanal-empfangen)

@@ -3463,6 +3463,60 @@ sind möglich. Ohne die Option gilt das bisherige Ausgabeformat.
 Offline-Test mit synthetischen Stationen und temporären Archiven:
 `python3 -B -m unittest tests.projects.test_revision_run`.
 
+### Signalfolgen direkt aus der Originalrevision nachrechnen
+
+Für einen [revisionsgebundenen Dienstlauf](#dienstlauf-an-eine-paketrevision-binden)
+mit KOP oder FUP kann die Nachrechnung **zusätzlich zum Ziel-ST die
+Originalgrafik** ausführen. Dafür ist kein entpackter Paketordner nötig.
+Die Konsole liest die Revision einmal, stellt keine Dateien wieder her
+und startet keinen Dienst. Kein Buszugriff und keine Freigabe.
+
+1. Nur die vollständige, privat gespeicherte Kopie von `#1` bis zur
+   letzten Laufzeile eines bestätigten Dienstendes mit Exit 0 verwenden.
+   Am Ende müssen direkt hintereinander `SENTINEL-REVISIONSLAUF 1` und
+   `SENTINEL-MISCHLAUF 2` stehen. Keine zusätzliche Paketzeile aus
+   `stand` einfügen. Die [Ordnerbeispiele](#signalfolgen-eines-grafikpakets-nachrechnen)
+   haben andere Belege und sind **kein Ersatz**.
+2. Die unveränderte Originaldatei unter ihrem richtigen Namen
+   (`0001.sentinel-rev` bis `0256.sentinel-rev`) bereithalten. Für
+   `SOLLSHA` den **vorher getrennt festgehaltenen** SHA-256 der gesamten
+   Revisionsdatei einsetzen, 64 kleine Hexziffern. Nicht aus dem Verlauf
+   oder aus der jetzt vorliegenden Datei übernehmen.
+3. Je nach Originalsprache **einen** der folgenden Aufrufe wählen,
+   Nummer und Pfade anpassen:
+
+```sh
+python3 -B profile_replay.py --grafik-revision KOP "$SOLLSHA" 0001.sentinel-rev verlauf.txt
+python3 -B profile_replay.py --grafik-revision FUP "$SOLLSHA" 0001.sentinel-rev verlauf.txt
+```
+
+Der Bericht nennt Revision, Projekt- und Kanalhash, RAM-ID der Kopie,
+tatsächlich verwendete Kerne, relative Startzeiten und je Signal eine
+Ziffer pro Runde. Für Ausgänge steht **Grafik/ST** für die neu berechnete
+Folge und **Bericht** für die kopierte. Auch nicht belegte Ausgangsbits
+gehen in den Wortvergleich ein. Die Zeile **STOP bestätigt** bezieht
+sich auf die beiden privaten Rechenkerne, nicht auf den damaligen
+Dienst oder die physische Anlage.
+
+- Exit 0: alle Rechenwörter gleich. Exit 3: mindestens ein abweichendes
+  Berichtswort, erste Abweichung mit Runde und Bitpositionen prüfen.
+- Optional `--rueckmeldung S6.Q15 S7.I31` mit den **tatsächlich passenden**
+  Zielkanälen verwenden. Exit 4 bei aktivem Eingang gegenüber der
+  [Nullvorgabe](#rückmeldeeingang-mit-der-nullvorgabe-vergleichen).
+  Exit 3 hat Vorrang. Keine Aussage über die reale Verdrahtung.
+- Exit 1: Prüfung oder Ausgabe fehlgeschlagen, Bericht verwerfen.
+  Exit 2: Aufruf prüfen. Kein Ausweichen auf eine andere Sprache,
+  ST allein oder eine ungebundene Kopie.
+- `--rust-scan` erlaubt die [automatische Kernwahl](RUST.md#historische-grafikpakete-nachrechnen).
+  Kleine Pläne können in Python bleiben. Kein erneuter Versuch bei
+  nativem Fehler. `--revision` bleibt der eigene Modus nur für das
+  Paket-Ziel-ST, auch bei separater Timerprobe.
+
+Die Prüfsummen belegen Zusammengehörigkeit, weder Echtheit noch den
+damaligen Prozessabschluss. Offline-Beispiele mit synthetischen
+Belegpaaren, darunter KOP `010100` und FUP `011010` für Lampe:
+`python3 -B -m unittest tests.projects.test_graph_revision_replay`.
+
 ### Revisionslauf im Engineering anzeigen
 
 **Nur nach gesondert bestätigtem Dienstende mit Exit 0.** Den Verlauf

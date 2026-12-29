@@ -330,9 +330,11 @@ def _graph_scans(job, language, receipt, samples, channels):
 
     source, target = job.runtime, job.scan
     inputs, coils, tables = (_kop_tables if language == "KOP" else _fup_tables)(job)
-    if set(inputs + coils) != job.mapped.keys():
+    if set(inputs + coils) != job.mapped.keys() or len(coils) != len(tables):
         raise ValueError("Kanalbelegung weicht vom Grafikplan ab.")
-    generation = source.stop_generation
+    if any(core.mode != "STOP" or type(core.stop_generation) is not int or core.stop_generation != 0
+           for core in (source, target)):
+        raise ScanError("Keine frischen Prüfkerne für die Grafik-Nachrechnung.")
     scans = []
 
     def calculate(replies, *, now_ns):
@@ -355,17 +357,19 @@ def _graph_scans(job, language, receipt, samples, channels):
                 address, _, mask = job.mapped[key]
                 expected[address] |= mask
 
-        reference = source.scan(image, now_ns=now_ns)
-        actual, result = target.evaluate(replies, now_ns=now_ns, with_inputs=True)
-        if (source.stop_generation != generation or source.mode != "RUN" or target.mode != "RUN"
-                or not _same_words(reference, allowed)
-                or source.station_words() != tuple((a, image[a], allowed[a]) for a in source.addresses)
-                or not _same_words(actual, words) or not _same_words(result, expected)):
-            raise ScanError(f"Runde {len(scans) + 1}: Grafik, ST oder Eingangsübernahme nicht bestätigt.")
+        number = len(scans) + 1
+        reference = source.scan(image.copy(), now_ns=now_ns)
+        sample = target.evaluate(replies.copy(), now_ns=now_ns, with_inputs=True)
+        if (type(sample) is not tuple or len(sample) != 2 or not _same_words(reference, allowed)
+                or not _same_words(sample[0], words) or not _same_words(sample[1], expected)
+                or source.confirms_words(inputs=image, outputs=allowed, scans=number) is not True
+                or source.confirms_run_at(now_ns) is not True
+                or target.confirms_round(words, expected, scans=number, now_ns=now_ns) is not True):
+            raise ScanError(f"Runde {number}: Grafik, ST oder Eingangsübernahme nicht bestätigt.")
         scans.append((image, allowed))
-        return result
+        return expected
 
-    source.set_mode("RUN", expected_stop_generation=generation)
+    source.set_mode("RUN", expected_stop_generation=0)
     summary = _compare(job.raw, receipt, samples, calculate, channels)
     lines = [
         f"{language}-Paket · RAM-ID der Kopie: {receipt['stand']}",
@@ -387,37 +391,56 @@ def _graph_scans(job, language, receipt, samples, channels):
         lines.append(line)
     note = " Prüfsumme ist kein Echtheitsbeleg." if receipt["checksum"] else " Die Zeilen binden keine Messwerte."
     lines.append("Kopierte Daten · kein Live-Stand, keine Freigabe." + note)
-    return summary, "\n".join(lines)
+    return summary, "\n".join(lines), scans[-1][0]
 
 
 def replay_graph(language, files, history, *, rust_backend=None, require_checksum=False, feedback=None):
     """Nur konsistente Paket- und Laufkopien zulassen; keine Herkunftsaussage."""
-    from profile_map import _verified
-
     if language not in ("KOP", "FUP"):
         raise ValueError("KOP oder FUP für das Grafikpaket erforderlich.")
-    project, channels, raw = files
     lines, receipt, binding = _history(history, package=True, require_checksum=require_checksum or feedback is not None)
     hashes = [sha256(data).hexdigest() for data in files]
     prefix = f"SENTINEL-GRAFIKPAKET 1 {language} {receipt['stand']} " + " ".join(hashes)
     if (receipt["stand"] == "-" or binding != prefix + " " + sha256(prefix.encode("ascii")).hexdigest()
             or receipt["file"] != hashes[2] or receipt["target"] != hashes[2]):
         raise ValueError("Grafikpaket, RAM-ID oder Zielhashes passen nicht zu den Kopien.")
+    return _graph_files(language, files, lines, receipt, rust_backend, feedback)
+
+
+def replay_graph_revision(revision, language, expected, history, *, rust_backend=None, feedback=None):
+    """Grafik und ST aus einer einzigen Originalrevision, niemals aus einem Paketordner."""
+    from sentinel.projects.revision_run import RevisionBinding
+
+    if language not in ("KOP", "FUP") or not valid_revision(language, expected):
+        raise ValueError("KOP oder FUP und Soll-SHA-256 der Originalrevision erforderlich.")
+    binding, files = RevisionBinding.read_files(revision, language, expected)
+    lines, receipt, _ = _history(history, require_checksum=True, revision=binding)
+    result, signals = _graph_files(language, files, lines, receipt, rust_backend, feedback)
+    return binding, result, signals
+
+
+def _graph_files(language, files, lines, receipt, rust_backend, feedback):
+    from profile_map import _verified
+
+    project, channels, raw = files
     job = _verified(project, channels, kop=language == "KOP", fup=language == "FUP", rust_backend=rust_backend)
+    source, target = job.runtime, job.scan
     try:
-        if job.raw != raw:
+        if job.raw != raw or canonical_json(target.document()) != raw:
             raise ValueError("Zielprofil ist kein bytegleicher Export des Grafikpakets.")
-        result = _graph_scans(job, language, receipt, _samples(lines, job.scan.plan),
-                              _channels(job.scan, feedback))
+        samples = _samples(lines, target.plan)
+        result, signals, inputs = _graph_scans(job, language, receipt, samples, _channels(target, feedback))
     finally:
         try:
-            job.runtime.set_mode("STOP")
+            stop_private(source.set_mode, "STOP")
         finally:
-            job.scan.stop()
-    if (job.runtime.mode != "STOP" or job.scan.mode != "STOP"
-            or any(q for _, _, q in job.runtime.station_words())):
+            stop_private(target.stop)
+    words = {a: int.from_bytes(data, "little") for a, data in samples[-1][1].items()}
+    if (source.mode != "STOP" or type(source.stop_generation) is not int or source.stop_generation != 1
+            or source.confirms_words(inputs=inputs, scans=len(samples)) is not True
+            or target.stopped_at_zero(0, inputs=words, scans=len(samples)) is not True):
         raise ScanError("STOP nach Grafik-Nachrechnung nicht bestätigt.")
-    return result
+    return result, signals
 
 
 def _failure(message):
@@ -442,6 +465,8 @@ def main(argv=None):
                           help=f"{language}-Ordner mit Projekt, Kanaldatei und exportiertem Mischprofil")
     mode.add_argument("--revision", nargs=2, metavar=("SPRACHE", "SHA256"), action="append",
                       help="V2, KOP oder FUP und Sollhash der Originalrevision; nur Ziel-ST nachrechnen")
+    mode.add_argument("--grafik-revision", nargs=2, metavar=("SPRACHE", "SHA256"), action="append",
+                      help="KOP oder FUP und Sollhash der Originalrevision; Grafik und Ziel-ST nachrechnen")
     timers = ("ton", "tof", "tp")
     probe = parser.add_mutually_exclusive_group()
     for timer in timers:
@@ -449,7 +474,8 @@ def main(argv=None):
                            help=f"Direkten {timer.upper()} mit bestätigter V2-Kopie prüfen, auch mit --revision")
     parser.add_argument("--rust-vergleich", action="store_true",
                         help="Nur mit --ton, --tof oder --tp: dieselbe Probe zusätzlich mit Rust ausführen")
-    parser.add_argument("--rust-scan", action="store_true", help="Kernwahl für Grafikpaket zusätzlich mit Rust")
+    parser.add_argument("--rust-scan", action="store_true",
+                        help="Automatische Kernwahl für Grafik und ST; kleine Pläne bleiben in Python")
     parser.add_argument("--runden-pruefsumme", action="store_true",
                         help="Nur Laufzeilen V2 mit passender Rundenprüfsumme akzeptieren")
     parser.add_argument("--rueckmeldung", nargs=2, action="append", metavar=("AUSGANG", "EINGANG"),
@@ -459,11 +485,16 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.revision and (len(args.revision) != 1 or not valid_revision(*args.revision[0])):
         parser.error("--revision einmal mit V2, KOP oder FUP und 64 kleinen Hexzeichen angeben.")
+    if args.grafik_revision and (len(args.grafik_revision) != 1 or args.grafik_revision[0][0] not in ("KOP", "FUP")
+                                 or not valid_revision(*args.grafik_revision[0])):
+        parser.error("--grafik-revision einmal mit KOP oder FUP und 64 kleinen Hexzeichen angeben.")
     if args.rueckmeldung and len(args.rueckmeldung) != 1:
         parser.error("--rueckmeldung nur einmal angeben.")
     timer = next((key for key in timers if getattr(args, key)), None)
     if timer and (len(getattr(args, timer)) != 1 or args.rueckmeldung):
         parser.error(f"--{timer} einmal mit Projekt und Kanaldatei, ohne --rueckmeldung verwenden.")
+    if timer and args.grafik_revision:
+        parser.error("Timerprobe nicht mit --grafik-revision kombinieren.")
     if timer and args.language:
         parser.error("Timerprobe nur mit ST-Profil oder --revision, nicht mit Grafikordner.")
     if timer and args.revision:
@@ -475,8 +506,8 @@ def main(argv=None):
     if args.rust_vergleich and not timer:
         parser.error("--rust-vergleich erfordert --ton, --tof oder --tp.")
     feedback = tuple(args.rueckmeldung[0]) if args.rueckmeldung else None
-    if args.rust_scan and not args.language:
-        parser.error("--rust-scan erfordert --kop-paket oder --fup-paket.")
+    if args.rust_scan and not (args.language or args.grafik_revision):
+        parser.error("--rust-scan erfordert --kop-paket, --fup-paket oder --grafik-revision.")
     try:
         history = read_regular_file(args.verlauf, MAX_BYTES)
         if timer:
@@ -503,16 +534,23 @@ def main(argv=None):
             result = _replay(raw, history, require_checksum=True, feedback=feedback, capture=False, revision=binding)
             report = (binding.describe() + "\nRevisionsbeleg stimmt · nur Ziel-ST nachgerechnet.\n"
                       + result.report())
-        elif args.language:
-            from sentinel.projects.profile_console import _graph_directory, _read_package
-            files = _read_package(_graph_directory(args.profil), args.language)
+        elif args.language or args.grafik_revision:
             backend = None
             if args.rust_scan:
                 from sentinel.native.rust_scan import RustScan
                 backend = RustScan()
-            result, signals = replay_graph(args.language, files, history, rust_backend=backend,
-                                           require_checksum=args.runden_pruefsumme, feedback=feedback)
-            report = result.report() + "\n" + signals
+            if args.grafik_revision:
+                revision = PackageRevision.read(args.profil)
+                binding, result, signals = replay_graph_revision(revision, *args.grafik_revision[0], history,
+                                                                rust_backend=backend, feedback=feedback)
+                prefix = binding.describe() + "\nRevisionsbeleg stimmt · Grafik und Ziel-ST nachgerechnet · STOP bestätigt.\n"
+            else:
+                from sentinel.projects.profile_console import _graph_directory, _read_package
+                files = _read_package(_graph_directory(args.profil), args.language)
+                result, signals = replay_graph(args.language, files, history, rust_backend=backend,
+                                               require_checksum=args.runden_pruefsumme, feedback=feedback)
+                prefix = ""
+            report = prefix + result.report() + "\n" + signals
         else:
             result = replay(read_regular_file(args.profil, MAX_BYTES), history,
                             require_checksum=args.runden_pruefsumme, feedback=feedback)

@@ -1685,6 +1685,7 @@ class Runtime:
 
         scans verlangt einen privaten Prüfkern mit exakt so vielen
         RUN-Übernahmen seit Erzeugung und keiner Übernahme im STOP.
+        Im STOP müssen auch Scanzeit und Beobachtung zurückgesetzt sein.
         """
         for image in (inputs, outputs):
             if image is not None and (type(image) is not dict or len(image) != len(self._addresses)
@@ -1714,8 +1715,13 @@ class Runtime:
                 return False
         # Identische Werte allein belegen keinen neuen RUN-Scan. Der Zähler
         # steigt erst bei der Übernahme und bleibt auch nach STOP erhalten.
-        return scans is None or (self._has_stop_scan is False and type(scans) is int
-                                 and type(self._scan_seq) is int and self._scan_seq == scans)
+        if scans is None:
+            return True
+        if self._mode == "STOP" and (self._last_scan_ns is not None or self._observation is not None
+                                    or self._observation_clock_ns is not None):
+            return False
+        return (self._has_stop_scan is False and type(scans) is int
+                and type(self._scan_seq) is int and self._scan_seq == scans)
 
     @property
     def scan_error(self) -> str | None:

@@ -871,6 +871,9 @@ mit Originalrevision, getrennt notiertem Sollhash, Projekt, Kanaldatei
 und Ziel vergleichen. Das Diagramm zeigt die Berichtswerte. Die Nachrechnung
 `profile_replay.py --revision V2 SHA256 0001.sentinel-rev verlauf.txt`
 prüft denselben vorher festgehaltenen Sollhash wie der Dienst.
+Mit [`--grafik-revision KOP` oder `--grafik-revision FUP`](docs/PROFIBUS.md#signalfolgen-direkt-aus-der-originalrevision-nachrechnen)
+kannst du die Originalgrafik und das Ziel-ST direkt aus der Revision
+nachrechnen und die Symbolfolgen mit den Berichtswerten vergleichen.
 Mit `profile_replay.py` lassen sich alle Ausgangswörter
 [lokal nachrechnen](docs/PROFIBUS.md#historische-rechenwerte-lokal-nachrechnen).
 Für einen V2-Verlauf vergleicht [`--rueckmeldung S5.Q15 S7.I30`](docs/PROFIBUS.md#rückmeldeeingang-mit-der-nullvorgabe-vergleichen)

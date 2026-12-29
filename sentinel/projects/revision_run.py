@@ -29,10 +29,16 @@ class RevisionBinding(NamedTuple):
     target: str
 
     @classmethod
-    def read(cls, revision, language, expected):
+    def read_files(cls, revision, language, expected):
+        """Bindung und alle drei Originale aus derselben geprüften Revisionskopie."""
         check_revision_hash(revision, expected)
         _, files = revision.unpack(language)
-        return cls(language, revision.number, expected, *map(_digest, files)), files[2]
+        return cls(language, revision.number, expected, *map(_digest, files)), files
+
+    @classmethod
+    def read(cls, revision, language, expected):
+        binding, files = cls.read_files(revision, language, expected)
+        return binding, files[2]
 
     @classmethod
     def select(cls, job, expected, scan):
