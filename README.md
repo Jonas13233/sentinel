@@ -794,6 +794,9 @@ auch unterschiedliche Paketrevisionen erkennen. Dazu muss der Dienst
 ausdrücklich `--stand-revision` verwenden.
 Alternativ kann die [lokale Engineering-API](docs/PROFIBUS.md#passiver-standvergleich-in-der-engineering-api)
 als einziger Leser eine fest gewählte Datei mit dem Dienst vergleichen.
+Für den [Revisionsstand in der API](docs/PROFIBUS.md#revisionsstand-in-der-engineering-api)
+gibt es einen eigenen Modus: `--local-shadow-revision` vergleicht Archiv
+und Zielplan getrennt. Der bisherige Profilvergleich bleibt unverändert.
 Nur mit ausdrücklicher Freischaltung, kein automatischer Start.
 Für einen separat freigegebenen Aufbau kann der Vordergrunddienst mit
 [`--local-engineering PROFIL`](docs/PROFIBUS.md#lokale-standansicht-direkt-mit-dem-dienst-koppeln)

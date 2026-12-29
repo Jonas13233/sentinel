@@ -238,7 +238,7 @@ class Observer:
 class EngineeringChannel:
     """Ein Pipe-Leser für alle lokalen Anfragen. Keine Sperre des Simulators."""
 
-    def __init__(self, fd, path, stopping):
+    def __init__(self, fd, path, stopping, *, revision=None):
         if type(fd) is not int or not 3 <= fd <= 0x7fffffff:
             raise ValueError("Separates Leseende ab 3 erforderlich.")
         info = _pipe(fd, os.O_RDONLY)
@@ -249,7 +249,11 @@ class EngineeringChannel:
         self._fd = fd
         try:
             os.set_inheritable(fd, False)
-            self._reader = Observer(fd, read_regular_file(path, MAX_BYTES))
+            if revision is None:
+                self._reader = Observer(fd, read_regular_file(path, MAX_BYTES))
+            else:
+                language, expected = revision
+                self._reader = Observer.from_revision(fd, path, language, expected)
         except BaseException:
             self.close()
             raise
@@ -264,8 +268,13 @@ class EngineeringChannel:
     def reference(self):
         return self._reader.source, self._reader.target
 
-    def matches(self, plan):
-        return self._reader.target == plan
+    @property
+    def revision_mode(self):
+        return self._reader._revision is not None
+
+    def matches(self, plan, revision=None):
+        return (self._reader.target == plan
+                and (self._reader.source if self.revision_mode else None) == revision)
 
     def sample(self):
         # Auch die Schlussprüfung darf nicht hinter einem zweiten Abruf warten.
@@ -282,9 +291,10 @@ class EngineeringChannel:
             age = reader._seen - item.start
             if self._stopping():
                 return None
-            return item, dict(run=item.run, phase="NULL", scans=item.scans, rounds=item.rounds,
-                              age_ns=age, same_file=item.source == reader.source,
-                              same_plan=item.target == reader.target)
+            result = dict(run=item.run, phase="NULL", scans=item.scans, rounds=item.rounds, age_ns=age)
+            result["same_revision" if self.revision_mode else "same_file"] = item.source == reader.source
+            result["same_plan"] = item.target == reader.target
+            return item, result
         except (ValueError, OSError):
             self._reader.ended = True
             return None

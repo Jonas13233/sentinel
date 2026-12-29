@@ -2630,6 +2630,63 @@ python3 -B -m unittest -v tests.monitoring.test_shadow_status_api tests.monitori
 HTTP-Handler mit Bytepuffern. Der optionale native Paketfall benötigt
 die lokal gebaute Bibliothek. Kein Nachweis einer realen HTTP-Verbindung.
 
+### Revisionsstand in der Engineering-API
+
+Soll eine andere Kanaldatei trotz identischem ST-Ziel auffallen, kann
+der Engineering-Simulator **statt des Profilvergleichs** die
+[Standpipe V2](#zwischenstand-mit-der-originalrevision-vergleichen)
+lesen. Die API vergleicht nur. Weder der Mischprofil-Editor noch die
+über `--local-engineering` gekoppelte Ansicht verwenden diesen Modus.
+
+1. Nur für einen gesondert freigegebenen lokalen Aufbau: dieselbe
+   [Prozess- und Pipe-Trennung](#passiver-standvergleich-in-der-engineering-api)
+   wie beim Profilvergleich einhalten. Dienst separat mit
+   `--stand-revision` und allen dafür nötigen Bestätigungen. Als
+   einzigen Leser `server.py` mit den Zusatzoptionen
+   `--bind 127.0.0.1 --local-shadow-revision R SPRACHE SHA256 ORIGINAL`
+   wählen. Nicht mit `--local-shadow-status` kombinieren.
+2. R ist das eigene nichtblockierende Leseende ab 3. Sprache ausdrücklich
+   `V2`, `KOP` oder `FUP`. Als SHA256 den **vorher unabhängig notierten**
+   Archivhash und als ORIGINAL die zugehörige Datei
+   `0001.sentinel-rev` bis `0256.sentinel-rev` angeben. Der Leser prüft
+   Archiv und kanonischen Export einmal vor dem Serverstart. Er lädt
+   keine spätere Änderung nach. Hashes und Pfade lokal schützen, auch
+   in Startargumenten und Protokollen.
+3. Nur `POST /api/shadow-revision` ohne URL-Parameter mit den gleichen
+   lokalen Host-, Origin- und JSON-Regeln wie beim Profilvergleich,
+   hier höchstens **224 Bytes**. Genau zwei SHA-256-Werte mit je 64
+   kleinen Hexzeichen im UTF-8-JSON senden: `revision_sha256` für das
+   erwartete Originalarchiv und `plan_sha256` für dessen kanonischen
+   ST-Export mit geordnetem Busplan. Keine Dateien oder Pfade senden.
+   Weicht ein Wert von der **lokalen Referenz** ab, folgt 409 ohne
+   Auslesen der Pipe. Der jeweils andere API-Pfad liefert 404.
+
+**Antwort 200**, Beispiel für einen abweichenden Dienststand:
+
+```json
+{"run":"0000000000000000","phase":"NULL","scans":1,"rounds":2,"age_ns":12000000,"same_revision":false,"same_plan":true}
+```
+
+Der Dienst meldet dasselbe Ziel, aber **nicht dieselbe Revision**.
+`same_revision` ersetzt `same_file`. Die Antwort enthält weder Hashes
+noch Prozesswerte, Quelltext oder RAM-Auswahlcode. Kein automatischer
+Wechsel zum Profilvergleich: Falsche Pipe-Version oder widersprüchliche
+Folge beendet die Auswertung; 503 statt eines alten Vergleichs.
+
+Bei beiden Varianten bereitet der Server die kleine Erfolgsantwort samt
+Headern und Schreibfunktion vor. Erst danach prüft er dieselbe frische
+Meldung erneut und übergibt die Antwort in einem Schreibaufruf. Auch
+so bleiben Prüfung und Ausgabe **nicht atomar**. Vor dem Schließen des
+Schreibendes kann trotz STOP im Dienst noch ein passender Stand sichtbar
+sein. Nach erkanntem Pipe-Ende gibt es keinen neuen positiven Vergleich.
+Ab 300 ms seit Scanstart verwerfen, einschließlich Abruf- und Anzeigezeit.
+Kein Herkunfts- oder Betriebsnachweis. Abschluss, Sperre und Dienstexit 0
+getrennt prüfen.
+
+Offline-Nachweis: `python3 -B -m unittest -v tests.monitoring.test_shadow_status_api`
+prüft beide Varianten mit anonymen Pipes, kontrollierter Uhr, Speicherbus
+und HTTP im Speicher, **ohne Listener**.
+
 ### Dienststand im Mischprofil-Editor abfragen
 
 1. Im **lokalen** Engineering unter `http://127.0.0.1:PORT` oder

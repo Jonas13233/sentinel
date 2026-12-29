@@ -86,6 +86,13 @@ berücksichtigen. Ein zweiter Leser in Rust könnte Meldungen verbrauchen,
 ohne den letzten HTTP-Übergabepunkt kontrollieren zu können. Keine
 Änderung am Scanpfad oder an der Rust-ABI.
 
+Der optionale [Revisionsvergleich der API](PROFIBUS.md#revisionsstand-in-der-engineering-api)
+nutzt denselben Leser und die statische Archivprüfung der CLI. Für
+beide Standformate liegen HTTP-Bytes und Schreibfunktion vor der
+Schlussprüfung bereit. Dieser Übergabepunkt gehört zum Python-HTTP-Server,
+nicht in die zyklische Berechnung. Keine zusätzliche FFI-Schnittstelle
+oder Aussage zur Übertragungsgeschwindigkeit.
+
 Die [direkte Kopplung](PROFIBUS.md#lokale-standansicht-direkt-mit-dem-dienst-koppeln)
 in `sentinel/profibus/shadow_engineering.py` startet den vorhandenen Python-HTTP-Handler in
 einem getrennten Prozess. Deskriptorübergabe, Bestätigung und Aufräumen

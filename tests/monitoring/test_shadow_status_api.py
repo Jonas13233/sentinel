@@ -13,16 +13,20 @@ import unittest
 from unittest.mock import Mock, patch
 
 import server
+from project_versions import PackageRevision
 from sentinel.profibus import shadow_service
 import shadow_status
 from tests.services import test_hmi_service
 from tests.profibus import test_shadow_service
+from tests.monitoring import test_revision_status
+from tests.monitoring.test_revision_status import digest
 from tests.monitoring.test_shadow_status import BINDING, RAW
 from tests.monitoring import test_trace
 from tests.monitoring.test_trace import MemoryHandler
 
 
 PATH = "/api/shadow-status"
+REVISION = "/api/shadow-revision"
 LOCAL = "127.0.0.1"
 HOST = LOCAL + ":8080"
 ORIGIN = "http://" + HOST
@@ -37,6 +41,9 @@ class HTTP(unittest.TestCase):
         self.path = Path(temp.name) / "profil.json"
         self.path.write_bytes(RAW)
         self.now = 10
+        self.fixtures = test_revision_status.RevisionStatus()
+        self.fixtures.now = self.now
+        self.addCleanup(self.fixtures.doCleanups)
         self.stopping = False
         clock = patch.object(shadow_status, "monotonic_ns", lambda: self.now)
         clock.start()
@@ -56,14 +63,23 @@ class HTTP(unittest.TestCase):
         self.writer.publish(self.progress, lambda: True)
 
     def call(self, expected, *, path=PATH, data=REQUEST, method="POST", host=HOST, origin=ORIGIN,
-             client=LOCAL, more=(), during=None, write=None):
+             client=LOCAL, more=(), during=None, lookup=None, write=None):
         line = f"{method} {path} HTTP/1.1\r\n"
         fields = [("Host", host), ("Origin", origin), ("Content-Type", "application/json"),
                   ("Content-Length", len(data)), *more]
         request = (line + "".join(f"{k}: {v}\r\n" for k, v in fields if v is not None) + "\r\n").encode() + data
 
         class Output(BytesIO):
-            def write(stream, value):
+            looked_up = False
+
+            @property
+            def write(stream):
+                if lookup and not stream.looked_up:
+                    stream.looked_up = True
+                    lookup()
+                return stream.emit
+
+            def emit(stream, value):
                 if write:
                     write(value)
                 return super().write(value)
@@ -249,8 +265,13 @@ class HTTP(unittest.TestCase):
                 self.writer.close()
 
         self.call(200, write=write)
-        self.assertEqual(len(output), 2)
+        self.assertEqual(len(output), 1)
+        self.assertIn(b"\r\n\r\n", output[0])
         self.call(503)
+
+    def test_profile_writer_lookup_is_before_last_check(self):
+        self.publish()
+        self.call(503, lookup=self.writer.close)
 
     def test_concurrent_reader_can_advance_during_header_build(self):
         self.publish()
@@ -304,11 +325,209 @@ class HTTP(unittest.TestCase):
         self.assertTrue(answers[1]["same_file"] and answers[1]["same_plan"])
         self.assertEqual((answers[1]["scans"], answers[1]["rounds"]), (1, 2))
 
+    def revision(self, case):
+        r, w = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
+        channel = self.sim.shadow_channel = shadow_status.EngineeringChannel(
+            r, case.path, lambda: self.stopping, revision=(case.language, digest(case.raw)))
+        self.addCleanup(channel.close)
+        self.expected = dict(plan_sha256=digest(case.files[2]), revision_sha256=digest(case.raw))
+        self.query = json.dumps(self.expected).encode()
+        return w
+
+    def request_revision(self, code, **kwargs):
+        return self.call(code, path=REVISION, data=self.query, **kwargs)
+
+    def test_revision_and_plan_are_independent_without_reloading_or_scanning(self):
+        for language in ("V2", "KOP", "FUP"):
+            case = self.fixtures.archive(language, number=256)
+            other = self.fixtures.archive(language)
+            self.assertEqual(case.files, other.files)
+            for report, revision, plan in ((case, True, True), (other, False, True),
+                                           (self.fixtures.archive("KOP" if language == "FUP" else "FUP"),
+                                            False, False)):
+                with self.subTest(language=language, revision=revision, plan=plan):
+                    self.now = self.fixtures.now
+                    w = self.revision(case)
+                    self.addCleanup(os.close, w)
+                    self.request_revision(503)
+                    os.write(w, self.fixtures.record(report))
+                    case.path.unlink()
+                    self.now += LIMIT - 1
+                    with (self.sim.lock, patch.object(self.sim.runtime, "scan", side_effect=AssertionError),
+                          patch.object(self.sim.runtime, "set_mode", side_effect=AssertionError),
+                          patch.object(PackageRevision, "read", side_effect=AssertionError)):
+                        self.assertEqual(self.request_revision(200), dict(
+                            run="a"*16, phase="NULL", scans=1, rounds=256, age_ns=LIMIT-1,
+                            same_revision=revision, same_plan=plan))
+                    self.now += 1
+                    self.request_revision(503)
+                    case.path.write_bytes(case.raw)
+
+    def test_revision_route_pin_and_origin_before_pipe_access(self):
+        case = self.fixtures.archive()
+        self.call(404, path=REVISION)
+        w = self.revision(case)
+        self.addCleanup(os.close, w)
+        os.write(w, self.fixtures.record(case))
+        with patch.object(self.sim.shadow_channel, "sample", side_effect=AssertionError):
+            self.call(404)
+            self.request_revision(404, method="GET")
+            self.call(400, path=REVISION + "?x=1", data=self.query)
+            self.call(400, path="/" + REVISION, data=self.query)
+            for fields in ({"origin": None}, {"origin": "null"}, {"client": "127.0.0.2"},
+                           {"more": [("Origin", ORIGIN)]}, {"more": [("Host", HOST)]}):
+                self.request_revision(403, **fields)
+            for name in self.expected:
+                wrong = dict(self.expected, **{name: "0"*64})
+                self.call(409, path=REVISION, data=json.dumps(wrong).encode())
+                for value in (True, "b"*63, "A"*64, None):
+                    self.call(400, path=REVISION, data=json.dumps(dict(wrong, **{name: value})).encode())
+                del wrong[name]
+                self.call(400, path=REVISION, data=json.dumps(wrong).encode())
+            for data in (self.query.ljust(225), self.query[:-1]+b',"mode":"STOP"}',
+                         self.query[:-1]+b',"revision_sha256":"a"}', REQUEST, b"null", b"\xff"):
+                self.call(400, path=REVISION, data=data)
+            self.request_revision(400, more=[("Content-Encoding", "gzip")])
+        self.assertTrue(self.call(200, path=REVISION, data=self.query.ljust(224))["same_revision"])
+
+    def test_revision_channel_refuses_legacy_messages_permanently(self):
+        case = self.fixtures.archive()
+        w = self.revision(case)
+        self.addCleanup(os.close, w)
+        target = digest(case.files[2])
+        os.write(w, f"SENTINEL-MISCHBLICK 1 {'a'*16} {'b'*32} {target} {target} NULL 1 4 10 10\n".encode())
+        self.request_revision(503)
+        os.write(w, self.fixtures.record(case, 2))
+        self.request_revision(503)
+
+    def test_revision_handoff_requires_same_fresh_item_and_open_channel(self):
+        self.interrupt_handoff(at_lookup=False)
+
+    def test_revision_writer_lookup_is_before_last_check(self):
+        self.interrupt_handoff(at_lookup=True)
+
+    def interrupt_handoff(self, *, at_lookup):
+        case = self.fixtures.archive()
+        for why in ("age", "hup", "stopping", "replacement", "revision", "newer"):
+            with self.subTest(why=why):
+                self.now = self.fixtures.now
+                self.stopping = False
+                w = self.revision(case)
+                channel = self.sim.shadow_channel
+                if why != "hup":
+                    self.addCleanup(os.close, w)
+                os.write(w, self.fixtures.record(case))
+
+                def interrupt(handler=None):
+                    if why == "age":
+                        self.now += LIMIT
+                    elif why == "hup":
+                        os.close(w)
+                    elif why == "stopping":
+                        self.stopping = True
+                    elif why == "replacement":
+                        self.sim.shadow_channel = self.channel
+                    elif why == "revision":
+                        channel._reader.source = "0"*64
+                    else:
+                        os.write(w, self.fixtures.record(case, 2))
+
+                with channel._lock:
+                    self.request_revision(503)
+                if at_lookup:
+                    self.request_revision(503, lookup=interrupt)
+                else:
+                    self.request_revision(503, during=interrupt)
+                if why == "newer":
+                    self.assertEqual(self.request_revision(200)["scans"], 2)
+
+    def test_revision_service_pipe_to_http_including_stop_and_same_target(self):
+        for language, changed in (("V2", False), ("V2", True), ("KOP", False), ("FUP", False)):
+            with self.subTest(language=language, changed=changed):
+                self.now = 10
+                expected = self.fixtures.archive(language)
+                case = self.fixtures.archive(space=b" ") if changed else expected
+                self.assertEqual(expected.files[2], case.files[2])
+                w = self.revision(expected)
+                answers = []
+
+                def command():
+                    self.now = round(case.s.bus.now * 1e9)
+                    if not answers:
+                        answers.append(None)
+                        return None
+                    answers.append(self.request_revision(200))
+                    return b"stop\n"
+
+                closing = []
+                close = shadow_status.Publisher.close
+
+                def during_stop(writer):
+                    # STOP im Dienst, aber das Schreibende ist noch offen:
+                    # In einem anderen Prozess ist der STOP noch nicht erkennbar.
+                    if writer.fd == w:
+                        closing.append(self.request_revision(200))
+                    close(writer)
+
+                with patch.object(shadow_status.Publisher, "close", during_stop):
+                    code, out, err, asks, opens = self.fixtures.run_service(case, w, command=command)
+                self.assertEqual((code, asks, opens, case.s.bus.dx), (1, 1, 1, 15), err)
+                self.assertNotIn("SENTINEL-MISCHLAUF", out)
+                self.assertTrue(case.marker.exists())
+                self.assertEqual(len(answers), 2)
+                self.assertEqual(closing, [answers[1]])
+                self.assertIs(answers[1]["same_revision"], not changed)
+                self.assertTrue(answers[1]["same_plan"])
+                self.assertEqual((answers[1]["scans"], answers[1]["rounds"]), (1, 2))
+                self.request_revision(503)
+
+    def test_revision_cli_bad_options_and_reference_fail_before_listener(self):
+        case = self.fixtures.archive()
+        option = ["--local-shadow-revision", "3", "V2", digest(case.raw), str(case.path)]
+        local = ["--bind", LOCAL]
+        with (patch.object(server, "Simulator", side_effect=AssertionError),
+              patch.object(server, "restore_checkpoint", side_effect=AssertionError),
+              redirect_stderr(StringIO()) as errors):
+            with patch.object(shadow_status, "EngineeringChannel", side_effect=AssertionError):
+                for args in (option, [*local, *option, *option], [*local, *local, *option],
+                             [*local, *option, "--local-shadow-status", "4", str(self.path)],
+                             ["--bind", "127.0.0.2", *option], ["--bi", LOCAL, *option],
+                             [*local, "--local-shadow-rev", *option[1:]], [*local, option[0], "1", *option[2:]],
+                             [*local, *option[:2], "ST", *option[3:]], [*local, *option[:3], "A"*64, option[4]]):
+                    with self.assertRaises(SystemExit) as exc:
+                        server.main(args)
+                    self.assertEqual(exc.exception.code, 2)
+            for language, expected in (("V2", "0"*64), ("KOP", digest(case.raw))):
+                r, w = os.pipe2(os.O_NONBLOCK)
+                self.addCleanup(os.close, w)
+                with self.assertRaises(SystemExit) as exc:
+                    server.main([*local, option[0], str(r), language, expected, str(case.path)])
+                self.assertEqual(exc.exception.code, 1)
+                with self.assertRaises(OSError):
+                    os.fstat(r)
+        self.assertNotIn(str(case.path), errors.getvalue())
+        self.assertNotIn(digest(case.raw), errors.getvalue())
+
     def test_main_with_real_project_and_signal_before_first_write(self):
+        self.start_reader()
+
+    def test_revision_main_with_original_removed_and_signal_before_first_write(self):
+        self.start_reader(self.fixtures.archive("KOP", number=256))
+
+    def start_reader(self, case=None):
         project = self.path.with_name("projekt.json")
         project.write_text('{"version":1,"addresses":[5],"program":"S5.Q0 := S5.I0;"}')
         r, w = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
-        writer = shadow_status.Publisher(w, BINDING, 4)
+        if case is None:
+            selection = ["--local-shadow-status", str(r), str(self.path)]
+            writer = shadow_status.Publisher(w, BINDING, 4)
+            compare = self.call
+        else:
+            binding = self.fixtures.binding(case)
+            selection = ["--local-shadow-revision", str(r), case.language, binding.revision, str(case.path)]
+            writer = shadow_status.Publisher(w, self.fixtures.identity(case), 4, revision=binding)
+            self.query = json.dumps(dict(plan_sha256=binding.target, revision_sha256=binding.revision)).encode()
+            compare = self.request_revision
         self.addCleanup(writer.close)
         self.progress.scan(1, self.now)
         writer.publish(self.progress, lambda: True)
@@ -327,9 +546,15 @@ class HTTP(unittest.TestCase):
         def handle(sim):
             self.assertFalse(served, "Dienstende übergangen")
             self.sim = sim
-            self.path.unlink()
-            self.assertEqual(self.call(200)["scans"], 1)
-            self.call(503, during=lambda handler: handlers[signal.SIGTERM](signal.SIGTERM, None))
+            if case is None:
+                self.path.unlink()
+            else:
+                case.path.unlink()
+                self.call(404)
+            result = compare(200)
+            self.assertEqual(result["scans"], 1)
+            self.assertTrue(result["same_file" if case is None else "same_revision"])
+            compare(503, during=lambda handler: handlers[signal.SIGTERM](signal.SIGTERM, None))
             self.assertEqual(sim.runtime.mode, "STOP")
             served.append(sim)
 
@@ -339,11 +564,14 @@ class HTTP(unittest.TestCase):
               patch("server.threading.Thread") as thread, patch("server.signal.signal", install),
               redirect_stdout(StringIO()) as output):
             thread.return_value.ident = None
-            server.main(["--project", str(project), "--bind", LOCAL, "--local-shadow-status", str(r), str(self.path)])
+            server.main(["--project", str(project), "--bind", LOCAL, *selection])
         self.assertEqual(len(served), 1)
         self.assertTrue(self.sim.done.is_set())
         self.assertTrue(all(v is None for v in handlers.values()))
-        self.assertIn("Standvergleich lokal", output.getvalue())
+        self.assertIn("Standvergleich lokal" if case is None else "Revisionsvergleich lokal", output.getvalue())
+        if case is not None:
+            self.assertNotIn(str(case.path), output.getvalue())
+            self.assertNotIn(binding.revision, output.getvalue())
         with self.assertRaises(OSError):
             os.fstat(r)
 
