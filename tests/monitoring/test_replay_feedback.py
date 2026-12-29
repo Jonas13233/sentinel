@@ -134,10 +134,10 @@ class Feedback(unittest.TestCase):
     def test_failure_during_final_scan_and_missing_stop_suppress_report(self):
         evaluate = ProfileScan.evaluate
 
-        def interrupted(scan, replies, *, now_ns):
+        def interrupted(scan, replies, *, now_ns, with_inputs):
             if now_ns == 200000000:
                 raise ScanError("letzte Runde")
-            return evaluate(scan, replies, now_ns=now_ns)
+            return evaluate(scan, replies, now_ns=now_ns, with_inputs=with_inputs)
 
         scan = ProfileScan(RAW)
         with patch.object(replay, "ProfileScan", return_value=scan), patch.object(ProfileScan, "evaluate", interrupted):
@@ -145,6 +145,22 @@ class Feedback(unittest.TestCase):
         self.assertEqual(scan.mode, "STOP")
         with patch.object(ProfileScan, "stop", return_value=None):
             self.assertIn("STOP nach ST", self.cli(CONTACT, 1))
+
+    def test_invalid_last_scan_suppresses_feedback_even_on_discrepancy(self):
+        original = ProfileScan.evaluate
+        changed = HISTORY.read_bytes().replace(b"berechnet=32768", b"berechnet=1")
+        self.path.write_bytes(seal(changed))
+        self.assertIn("1 abweichend", self.cli(self.path, 3))
+
+        def shifted(scan, replies, *, now_ns, with_inputs):
+            stamp = now_ns + int(now_ns == 200000000)
+            return original(scan, replies, now_ns=stamp, with_inputs=with_inputs)
+
+        with patch.object(ProfileScan, "evaluate", shifted):
+            for path in (self.path, CONTACT, CHECKED):
+                self.assertIn("Prozessabbild nicht bestätigt", self.cli(path, 1))
+        with patch.object(ProfileScan, "stopped_at_zero", return_value=1):
+            self.assertIn("STOP nicht bestätigt", self.cli(CONTACT, 1))
 
     def test_closed_or_missing_stdout_prevents_any_read(self):
         closed = StringIO()

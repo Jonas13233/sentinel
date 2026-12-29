@@ -291,26 +291,25 @@ def _replay(raw, history, *, require_checksum, feedback, capture, revision=None)
     lines, receipt, _ = _history(history, require_checksum=require_checksum or feedback is not None,
                                  revision=revision)
     scan = ProfileScan(raw)
-    generation = scan.stop_generation
     try:
+        if scan.ready_at_zero() is not True:
+            raise ScanError("Kein frischer Prüfkern für die ST-Nachrechnung.")
         target = canonical_json(parse_project_json(raw.decode("utf-8")))
-        if sha256(target).hexdigest() != receipt["target"]:
+        if sha256(target).hexdigest() != receipt["target"] or canonical_json(scan.document()) != target:
             raise ValueError("Plan oder ST passen nicht zur Vergleichszeile.")
-        if (capture or revision) and (sha256(raw).hexdigest() != receipt["file"]
-                                      or canonical_json(scan.document()) != target):
+        # Nur die lose ST-Nachrechnung darf eine anders formatierte Kopie verwenden.
+        if (capture or revision) and sha256(raw).hexdigest() != receipt["file"]:
             raise ValueError("Für die Bildfolge ist die Originaldatei des ST-Mischprofils erforderlich.")
         samples = _samples(lines, scan.plan)
         context = "Revisionslauf" if revision else "ST-Nachrechnung"
-        calculate = _checked_scan(scan, context) if capture or revision else scan.evaluate
-        result = _compare(raw, receipt, samples, calculate, _channels(scan, feedback))
+        result = _compare(raw, receipt, samples, _checked_scan(scan, context), _channels(scan, feedback))
     finally:
         stop_private(scan.stop)
     if scan.mode != "STOP":
         raise ScanError("STOP nach ST-Nachrechnung nicht bestätigt.")
-    if capture or revision:
-        inputs = {a: int.from_bytes(data, "little") for a, data in samples[-1][1].items()}
-        if scan.stopped_at_zero(generation, inputs=inputs, scans=len(samples)) is not True:
-            raise ScanError(f"{context}: STOP nicht bestätigt.")
+    inputs = {a: int.from_bytes(data, "little") for a, data in samples[-1][1].items()}
+    if scan.stopped_at_zero(0, inputs=inputs, scans=len(samples)) is not True:
+        raise ScanError(f"{context}: STOP nicht bestätigt.")
     if not capture:
         return result
     if result.differences:

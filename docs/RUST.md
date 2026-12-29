@@ -482,6 +482,52 @@ wechselnder Reihenfolge zu je 32 Aufrufen von
 Beispiel 0,141 → 0,164 ms, bei `wide(16)` 5,736 → 6,329 ms.
 Das sind statische Übersetzungen in STOP, keine Zykluszeiten.
 
+### ST-Verläufe ohne Revisionsbindung
+
+`profile_replay.replay()` prüft auch ohne Revisionsbeleg jede übernommene
+Runde mit `_checked_scan()`. `ProfileScan.ready_at_zero()` und
+`stopped_at_zero()` prüfen den Anfangs- und Endzustand. Die Prüfung der
+vom Python-Host gehaltenen Wörter, Startzeiten und Zähler bleibt bei
+diesem Host. Die normale ST-Nachrechnung bleibt die Python-Referenz und
+lädt keine native Bibliothek. Kein zweiter Interpreter oder neue ABI
+für die historische Auswertung. Der laufende Scanpfad wurde nicht geändert.
+
+Offline-Gegenprobe gegen `597107e`: 3.072 Berichte, 394.752 Runden je
+Stand, 1.848.344 Berichtsbytes identisch. 1 bis 256 Runden, gleiche und
+abweichende Sollwerte, LF/CRLF, identische und umformatierte Profilbytes.
+Lokale Zeiten **vorher → jetzt in µs** je vollständigem `replay()` ab
+vorliegenden Bytes, einschließlich Profilprüfung, Datenübergabe, aller
+`Runtime.scan()`-Aufrufe und STOP, ohne Datei- oder Terminalausgabe.
+Median von sieben Blockmitteln auf CPU 3, Linux x86-64, Python 3.14.10.
+
+| Runden | V1 | V2 | V2 mit Rückmeldevergleich |
+| ---: | ---: | ---: | ---: |
+| 5 | 139,53 → 232,63 | 143,83 → 234,43 | 156,01 → 244,95 |
+| 256 | 2277,65 → 4572,67 | 2294,29 → 4664,94 | 2400,45 → 4907,01 |
+
+Alle Varianten wurden langsamer. Die 256 identischen Bilder mit
+Startzeit 0 prüfen insbesondere den Zähler. Das sind weder Zykluszeiten
+noch Messungen auf dem Pi oder am Bus. In getrennten Kopien beider
+Stände jeweils vom Projektverzeichnis aus ausführen:
+
+```sh
+MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B - <<'PY'
+from statistics import median
+from timeit import repeat
+from tests.projects.test_profile_replay import RAW, HISTORY, series
+from tests.monitoring.test_round_checksum import seal
+from profile_replay import replay
+for rows, count in ((HISTORY.read_bytes(), 128), (series(["0.000000"] * 256), 8)):
+    for label, h, pair in (("V1", rows, None), ("V2", seal(rows), None),
+                           ("V2+I", seal(rows), ("S5.Q15", "S7.I30"))):
+        def run():
+            result = replay(RAW, h, feedback=pair)
+            assert (result.summary if pair else result).differences == 0
+        run()
+        print(count, label, round(median(repeat(run, number=count, repeat=7))*1e6/count, 2))
+PY
+```
+
 ### Revisionsnachrechnung und bestätigte Runden
 
 Bei [--grafik-revision](PROFIBUS.md#signalfolgen-direkt-aus-der-originalrevision-nachrechnen)

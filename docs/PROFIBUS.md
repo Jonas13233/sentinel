@@ -3656,12 +3656,35 @@ Ein eigener Python-Profilkern verarbeitet dann jede Eingangsfolge in
 Rundenreihenfolge und endet in STOP. Nur die Eingänge gehen in die
 Rechnung ein. Der Vergleich zählt abweichende Wörter, nicht einzelne Bits.
 
+Der Prüfkern muss unbenutzt im STOP beginnen: Eingang und Ausgang
+überall 0, kein früherer Scan. Die Stationsfolge und der ST-Text des
+Kerns müssen zum geprüften Profil passen. Für jede Zeile bestätigt das
+Werkzeug **genau eine** Übernahme mit dem angegebenen relativen
+Startzeitpunkt und allen Eingangs- und Ausgangswörtern. Zwei identische
+Zeilen mit derselben Zeit, aber aufeinanderfolgenden Rundennummern,
+verlangen zwei Scans. Bei reinen Eingangsstationen muss das intern
+gehaltene Ausgangswort 0 bleiben.
+
+Erst nach STOP wird der Vergleich ausgegeben. Der letzte Eingang muss
+erhalten sein, alle Ausgänge müssen 0 sein, der Zähler muss stimmen und
+die Scanzeit muss gelöscht sein. Das gilt auch für die
+[V2-Rundenprüfsumme](#rundenprüfsumme-für-vollständige-kopien) und den
+[Rückmeldevergleich](#rückmeldeeingang-mit-der-nullvorgabe-vergleichen).
+STOP bezeichnet hier den privaten Rechenkern, nicht den Zustand der
+Anlage. Die Prüfung ändert weder den historischen Bericht noch das
+Profil. [Messwerte und Prüfbefehl](RUST.md#st-verläufe-ohne-revisionsbindung).
+
 * Exit 0: Alle Wörter stimmen rechnerisch überein.
 * Exit 1: Datei, Profil, Vergleichszeile, Verlauf oder Scan fehlerhaft;
   kein Teilbericht. Exit 2: falscher Aufruf.
 * Exit 3: Abweichung. Für eine Gegenprobe in einer **Kopie** des Beispiels
   in Runde 3 bei S5 `berechnet=32768` durch `berechnet=1` ersetzen.
   Erwartet: ein abweichendes Wort, erste Abweichung S5, Q0 und Q15.
+* Beim zusätzlichen Rückmeldevergleich bedeutet Exit 4 einen aktiven
+  Eingang gegenüber der Nullvorgabe. Exit 3 hat Vorrang. Ein unbestätigter
+  Scan oder STOP führt dagegen zu Exit 1 ohne Vergleichsbericht.
+
+Offline: `python3 -B -m unittest tests.projects.test_profile_replay tests.monitoring.test_replay_feedback tests.monitoring.test_round_checksum`.
 
 Eine passend geänderte Kombination aus Eingang und Ergebnis kann die
 Nachrechnung bestehen. Geprüft wird die Konsistenz mit der heutigen
