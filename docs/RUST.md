@@ -1078,6 +1078,13 @@ können die Gegenprüfung wählen, nicht der Live-Schützprüfstand oder der
 feste DPM1-Runner. Ohne das neue Symbol bleibt der bisherige Betrieb
 möglich; bei ausdrücklicher Auswahl scheitert das Laden vor dem Start.
 
+Die [Zeitprüfung des Empfangs](PROFIBUS.md#busruhe-und-fdl-empfangsfenster)
+bleibt beim Python-Transport. Nur dieser verwaltet den seriellen Leser,
+den noch offenen Auftrag, STOP und die Sperre für weitere Telegramme.
+Bei leeren Lesevorgängen liegt kein Präfix für Rust vor. Die Uhr und
+das Leerleselimit werden daher nicht pro Rust-Aufruf neu gestartet.
+Keine Änderung an der nativen Schnittstelle oder am Scankern.
+
 - `rust/fdl_reply.rs`: `sentinel_fdl_reply_v1` erhält den Zeiger auf genau
   einen Empfangspuffer, dessen explizite Länge (1–255 Bytes), Master-
   und Stationsadresse. Kein Speicher bleibt gebunden. Rückgabe 0 bei

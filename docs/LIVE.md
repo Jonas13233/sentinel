@@ -358,6 +358,13 @@ Für die Abschaltprüfung sind drei Fälle zu unterscheiden:
    nicht. **Ein vorheriges EIN kann noch wirken. Unabhängig physisch
    abschalten und den Prüfstand vor Ort prüfen.**
 
+Die [FDL-Empfangsfenster](PROFIBUS.md#busruhe-und-fdl-empfangsfenster)
+prüfen auch leere Lesevorgänge. STOP bricht die Zuordnung einer bereits
+angeforderten Antwort nicht vorzeitig ab. Eine fehlerhafte Empfangsuhr
+sperrt die Verbindung wie in Fall 3. Auch die 350-ms-Sendefrist,
+Nullphase, Rückmeldung und Resetprüfung verwenden diese geprüfte Uhr.
+Ein Zeitfehler ist **keine AUS-Bestätigung**.
+
 Nach einem Fehler bleibt Schalten gesperrt. Die Schaltsperre ist **keine
 Busabschaltung**: Der Dienst kann anschließend eine neue Verbindung für
 die automatische Diagnose öffnen. Ein bestätigter Reset startet keinen

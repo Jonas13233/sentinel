@@ -483,6 +483,50 @@ class ShadowTests(unittest.TestCase):
             scan.assert_not_called()
             self.assertEqual(self.bus.dx, 13 if stage == "write" else 14)
 
+    def test_receive_stall_blocks_further_dx_even_during_shutdown(self):
+        for at in (8, 13):
+            self.bus = Bus()
+            original = self.bus.read
+            empty = 0
+
+            def read(n):
+                nonlocal empty
+                if self.bus.dx == at:
+                    empty += 1
+                    if empty > 4:
+                        raise AssertionError("Testgrenze")
+                    return b""
+                return original(n)
+
+            self.bus.read = read
+            with TemporaryDirectory() as root, patch.object(cli.shadow_lock, "_ROOT", Path(root)):
+                code, _, err = self.confirmed()
+                self.assertTrue(list(Path(root).iterdir()))
+            self.assertEqual((code, empty, self.bus.dx), (1, 4, at), err)
+            self.assertIn("FDL-Empfangsuhr steht", err)
+
+    def test_stop_on_empty_dx_read_still_checks_late_response(self):
+        for extra in (False, True):
+            self.bus = Bus()
+            original = self.bus.read
+            delayed = False
+
+            def read(n):
+                nonlocal delayed
+                if self.bus.dx == 8 and not delayed:
+                    delayed = self.bus.cancel = True
+                    self.bus.now += .005
+                    if extra:
+                        self.bus.rx += b"T"
+                    return b""
+                return original(n)
+
+            self.bus.read = read
+            with patch.object(ProfileScan, "evaluate") as scan, self.assertRaises((cli.WireError, cli._Stop)):
+                self.drive()
+            scan.assert_not_called()
+            self.assertEqual((self.link._contended, self.bus.dx), (extra, 8 if extra else 14))
+
     def test_scan_to_scan_budget_includes_previous_computation(self):
         # 45 ms E/A + 200 ms Rechnen sind noch zulässig. Die nächste Runde
         # dauert für sich <300 ms, überschreitet aber die vorherige Scanfrist.

@@ -684,6 +684,11 @@ reicht dafür nicht. Nach einem Update die Rust-Bibliothek neu bauen.
 Typabgleich und Mischprofil prüfen [ausgehende Diagnoseanforderungen](docs/PROFIBUS.md#diagnoseanforderungen-vor-dem-schreiben-prüfen)
 immer vor der Treiberübergabe, mit `--rust-diag-request` zusätzlich in Rust.
 
+Bei einer Störung der [FDL-Empfangsuhr](docs/PROFIBUS.md#busruhe-und-fdl-empfangsfenster)
+sperren Typabgleich, Mischprofil und Live-Prüfstand weitere Telegramme
+auf dieser Verbindung. Das betrifft auch Abschaltnullen. **Ein vorheriges
+EIN kann weiter wirken. Unabhängig physisch abschalten.**
+
 Die beiden Diagnoserunden lassen sich [mit `--dpdiag ORDNER` aufzeichnen](docs/PROFIBUS.md#beide-diagnoserunden-aufzeichnen)
 (Rust erforderlich). Zum [Ausprobieren ohne Bus](docs/DIAGNOSE.md#aufzeichnung-aus-dem-typabgleich)
 das Mischprofil-Beispiel laden, `examples/typabgleich.dpdiag` wählen und

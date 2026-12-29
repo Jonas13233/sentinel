@@ -188,6 +188,158 @@ class IdentifyTests(unittest.TestCase):
         rows = link.identify(lambda: False)
         self.assertTrue(all(row.matches() for row in rows))
 
+    def test_expired_before_first_read_is_not_a_quiet_or_missing_reply(self):
+        for quiet in (True, False):
+            m = Medium()
+            link = m.bind(cli._ProfileLink("fake", self.plan))
+            with patch.object(wire, "monotonic", side_effect=[1., 1.4]), \
+                    patch.object(m, "read") as read, self.assertRaisesRegex(wire.WireError, "ersten Lesen"):
+                if quiet:
+                    link._quiet(.300)
+                else:
+                    link._receive(1, True, bytearray())
+            read.assert_not_called()
+            self.assertTrue(link._contended)
+
+    def test_fragment_does_not_restore_empty_read_budget(self):
+        m = self.medium
+        link = m.bind(cli._ProfileLink("fake", self.plan))
+        calls = 0
+
+        def read(n):
+            nonlocal calls
+            calls += 1
+            if calls > 641:
+                raise AssertionError("Testgrenze")
+            m.now += 1e-8
+            return b"\x68" if calls == 640 else b""
+
+        m.read = read
+        with self.assertRaisesRegex(wire.WireError, "leere FDL"):
+            link._diag(1)
+        self.assertEqual((calls, link._contended, link._fc), (641, True, {}))
+
+    def test_non_bytes_or_excess_are_not_silence(self):
+        for invalid in (None, False, "", b"xx"):
+            link = self.medium.bind(cli._ProfileLink("fake", self.plan))
+            with patch.object(self.medium, "read", return_value=invalid), \
+                    self.assertRaisesRegex(wire.WireError, "Ungültige Rückgabe"):
+                link._quiet(.300)
+            self.assertTrue(link._contended)
+
+    def test_receive_clock_faults_never_prove_quiet_timeout_or_reply(self):
+        for phase in ("quiet", "silent", "partial", "guard"):
+            for fault, limit in (("freeze", 4), ("crawl", 640), ("back", 1), ("invalid", 1)):
+                with self.subTest(phase=phase, fault=fault):
+                    m = self.medium = Medium()
+                    m.now = 1.
+                    link = m.bind(cli._ProfileLink("fake", self.plan))
+                    link._confirmed = True
+                    if phase == "silent":
+                        m.ident[1] = None
+                    original = m.read
+                    empty = 0
+
+                    def read(n):
+                        nonlocal empty
+                        if m.rx and phase == "guard":
+                            return original(n)
+                        if m.rx and phase == "partial" and len(m.rx) == 8:
+                            return original(1)
+                        empty += 1
+                        if empty > limit:
+                            raise AssertionError("Testgrenze für Leerlesen")
+                        m.now += {"freeze": 0, "back": -.001, "invalid": float("nan"),
+                                  "crawl": 1e-8}[fault]
+                        return b""
+
+                    m.read = read
+                    with self.assertRaisesRegex(wire.WireError, "Empfangsuhr|leere FDL"):
+                        if phase == "quiet":
+                            link._start(lambda: False)
+                        else:
+                            link._diag(1)
+                    self.assertEqual(empty, limit)
+                    self.assertTrue(link._contended)
+                    self.assertFalse(link._confirmed)
+                    self.assertNotIn(1, link._fc)
+                    with self.assertRaises(wire.WireError):
+                        link._diag(1)
+                    self.assertEqual(m.sent, [] if phase == "quiet" else [(1, 0)])
+
+    def test_unusable_clock_before_send_blocks_the_link(self):
+        for invalid in (False, None, -1, float("nan"), float("inf"), 1e100, 10**400, OSError()):
+            m = Medium()
+            link = m.bind(cli._ProfileLink("fake", self.plan))
+            with patch.object(wire, "monotonic", side_effect=[invalid]), \
+                    self.assertRaisesRegex(wire.WireError, "Empfangsuhr"):
+                link._diag(1)
+            self.assertTrue(link._contended)
+            self.assertFalse(m.sent)
+
+    def test_stop_during_empty_read_respects_pending_transaction(self):
+        for phase in ("quiet", "silent", "delayed"):
+            m = self.medium = Medium()
+            link = m.bind(cli._ProfileLink("fake", self.plan))
+            if phase == "silent":
+                m.ident[1] = None
+            original = m.read
+            started = []
+
+            def read(n):
+                if not started and bool(m.sent) == (phase != "quiet"):
+                    started.append(m.now)
+                    m.cancel = True
+                    m.now += .005
+                    return b""
+                return original(n)
+
+            m.read = read
+            with self.assertRaises(wire._Stop):
+                link.identify(lambda: m.cancel)
+            self.assertEqual(m.sent, [] if phase == "quiet" else [(1, 0)])
+            self.assertAlmostEqual(m.now - started[0], {"quiet": .005, "silent": .055, "delayed": .020}[phase])
+            self.assertFalse(m.rx or link._contended)
+            self.assertEqual(link._fc, {1: 0x5D} if phase == "delayed" else {})
+
+    def test_final_clock_does_not_hide_new_bus_activity(self):
+        m = self.medium
+        link = m.bind(cli._ProfileLink("fake", self.plan))
+        frames = link._frames
+        decoded = False
+
+        def decode(*args):
+            nonlocal decoded
+            frame = frames(*args)
+            decoded = True
+            return frame
+
+        def clock():
+            if decoded:
+                m.rx = b"T"
+            return m.now
+
+        link._frames = decode
+        with patch.object(wire, "monotonic", clock), self.assertRaisesRegex(wire.WireError, "Antwortfenster"):
+            link._diag(1)
+        self.assertEqual((m.rx, link._contended, link._fc), (b"T", True, {}))
+
+    def test_short_reads_and_briefly_equal_timestamps_are_permitted(self):
+        m = self.medium
+        original = m.read
+        count = 0
+
+        def early(n):
+            nonlocal count
+            count += 1
+            if count > 2000:
+                raise AssertionError("Testgrenze")
+            return original(1) if count % 4 == 0 else b""
+
+        m.read = early
+        self.assertTrue(all(row.matches() for row in self.probe()))
+        self.assertEqual(m.sent, [(1, 0), (2, 0), (3, 0)] * 2)
+
     def test_stop_after_first_send_discards_partial_observation_and_no_retry(self):
         link = self.medium.bind(cli._ProfileLink("fake", self.plan))
         with self.assertRaises(wire._Stop):

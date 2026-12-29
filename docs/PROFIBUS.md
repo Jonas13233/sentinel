@@ -555,6 +555,39 @@ Der [Speichervergleich](RUST.md#vorbereitete-nulltelegramme) nutzt
 synthetische Telegramme. Er bestätigt keine Übertragung oder Kompatibilität
 mit einem installierten Treiber oder konkreten Gerät.
 
+### Busruhe und FDL-Empfangsfenster
+
+Typabgleich, Mischprofil und [Live-Prüfstand](LIVE.md) teilen sich den
+Leser in `sentinel/profibus/live_wire.py`. Das gilt mit und ohne
+Rust-Gegenprüfung, nicht für den separaten DPM1-Runner.
+
+- Vor dem Start sind 300 ms Busruhe vorgesehen. Ein Fenster, das schon
+  vor dem ersten Lesen abgelaufen ist, zählt weder als Busruhe noch
+  als ausgebliebene Antwort. Die Fristen für [Antworten und Teilrahmen](#fdl-antworten-im-mischprofil-gegenprüfen)
+  bleiben unverändert. Ein leerer Lesevorgang allein ist kein Timeout.
+- Die Uhr muss lesbar, endlich, nicht negativ und monoton sein. Vier
+  leere Lesevorgänge in Folge ohne messbaren Zeitfortschritt oder
+  640 leere Rückgaben im noch offenen Fenster führen zum Abbruch.
+  Ein Fragment setzt das Gesamtlimit nicht zurück. Das sind zusätzliche
+  Abbruchgrenzen, **keine** Umrechnung von Leseaufrufen in Millisekunden.
+  Vorwärtssprünge lassen sich nicht allgemein von verstrichener Zeit unterscheiden.
+- Bei STOP während der anfänglichen Busruhe wird kein Auftrag gestartet.
+  Nach dem Senden wird das offene Fenster noch ausgewertet. Sonst könnte
+  die alte Antwort dem Abschaltversuch zugeordnet werden. Bei eindeutiger
+  Zuordnung bleiben die vorgesehenen Abschlussprüfungen möglich. Beliebig
+  verspätete Doppelantworten lassen sich so nicht ausschließen.
+- Bei unzuverlässiger Empfangszeit oder mehrdeutigem Empfang wird **auf
+  dieser Verbindung nichts mehr gesendet**, auch keine Abschaltnull.
+  Ein vorheriges EIN kann weiter wirken. Unabhängig physisch abschalten.
+
+Die Grenzen greifen zwischen zurückkehrenden Aufrufen. Sie unterbrechen
+weder einen blockierten Treiber noch eine laufende Rahmenprüfung und
+garantieren keine STOP-Latenz oder physische Busisolation.
+
+Gezielte Offline-Tests ohne Gerät:
+`python3 -B -m unittest tests.profibus.test_dp_identify tests.profibus.test_dp_shadow tests.services.test_wire_stop`.
+Für optionale native Fälle ist die lokal gebaute Bibliothek erforderlich.
+
 ### FDL-Antworten im Mischprofil gegenprüfen
 
 Die optionale [Rust-FDL-Prüfung](RUST.md#fdl-antworten) vergleicht den

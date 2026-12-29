@@ -6,6 +6,7 @@ unabhängige Abschaltung vor Ort sicherstellen.
 """
 
 from contextlib import contextmanager
+import math
 import os
 import stat
 from threading import Lock
@@ -16,6 +17,10 @@ _MASTER = 0
 _IDS = {2: 0x0017, 3: 0x0015}
 _CFG = {2: (0x21, 0x11), 3: (0x00, 0x13)}
 _READ = .005
+# 300 ms Busruhe sind das längste Fenster. Reserve auch für den
+# 1-ms-Speicheradapter; keine Endlosschleife bei schleichender Uhr.
+_MAX_EMPTY_READS = 640
+_MAX_STALLED_READS = 4
 _WRITE = .040
 _REPLY = .055
 _GUARD = .010
@@ -78,6 +83,7 @@ class _DiagnosticLink:
         self._contended = False
         self._faulted = False
         self._fc = {}
+        self._rx_last = 0
         self._cycle_write_cancel = None
 
     @contextmanager
@@ -129,13 +135,68 @@ class _DiagnosticLink:
         if cancel():
             raise _Stop()
 
-    def _quiet(self, duration, cancel=None):
-        end = monotonic() + duration
-        while monotonic() < end:
+    def _rx_now(self):
+        # Dieselbe Zeitbasis für Busruhe, Antwort und Nachlauf. Auch ohne
+        # empfangene Bytes ist ein ungeprüftes Fenster keine bestätigte Ruhe.
+        try:
+            now = monotonic()
+            valid = type(now) in (float, int) and math.isfinite(now) and 0 <= now < now + _READ
+        except Exception:
+            self._activity("FDL-Empfangsuhr nicht lesbar.")
+        if not valid:
+            self._activity("Ungültige FDL-Empfangsuhr.")
+        if now < self._rx_last:
+            self._activity("Rückläufige FDL-Empfangsuhr.")
+        self._rx_last = now
+        return now
+
+    def _read_window(self, duration, *, cancel=None, data=None, address=None, diagnostic=False):
+        """Ohne Auftrag Busruhe prüfen, sonst genau ein Antwortfenster lesen."""
+        end = self._rx_now() + duration
+        # Nur Diagnose kann bis zu 255 Bytes übertragen (~146 ms bei 8E1).
+        hard_end = end + (.150 if diagnostic else 0)
+        empty = stalled = 0
+        while True:
+            before = self._rx_now()
+            if before >= end:
+                if not empty and not data:
+                    self._activity("FDL-Empfangsfenster vor dem ersten Lesen abgelaufen.")
+                return
             if cancel is not None:
                 self._stop(cancel)
-            if self._serial.read(1):
+            size = 1 if data is None else min(256, max(1, self._serial.in_waiting))
+            chunk = self._serial.read(size)
+            received = self._rx_now()
+            if type(chunk) not in (bytes, bytearray) or len(chunk) > size:
+                self._activity("Ungültige Rückgabe beim FDL-Empfang.")
+            if not chunk:
+                if received >= end:
+                    return
+                stalled = stalled + 1 if received == before else 0
+                if stalled >= _MAX_STALLED_READS:
+                    self._activity("FDL-Empfangsuhr steht.")
+                empty += 1
+                if empty >= _MAX_EMPTY_READS:
+                    self._activity("Zu viele leere FDL-Lesevorgänge.")
+                continue
+            if data is None:
                 self._activity("Empfang ohne offenen Request (möglicher Fremdmaster).")
+            stalled = 0
+            data.extend(chunk)
+            if received >= end:
+                self._activity("Empfang nach Ablauf des Antwortfensters.")
+            if len(data) > 256:
+                self._activity("Zu viel Empfang für eine einzelne Antwort.")
+            # Der Größenleser darf den Empfang vor einer unabhängigen
+            # Rohprüfung weder ändern noch die Fehlerspur leeren.
+            size = self._reply_size(bytes(data), address)
+            if diagnostic and data[0] == 0x68 and (len(data) < 3 or size > len(data)):
+                end = hard_end
+            else:
+                end = min(hard_end, received + _GUARD)
+
+    def _quiet(self, duration, cancel=None):
+        self._read_window(duration, cancel=cancel)
 
     def _start(self, cancel):
         self._open()
@@ -169,16 +230,17 @@ class _DiagnosticLink:
         return frames[0]
 
     def _write_guard(self, latest):
+        self._rx_now()
         cancel = self._cycle_write_cancel
         if self._contended or self._serial.in_waiting:
             self._activity("Unerwarteter Empfang während der Sendevorbereitung.")
         # STOP auch nach der Zeitabfrage beachten; eine Verzögerung im
         # Flag-Abruf darf die zyklische S2-Frist nicht verlängern.
-        if latest is not None and monotonic() >= latest:
+        if latest is not None and self._rx_now() >= latest:
             raise _Deadline()
         if cancel is not None:
             self._stop(cancel)
-            if latest is not None and monotonic() >= latest:
+            if latest is not None and self._rx_now() >= latest:
                 raise _Deadline()
 
     def _exchange(self, request, *, diagnostic=False, latest=None, expected=None, short_ack=False):
@@ -220,6 +282,7 @@ class _DiagnosticLink:
         data = bytearray()
         try:
             frame = self._receive(address, diagnostic, data)
+            self._rx_now()
             # Auch hinter der letzten S3-Antwort kann während der
             # FDL-Auswertung weiterer Verkehr eingetroffen sein.
             if self._serial.in_waiting:
@@ -255,28 +318,9 @@ class _DiagnosticLink:
     def _receive(self, address, diagnostic, data):
         # Kein potentiell unbeschränktes tcdrain()/flush(). Empfang und
         # Wartefrist schließen die Übertragung auf der Leitung mit ein.
-        end = monotonic() + _REPLY
-        # Nur Diagnose kann bis zu 255 Bytes übertragen (~146 ms bei 8E1).
-        # Verlängern nur bei begonnenem, noch nicht vollständigem SD2-Frame.
-        hard_end = end + (.150 if diagnostic else 0)
-        while monotonic() < end:
-            chunk = self._serial.read(min(256, max(1, self._serial.in_waiting)))
-            if chunk:
-                data.extend(chunk)
-                # read() kann noch innerhalb des Fensters beginnen und
-                # erst an oder nach seiner Grenze Bytes zurückgeben.
-                received = monotonic()
-                if not received < end:
-                    self._activity("Empfang nach Ablauf des Antwortfensters.")
-                if len(data) > 256:
-                    self._activity("Zu viel Empfang für eine einzelne Antwort.")
-                # Der Größenleser darf den Empfang vor einer unabhängigen
-                # Rohprüfung weder ändern noch die Fehlerspur leeren.
-                size = self._reply_size(bytes(data), address)
-                if diagnostic and data[0] == 0x68 and (len(data) < 3 or size > len(data)):
-                    end = hard_end
-                else:
-                    end = min(hard_end, received + _GUARD)
+        # Ein bereits gesendeter Auftrag bleibt auch bei STOP offen. Nicht
+        # vorzeitig abbrechen und seine Antwort einer Abschaltnull zuordnen.
+        self._read_window(_REPLY, data=data, address=address, diagnostic=diagnostic)
         return self._frames(data, address) if data else None
 
     def _accepted(self, request):
@@ -439,7 +483,7 @@ class Wire(_DiagnosticLink):
                     raise WireError("Schalter S3.I0 ist EIN.")
                 if sample & _FEEDBACK:
                     raise WireError("Hilfskontakt S3.I1 ist nicht offen.")
-                now = monotonic()
+                now = self._rx_now()
                 start = now if start is None else start
                 samples += 1
                 if samples >= 3 and now - start >= _SETTLE:
@@ -455,7 +499,7 @@ class Wire(_DiagnosticLink):
             self._stop(cancel)
             if self._read_s3(cancel) & (_FEEDBACK | _SWITCH):
                 raise WireError("Ruhelage fehlt: S3.I0 nicht Null oder Kontakt S3.I1 nicht offen.")
-            now = monotonic()
+            now = self._rx_now()
             start = now if start is None else start
             samples += 1
             if samples >= 3 and now - start >= _SETTLE:
@@ -479,11 +523,11 @@ class Wire(_DiagnosticLink):
                 self._quiet(_REPLY)
         if errors:
             raise errors[0]
-        end = monotonic() + _FOLLOW
+        end = self._rx_now() + _FOLLOW
         opened = None
-        while monotonic() < end:
+        while self._rx_now() < end:
             sample = self._read_s3()
-            now = monotonic()
+            now = self._rx_now()
             if now >= end:
                 break
             if sample & _FEEDBACK:
@@ -496,16 +540,16 @@ class Wire(_DiagnosticLink):
         raise WireError("Kontakt S3.I1 hat AUS nicht stabil bestätigt.")
 
     def _program_cycles(self, evaluate, cancel, notify, record=None, *, record_ack_time=False):
-        begin = monotonic()
+        begin = self._rx_now()
         last, changed = begin, begin
         command, followed = False, True  # Nullphase ist bereits bestätigt
         open_samples = 2  # _baseline hat die Ruhelage bereits stabil bestätigt
         previous = None
         while True:
             self._stop(cancel)
-            cycle_start = monotonic()
+            cycle_start = self._rx_now()
             sample = self._read_s3(cancel)
-            now = monotonic()
+            now = self._rx_now()
             if now - last >= _MAX_CYCLE_GAP:
                 raise WireError("Programmzyklus verspätet.")
             actual = bool(sample & _FEEDBACK)
@@ -525,7 +569,7 @@ class Wire(_DiagnosticLink):
             self._stop(cancel)
             try:
                 latest = last + _MAX_CYCLE_GAP
-                submitted = monotonic()
+                submitted = self._rx_now()
                 # Zyklische Ausgaben (auch Null) übernehmen STOP bis zum write.
                 # Baseline und Abschaltnullen bleiben davon unabhängig.
                 self._cycle_write_cancel = cancel
@@ -533,7 +577,7 @@ class Wire(_DiagnosticLink):
                     self._io(2, int(command), latest=latest)
                 finally:
                     self._cycle_write_cancel = None
-                acknowledged = monotonic()
+                acknowledged = self._rx_now()
             except _Deadline:
                 raise WireError("Programmzyklus verspätet.")
             bits = (bool(sample & _SWITCH), command, actual, bool(waiting))
@@ -550,7 +594,7 @@ class Wire(_DiagnosticLink):
                        + (" · Warte auf stabil offenen S3.I1" if waiting else ""))
             previous, last = bits, now
             # Busantworten und deren Schutzfristen zählen zur Zykluszeit.
-            remaining = _CYCLE - (monotonic() - cycle_start)
+            remaining = _CYCLE - (self._rx_now() - cycle_start)
             if remaining > 0:
                 sleep(remaining)
 

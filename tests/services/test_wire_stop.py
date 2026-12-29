@@ -190,6 +190,52 @@ class WireReceiveTests(unittest.TestCase):
                 self.assertEqual(medium.outputs[medium.trip_index:], [1] if ambiguous else [1, 0, 0])
                 self.assertEqual("AUS über S3.I1 verifiziert" in message, not ambiguous)
 
+    def test_invalid_start_time_cannot_disable_first_on_deadline(self):
+        medium = FakeSerial(None)
+        wire = FakeCodecWire(medium)
+        medium.outputs.append(0)
+        first = True
+
+        def clock():
+            nonlocal first
+            if first:
+                first = False
+                return float("nan")
+            return medium.now
+
+        def delayed_on(_):
+            medium.advance(.4)
+            return True
+
+        with patch("sentinel.profibus.live_wire.monotonic", clock), \
+                patch("sentinel.profibus.live_wire.sleep", medium.advance), \
+                self.assertRaisesRegex(WireError, "Empfangsuhr"):
+            wire._program_cycles(delayed_on, lambda: len(medium.outputs) > 1, lambda _: None)
+        self.assertEqual(medium.outputs, [0])
+        self.assertTrue(wire._contended)
+
+    def test_stalled_clock_after_on_never_reports_off_or_sends_again(self):
+        medium = FakeSerial("inside write")
+        wire = FakeCodecWire(medium)
+        original = medium.read
+        empty = 0
+
+        def read(n):
+            nonlocal empty
+            if medium.active_request and not medium.rx:
+                empty += 1
+                if empty > 4:
+                    raise AssertionError("Testgrenze")
+                return b""
+            return original(n)
+
+        medium.read = read
+        message = self.run_fault(medium, wire, "Unabhängig physisch abschalten")
+        self.assertIn("FDL-Empfangsuhr steht", message)
+        self.assertNotIn("AUS über S3.I1 verifiziert", message)
+        self.assertTrue(wire._contended)
+        self.assertEqual((empty, medium.outputs[medium.trip_index:]), (4, [1]))
+
     def test_read_returns_bytes_after_reply_window_on_first_on(self):
         medium = FakeSerial("inside write")
         wire = FakeCodecWire(medium)
@@ -247,7 +293,8 @@ class WireReceiveTests(unittest.TestCase):
     def test_off_window_uses_returned_sample_times_and_restarts_on_closed_contact(self):
         for times, success in (
                 ([(0, 0), (.020, 0)], True),
-                ([(.016, 0), (.026, 0), (.700, 2)], False),
+                # Exakt die im simulierten sleep addierte Zeit, nicht ein ULP rückwärts.
+                ([(.016, 0), (.016 + .010, 0), (.700, 2)], False),
                 ([(0, 0), (.010, 2), (.020, 0), (.700, 0)], False),
                 ([(0, 0), (.699999999, 0)], True),
                 ([(0, 0), (.700, 0)], False)):
