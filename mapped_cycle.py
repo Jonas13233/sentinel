@@ -4,12 +4,13 @@ import argparse
 from functools import partial
 from pathlib import Path
 import sys
-from typing import NamedTuple
+from typing import Callable, NamedTuple
 
+from dp_profile import Plan
 from profile_map import _bound_mapping, _digest, _resolve, _same_words
 from project_versions import read_regular_file
 from runner_preview import _bindings, _check_usage, _list, _name
-from runtime import ScanError
+from runtime import Runtime, ScanError
 from sentinel.projects.profile_memory import MemoryInput, run_scans, schedule
 from sentinel.projects.project_store import MAX_FILE_BYTES, decode_project, project_of
 from sentinel.services.console_output import write_line
@@ -176,27 +177,55 @@ class _MappedScan:
                                              scans=scans))
 
 
-def session(path, channels, reader, writer, backend=None, *, rust_io=False):
-    def files():
-        return read_regular_file(path, MAX_FILE_BYTES), read_regular_file(channels, MAX_FILE_BYTES)
+class MappedProject(NamedTuple):
+    """Ein Originalkern mit festem Plan und den beiden geprüften Zuordnungen."""
 
-    source, mapping = files()
+    core: Runtime
+    guard: Callable
+    plan: Plan
+    incoming: _Route
+    outgoing: _Route
+    digest: str
+    channel_hash: str
+    description: str
+
+    def run(self, reader, writer, backend, period, count, *, rust_io, check_source):
+        check_source()
+        original = bind_scan(self.core, self.guard, "ST", self.digest, backend)
+        scan = _MappedScan(original, self.plan, self.incoming, self.outgoing)
+        display = tuple((a, bool(layout.output_bytes)) for a, layout in self.plan.stations)
+        run_scans(scan, reader, writer, period=period, count=count, current=scan.current,
+                  prepare=scan.prepare_native if rust_io else scan.prepare, channels=display,
+                  before_first=check_source, guard_projection=True)
+
+
+def prepare_project(source, mapping):
     doc, plan = _bound_mapping(source, mapping, "ST")
     core = decode_project(source)
     guard = core.volatile_st_guard(include_engine=False)
     incoming, outgoing, lines = _routes(core, doc, plan)
     digest, channel_hash = _digest(source), _digest(mapping)
     stations = " ".join(f"S{a}:{layout.input_bytes}/{layout.output_bytes}" for a, layout in plan.stations)
-    write_line(writer, "\n".join([
-        "STOP · V2-ST mit E/A-Zuordnung · nur Speicher · kein Bus",
+    description = "\n".join([
         f"Projekt SHA-256 {digest}", f"Kanaldatei SHA-256 {channel_hash}",
-        f"Master {plan.master} · Bytes E/A: {stations}", *lines,
+        f"Master {plan.master} · Bytes E/A: {stations}", *lines])
+    return MappedProject(core, guard, plan, incoming, outgoing, digest, channel_hash, description)
+
+
+def session(path, channels, reader, writer, backend=None, *, rust_io=False):
+    def files():
+        return read_regular_file(path, MAX_FILE_BYTES), read_regular_file(channels, MAX_FILE_BYTES)
+
+    source, mapping = files()
+    project = prepare_project(source, mapping)
+    write_line(writer, "\n".join([
+        "STOP · V2-ST mit E/A-Zuordnung · nur Speicher · kein Bus", project.description,
         "Nach Abgleich: ea-start PROJEKT_SHA256 KANAL_SHA256 TAKT_MS ANZAHL oder stop"]))
     line = reader.readline(4096)
     if line == "stop\n":
         write_line(writer, "STOP · kein E/A-Lauf gestartet.")
         return
-    prefix = f"ea-start {digest} {channel_hash} "
+    prefix = f"ea-start {project.digest} {project.channel_hash} "
     if not line.startswith(prefix) or not line.endswith("\n"):
         raise ValueError("Beide SHA-256 für den E/A-Start bestätigen.")
     period, count = schedule(line[len(prefix):-1], command="ea-start PROJEKT_SHA256 KANAL_SHA256")
@@ -205,13 +234,7 @@ def session(path, channels, reader, writer, backend=None, *, rust_io=False):
         if files() != (source, mapping):
             raise ValueError("Projekt oder Kanaldatei geändert. Erneut prüfen.")
 
-    check_files()
-    original = bind_scan(core, guard, "ST", digest, backend)
-    scan = _MappedScan(original, plan, incoming, outgoing)
-    display = tuple((a, bool(layout.output_bytes)) for a, layout in plan.stations)
-    run_scans(scan, reader, writer, period=period, count=count, current=scan.current,
-              prepare=scan.prepare_native if rust_io else scan.prepare, channels=display,
-              before_first=check_files, guard_projection=True)
+    project.run(reader, writer, backend, period, count, rust_io=rust_io, check_source=check_files)
 
 
 def main(argv=None):

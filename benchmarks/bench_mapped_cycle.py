@@ -1,5 +1,6 @@
 """V2-Original: direkter Takt und gleichwertige gemischte E/A in Python und Rust."""
 
+import argparse
 from hashlib import sha256
 from io import StringIO
 import json
@@ -10,7 +11,8 @@ from tempfile import TemporaryDirectory
 from time import perf_counter_ns
 from unittest.mock import patch
 
-from benchmarks.bench_st_cycle import _Reader
+from benchmarks.bench_st_cycle import _ChannelReader, _Reader
+import cycle_transfer
 import mapped_cycle
 from sentinel.native.rust_scan import RustScan
 from sentinel.projects import profile_memory
@@ -51,7 +53,7 @@ def dense_project():
     return raw, json.dumps(mapping).encode()
 
 
-def measure(directory, size, count, engines):
+def measure(directory, size, count, engines, *, transfer=False):
     dense = size == 128
     source, channels = dense_project() if dense else project(size)
     addresses = tuple(json.loads(source)["addresses"])
@@ -102,23 +104,36 @@ def measure(directory, size, count, engines):
         return elapsed / count
 
     def whole(backend, mode):
-        mapped = mode != 0
-        reader = _Reader(commands[mapped])
         out = StringIO()
-        run = mapped_cycle.session if mapped else st_cycle.session
-        files = (path, links) if mapped else (path,)
-        options = {"rust_io": mode == 2} if mapped else {}
+        if transfer and mode:
+            reader = _ChannelReader(path, commands[1], out, channels=links)
+            run = cycle_transfer.session
+            files = (path, "ST", digest)
+            options = {"channels": (sha256(channels).hexdigest(), links), "rust_io": mode == 2}
+        else:
+            mapped = transfer or mode != 0
+            reader = _Reader(commands[mapped])
+            run = mapped_cycle.session if mapped else st_cycle.session
+            files = (path, links) if mapped else (path,)
+            options = {"rust_io": mode == 2} if mapped else {}
         with patch.object(profile_memory, "monotonic_ns", reader.now):
             begin = perf_counter_ns()
             run(*files, reader, out, backend, **options)
             elapsed = perf_counter_ns() - begin
-        return elapsed, out.getvalue()
+        report = out.getvalue()
+        if transfer:
+            if mode and "Projekt und Kanaldatei bytegleich mit RAM" not in report:
+                raise ValueError("RAM-Vergleich fehlt.")
+            report = report[report.index("Speicher bereit"):]
+        return elapsed, report
 
     reports = [[whole(engine, m)[1] for engine in engines] for m in range(3)]
     if any(" · Zuordnung Rust" not in r or r.replace(" · Zuordnung Rust", "") != p
            for p, r in zip(reports[1], reports[2])):
         raise ValueError("Rust-E/A weicht von Python ab.")
-    direct_values = [v for row in expected for v in row.values()]
+    if transfer and reports[0] != reports[1]:
+        raise ValueError("RAM-Lauf weicht vom Dateilauf ab.")
+    direct_values = mixed if transfer else [v for row in expected for v in row.values()]
     for group, values in zip(reports, (direct_values, mixed, mixed)):
         if (len({r.replace("Kern Rust", "Kern Python") for r in group}) != 1
                 or "Kern Rust" not in group[2] or "Anzahl erreicht" not in group[0]
@@ -141,13 +156,17 @@ def measure(directory, size, count, engines):
             for values, total in zip(series, totals):
                 values[i].append(total / repeats / 1000)
     print(size, "BOOL," if dense else "TON,", count, "Scans, Auto", auto, "· Python / Auto / Rust in µs")
-    for title, values in zip(("Scan", "Direkt", "Gemischt", "Rust-E/A"), series):
+    labels = ("Dateipaar", "Kanal", "Kanal Rust-E/A") if transfer else ("Direkt", "Gemischt", "Rust-E/A")
+    for title, values in zip(("Scan", *labels), series):
         print(title, " / ".join(f"{median(row):.2f}" for row in values))
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--kanal", action="store_true", help="Dateipaar gegen zwei lokale Rust-Sendungen")
+    args = parser.parse_args()
     engines = (None, RustScan(), RustScan(force=True))
     with TemporaryDirectory() as folder:
         for size in (1, 16, 128):
             for count in (4, 128):
-                measure(Path(folder), size, count, engines)
+                measure(Path(folder), size, count, engines, transfer=args.kanal)

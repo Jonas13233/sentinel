@@ -929,7 +929,9 @@ with patch("sentinel.profibus.shadow_events.urandom",return_value=bytes.fromhex(
 
 [Bedienung](../README.md#originalprojekt-lokal-übertragen-und-im-ram-starten).
 `cycle_transfer.py` verwendet denselben [lokalen Rust-Sender](#lokaler-v2-projektkanal)
-wie die Revisionskonsole, aber eine eigene Sitzung und höchstens 64 KiB.
+wie die Revisionskonsole, aber eine eigene Sitzung und höchstens 64 KiB
+je Datei. Hier der Einzelprojektweg; für zwei Dateien siehe
+[E/A-Paar](#projektkanal-für-ein-ea-paar).
 `profile_transfer.send_file()` prüft die reguläre Datei; vor Prozessstart
 liest der Python-Adapter über `pread` vom selben Deskriptor ohne Versatz
 für den Sender. Er vergleicht den erwarteten SHA-256, kompiliert und prüft
@@ -983,6 +985,65 @@ Auto-Sitzungen gegenüber direktem Öffnen. Innerhalb des Kanalbetriebs
 waren die kurzen ST- und FUP-Läufe sowie der lange SFC-Lauf mit Auto
 langsamer als mit Python. Die lange ST-Sitzung mit 21 Gruppen war mit Auto
 rund 56 % kürzer. Keine Pi-, Netz-, Bus- oder Echtzeitmessung.
+
+## Projektkanal für ein EA-Paar
+
+[Bedienweg](../README.md#st-projekt-und-kanaldatei-gemeinsam-in-den-ram-übertragen).
+`cycle_transfer.py ST … --kanaele …` prüft das Paar vor der ersten
+Sendung. Die beiden regulären Dateien (je maximal 64 KiB) gehen
+nacheinander durch denselben [Rust-Sender](#lokaler-v2-projektkanal),
+jeweils als eigener Prozess mit eigener Pipe und eigener Zeitgrenze.
+Die über `pread` geprüften Bytes und die empfangenen Bytes müssen jeweils
+exakt zum vorgeprüften Stand passen. Wenn die zweite Sendung scheitert,
+kann die erste bereits abgeschlossen sein. **Es gibt keine Teilübernahme.**
+
+Der Empfänger erzeugt mit `mapped_cycle.prepare_project()` aus den
+empfangenen Daten einen eigenen STOP-Kern. Er gleicht auch die logischen
+Stationen, das Programm, den Plan und beide Bitzuordnungen mit der
+Vorprüfung ab. Erst dann darf die Konsole die Übernahme anbieten. Sie
+vergleicht die Quelldateien beim Bestätigen nochmals mit dem Empfang.
+Nach der gemeinsamen Übernahme folgt der separate Offline-Vergleich.
+Die Bedienkennungen sind keine Authentifizierung.
+
+Rust übernimmt den Transport; Python bleibt für Paarprüfung und
+Bedienentscheidungen zuständig, weil der bestehende Projektleser,
+der ST-Compiler und die STOP-Prüfung dort liegen. Keine neue ABI.
+`MappedProject.run()` verwendet denselben Takt, dieselbe Übergabeprüfung
+und dieselbe optionale [Rust-Zuordnung](#native-bitzuordnung-im-speichertakt)
+wie der direkte Dateilauf. Ein Fehler startet weder einen zweiten
+Übertragungsversuch noch einen Ersatzlauf.
+
+```sh
+python3 -B -m unittest tests.projects.test_mapped_transfer tests.projects.test_cycle_transfer
+MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B -m benchmarks.bench_mapped_cycle --kanal
+```
+
+Eingänge, Zeitraster und sechs wechselnde Messblöcke wie bei der
+[Bitzuordnung](#native-bitzuordnung-im-speichertakt). Die Messung
+umfasst bei beiden Kanalvarianten auch beide echten Senderprozesse,
+Übernahme, erneutes Lesen, Vergleich, STOP und Textbericht.
+Bedienbefehle und Taktzeit sind simuliert. Ab **Speicher bereit**
+müssen die Berichte bis auf die Kennzeichnung der Rust-Zuordnung
+übereinstimmen. Getrennt davon vollständige `Runtime.scan()`-Aufrufe
+mit Datenübergabe. Median der Blockmittel in µs, CPU 3, Linux x86-64,
+Python 3.14.10, rustc 1.100.1, optimiert. Je Spalte **ST-Kern Python /
+Auto / Rust erzwungen**. Die Dateipaarspalte verwendet Python-E/A.
+
+| Programm | Scans | Runtime.scan | Dateipaar | Kanal Python-E/A | Kanal Rust-E/A |
+|---|---:|---:|---:|---:|---:|
+| 1 TON | 4 | 6,84 / 6,60 / 8,35 | 574,52 / 628,99 / 635,59 | 4419,54 / 4354,85 / 4602,12 | 4641,00 / 4750,43 / 4903,20 |
+| 1 TON | 128 | 3,38 / 3,33 / 4,24 | 6688,12 / 6699,89 / 7633,71 | 11586,23 / 12446,05 / 13663,07 | 12683,29 / 13257,32 / 12584,77 |
+| 16 TON | 4 | 28,32 / 10,01 / 10,13 | 1166,95 / 1294,26 / 1220,03 | 5337,60 / 5483,62 / 5520,26 | 5482,99 / 5935,26 / 5485,54 |
+| 16 TON | 128 | 25,15 / 4,93 / 4,81 | 12975,03 / 10221,30 / 9403,92 | 18409,94 / 14267,49 / 13813,70 | 17497,44 / 14894,40 / 14488,53 |
+| 128 BOOL | 4 | 32,28 / 9,03 / 9,37 | 2979,92 / 2863,71 / 2999,41 | 9421,29 / 8758,51 / 8954,63 | 9366,63 / 8875,00 / 8721,23 |
+| 128 BOOL | 128 | 26,41 / 6,18 / 6,16 | 24096,94 / 23526,21 / 23181,43 | 33024,66 / 30442,22 / 27747,19 | 32483,95 / 27183,59 / 27581,24 |
+
+Der Kanal war stets langsamer als das direkte Öffnen des Paars.
+Bei 16 TON und 128 Scans verkürzte die automatische Kernwahl mit
+Python-E/A die Kanalsitzung gegenüber dem Python-Kern um rund 23 %.
+Bei vier Scans dauerte sie etwas länger. Bei einem TON blieb Auto
+in Python. Prozessstart und Systemlast beeinflussen die Messung;
+keine Aussage über Pi, Bus oder Echtzeit.
 
 ## Lokaler V2-Projektkanal
 

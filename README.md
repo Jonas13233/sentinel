@@ -719,6 +719,62 @@ Optional wählt `--rust-scan` den Auswertungskern wie im direkten Dateilauf;
 der Sender selbst ist immer erforderlich.
 [Prüfungen und Messungen](docs/RUST.md#projektkanal-für-originalprojekte).
 
+## ST-Projekt und Kanaldatei gemeinsam in den RAM übertragen
+
+Für ein symbolisches V2-ST-Programm ohne RETAIN lässt sich die
+[E/A-Zuordnung](#v2-st-direkt-am-gemischten-ea-abbild-prüfen) zusammen
+mit dem Original übernehmen. Der [lokale Rust-Sender](docs/RUST.md#lokaler-v2-projektkanal)
+ist erforderlich. Beide Dateien bleiben getrennt, bilden aber **einen**
+flüchtigen RAM-Stand. Kein ST-Export, keine Verbindung zu Pi oder Bus.
+
+1. [Projekt](examples/einschaltzeit.json) und [Kanaldatei](examples/einschaltzeit.kanaele.json)
+   prüfen. Beide SHA-256 unabhängig festhalten und die Platzhalter durch
+   die jeweiligen 64 kleinen Hexzeichen ersetzen:
+
+   ```sh
+   sha256sum examples/einschaltzeit.json examples/einschaltzeit.kanaele.json
+   python3 -B cycle_transfer.py ST PROJEKT_SHA256 examples/einschaltzeit.json \
+     --kanaele KANAL_SHA256 examples/einschaltzeit.kanaele.json
+   ```
+
+2. In STOP beide Prüfsummen, Master, Stationsbreiten und Verbindungen
+   prüfen. Hier muss **S7.I31** auf Start (S5.I0) und Lampe (S5.Q0)
+   auf **S6.Q15** liegen. Erst dann `uebernehmen ANGEBOT` mit der
+   angebotenen Kennung eingeben. Bis dahin beide Dateien unverändert
+   lassen. `stand` zeigt die gemeinsame ID und beide Prüfsummen.
+3. Das übernommene Paar mit zwei ausdrücklich gewählten Offline-Dateien
+   vergleichen, Projekt zuerst. Bei Leerzeichen den jeweiligen Pfad in
+   Anführungszeichen setzen. Die Konsole trennt die Pfade wie POSIX
+   `shlex.split`, ohne Shell, Variablenersetzung oder Platzhaltersuche.
+
+   ```text
+   ea-vergleichen ID examples/einschaltzeit.json examples/einschaltzeit.kanaele.json
+   ```
+
+   Jeder Vergleich macht den alten Startcode ungültig. Auch eine einzelne
+   abweichende Datei sperrt den Start. Das RAM-Paar bleibt unverändert.
+   Nur bei zwei bytegleichen Dateien erhältst du einen neuen Code.
+4. Mit der aktuellen ID und diesem Code separat starten:
+
+   ```text
+   ea-ram-start ID CODE 100 4
+   ```
+
+   Nach **Speicher bereit** einmal `bild S5:0000 S6:0000 S7:00000080`
+   eingeben. Ohne weitere Eingaben ergibt der 60-ms-Timer bei rund 100 ms
+   Startabstand für S6 **0 → 32768 → 32768 → 32768**. S5 bleibt null,
+   S7 hat keine Ausgänge. `stop` beendet vorzeitig. Abschlusszeile
+   **Speicherlauf beendet · Kern-STOP · alle Sollwörter 0** und Exit 0
+   zusammen prüfen. Das ist keine physische AUS-Bestätigung.
+
+Wie beim [Einzelprojekt](#originalprojekt-lokal-übertragen-und-im-ram-starten)
+ist der Vergleich eine Momentaufnahme. Ab dem erfolgreichen Vergleich
+benötigt der Lauf keine dieser Dateien mehr. Die beiden Lesevorgänge sind
+kein atomarer Schnappschuss. Bei Änderungen erneut vergleichen, für einen
+anderen RAM-Stand die Sitzung beenden und neu übertragen. Die Optionen
+`--rust-scan` und [`--rust-ea`](#rust-für-die-zuordnung-wählen) bleiben
+unabhängig. [Prüfungen und Messungen](docs/RUST.md#projektkanal-für-ein-ea-paar).
+
 ## V2-ST direkt am gemischten E/A-Abbild prüfen
 
 [mapped_cycle.py](mapped_cycle.py) führt das **unveränderte** V2-ST-Projekt

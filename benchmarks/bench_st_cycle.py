@@ -6,6 +6,7 @@ from io import StringIO
 import json
 from pathlib import Path
 import re
+import shlex
 from statistics import median
 from tempfile import TemporaryDirectory
 from time import perf_counter_ns
@@ -39,9 +40,10 @@ class _Reader:
 class _ChannelReader(_Reader):
     """Nur Bedienbefehle simulieren. Der Rust-Sender läuft als echter Prozess."""
 
-    def __init__(self, path, commands, out):
+    def __init__(self, path, commands, out, *, channels=None):
         super().__init__(commands[1:])
         self.path = path
+        self.channels = channels
         self.out = out
         self.count = len(commands) - 1
         self.phase = 0
@@ -56,9 +58,13 @@ class _ChannelReader(_Reader):
             return f"uebernehmen {offer}\n"
         if self.phase == 2:
             self.identity = re.search(r"RAM-Stand ([a-f0-9]{16})", report)[1]
+            if self.channels is not None:
+                paths = shlex.join([str(self.path), str(self.channels)])
+                return f"ea-vergleichen {self.identity} {paths}\n"
             return f"vergleichen {self.identity} {self.path}\n"
-        code = re.search(rf"ram-start {self.identity} ([a-f0-9]{{16}}) TAKT_MS", report)[1]
-        return f"ram-start {self.identity} {code} 20 {self.count}\n"
+        start = "ram-start" if self.channels is None else "ea-ram-start"
+        code = re.search(rf"{start} {self.identity} ([a-f0-9]{{16}}) TAKT_MS", report)[1]
+        return f"{start} {self.identity} {code} 20 {self.count}\n"
 
 
 def measure(path, groups, count, backends, *, transfer=False):
