@@ -742,6 +742,15 @@ bindet das geladene Programm, die gewählte Auswertung und die Startwerte
 an die gewählte Speicherart. Kein neuer nativer ABI-Einstieg.
 [Bedienung](../README.md#st-projekt-zyklisch-ohne-browser-ausführen).
 
+Beim [Stationsbild auf Anfrage](../README.md#stationsbild-während-des-speicherlaufs-abfragen)
+prüft der Python-Sitzungsprozess das letzte bestätigte Kernbild und
+die laufende Frist vor und nach der Ausgabe. [cycle_snapshot.py](../sentinel/monitoring/cycle_snapshot.py)
+öffnet das gebundene Ausgabeziel in STOP mit eigenem `O_NONBLOCK`.
+Ein zusätzlicher nativer Codec für eine einzelne Zeile würde weder die
+Abfrage im selben Befehlsleser noch die Prüfung des aktuellen Kernzustands
+ersetzen. Kein weiterer Scan, kein zweiter Takt. Der Aufwand der Abfrage
+zählt zum Zeitfenster; die Messungen unten sind ohne Zwischenabfragen.
+
 Die optionale [Taktspur](../README.md#taktspur-nach-stop-speichern) nutzt
 dieselben bestätigten Wörter und Zeitstempel wie der Bericht. Sie ändert
 weder `Runtime.scan()` noch die native Kernwahl oder Fensterprüfung.

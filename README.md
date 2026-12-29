@@ -543,6 +543,44 @@ die tatsächlichen monotonen Scanstarts, nicht die Nummer des Scans.
   Die Bereitschaftsmeldung nennt den gewählten Kern. [Vergleichsmessung](docs/RUST.md#direkter-st-speicherlauf).
   Offline-Prüfung: `python3 -B -m unittest tests.projects.test_st_cycle tests.projects.test_profile_memory`.
 
+### Stationsbild während des Speicherlaufs abfragen
+
+Mit `--taktbild S5` lässt sich zwischen zwei Scans das **zuletzt bestätigte
+Bild** von S5 abfragen. Die Station muss im Originalprojekt enthalten sein.
+Nur bei direktem ST-, KOP-, FUP- oder SFC-Lauf ohne RETAIN, nicht am Bus.
+Ohne diese Option bleibt `stand` hier ungültig.
+
+```sh
+sha256sum examples/zeitfreigabe.json
+python3 -B st_cycle.py examples/zeitfreigabe.json --taktbild S5
+```
+
+1. Stationsliste und Projekt-SHA prüfen. Mit `takt-start SHA256 1000 20`
+   bestätigen (SHA256 durch den geprüften Wert ersetzen).
+2. **Speicher bereit** abwarten, dann `bild S5:0100` eingeben. Während der
+   20 Scans einmal `stand` senden. Wenn das Bild gehalten wurde, zeigt
+   die Meldung IW 1 und je nach Bildnummer Soll-QW 1, 7 oder ab Bild 3
+   den Wert 3. Die Zeit in ns zählt ab dem ersten Scan. Bei SFC sind auch
+   der ausgeführte und der folgende Schritt angegeben.
+3. Mit `stop` beenden oder das reguläre Ende abwarten. Die Meldung ist
+   **vorläufig**. Nur den vollständigen Abschlussbericht mit Kern-STOP
+   und Exit 0 als Laufergebnis verwenden. Bei Fehlern alle Zwischenstände
+   verwerfen. Optional zusätzlich die [Taktspur speichern](#taktspur-nach-stop-speichern).
+
+Pro Intervall ist höchstens eine Abfrage neben einem neuen Eingangsbild
+erlaubt. Ein vorgemerktes Bild erscheint erst nach seiner Übernahme.
+Eine Anfrage vor dem ersten Bild, eine zweite im selben Intervall oder eine
+zu späte Ausgabe bricht den Lauf ab. Die Abfrage verschiebt keine Termine.
+Kein weiteres Bild nach dem letzten Scan abfragen.
+
+Voraussetzung ist eine eigene blockierende UTF-8-Standardausgabe an einer
+Linux-Pipe oder einem Pseudoterminal (`/dev/pts/…`) mit zugänglichem procfs.
+Die Taktmeldung nutzt einen einzelnen nicht blockierenden Schreibversuch
+bis 512 Byte. Die reguläre Ausgabe in STOP bleibt blockierend. Empfang und
+Darstellung können verspätet sein; die Zeitangabe ist kein Nachweis der
+Aktualität beim Lesen. Keine elektrische Rückmeldung. Prozessdaten privat halten.
+Offline-Test: `python3 -B -m unittest tests.projects.test_cycle_snapshot`.
+
 ### Taktspur nach STOP speichern
 
 Nur beim direkten Aufruf von `st_cycle.py` mit ST V1/V2 oder

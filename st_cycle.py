@@ -10,7 +10,7 @@ from typing import NamedTuple
 
 from project_versions import read_regular_file
 from runtime import ScanError
-from sentinel.monitoring import cycle_trace
+from sentinel.monitoring import cycle_snapshot, cycle_trace
 from sentinel.projects.profile_memory import MemoryInput, run_scans, schedule
 from sentinel.projects.project_store import MAX_FILE_BYTES, decode_project
 from sentinel.projects import retain_store as store
@@ -177,7 +177,10 @@ class _ProjectScan:
                 and self._reset())
 
 
-def session(path, reader, writer, backend=None, *, graph=None, retain=None, rust_clock=False, trace=None):
+def session(path, reader, writer, backend=None, *, graph=None, retain=None, rust_clock=False,
+            trace=None, station=None):
+    if station is not None and retain is not None:
+        raise ValueError("Taktbild nur ohne RETAIN.")
     if trace is not None and retain is not None:
         raise ValueError("Taktspur nur ohne RETAIN.")
     if graph is not None and graph not in ("KOP", "FUP", "SFC"):
@@ -190,16 +193,23 @@ def session(path, reader, writer, backend=None, *, graph=None, retain=None, rust
     core = decode_project(raw)
     # Nicht erst nach einer nativen Bindungsprobe über Projektart und RETAIN entscheiden.
     bound = core.project_guard(language, retain=bool(retain), include_engine=False)
-    with (_checkpoint(path, core, retain) if retain else nullcontext()) as checkpoint:
-        _run(path, raw, core, bound, language, reader, writer, backend, checkpoint, rust_clock, trace)
+    target = cycle_snapshot.bind(writer, station, core.addresses) if station is not None else nullcontext()
+    with target as snapshot, (_checkpoint(path, core, retain) if retain else nullcontext()) as checkpoint:
+        _run(path, raw, core, bound, language, reader, writer, backend, checkpoint, rust_clock, trace,
+             station, snapshot)
 
 
-def _run(path, raw, core, bound, language, reader, writer, backend, checkpoint, rust_clock, trace):
+def _run(path, raw, core, bound, language, reader, writer, backend, checkpoint, rust_clock, trace,
+         station, snapshot):
     graph = language if language != "ST" else None
     command = f"grafik-start {language}" if graph else "takt-start"
     info = "kein RETAIN"
     if trace is not None:
         info += " · Taktspur nach STOP (Prozessdaten)"
+    if station is not None:
+        if not callable(snapshot):
+            raise ValueError("Taktbild-Ausgabe fehlt.")
+        info += f" · Taktbild {station} auf Anfrage (Prozessdaten)"
     hashes = "SHA256"
     if checkpoint:
         command = f"retain-start {checkpoint.mode}"
@@ -229,7 +239,8 @@ def _run(path, raw, core, bound, language, reader, writer, backend, checkpoint, 
 
     with (cycle_trace.target(trace) if trace is not None else nullcontext()) as publish:
         _execute(core, bound, language, digest, reader, writer, backend, period, count,
-                 check_source=check_file, checkpoint=checkpoint, rust_clock=rust_clock, publish=publish)
+                 check_source=check_file, checkpoint=checkpoint, rust_clock=rust_clock, publish=publish,
+                 snapshot=snapshot)
 
 
 def bind_scan(core, bound, language, digest, backend, *, retain=False):
@@ -256,7 +267,7 @@ def run_bound(core, bound, language, digest, reader, writer, backend, period, co
 
 
 def _execute(core, bound, language, digest, reader, writer, backend, period, count,
-             *, check_source, checkpoint, rust_clock, publish, capture_stop=False):
+             *, check_source, checkpoint, rust_clock, publish, capture_stop=False, snapshot=None):
     if publish is not None and checkpoint is not None:
         raise ValueError("Taktspur nur ohne RETAIN.")
     check_source()
@@ -290,7 +301,7 @@ def _execute(core, bound, language, digest, reader, writer, backend, period, cou
     return run_scans(scan, reader, writer, period=period, count=count, current=scan.current,
                      prepare=scan.prepare, channels=channels, before_first=first, steps=scan.steps,
                      after_stop=save if checkpoint or publish is not None else None, rust_clock=rust_clock,
-                     capture_stop=capture_stop)
+                     capture_stop=capture_stop, snapshot=snapshot)
 
 
 def main(argv=None):
@@ -306,7 +317,11 @@ def main(argv=None):
                         help="Zusätzlich das Zeitfenster jedes Scans mit Rust prüfen")
     parser.add_argument("--taktspur", type=Path, action="append", metavar="ORDNER",
                         help="Ohne RETAIN: Prozessdaten nach STOP privat als speicher.taktspur sichern")
+    parser.add_argument("--taktbild", action="append", metavar="STATION",
+                        help="Ohne RETAIN: mit stand zwischen den Scans z. B. S5 beobachten")
     args = parser.parse_args(argv)
+    if args.taktbild and (args.retain or len(args.taktbild) != 1):
+        parser.error("--taktbild nur einmal und ohne --retain verwenden.")
     if args.taktspur and (args.retain or len(args.taktspur) != 1):
         parser.error("--taktspur nur einmal und ohne --retain verwenden.")
     if args.rust_takt > 1:
@@ -324,7 +339,8 @@ def main(argv=None):
             backend = RustScan()
         session(args.project, reader, sys.stdout, backend, graph=graph,
                 retain=args.retain[0] if args.retain else None, rust_clock=bool(args.rust_takt),
-                trace=args.taktspur[0] if args.taktspur else None)
+                trace=args.taktspur[0] if args.taktspur else None,
+                station=args.taktbild[0] if args.taktbild else None)
         return 0
     except (OSError, ValueError, RuntimeError, RecursionError, KeyboardInterrupt) as exc:
         detail = "Abbruch" if isinstance(exc, KeyboardInterrupt) else str(exc)
@@ -334,6 +350,8 @@ def main(argv=None):
                 safe += " RETAIN-Dateistand vor erneutem Start prüfen."
             if args.taktspur:
                 safe += " Taktspur nicht bestätigt. Ziel vor erneutem Versuch prüfen."
+            if args.taktbild:
+                safe += " Vorläufige Taktbilder verwerfen."
             write_line(sys.stderr, f"{graph or 'ST'}-Lauf fehlgeschlagen: " + safe)
         except (OSError, ValueError):
             pass

@@ -144,14 +144,21 @@ def _frame(line, plan):
     return replies, plan.words(replies)
 
 
-def _wait_frame(reader, deadline, plan, due, previous):
+def _wait_frame(reader, deadline, plan, due, previous, observe=None):
     """Ein neuer Eingangssatz pro Intervall. STOP verwirft auch ein vorgemerktes Bild."""
     update = None
+    observed = False
     while True:
         line = reader.readline(4096, deadline=deadline, until_ns=due)
         deadline.now()
         if line is None:
             return previous if update is None else update
+        if line == "stand\n" and observe is not None:
+            if observed:
+                raise ValueError("Nur eine Taktbild-Abfrage je Intervall.")
+            observe()
+            observed = True
+            continue
         frame = _frame(line, plan)
         if frame is None:
             return None
@@ -191,7 +198,7 @@ def run(station, identity, reader, writer, backend, *, cycle=None, rust_clock=Fa
 
 def run_scans(scan, reader, writer, *, period, count, current, prepare, channels,
               before_first=None, steps=None, after_stop=None, guard_projection=False, rust_clock=False,
-              capture_stop=False):
+              capture_stop=False, snapshot=None):
     """Ein privater Kern pro Lauf. Der Adapter prüft Ziel, Eingangsformat und Übernahmen."""
     plan = scan.plan
     timing = ScanTiming()
@@ -208,6 +215,19 @@ def run_scans(scan, reader, writer, *, period, count, current, prepare, channels
             if scan.confirms_round(inputs, outputs, scans=len(samples), now_ns=stamp) is not True:
                 raise ScanError("Letzte Speicherrunde nicht bestätigt.")
 
+    def observe():
+        def verify():
+            confirm()
+            if deadline.now() >= due:
+                raise ScanError("Speichertakt bei Taktbild-Ausgabe überschritten. Kein Nachholen.")
+            confirm()
+
+        verify()
+        stamp, inputs, outputs = samples[-1]
+        step = None if steps is None else steps[-1]
+        snapshot(len(samples), stamp - timing.first, inputs, outputs, step, verify)
+        verify()
+
     def check_projection():
         # Nach einer eigenständigen Eingangsprojektion: kein Scan
         # mit überholtem Kernbild oder nach verpasstem Takt.
@@ -220,6 +240,8 @@ def run_scans(scan, reader, writer, *, period, count, current, prepare, channels
     try:
         confirm()
         header, calculate = prepare()
+        if snapshot is not None and (not callable(snapshot) or period is None):
+            raise ValueError("Taktbild erfordert einen zyklischen Speicherlauf mit gebundener Ausgabe.")
         if rust_clock:
             from sentinel.native.rust_clock import bind_window
             if period is None:
@@ -233,6 +255,8 @@ def run_scans(scan, reader, writer, *, period, count, current, prepare, channels
         hint = ("bild S…:HEX … (vollständig) oder stop · höchstens 256 Bilder in 60 s · kein Bus"
                 if period is None else
                 f"Takt ab erstem bild · {period // 1_000_000} ms · {count} Scans oder stop · 60 s · kein Bus")
+        if snapshot is not None:
+            hint += " · nach Erstbild einmal stand je Intervall"
         write_line(writer, header + "\n" + hint)
         frame = due = None
         while True:
@@ -245,7 +269,7 @@ def run_scans(scan, reader, writer, *, period, count, current, prepare, channels
                     raise ValueError("Nach 256 Bildern nur noch stop.")
                 frame = _frame(line, plan)
             else:
-                frame = _wait_frame(reader, deadline, plan, due, frame)
+                frame = _wait_frame(reader, deadline, plan, due, frame, observe if snapshot is not None else None)
             if frame is None:
                 confirm()
                 if due is not None and deadline.now() >= due + period:
