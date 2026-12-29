@@ -664,6 +664,61 @@ Schritttabelle. Kein Aufruf eines Busadapters.
 Prüfung: `python3 -B -m unittest tests.projects.test_graph_cycle tests.projects.test_st_cycle`
 mit lokaler [Rust-Bibliothek](docs/RUST.md#direkter-grafikspeicherlauf).
 
+## Originalprojekt lokal übertragen und im RAM starten
+
+[cycle_transfer.py](cycle_transfer.py) nimmt genau **ein** Originalprojekt
+in STOP an. Es gibt keine automatische Übernahme, keinen automatischen RUN
+und keine Speicherung über das Prozessende hinaus. Der Sender läuft lokal
+in einem eigenen Prozess. Kein Zugriff auf Raspberry Pi, Netzwerk oder Bus.
+Für das direkte Öffnen einer Datei gibt es weiterhin
+[st_cycle.py](#st-projekt-zyklisch-ohne-browser-ausführen).
+
+1. Auf dem gleichen Linux-Rechner im vertrauenswürdigen Programmverzeichnis
+   den [Rust-Sender bauen](docs/RUST.md#lokaler-v2-projektkanal). Die
+   gewünschte Datei prüfen und **deren** SHA-256 unabhängig festhalten.
+   Beispiel mit [Zeitfreigabe](examples/zeitfreigabe.json):
+
+   ```sh
+   sha256sum examples/zeitfreigabe.json
+   python3 -B cycle_transfer.py ST PROJEKT_SHA256 examples/zeitfreigabe.json
+   ```
+
+   `PROJEKT_SHA256` durch 64 kleine Hexzeichen ersetzen. Für V1/V2
+   `ST`, für [V3–V5](#kop-fup-und-sfc-ohne-browser-ausführen) entsprechend
+   `KOP`, `FUP` oder `SFC` und die jeweilige Datei verwenden.
+   `VAR RETAIN` nur im [dateigebundenen Betrieb](#st-mit-retain-kalt-oder-warm-starten),
+   keine Checkpoints, Mischprofile oder Revisionsarchive über diesen Eingang.
+2. Empfangsmeldung, Sprache, Stationen und Prüfsumme abgleichen.
+   Erst dann `uebernehmen ANGEBOT` mit der angezeigten Kennung eingeben.
+   Bis dahin muss die Originaldatei unverändert verfügbar bleiben.
+   Die übernommene Kopie bekommt eine eigene RAM-ID und bleibt in STOP.
+3. `stand` zeigt den RAM-Stand. Mit der RAM-ID und dem Pfad der gewünschten
+   Offline-Datei vergleichen, z. B. `vergleichen ID examples/zeitfreigabe.json`.
+   Auch abweichende Leerzeichen oder Zeilenenden sperren den Start. Ein neuer
+   Vergleich ersetzt die vorherige Freigabe. Bei Abweichung die richtige
+   Datei vergleichen oder mit `stop` beenden, um ein anderes Projekt zu laden.
+4. Nur nach bytegleichem Vergleich erscheint ein Startcode. Die **aktuellen**
+   Kennungen anstelle der Platzhalter einsetzen:
+
+   ```text
+   ram-start ID CODE 100 4
+   ```
+
+   **Speicher bereit** abwarten, dann `bild S5:0100` senden. Ohne weitere
+   Eingabe ergibt die Zeitfreigabe **1 → 7 → 3 → 3**. Mit `stop` vorzeitig
+   beenden. Nur die vollständige Abschlusszeile mit Kern-STOP und Exit 0
+   bestätigen den Abschluss. Es gelten die [Takt- und Eingabegrenzen](#grenzen-des-st-speicherlaufs).
+
+Der Vergleich ist eine Momentaufnahme. Nach der Übernahme wirkt keine
+Dateiänderung auf das RAM-Programm. Nach einem erfolgreichen Vergleich
+liest der Start die Datei **nicht** erneut; bei Zweifeln vor dem Start
+erneut vergleichen. Die Kennungen trennen Bedienhandlungen und ersetzen
+keine Anmeldung. Übertragungs-, Eingabe- und Ausgabefehler beenden die
+Sitzung. Ein normales `stop` vor RUN ist kein Ausführungsnachweis.
+Optional wählt `--rust-scan` den Auswertungskern wie im direkten Dateilauf;
+der Sender selbst ist immer erforderlich.
+[Prüfungen und Messungen](docs/RUST.md#projektkanal-für-originalprojekte).
+
 ## Eingänge im E/A-Monitor umschalten
 
 Unter **E/A-Monitor → Stationsstatus** einen Eingang der simulierten

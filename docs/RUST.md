@@ -822,6 +822,65 @@ with patch("sentinel.profibus.shadow_events.urandom",return_value=bytes.fromhex(
  runpy.run_module("benchmarks.bench_graph_replay",run_name="__main__")' --revision
 ```
 
+## Projektkanal für Originalprojekte
+
+[Bedienung](../README.md#originalprojekt-lokal-übertragen-und-im-ram-starten).
+`cycle_transfer.py` verwendet denselben [lokalen Rust-Sender](#lokaler-v2-projektkanal)
+wie die Revisionskonsole, aber eine eigene Sitzung und höchstens 64 KiB.
+`profile_transfer.send_file()` prüft die reguläre Datei; vor Prozessstart
+liest der Python-Adapter über `pread` vom selben Deskriptor ohne Versatz
+für den Sender. Er vergleicht den erwarteten SHA-256, kompiliert und prüft
+Sprache und Speicherart. Keine Übertragung bei abgelehntem Vorabtest.
+Der Empfänger wiederholt diese Prüfungen auf den tatsächlichen Pipe-Bytes.
+Kein Ersatzlesen bei Senderfehler. Für die Übernahme vergleicht er nochmals
+die Originalbytes. Geschützte lokale Verzeichnisse und unveränderte
+Standarddeskriptoren vorausgesetzt; keine atomare Dateisperre oder
+Authentizitätsgarantie.
+
+Der Rust-Prozess transportiert ausschließlich Bytes, unabhängig vom optionalen
+Rust-Scankern. Der Python-Empfänger hält den geprüften Kern in STOP und
+verantwortet die Freigaben, wie beim Dateilauf auch den Zeitplan und die
+Bestätigung über `st_cycle.run_bound()`. Der Vergleich bindet den letzten
+geprüften Dateistand, nicht dessen künftige Änderungen. Keine Datei- oder
+Senderoperation pro Scan. Keine Erweiterung des STOP-only-Revisionsdialogs.
+
+```sh
+python3 -B -m unittest tests.projects.test_cycle_transfer tests.projects.test_profile_transfer
+MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B -m benchmarks.bench_st_cycle --kanal
+MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B -m benchmarks.bench_st_cycle --kanal --grafik
+```
+
+Mit lokal gebauter Scanbibliothek und Sender. Für den direkten Vergleich
+`--kanal` weglassen. Gleiche Programme, Bilder, simulierte Taktzeit und
+Blockmittel wie bei [ST](#direkter-st-speicherlauf) und
+[Grafik](#direkter-grafikspeicherlauf). Median in µs auf x86-64.
+Einzelscan: gesamter `Runtime.scan()` mit Datenübergabe. Sitzung: ab
+Empfangsaufruf inklusive Vorabprüfung, echtem Senderprozess, Übernahmedialog
+mit simulierten Konsolenbefehlen, Vergleich, Bindung, Scans, STOP und
+Speicherbericht. Ohne Bedienwartezeit und ohne Start des Python-Interpreters.
+Die drei Werte je Spalte stehen für **Python / Auto / erzwungene Rust-Wahl**
+beim Scan (SFC: im STOP vorbereitete Tabelle).
+
+| Beispiel | Scans | Scan | Sitzung mit Kanal | Direkt, Auto |
+|---|---:|---:|---:|---:|
+| ST, 1 Gruppe | 4 | 12,65 / 8,72 / 8,61 | 2733,64 / 2861,18 / 2774,88 | 524,53 |
+| ST, 1 Gruppe | 128 | 7,28 / 4,34 / 4,82 | 8450,84 / 6231,13 / 7174,84 | 4062,05 |
+| ST, 21 Gruppen | 4 | 153,99 / 17,21 / 18,01 | 6523,65 / 6636,26 / 6854,83 | 2606,00 |
+| ST, 21 Gruppen | 128 | 117,88 / 8,12 / 7,44 | 26770,42 / 11788,07 / 12300,44 | 6898,33 |
+| KOP | 4 | 24,84 / 14,03 / 15,15 | 3584,28 / 3337,92 / 3757,34 | 830,53 |
+| KOP | 128 | 20,57 / 9,17 / 8,86 | 8882,37 / 7689,21 / 8212,64 | 4983,35 |
+| FUP | 4 | 8,62 / 8,69 / 9,36 | 3029,30 / 3288,64 / 3059,76 | 583,58 |
+| FUP | 128 | 4,93 / 4,16 / 4,11 | 7198,03 / 6881,23 / 6500,17 | 4102,16 |
+| SFC | 4 | 3,17 / 2,69 / 2,90 | 2639,85 / 2403,78 / 2588,81 | 316,79 |
+| SFC | 128 | 1,53 / 1,48 / 1,46 | 5949,45 / 6644,62 / 5903,26 | 3290,08 |
+
+In dieser Reihe war die automatische Wahl jeweils nativ bzw. mit
+Rust-Tabelle. Die zusätzliche Übertragung und Prüfung verlängerte alle
+Auto-Sitzungen gegenüber direktem Öffnen. Innerhalb des Kanalbetriebs
+waren die kurzen ST- und FUP-Läufe sowie der lange SFC-Lauf mit Auto
+langsamer als mit Python. Die lange ST-Sitzung mit 21 Gruppen war mit Auto
+rund 56 % kürzer. Keine Pi-, Netz-, Bus- oder Echtzeitmessung.
+
 ## Lokaler V2-Projektkanal
 
 Der [V2-Empfang in STOP](PROFIBUS.md#eine-v2-revision-über-einen-eigenen-projektkanal-empfangen)

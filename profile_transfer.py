@@ -86,18 +86,29 @@ def _send(fd, size):
                 raise RuntimeError("Ende des V2-Senders unklar. Sitzung beendet.") from None
 
 
-def receive(path, digest):
-    if type(digest) is not str or not re.fullmatch(r"[a-fA-F0-9]{64}", digest):
-        raise ValueError("SHA-256 der Revisionsdatei mit 64 Hexzeichen angeben.")
-    number = PackageRevision.file_number(path)
+def send_file(path, limit, *, before_send=None):
+    """Separater lokaler Dateikanal. Ein optionaler Vorabtest liest mit pread."""
     standard = [os.fstat(0), os.fstat(1)]
     if sys.stderr is not None:
         standard.append(os.fstat(2))
     with _directory(path.parent) as directory:
-        with open_regular_file(path.name, _MAX_CONTAINER, directory=directory) as (fd, info):
+        with open_regular_file(path.name, limit, directory=directory) as (fd, info):
             if not info.st_size or any(os.path.samestat(info, other) for other in standard):
-                raise ValueError("Separate, nicht leere Revisionsdatei erforderlich.")
-            raw = _send(fd, info.st_size)
+                kind = "Revisionsdatei" if before_send is None else "Projektdatei"
+                raise ValueError(f"Separate, nicht leere {kind} erforderlich.")
+            if before_send is not None:
+                data = os.pread(fd, info.st_size + 1, 0)
+                if len(data) != info.st_size:
+                    raise ValueError("Quelldatei nicht vollständig gelesen.")
+                before_send(data)
+            return _send(fd, info.st_size)
+
+
+def receive(path, digest):
+    if type(digest) is not str or not re.fullmatch(r"[a-fA-F0-9]{64}", digest):
+        raise ValueError("SHA-256 der Revisionsdatei mit 64 Hexzeichen angeben.")
+    number = PackageRevision.file_number(path)
+    raw = send_file(path, _MAX_CONTAINER)
     if sha256(raw).hexdigest() != digest.lower():
         raise ValueError("Empfang weicht von der SHA-256 der Revisionsdatei ab.")
     return PackageRevision(number, raw)

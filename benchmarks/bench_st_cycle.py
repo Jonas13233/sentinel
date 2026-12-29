@@ -36,17 +36,42 @@ class _Reader:
         return self.stamp
 
 
-def measure(path, groups, count, backends):
+class _ChannelReader(_Reader):
+    """Nur Bedienbefehle simulieren. Der Rust-Sender läuft als echter Prozess."""
+
+    def __init__(self, path, commands, out):
+        super().__init__(commands[1:])
+        self.path = path
+        self.out = out
+        self.count = len(commands) - 1
+        self.phase = 0
+
+    def readline(self, limit, *, deadline=None, until_ns=None):
+        if deadline is not None:
+            return super().readline(limit, deadline=deadline, until_ns=until_ns)
+        self.phase += 1
+        report = self.out.getvalue()
+        if self.phase == 1:
+            offer = re.search(r"uebernehmen ([a-f0-9]{16}) oder stop", report)[1]
+            return f"uebernehmen {offer}\n"
+        if self.phase == 2:
+            self.identity = re.search(r"RAM-Stand ([a-f0-9]{16})", report)[1]
+            return f"vergleichen {self.identity} {self.path}\n"
+        code = re.search(rf"ram-start {self.identity} ([a-f0-9]{{16}}) TAKT_MS", report)[1]
+        return f"ram-start {self.identity} {code} 20 {self.count}\n"
+
+
+def measure(path, groups, count, backends, *, transfer=False):
     addresses, program = pou_block_program(groups)
     raw = json.dumps(dict(version=1, addresses=list(addresses), program=program)).encode()
     # Nur FB0 pro Station setzen; alle löschen mit 0xffff (Reset hat Vorrang).
     # TON mit 2 ms bei 20 ms Abstand: Flanke ausschließlich im zweiten Scan.
     inputs = [dict.fromkeys(addresses, (1, 0, 0, 65535)[i % 4]) for i in range(count)]
     expected = [dict.fromkeys(addresses, int(i % 4 == 1)) for i in range(count)]
-    _measure(path, raw, inputs, expected, backends, f"{groups} Gruppen")
+    _measure(path, raw, inputs, expected, backends, f"{groups} Gruppen", transfer=transfer)
 
 
-def graph_measure(path, language, count, backends):
+def graph_measure(path, language, count, backends, *, transfer=False):
     if language == "SFC":
         raw = (Path(__file__).resolve().parents[1] / "examples/schrittkette.json").read_bytes()
         iw, qw = (1, 2, 4, 0, 2, 4), (0, 1, 4, 0, 2, 4)
@@ -58,7 +83,7 @@ def graph_measure(path, language, count, backends):
         qw = (0, 0, 15, 0) if language == "KOP" else (0, 1, 1, 0)
     inputs = [{5: iw[i % len(iw)]} for i in range(count)]
     expected = [{5: qw[i % len(qw)]} for i in range(count)]
-    _measure(path, raw, inputs, expected, backends, language, graph=language)
+    _measure(path, raw, inputs, expected, backends, language, graph=language, transfer=transfer)
 
 
 def retain_measure(path, size, count, backends):
@@ -72,7 +97,11 @@ def retain_measure(path, size, count, backends):
     _measure(path, raw, inputs, expected, backends, f"{size} RETAIN", retain=True)
 
 
-def _measure(path, raw, inputs, expected, backends, label, *, graph=None, retain=False):
+def _measure(path, raw, inputs, expected, backends, label, *, graph=None, retain=False, transfer=False):
+    if transfer:
+        from cycle_transfer import session as receive
+        digest = sha256(raw).hexdigest()
+        label += " mit Projektkanal"
     path.write_bytes(raw)
     addresses = tuple(inputs[0])
     count = len(inputs)
@@ -101,15 +130,21 @@ def _measure(path, raw, inputs, expected, backends, label, *, graph=None, retain
         return elapsed / count
 
     def whole(backend):
-        reader = _Reader(commands)
         out = StringIO()
+        reader = _ChannelReader(path, commands, out) if transfer else _Reader(commands)
         with patch.object(profile_memory, "monotonic_ns", reader.now):
             begin = perf_counter_ns()
-            session(path, reader, out, backend, graph=graph, retain="warm" if retain else None)
+            if transfer:
+                receive(path, graph or "ST", digest, reader, out, backend)
+            else:
+                session(path, reader, out, backend, graph=graph, retain="warm" if retain else None)
             elapsed = perf_counter_ns() - begin
         if retain and checkpoint_path(path).read_bytes() != checkpoint:
             raise ValueError("RETAIN-Endbild abweichend.")
-        return elapsed, out.getvalue()
+        report = out.getvalue()
+        if transfer:
+            report = report[report.index("Speicher bereit"):]  # Keine zufälligen Dialogkennungen vergleichen.
+        return elapsed, report
 
     reports = [whole(backend)[1] for backend in backends]
     native = "Kern Python · Rust-SFC-Tabelle in STOP geprüft" if graph == "SFC" else "Kern Rust"
@@ -143,7 +178,10 @@ if __name__ == "__main__":
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--grafik", action="store_true", help="KOP, FUP und SFC statt ST")
     group.add_argument("--retain", action="store_true", help="ST mit Warmstart und Checkpoint")
+    parser.add_argument("--kanal", action="store_true", help="Projektkanal und STOP-Vergleich einbeziehen")
     args = parser.parse_args()
+    if args.retain and args.kanal:
+        parser.error("Kein RETAIN über den Projektkanal.")
     engines = (None, RustScan(), RustScan(force=True))
     run, sizes = measure, (1, 21)
     if args.grafik:
@@ -153,4 +191,5 @@ if __name__ == "__main__":
     for size in sizes:
         for rounds in (4, 128):
             with TemporaryDirectory() as folder:
-                run(Path(folder) / "projekt.json", size, rounds, engines)
+                options = {"transfer": True} if args.kanal else {}
+                run(Path(folder) / "projekt.json", size, rounds, engines, **options)

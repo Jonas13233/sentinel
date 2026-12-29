@@ -222,32 +222,39 @@ def _run(path, raw, core, bound, language, reader, writer, backend, checkpoint):
         if read_regular_file(path, MAX_FILE_BYTES) != raw:
             raise ValueError(f"{language}-Datei geändert. Projekt erneut prüfen.")
 
-    check_file()
+    run_bound(core, bound, language, digest, reader, writer, backend, period, count,
+              check_source=check_file, checkpoint=checkpoint)
+
+
+def run_bound(core, bound, language, digest, reader, writer, backend, period, count,
+              *, check_source, checkpoint=None):
+    """Ein autorisierter Einzellauf aus einer Datei oder einem bestätigten RAM-Stand."""
+    check_source()
     if not bound(core, reset=True) or core.native_scan_bound or core.confirms_start(core.addresses) is not True:
         raise ValueError(f"{language}-Projekt vor Kernwahl geändert.")
     if backend is not None:
         core.enable_rust_scan(backend)
-        if graph == "SFC" and not core.sfc_table_bound:
+        if language == "SFC" and not core.sfc_table_bound:
             raise ValueError("Rust-SFC-Tabelle nicht verfügbar. Kein Ersatzlauf.")
     if not bound(core, reset=True):
         raise ValueError(f"{language}-Projekt während der Kernwahl geändert.")
     scan = _ProjectScan(core, digest, language, retain=bool(checkpoint))
 
     def first():
-        check_file()
+        check_source()
         if checkpoint:
             scan.current()
             if not scan.ready_at_zero():
                 raise ScanError("Kein frischer RETAIN-Kern.")
             checkpoint.restore(core)
             scan.preserved = checkpoint.values
-            check_file()
+            check_source()
 
     def save():
-        check_file()
+        check_source()
         scan.current()
         receipt = checkpoint.save(core, scan.preserved)
-        check_file()
+        check_source()
         return receipt
 
     channels = tuple((a, True) for a in scan.plan.addresses)
