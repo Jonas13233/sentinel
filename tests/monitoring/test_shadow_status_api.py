@@ -96,6 +96,14 @@ class HTTP(unittest.TestCase):
             self.assertNotIn(BINDING[0].encode(), raw)
         return result
 
+    def test_revision_pipe_is_not_a_profile_comparison(self):
+        run, ram, _, target = BINDING
+        wire = f"SENTINEL-MISCHBLICK 2 REV {run} {ram} {'a' * 64} {target} NULL 1 4 10 10\n"
+        os.write(self.writer.fd, wire.encode())
+        self.call(503)
+        self.publish(2)
+        self.call(503)  # Kein Wechsel zurück zu V1 nach dem Versionsfehler.
+
     def test_expiry_during_last_pipe_check_retires_headers(self):
         self.publish()
         reader = self.channel._reader

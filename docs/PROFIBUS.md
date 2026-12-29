@@ -2399,6 +2399,56 @@ verwenden. Der Leser erkennt keine absichtliche Fälschung.
   seine Sperre, den Abschlussbericht und seinen Exitcode prüfen. Auch ein
   abgebrochener Versuch kann zuvor einen passenden Stand geliefert haben.
 
+### Zwischenstand mit der Originalrevision vergleichen
+
+Zwei Kanaldateien können denselben ST-Export ergeben. Für die Frage
+„Ist genau das vorgesehene Paket im RAM gemeldet?“ reicht der Vergleich
+von Plan und ST dann nicht aus. Der lokale CLI-Leser kann stattdessen
+die **gesamte Revisionsdatei** vergleichen. Beide Seiten müssen diese
+Variante ausdrücklich wählen:
+
+1. Die Leseseite der [anonymen Standpipe](#lokaler-standkanal-ohne-prozesswerte)
+   als stdin an `python3 -B shadow_status.py --revision V2 SHA256 0001.sentinel-rev`
+   geben. Sprache `V2`, `KOP` oder `FUP` und Originaldatei 0001 bis 0256
+   passend wählen. `SHA256` durch den **vorher unabhängig festgehaltenen**
+   Hash der Originaldatei ersetzen (64 kleine Hexzeichen). Nicht den Wert
+   aus der Meldung oder der gerade zu prüfenden Datei übernehmen.
+   Der Leser prüft einmalig die Datei bis 512 KiB, Paketart, Nummer,
+   Projekt, Kanalzuordnung und bytegleichen kanonischen ST-Export. Keine
+   Nachladung, Übernahme oder Ausführung des Programms.
+2. Nur beim bereits separat freigegebenen
+   [Dienst mit Revisionsbeleg](#dienstlauf-an-eine-paketrevision-binden)
+   zusätzlich zu `--stand-fd N`, `--runden-pruefsumme` und
+   `--revisionsbeleg SHA256` einmal `--stand-revision` wählen. Die
+   Bestätigung enthält nach `STAND-FD-N` zusätzlich `STAND-REV`.
+   Ohne diese Wahl bleibt die Pipe auch mit Revisionsbeleg auf Version 1.
+   Die Engineering-API und `--local-engineering` bleiben beim Profilvergleich.
+
+Die Meldung lautet in einer ASCII-Zeile mit abschließendem LF:
+
+```text
+SENTINEL-MISCHBLICK 2 REV LAUF RAM ARCHIVHASH ZIELHASH NULL SCANS RUNDEN START_NS SEND_NS
+```
+
+Der Archivhash ersetzt den bei diesen Paketen identischen zweiten
+Zielwert: Profilbytes und kanonisches Scan-Dokument müssen für den Sender
+denselben SHA-256 ergeben. Keine zusätzlichen E/A, Quelltexte oder
+Befehle. Eine fremde oder wechselnde Meldungsversion beendet die Prüfung.
+Es gelten dieselben Grenzen wie bei Version 1, insbesondere **unter 300 ms
+seit Scanstart**, nie die letzte Runde und keine Anzeige nach erkanntem
+Kanalende. Eine schnelle Folge kann ganz ohne sichtbare Meldung bleiben.
+
+`Sollrevision V2 0001 abweichend · Plan und ST gleich` bedeutet:
+Ziel gleich, Archiv verschieden. Die Nummer bezeichnet das **lokale Soll**.
+Auch geänderte Leerzeichen zählen. Leser-Exit 3 bei Abweichung, 0 bei
+Übereinstimmung, 1 bei Fehler oder ohne bestätigte Anzeige, 2 bei
+Aufruffehler. Das ist kein Herkunfts-, Betriebs- oder AUS-Nachweis.
+Den Abschlussbericht, beide Belegzeilen, die aufgehobene Sperre und
+**Exit 0 des Dienstes** getrennt prüfen.
+
+Offline-Nachweis mit Speicherbus und anonymen Pipes:
+`python3 -B -m unittest -v tests.monitoring.test_revision_status`.
+
 ### Lokale Standansicht direkt mit dem Dienst koppeln
 
 **Standardmäßig aus.** Nur für ein separat freigegebenes lokales

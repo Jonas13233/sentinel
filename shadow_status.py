@@ -22,7 +22,11 @@ from sentinel.profibus.shadow_service import _FRESH_NS
 
 _ID = r"([0-9a-f]{16}) ([0-9a-f]{32}) ([0-9a-f]{64}) ([0-9a-f]{64})"
 _NUMBER = r"(0|[1-9][0-9]{0,18})"
-_RECORD = re.compile(r"SENTINEL-MISCHBLICK 1 " + _ID + r" NULL" + (" " + _NUMBER) * 4)
+_PROFILE = "SENTINEL-MISCHBLICK 1 "
+_REVISION = "SENTINEL-MISCHBLICK 2 REV "
+_BODY = _ID + r" NULL" + (" " + _NUMBER) * 4
+_RECORD = re.compile(_PROFILE + _BODY)
+_REVISION_RECORD = re.compile(_REVISION + _BODY)
 _PHASE = "Nullprüfbetrieb"
 _LIMIT = 320  # Auch mit vier 19-stelligen Feldern kleiner als PIPE_BUF.
 
@@ -47,7 +51,7 @@ def _time():
 class Publisher:
     """Nur die Bedienung schreibt. Der Kanal bekommt genau ein eigenes Schreibende."""
 
-    def __init__(self, fd, identity, rounds):
+    def __init__(self, fd, identity, rounds, *, revision=None):
         if type(fd) is not int or not 3 <= fd <= 0x7fffffff:
             raise ValueError("Separater Stand-Deskriptor ab 3 erforderlich.")
         info = _pipe(fd, os.O_WRONLY)
@@ -56,7 +60,19 @@ class Publisher:
         if (type(identity) is not tuple or len(identity) != 4 or not re.fullmatch(_ID, " ".join(identity))
                 or type(rounds) is not int or not 1 <= rounds <= 256):
             raise ValueError("Ungültige Standbindung.")
-        self.prefix = "SENTINEL-MISCHBLICK 1 " + " ".join(identity) + " NULL"
+        if revision is None:
+            prefix = _PROFILE
+        else:
+            from sentinel.projects.revision_run import RevisionBinding
+
+            # Nur der bytegleiche kanonische Export eines geprüften RAM-Pakets
+            # darf den redundanten Dateihash durch den Archivhash ersetzen.
+            if (type(revision) is not RevisionBinding or identity[2:] != (revision.target, revision.target)
+                    or not re.fullmatch("[0-9a-f]{64}", revision.revision)):
+                raise ValueError("Standkanal passt nicht zum Revisionsziel.")
+            prefix = _REVISION
+            identity = (*identity[:2], revision.revision, revision.target)
+        self.prefix = prefix + " ".join(identity) + " NULL"
         self.rounds = rounds
         self.last = 0
         self.sent = self.stamp = 0
@@ -115,8 +131,10 @@ class Observation(NamedTuple):
     sent: int
 
     @classmethod
-    def parse(cls, line):
-        match = _RECORD.fullmatch(line.decode("ascii"))
+    def parse(cls, line, *, revision=False):
+        # Nie aus der Meldung selbst auf einen schwächeren Prüfmodus wechseln.
+        record = _REVISION_RECORD if revision else _RECORD
+        match = record.fullmatch(line.decode("ascii"))
         if not match:
             raise ValueError("Ungültige Standmeldung.")
         fields = match.groups()
@@ -131,6 +149,7 @@ class Observer:
 
     def __init__(self, fd, raw):
         _pipe(fd, os.O_RDONLY)
+        self._revision = None
         self.source = sha256(raw).hexdigest()
         self.target = sha256(canonical_json(ProfileScan(raw).document())).hexdigest()
         self._fd = fd
@@ -139,6 +158,19 @@ class Observer:
         self._seen = _time()
         self._item = self._first = None
         self.ended = False
+
+    @classmethod
+    def from_revision(cls, fd, path, language, expected):
+        from project_versions import PackageRevision
+        from sentinel.projects.revision_run import RevisionBinding
+
+        binding, raw = RevisionBinding.read(PackageRevision.read(path), language, expected)
+        reader = cls(fd, raw)
+        if reader.source != binding.target or reader.target != binding.target:
+            raise ValueError("Kein kanonisches Revisionsziel.")
+        reader.source = binding.revision
+        reader._revision = f"Sollrevision {binding.language} {binding.number:04d}"
+        return reader
 
     def _now(self):
         now = _time()
@@ -179,7 +211,7 @@ class Observer:
                 if not data.endswith(b"\n"):
                     raise ValueError("Unvollständige Standmeldung.")
                 for line in data[:-1].split(b"\n"):
-                    self._accept(Observation.parse(line))
+                    self._accept(Observation.parse(line, revision=self._revision is not None))
             if self.ended or self._item is None:
                 return None
             item = self._item
@@ -199,7 +231,7 @@ class Observer:
         source = "gleich" if item.source == self.source else "abweichend"
         target = "gleich" if item.target == self.target else "abweichend"
         return (f"Momentaufnahme · Lauf {item.run} · RAM-Stand {item.installation} · {_PHASE} · "
-                f"{item.scans}/{item.rounds} Scans · Datei {source} · Plan und ST {target}"
+                f"{item.scans}/{item.rounds} Scans · {self._revision or 'Datei'} {source} · Plan und ST {target}"
                 " · kein Betriebs- oder AUS-Nachweis")
 
 
@@ -262,13 +294,21 @@ class EngineeringChannel:
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("profile", type=Path, help="Lokales Vergleichsprofil; Standpipe auf stdin")
+    parser.add_argument("--revision", nargs=2, metavar=("SPRACHE", "SHA256"), action="append",
+                        help="Nur Revisionsstand: V2, KOP oder FUP und vorab festgehaltener Sollhash")
+    parser.add_argument("profile", type=Path, help="Lokales Profil oder Originalrevision; Standpipe auf stdin")
     args = parser.parse_args(argv)
+    if args.revision and (len(args.revision) != 1 or args.revision[0][0] not in ("V2", "KOP", "FUP")
+                          or not re.fullmatch("[0-9a-f]{64}", args.revision[0][1])):
+        parser.error("--revision einmal mit V2, KOP oder FUP und 64 kleinen Hexzeichen angeben.")
     try:
         check_output(sys.stdout)
         if sys.stdin is None or sys.stdin.closed:
             raise OSError("Standpipe fehlt.")
-        observer = Observer(sys.stdin.fileno(), read_regular_file(args.profile, MAX_BYTES))
+        if args.revision:
+            observer = Observer.from_revision(sys.stdin.fileno(), args.profile, *args.revision[0])
+        else:
+            observer = Observer(sys.stdin.fileno(), read_regular_file(args.profile, MAX_BYTES))
         last = None
         visible = False
         while not observer.ended:

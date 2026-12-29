@@ -479,8 +479,9 @@ class _ShadowLink(MixedDiagnosticLink):
 
 def _run(port, scan, rounds, *, events=None, service=False, diagnosis=None, fdl=None,
          zero=None, diag_request=None, setup=None, terminal=None, finish=None, status_fd=None,
-         engineering=None, dx_plan=None):
+         engineering=None, dx_plan=None, status_revision=None):
     if (service != (terminal is not None) or (status_fd is not None and not service)
+            or (status_revision is not None and status_fd is None)
             or (engineering is not None and (not service or status_fd is not None))):
         raise WireError("Bedienterminal passt nicht zum Dienstmodus.")
     stopped = False
@@ -527,7 +528,7 @@ def _run(port, scan, rounds, *, events=None, service=False, diagnosis=None, fdl=
                     publisher = engineering.publisher(events.service_binding, rounds)
                 elif status_fd is not None:
                     from shadow_status import Publisher
-                    publisher = Publisher(status_fd, events.service_binding, rounds)
+                    publisher = Publisher(status_fd, events.service_binding, rounds, revision=status_revision)
                 try:
                     check_view = None if engineering is None else lambda: engineering.check_reader(publisher.fd)
                     trace = supervise(exchange, lambda: stopped, terminal, events.service_identity, rounds,
@@ -564,6 +565,8 @@ def main(argv=None):
                         help="Nur im Dienst: Zwischenstände ohne E/A an eine eigene nichtblockierende Pipe")
     status.add_argument("--local-engineering", type=Path, action="append", metavar="PROFIL",
                         help="Nur im Dienst: lokalen HTTP-Lesezugang mit fester Vergleichsdatei öffnen")
+    parser.add_argument("--stand-revision", action="count", default=0,
+                        help="Standpipe mit Revisionshash statt Profilhash; nur mit --revisionsbeleg")
     parser.add_argument("--port", type=Path, action="append")
     parser.add_argument("--rounds", type=int, action="append")
     parser.add_argument("--runden-pruefsumme", action="store_true",
@@ -594,6 +597,8 @@ def main(argv=None):
                                      or not 3 <= args.stand_fd[0] <= 0x7fffffff):
         parser.error("--stand-fd nur einmal im Dienst, mit eigenem Schreibende ab 3.")
     status_fd = args.stand_fd[0] if args.stand_fd else None
+    if args.stand_revision and (args.stand_revision != 1 or status_fd is None or not args.revisionsbeleg):
+        parser.error("--stand-revision einmal mit --stand-fd und --revisionsbeleg angeben.")
     if args.local_engineering and (not args.service or len(args.local_engineering) != 1):
         parser.error("--local-engineering nur einmal im Dienst mit einer Referenzdatei.")
     if args.service and not (args.console and active):
@@ -699,6 +704,9 @@ def main(argv=None):
             if status_fd is not None:
                 output(f"Standkanal FD {status_fd} · nur Zwischenstände und Prüfsummen, keine E/A.")
                 key += f" STAND-FD-{status_fd}"
+                if args.stand_revision:
+                    output("Standpipe V2 · Revisionshash statt Profilhash, nur für den Revisionsleser.")
+                    key += " STAND-REV"
             if args.local_engineering:
                 from sentinel.profibus.shadow_engineering import LocalEngineering
                 engineering = LocalEngineering()
@@ -756,7 +764,8 @@ def main(argv=None):
         try:
             receipt = _run(port, scan, rounds, events=events, service=args.service, terminal=terminal,
                            diagnosis=diagnosis, fdl=fdl, zero=zero, diag_request=diag_request, setup=setup,
-                           finish=finish, status_fd=status_fd, engineering=engineering, dx_plan=dx_plan)
+                           finish=finish, status_fd=status_fd, engineering=engineering, dx_plan=dx_plan,
+                           status_revision=binding if args.stand_revision else None)
         except (Exception, KeyboardInterrupt, SystemExit) as exc:
             events.failed(exc)
             print(events.report(), file=sys.stderr)

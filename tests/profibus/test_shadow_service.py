@@ -214,6 +214,8 @@ class ServiceTests(unittest.TestCase):
         if engineering is not None:
             port, reference = engineering
             channel = f" ENGINEERING-{port}-{reference[:12]}"
+        if "--stand-revision" in args:
+            channel += " STAND-REV"
         if "--rust-dx-plan" in args:
             channel += " RUST-DX"
         if "--revisionsbeleg" in args and revision is not None:

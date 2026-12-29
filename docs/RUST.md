@@ -69,6 +69,14 @@ Adapterzugriff, keine Änderung an Scan oder ABI und kein Geschwindigkeitsanspru
 `tests/monitoring/test_shadow_status.py` prüft auch den Fall eines nativ ausgeführten
 Mischpakets bei lokal gebautem Kern.
 
+Der [Revisionsstand](PROFIBUS.md#zwischenstand-mit-der-originalrevision-vergleichen)
+nutzt denselben Kanal. Statt zweimal den Zielhash zu senden, setzt Python
+vor der Arbeiterfreigabe den bereits geprüften Archivhash in die feste
+Kennung ein. Der CLI-Leser verwendet einmalig denselben Revisionsprüfer
+wie die Nachrechnung. Kein erneutes Hashen von Projektdateien im Zyklus,
+keine zweite Schemaimplementierung in Rust. Der optionale native Scan
+bleibt unabhängig davon (`tests/monitoring/test_revision_status.py`).
+
 Beim [Engineering-Vergleich](PROFIBUS.md#passiver-standvergleich-in-der-engineering-api)
 teilt sich der HTTP-Dienst genau einen Python-Leser. Die Kanalsperre
 schützt den nichtblockierenden Pipe-Abruf und das gemerkte Ergebnis,

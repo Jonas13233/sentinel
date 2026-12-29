@@ -788,6 +788,10 @@ Nur mit Testdoubles geprüft, keine Inbetriebnahmefreigabe.
 Optional vergleicht ein [lokaler Standkanal](docs/PROFIBUS.md#lokaler-standkanal-ohne-prozesswerte)
 Zwischenstände ohne manuelles Kopieren mit einer Offline-Datei.
 Keine Prozesswerte oder Befehle; das Beispiel läuft ohne Geräte.
+Bei gleichem ST-Export kann der CLI-Leser mit
+[`--revision`](docs/PROFIBUS.md#zwischenstand-mit-der-originalrevision-vergleichen)
+auch unterschiedliche Paketrevisionen erkennen. Dazu muss der Dienst
+ausdrücklich `--stand-revision` verwenden.
 Alternativ kann die [lokale Engineering-API](docs/PROFIBUS.md#passiver-standvergleich-in-der-engineering-api)
 als einziger Leser eine fest gewählte Datei mit dem Dienst vergleichen.
 Nur mit ausdrücklicher Freischaltung, kein automatischer Start.
