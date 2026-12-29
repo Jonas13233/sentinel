@@ -2282,10 +2282,14 @@ Der Zeilenmodus liefert getippte Zeichen normalerweise **erst mit Enter**.
 Nach Ende des Arbeiters prüft die Bedienung das Terminal, dann nochmals
 vor und nach dem Schreiben des Berichts. Noch lesbare Eingabe (auch ein
 unbearbeitetes `stand` oder ein `stop` hinter der letzten Statusabfrage)
-verhindert die Sperraufhebung und den Erfolgsbeleg. Bei der letzten
-Prüfung kann die Messreihe bereits sichtbar sein. Die letzte Abfrage
-und das Entfernen der Sperre sind nicht atomar. Später eintreffende
-Zeilen gehören nicht mehr zum Versuch.
+verhindert bei diesen Prüfungen die Sperraufhebung und den Erfolgsbeleg.
+Die Messreihe kann bereits sichtbar sein. Die letzte Abfrage vor der
+Freigabe und das Entfernen der Sperre sind nicht atomar. Deshalb prüft
+der Dienst nach der Freigabe vor der Vergleichszeile erneut das Terminal
+und den STOP. Jetzt noch erkannte Eingaben verhindern den Beleg, aber
+**die Sperre ist bereits aufgehoben**. Nicht automatisch neu starten.
+Die letzte Prüfung und die Ausgabe sind ebenfalls nicht atomar; eine
+bereits begonnene Ausgabe kann nicht zurückgeholt werden.
 Ein vorzeitiger Python-Ausstieg (`SystemExit`, auch mit Code 0) in der
 Bedienung oder im Busarbeiter während des bestätigten Versuchs zählt
 als Fehler. Das gilt auch beim Schließen des Adapters. Ein hängender
@@ -2371,6 +2375,76 @@ Offline-Prüfung: `python3 -B -m unittest tests.profibus.test_shadow_sfc`
 Runden mit und ohne Zusatz dieselben 18 Nullanforderungen. STOP nach der
 ersten Rechenrunde: 15, Antwortverlust im Testfall: 11. Keine Bestätigung
 des tatsächlichen Busverhaltens, der Verdrahtung oder einer Abschaltung.
+
+#### Timer-Nebenrechnung im Nullversuch
+
+**Nur Dateien prüfen, ohne Buszugriff:** Im Projektordner ausführen:
+
+```sh
+python3 -B dp_shadow.py examples/mischprofil.shadow.json \
+  --timer-probe TP examples/impulszeit.json examples/impulszeit.kanaele.json
+```
+
+Erwartet: `TP · getrennte Nebenrechnung (Python)`,
+`S7.I31 → TP (PT=60 ms) → S6.Q15`, beide SHA-256-Werte und
+`Nur Plananzeige. Kein Adapter geöffnet.` Die Anzeige führt keine
+Timerfolge aus. Fehlerprobe: nur `TP` durch `TOF` ersetzen. Die
+Deklaration passt nicht mehr, Exit 1 ohne Adapteröffnung.
+
+Alternativ die [Einschaltzeit](../examples/einschaltzeit.json) mit
+[`TON`-Kanaldatei](../examples/einschaltzeit.kanaele.json) oder die
+[Ausschaltzeit](../examples/ausschaltzeit.json) mit
+[`TOF`-Kanaldatei](../examples/ausschaltzeit.kanaele.json) wählen.
+Genau ein direkter Timer, nur die beiden explizit zugeordneten Kanäle,
+je Datei höchstens 64 KiB. Der Master und die geordnete Stationsliste
+einschließlich der Typen müssen dem gewählten ST-Profil entsprechen.
+Die Beispielpläne sind synthetisch und keine Vorlagen für eine reale Anlage.
+
+**Im Dienst:** Nur nach gesonderter Freigabe für den konkreten aktiven
+Nullversuch gelten zusätzlich zu den bisherigen Schutzbedingungen:
+
+1. `--timer-probe TYP PROJEKT KANALDATEI` einmal mit `--console --service`
+   und `--runden-pruefsumme` angeben. Nicht mit `--sfc-probe` kombinieren.
+   Der Timer ersetzt weder das installierte ST-Programm noch dessen
+   Prüfung. Auch reine Nulltelegramme können reale Ausgänge abschalten.
+2. Typ, Eingangs- und Zielbit, PT und die vollständigen SHA-256-Werte
+   gegen die vorgesehenen Dateien prüfen. Verwendet werden die bereits
+   geladenen Bytes. Die Bestätigung enthält vor dem Zufallswert zusätzlich
+   `TIMER-TYP-P-PROJEKT-KANÄLE`: z. B. `TIMER-TP-P-` gefolgt von den
+   ersten zwölf Hexzeichen je SHA-256, getrennt durch einen Bindestrich.
+   P steht für Python, R für [`--rust-timer`](RUST.md#timer-im-mischprofil-nullversuch).
+   Der Schalter betrifft nur die Nebenrechnung; `--rust-scan` allein
+   wählt für den Timer kein Rust. Die Kürzel sind kein Herkunftsnachweis.
+3. Der [Timeradapter](#timer-mit-einzelnen-eingangsbildern-prüfen) erhält
+   eine Kopie der vollständigen ST-Eingangsantworten mit derselben
+   Rundennummer und Startzeit. Alle Stationswörter werden verglichen.
+   In das logische Timerprojekt gelangt nur das zugeordnete Eingangsbit;
+   andere logische Eingänge bleiben null. Keine Rechnung in den Vor- oder
+   Abschlussrunden, kein zweiter Takt. Der Zeitbedarf zählt gegen dieselben
+   Fristen. Die Prüfung erfolgt vor der Fortschrittsmeldung. Weder
+   `stand` noch die Standpipe liefern Timerwerte. Das Sollwort gelangt
+   nicht an den Treiber. Es gibt keine zusätzlichen Anfragen.
+4. Erst nach STOP beider Kerne und Adapterschluss stehen die
+   **vorläufigen** Timerzeilen vor dem ST-Verlauf. Beispiel:
+   `TP #2 +45.000000 ms · IN=0 · ET=45 ms · Q=1 · S2 Soll-QW=32768`.
+   Das ist eine Rechnung, keine Rückmeldung. Nur bei abschließender
+   Vergleichszeile und **Prozessende mit Exit 0** verwenden. Bei spätem
+   Abbruch oder Ausgabefehler können bereits sichtbare Zeilen ungültig sein.
+5. Die ST-Rundenprüfsumme und ein Revisionsbeleg binden **keine**
+   Timerdateien oder Timerwerte. Den ST-Verlauf erst ab `#1 +` kopieren.
+   Bei einem gewöhnlichen V2-Verlauf lassen sich dieselben Eingänge
+   mit dem Timerpaar [nachrechnen](#ausschaltverzögerung-und-impuls-mit-historischen-eingängen-prüfen).
+   Bei Revisionsbindung beide Belegzeilen erhalten und für das ST-Ziel
+   `profile_replay.py --revision` verwenden. Die getrennte Timerprobe
+   unterstützt solche Verläufe nicht. Keine Belegzeilen entfernen.
+
+Offline-Test: `python3 -B -m unittest tests.profibus.test_shadow_timer`.
+Das Testdouble nutzt eigene Kanaldateien für S1 bis S3, nicht den obigen
+Beispielplan. Bei vier Rechenrunden im Abstand von 45 ms und PT = 60 ms
+ergibt sich für TON an einem durchgehend hohen Eingang Q = `0011`.
+Bei IN = `1000` ergeben sich für TOF `1110` und für TP `1100`.
+Mit und ohne Timer bleiben alle 24 Nullanforderungen gleich.
+Das prüft weder die Verdrahtung noch eine reale Abschaltung.
 
 #### Wenn der Busarbeiter nicht zurückkehrt
 

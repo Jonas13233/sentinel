@@ -54,6 +54,9 @@ class TimerCycle:
         """Abbrechen, auch nach dem letzten Bild vor Verlassen des Kontexts."""
         if self._state in ("discarded", "finished"):
             return
+        self._discard()
+
+    def _discard(self):
         run = self._run
         try:
             self._state = "discarded"

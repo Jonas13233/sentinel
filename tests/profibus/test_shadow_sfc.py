@@ -39,7 +39,7 @@ def options(folder, *, native=False, channels=None):
     args = (["--rust-scan"] if native else []) + files(folder, raw) + ["--runden-pruefsumme", *ARGS]
     engine = "R" if native else "P"
     key = f"SFC-{engine}-{sha256(SOURCE).hexdigest()[:12]}-{sha256(raw).hexdigest()[:12]}"
-    return dict(args=args, sfc_key=key)
+    return dict(args=args, companion_key=key)
 
 
 class Companion(unittest.TestCase):
@@ -250,7 +250,7 @@ class Companion(unittest.TestCase):
                 closed = []
 
                 def check(link, uncertain):
-                    closed.append((link.sfc._job.core.mode, case.scan.mode))
+                    closed.append((link.companion._job.core.mode, case.scan.mode))
                     return finish(link, uncertain)
 
                 def command():

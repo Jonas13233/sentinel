@@ -197,7 +197,7 @@ class ServiceTests(unittest.TestCase):
 
     def invoke(self, *, args=ARGS, answer=None, command=b"stand\n", package=False,
                package_command=None, late_report=False, copy_stand=False, revision=None, engineering=None,
-               after_confirm=None, sfc_key=None):
+               after_confirm=None, companion_key=None):
         output, error = StringIO(), StringIO()
         if revision is not None:
             prepare = f"{package_command or 'v2-revision-pruefen'} {revision}"
@@ -220,8 +220,8 @@ class ServiceTests(unittest.TestCase):
             channel += " RUST-DX"
         if "--revisionsbeleg" in args and revision is not None:
             channel += f" REV-{revision.stem}-{sha256(revision.read_bytes()).hexdigest()[:12]}"
-        if sfc_key is not None:
-            channel += f" {sfc_key}"
+        if companion_key is not None:
+            channel += f" {companion_key}"
         key = f"NULLRUN M0 S1 S2 S3 {rounds} {digest[:12]} {STAND} DIENST{channel} {NONCE}"
         release = self.release
 

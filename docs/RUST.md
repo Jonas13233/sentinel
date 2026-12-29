@@ -2330,15 +2330,67 @@ kleine Schrittkette war auch der kombinierte Rust-Weg langsamer als der
 kombinierte Python-Weg. Das Erzwingen des nativen ST-Kerns gilt nur im
 Vergleich. Keine Pi-, Bus- oder Echtzeitmessung.
 
+## Timer im Mischprofil-Nullversuch
+
+[Die optionale Timerprobe](PROFIBUS.md#timer-nebenrechnung-im-nullversuch)
+verwendet `TimerCycle` und einen eigenen privaten Kern. Nur
+`--timer-probe TYP PROJEKT KANALDATEI` zusammen mit `--rust-timer`
+verlangt für diese Nebenrechnung den vorhandenen Rust-Standardbaustein
+über `sentinel_blocks_scan_v1`, auch unterhalb der normalen Größenschwelle.
+Kein Ersatzlauf, wenn die Bibliothek oder Bindung fehlt. Ohne
+`--rust-timer` bleibt dieser Timer in Python, auch bei `--rust-scan`.
+Die bisherige automatische Kernwahl für das ST-Profil ändert sich nicht.
+Die SFC-Probe ist eine Alternative, kein dritter Kern.
+
+[`ShadowTimer`](../sentinel/profibus/shadow_timer.py) vergleicht Eingangsbytes,
+ST-Wörter und Timerverlauf. Der Host prüft den Kontakt zusätzlich anhand
+des ST-Stationsworts und den Zeitverlauf anhand der übernommenen
+Rundenstarts. Die Python-Referenz verwendet dieselbe kompilierte PT wie
+der Timer. Bindung, Fristen, STOP und Beleg bleiben im Python-Dienst:
+Sie hängen von den vorhandenen Laufzeitobjekten, der Terminalbedienung
+und der Sperre ab. Keine zusätzliche ABI und kein Ausgangspfad.
+
+Nach lokalem Bibliotheksbau im Projektverzeichnis:
+
+```sh
+for typ in TON TOF TP; do
+  MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B -m benchmarks.bench_rust_fdl --timer "$typ"
+done
+```
+
+Der Vergleich misst wie bei der [SFC-Nebenrechnung](#sfc-im-mischprofil-nullversuch)
+den vollständigen Speicherlauf `link.run()` einschließlich aller
+`Runtime.scan()`-Aufrufe und Datenübergaben, ohne Projektaufbau, Bindung,
+Adapterschluss oder Bericht. Pro Messpaar gleicher ST-Kern, gleiche
+Eingänge und Startzeiten, identische ST-Spur und Anfragen. Bei Rust
+werden im Benchmark **beide** Kerne erzwungen. Python-FDL, je vier
+Messblöcke pro Variante, 32 Läufe bei zwei Runden und acht bei 64 Runden.
+Lokaler x86-64-Vergleich, kein Pi-, Bus- oder Echtzeitnachweis.
+
+| Timer | Runden | Python: ST → ST + Timer, µs | Rust erzwungen: ST → ST + Timer, µs |
+| --- | ---: | ---: | ---: |
+| TON | 2 | 1 375,35 → 1 597,62 | 1 358,56 → 1 541,85 |
+| TON | 64 | 9 913,08 → 12 736,15 | 9 663,17 → 13 257,86 |
+| TOF | 2 | 1 151,55 → 1 308,42 | 1 182,45 → 1 419,39 |
+| TOF | 64 | 9 649,89 → 12 563,78 | 9 574,65 → 13 134,61 |
+| TP | 2 | 1 258,58 → 1 412,03 | 1 218,66 → 1 432,58 |
+| TP | 64 | 9 736,70 → 12 029,23 | 9 956,87 → 13 480,47 |
+
+Mediane je **vollständigem Lauf**, nicht je Runde. Die drei Vergleiche
+haben jeweils ihre eigene ST-Messung. Die Nebenrechnung war in allen
+Fällen langsamer als ST allein. Nur beim kurzen TON-Lauf war die
+Kombination mit Rust etwas schneller als die mit Python. Die Laufzeiten
+umfassen auch die Prüfungen im Host; sie isolieren nicht den Timerkern.
+
 ## TON auf historischen Eingängen
 
 Die [getrennte Einschaltprobe](PROFIBUS.md#einschaltverzögerung-mit-historischen-eingängen-prüfen)
 nutzt den gemeinsamen `Runtime.scan()`. Bei `--rust-vergleich` durchläuft
 die Folge nach dem Python-Kern einen frischen Kern mit dem vorhandenen
 `sentinel_blocks_scan_v1` aus [scan_blocks.rs](../rust/scan_blocks.rs).
-Nur dieser Offline-Vergleich erzwingt die Auswahl unterhalb der normalen
-Größenschwelle. Die ursprüngliche ST-Nachrechnung bleibt Python. Keine
-Änderung an ABI, Einsatzschwellen oder Buspfaden.
+Beim historischen Aufruf erzwingt nur dieser Offline-Vergleich die Auswahl
+unterhalb der normalen Größenschwelle. Die ursprüngliche ST-Nachrechnung
+bleibt Python. Keine Änderung an ABI, Einsatzschwellen oder Buspfaden.
 
 [ton_replay.py](../sentinel/monitoring/ton_replay.py) prüft in Python
 den kompilierten Einzeltimer, die expliziten Kanäle und den tatsächlichen

@@ -401,7 +401,9 @@ Bilder hält der [SFC-Speicheradapter](docs/SFC.md#einzelbilder-am-speicheradapt
 den Schritt bis zum nächsten Aufruf. Ergebnisse erst nach STOP und
 vollständigem Abschluss. Der [Mischprofil-Nullversuch](docs/PROFIBUS.md#sfc-nebenrechnung-im-nullversuch)
 kann mit `--sfc-probe` zusätzlich dieselben bestätigten Eingänge auswerten.
-Keine ST-Übersetzung, zusätzlichen Telegramme oder Busfreigabe.
+Alternativ prüft [`--timer-probe`](docs/PROFIBUS.md#timer-nebenrechnung-im-nullversuch)
+eine direkte TON-, TOF- oder TP-Strecke. Beide Varianten rechnen nur mit:
+keine ST-Übersetzung, zusätzlichen Telegramme oder Busfreigabe.
 
 ## Scan-Kern offline ausprobieren
 

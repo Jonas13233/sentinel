@@ -26,22 +26,28 @@ class FragmentBus(FrameBus):
 
 
 def sample(check, backend, zero=None, diag=None, setup=None, *, bus_type=FrameBus, rounds=2, prepare=None,
-           sfc_paths=None):
+           sfc_paths=None, timer=None):
     scan = ProfileScan(encode(), rust_backend=backend)
     if scan.native != (backend is not None):
         raise ValueError("Unerwartete Kernwahl im Vergleich.")
-    sfc = None
+    companion = None
+    if sfc_paths is not None and timer is not None:
+        raise ValueError("Nur eine Nebenrechnung wählen.")
     if sfc_paths is not None:
         from sentinel.profibus.shadow_sfc import ShadowSfc
-        sfc = ShadowSfc(sfc_paths, scan, rounds, backend)
+        companion = ShadowSfc(sfc_paths, scan, rounds, backend)
+    if timer is not None:
+        from sentinel.profibus.shadow_timer import ShadowTimer
+        kind, paths = timer
+        companion = ShadowTimer(kind, paths, scan, rounds, backend)
     bus = bus_type()
     link = bus.bind(dp_shadow._ShadowLink("synthetic", scan))
     link.fdl_check = check
     link.zero_check = zero
     link.diag_request_check = diag
     link.setup_check = setup
-    link.sfc = sfc
-    with (sfc if sfc is not None else nullcontext(), patch.object(live_wire, "monotonic", lambda: bus.now),
+    link.companion = companion
+    with (companion if companion is not None else nullcontext(), patch.object(live_wire, "monotonic", lambda: bus.now),
           patch.object(dp_shadow, "monotonic_ns", lambda: round(bus.now * 1e9))):
         try:
             start = perf_counter_ns()
@@ -51,8 +57,8 @@ def sample(check, backend, zero=None, diag=None, setup=None, *, bus_type=FrameBu
             elapsed = perf_counter_ns() - start
         finally:
             link.__exit__(None, None, None)
-    if sfc is not None:
-        sfc.confirm(trace)
+    if companion is not None:
+        companion.confirm(trace)
     exchanges = (rounds + 4) * 3
     if (not scan.stopped_at_zero(0) or trace.count != rounds or not bus.closed
             or len(bus.requests) != exchanges + 15 or bus.dx != exchanges
@@ -138,16 +144,23 @@ def compare_plan():
                       + " / ".join(f"{median(t):.2f}" for t in totals))
 
 
-def compare_sfc():
-    """Gleicher ST-Kern und Bus, mit und ohne privaten SFC-Kern."""
+def compare_companion(kind):
+    """Gleicher ST-Kern und Bus, mit und ohne privaten Zusatzkern."""
     from pathlib import Path
     from tempfile import TemporaryDirectory
-    from tests.profibus.test_shadow_sfc import files, mapping
 
     native = RustScan(force=True)
-    print("µs je Speicherlauf · nur ST / ST und SFC")
+    print(f"µs je Speicherlauf · nur ST / ST und {kind}")
     with TemporaryDirectory() as folder:
-        paths = files(Path(folder), mapping())[1:]
+        if kind == "SFC":
+            from tests.profibus.test_shadow_sfc import files, mapping
+            options = {"sfc_paths": files(Path(folder), mapping())[1:]}
+        else:
+            from tests.profibus.test_shadow_timer import pair
+            paths = Path(folder) / "timer.json", Path(folder) / "timer.kanäle.json"
+            for path, data in zip(paths, pair(kind)):
+                path.write_bytes(data)
+            options = {"timer": (kind, paths)}
         for rounds, repeats in ((2, 32), (64, 8)):
             ref = sample(None, None, rounds=rounds)[1]
             for backend in (None, native):
@@ -155,9 +168,9 @@ def compare_sfc():
                 for i in (0, 1, 1, 0) * 2:
                     total = 0
                     for _ in range(repeats):
-                        elapsed, result = sample(None, backend, rounds=rounds, sfc_paths=paths if i else None)
+                        elapsed, result = sample(None, backend, rounds=rounds, **(options if i else {}))
                         if result != ref:
-                            raise ValueError("SFC verändert den ST-Verlauf oder die Busanfragen.")
+                            raise ValueError(f"{kind} verändert den ST-Verlauf oder die Busanfragen.")
                         total += elapsed
                     totals[i].append(total / repeats / 1000)
                 label = "Python" if backend is None else "Rust erzwungen"
@@ -172,9 +185,10 @@ if __name__ == "__main__":
     mode.add_argument("--fragments", action="store_true", help="Antworten byteweise liefern")
     mode.add_argument("--dx-plan", action="store_true", help="Null-DX mit und ohne Vorberechnung vergleichen")
     mode.add_argument("--sfc", action="store_true", help="Nullversuch mit und ohne SFC-Nebenrechnung vergleichen")
+    mode.add_argument("--timer", choices=("TON", "TOF", "TP"), help="Nullversuch mit und ohne Timer vergleichen")
     args = parser.parse_args()
-    if args.sfc:
-        compare_sfc()
+    if args.sfc or args.timer:
+        compare_companion(args.timer or "SFC")
     elif args.dx_plan:
         compare_plan()
     else:

@@ -63,6 +63,7 @@ class ShadowSfc(SfcCycle):
             elif self._state != "open" or self._previous_step(number) != following:
                 raise ValueError
             self._records.append((stamp, row))
+            return True
         except Exception:
             # Keine Diagnosetexte des privaten Kerns oder Prozesswerte im Fehlerprotokoll.
             raise WireError(f"SFC-Runde {number} nicht bestätigt.") from None

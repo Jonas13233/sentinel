@@ -92,13 +92,16 @@ class _TimerRun:
         if self.native and core.enable_rust_scan(backend) is not True:
             raise ScanError("Rust-Timer nicht verfügbar. Kein Ersatzlauf.")
 
-    def begin(self):
+    def check_ready(self):
         core = self.core
         if (not _reset(core, self.circuit.name) or type(core.stop_generation) is not int
                 or core.stop_generation != 0 or core.confirms_words(scans=0) is not True
                 or core.native_scan_bound is not self.native):
             raise ScanError(f"{self.circuit.kind}-Anfangszustand nicht bestätigt.")
-        core.set_mode("RUN", expected_stop_generation=0)
+
+    def begin(self):
+        self.check_ready()
+        self.core.set_mode("RUN", expected_stop_generation=0)
 
     def confirmed(self, number):
         core = self.core
