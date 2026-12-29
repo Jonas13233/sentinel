@@ -1606,6 +1606,32 @@ class Runtime:
             raise ValidationError("Kein SFC-Projekt geladen.", "graph")
         return self._sfc_cursor
 
+    def ton_plan(self):
+        """Genau ein direkter TON-Aufruf mit einer Q-Zuweisung, kein allgemeiner ST-Export."""
+        error = "Ein TON mit direktem Eingang und genau einer Zuweisung von Instanz.Q erforderlich."
+        if (self._graph is not None or self._definitions or self._retained_names
+                or len(self._instructions) != 2 or type(self._instructions[0]) is not _BlockCall):
+            raise ValueError(error)
+        call, assignment = self._instructions
+        if (call.kind != "TON" or set(self._local_initial) != {call.name}
+                or type(assignment) is not tuple or assignment[2] != (_LocalRef(call.name, "q"),)
+                or type(assignment[0]) is not int or type(assignment[1]) is not int):
+            raise ValueError(error)
+        pins = dict(call.pins)
+        signal = pins["IN"]
+        if len(signal) != 1 or type(signal[0]) is not tuple:
+            raise ValueError(error)
+        return call.name, signal[0], assignment[:2], pins["PT"]
+
+    def confirms_ton(self, name, *, start_ns, et, q):
+        """Gehaltenen Zustand der Einzelprobe prüfen, auch nach dem STOP."""
+        if self._locals is None or len(self._locals) != 1 or name not in self._locals:
+            return False
+        state = self._locals[name]
+        return (type(state) is BlockState and state.q is q and state._input_high is (start_ns is not None)
+                and type(state.et) is int and state.et == et and type(state.cv) is int and state.cv == 0
+                and type(state._start_ns) is type(start_ns) and state._start_ns == start_ns)
+
     def stateless_assignments(self):
         """Unveränderliche BOOL-Zuweisungen für den Offline-Übersetzungsvergleich."""
         if self.uses_locals:

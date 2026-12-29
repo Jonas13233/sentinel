@@ -1,0 +1,9 @@
+{
+  "version": 2,
+  "addresses": [5],
+  "program": "VAR\n    T1 : TON;\nEND_VAR\nT1(IN := Start, PT := T#60ms);\nLampe := T1.Q;\n",
+  "symbols": [
+    {"name": "Start", "address": 5, "port": "I", "bit": 0},
+    {"name": "Lampe", "address": 5, "port": "Q", "bit": 0}
+  ]
+}

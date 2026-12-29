@@ -3296,6 +3296,71 @@ Nachrechnung bestehen. Geprüft wird die Konsistenz mit der heutigen
 Python-Auswertung, nicht die Herkunft der Daten, ein tatsächlicher
 Busbefehl oder die Stellung eines Kontakts.
 
+### Einschaltverzögerung mit historischen Eingängen prüfen
+
+**Wäre der Eingang lange genug eingeschaltet gewesen?** Die Offline-Probe
+rechnet erst das ursprüngliche ST-Programm nach. Danach wertet sie mit
+denselben Eingangsabtastungen und Startzeiten eine **andere**, ausdrücklich
+zugeordnete TON-Schaltung aus. Sie benötigt weder einen Dienst noch einen
+Adapter und sendet nichts.
+
+Aus dem Projektverzeichnis:
+
+```sh
+python3 -B profile_replay.py \
+  --ton examples/einschaltzeit.json examples/einschaltzeit.kanaele.json \
+  examples/mischprofil.shadow.json examples/mischprofil.verlauf-v2.txt
+```
+
+[Projekt](../examples/einschaltzeit.json) und [Kanaldatei](../examples/einschaltzeit.kanaele.json)
+ordnen dem logischen Eingang Start (S5.I0) das Bit S7.I31 zu. Lampe (S5.Q0)
+liegt für die Rechnung auf S6.Q15. **Die historische Zuordnung des ST-Profils
+ist eine andere.** Erst nach fünf geprüften Runden, zehn übereinstimmenden
+ST-Wörtern und bestätigtem ST-STOP beginnt die neue Rechnung.
+
+| Rundenstart | S7.I31 | T1.ET | T1.Q | Neues S6 Soll-QW |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 ms | 0 | 0 ms | 0 | 0 |
+| 40 ms | 0 | 0 ms | 0 | 0 |
+| 90 ms | 1 | 0 ms | 0 | 0 |
+| 150 ms | 1 | 60 ms | 1 | 32768 |
+| 200 ms | 0 | 0 ms | 0 | 0 |
+
+Der erste hohe Abtastwert bei +90 ms startet T1. Beim Scan bei +150 ms
+sind genau 60 ms abgelaufen. Ein niedriger Pegel setzt den Timer zurück.
+Zwischen zwei Scans ist der tatsächliche Verlauf unbekannt. Das Sollwort
+ist weder ein Busbefehl noch ein Nachweis einer damaligen Timer-Ausführung.
+
+**Eigene Probe:**
+
+1. Ein symbolisches V2-Projekt mit genau einer TON-Instanz anlegen.
+   Beispiel: `VAR T1 : TON; END_VAR T1(IN := Start, PT := T#60ms); Lampe := T1.Q;`
+   Nur ein direkter Eingang und die anschließende direkte Zuweisung von
+   `.Q` sind zulässig. Keine weiteren Deklarationen, Ausdrücke oder RETAIN.
+   PT: 0 bis 86 400 000 ms, als ganzzahliges Zeitliteral in ms oder s.
+2. In einer Kopie der Kanaldatei den SHA-256 der exakten Projektdatei
+   eintragen (`sha256sum`), den geordneten Plan des ursprünglichen Versuchs
+   und genau die beiden verwendeten Kanäle angeben. Richtung und Bitbreite
+   beachten. S7 hat im Beispiel keine Ausgänge. Die Zuordnung gilt nur für
+   diese Probe. Der zustandslose Mischprofil-Export akzeptiert keine Timer.
+3. Nur eine vollständige [V2-Kopie mit Rundenprüfsumme](#historische-rechenwerte-lokal-nachrechnen)
+   und die bytegleiche ursprüngliche ST-Profildatei verwenden. Voraussetzung:
+   separat bestätigter Abschluss des damaligen Versuchs einschließlich
+   Adapterschluss, Sperrfreigabe und Exit 0. Je Datei höchstens 64 KiB.
+   Keine Revisions- oder Grafikpaketbelege entfernen. Solche Verläufe und
+   der Rückmeldevergleich sind in diesem Modus nicht unterstützt.
+4. Optional `--rust-vergleich` ergänzen. Das verlangt nach dem Python-Lauf
+   einen [zweiten privaten Lauf mit Rust](RUST.md#ton-auf-historischen-eingängen).
+   Kein Ersatzlauf bei fehlender Bibliothek oder Fehler. `--rust-scan`
+   bleibt eine Option für Grafikpakete.
+5. Nur die vollständige Ausgabe mit abschließendem TON-STOP und Exit 0
+   verwenden. Alle Prüf- und Vergleichsfehler einschließlich einer
+   ST-Abweichung führen hier zu Exit 1, Aufruffehler zu Exit 2.
+   Fehlerprobe: statt der V2-Kopie `examples/mischprofil.verlauf.txt`
+   angeben. Erwartet: Exit 1, keine TON-Zeilen. Betriebsdaten privat halten.
+
+Offline-Test: `python3 -B -m unittest tests.monitoring.test_ton_replay`.
+
 ### Eingänge für eine getrennte SFC-Probe verwenden
 
 Mit [`sfc_profile.py --verlauf ST-PROFIL VERLAUF`](SFC.md#historische-eingänge-mit-einer-schrittkette-erproben)

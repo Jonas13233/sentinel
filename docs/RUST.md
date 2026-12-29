@@ -2330,6 +2330,46 @@ kleine Schrittkette war auch der kombinierte Rust-Weg langsamer als der
 kombinierte Python-Weg. Das Erzwingen des nativen ST-Kerns gilt nur im
 Vergleich. Keine Pi-, Bus- oder Echtzeitmessung.
 
+## TON auf historischen Eingängen
+
+Die [getrennte Einschaltprobe](PROFIBUS.md#einschaltverzögerung-mit-historischen-eingängen-prüfen)
+nutzt den gemeinsamen `Runtime.scan()`. Bei `--rust-vergleich` durchläuft
+die Folge nach dem Python-Kern einen frischen Kern mit dem vorhandenen
+`sentinel_blocks_scan_v1` aus [scan_blocks.rs](../rust/scan_blocks.rs).
+Nur dieser Offline-Vergleich erzwingt die Auswahl unterhalb der normalen
+Größenschwelle. Die ursprüngliche ST-Nachrechnung bleibt Python. Keine
+Änderung an ABI, Einsatzschwellen oder Buspfaden.
+
+[ton_replay.py](../sentinel/monitoring/ton_replay.py) prüft in Python
+den kompilierten Einzeltimer, die expliziten Kanäle und den tatsächlichen
+Zustand beider Laufzeitobjekte. Die Referenz verwendet den ersten hohen
+Abtastzeitpunkt, vergleicht Nanosekunden mit PT und begrenzt ET auf volle
+Millisekunden bis PT. Sie verwendet weder den Python-FB noch den
+Rust-Timer zur Sollberechnung, aber denselben kompilierten PT-Wert.
+Deshalb prüfen Tests auch feste Erwartungswerte für 0 ms, 60 ms,
+1 s und 86 400 s. Zusätzlich pro Bild: Startzeit, Scananzahl,
+Timerzustand und gehaltene E/A. Abschließend: STOP, letzter Eingang,
+Nullausgänge und zurückgesetzter Timer. Ein nachgeholter STOP macht
+einen abgebrochenen Lauf nicht gültig.
+
+Nach lokalem Bibliotheksbau:
+`MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B -m benchmarks.bench_ton_replay`.
+Identische, bereits geprüfte Eingänge und Startzeiten. Je ein kompletter
+Timerlauf einschließlich optionaler Bindung, Eingangsübernahme, aller
+Scans, Gegenprüfung, Ausgabewörter und STOP. Ohne Dateilesen, ST-Vorphase,
+Projektaufbau, Bibliotheksladen und Berichtstext. Median aus vier Blöcken
+je Variante, Reihenfolge Python/Rust/Rust/Python zweimal. Je Block 200
+Beispiel- oder 20 lange Folgen (39 ms vorgegebener Abstand, IN 0/1/1/1).
+
+| Bilder | Python, µs je Folge | Rust erzwungen, µs je Folge |
+| ---: | ---: | ---: |
+| 5 | 65,04 | 99,15 |
+| 256 | 1 855,18 | 2 728,52 |
+
+Für einen einzelnen Timer war Rust hier in beiden Fällen langsamer.
+Der CLI-Vergleich führt beide Läufe aus, er ist keine Beschleunigung.
+Lokaler x86-64-Vergleich, kein Nachweis für Pi, Bus oder Echtzeit.
+
 ## SFC-Schritttabelle
 
 Im [SFC-Simulatorprofil V5](SFC.md) hat ein Schritt höchstens eine Aktion

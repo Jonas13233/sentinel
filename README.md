@@ -1033,6 +1033,11 @@ Nachkommastellen; der Bereich ist 0 bis 86 400 000 ms einschließlich
 den aktuellen Pegel des Zähleingangs ins Flankengedächtnis: Bleibt der
 Eingang danach hoch, zählt das nicht als neue Flanke.
 
+Für eine [TON-Probe mit historischen Mischprofil-Eingängen](docs/PROFIBUS.md#einschaltverzögerung-mit-historischen-eingängen-prüfen)
+gibt es `profile_replay.py --ton`: Im Beispiel erreicht die Einschaltzeit
+genau bei +150 ms den Sollwert von 60 ms. Die Probe ändert weder den
+ST-Export noch den Busbetrieb.
+
 Alle Bausteine eines Scans verwenden denselben `now_ns`-Zeitpunkt. Timer
 werden nur im Scan ausgewertet; `.ET` zeigt ganze abgelaufene Millisekunden,
 nach unten gerundet und auf `PT` begrenzt. BOOL-Werte und FB-Zustände bleiben

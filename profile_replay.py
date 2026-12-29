@@ -445,6 +445,10 @@ def main(argv=None):
                           help=f"{language}-Ordner mit Projekt, Kanaldatei und exportiertem Mischprofil")
     mode.add_argument("--revision", nargs=2, metavar=("SPRACHE", "SHA256"), action="append",
                       help="V2, KOP oder FUP und Sollhash der Originalrevision; nur Ziel-ST nachrechnen")
+    mode.add_argument("--ton", nargs=2, metavar=("PROJEKT", "KANALDATEI"), action="append",
+                      help="Direkten TON mit Eingängen und Zeiten einer bestätigten V2-Kopie prüfen")
+    parser.add_argument("--rust-vergleich", action="store_true",
+                        help="Nur mit --ton: dieselbe Probe zusätzlich mit dem Rust-Timer ausführen")
     parser.add_argument("--rust-scan", action="store_true", help="Kernwahl für Grafikpaket zusätzlich mit Rust")
     parser.add_argument("--runden-pruefsumme", action="store_true",
                         help="Nur Laufzeilen V2 mit passender Rundenprüfsumme akzeptieren")
@@ -457,12 +461,26 @@ def main(argv=None):
         parser.error("--revision einmal mit V2, KOP oder FUP und 64 kleinen Hexzeichen angeben.")
     if args.rueckmeldung and len(args.rueckmeldung) != 1:
         parser.error("--rueckmeldung nur einmal angeben.")
+    if args.ton and (len(args.ton) != 1 or args.rueckmeldung):
+        parser.error("--ton einmal mit Projekt und Kanaldatei, ohne --rueckmeldung verwenden.")
+    if args.rust_vergleich and not args.ton:
+        parser.error("--rust-vergleich erfordert --ton.")
     feedback = tuple(args.rueckmeldung[0]) if args.rueckmeldung else None
     if args.rust_scan and not args.language:
         parser.error("--rust-scan erfordert --kop-paket oder --fup-paket.")
     try:
         history = read_regular_file(args.verlauf, MAX_BYTES)
-        if args.revision:
+        if args.ton:
+            from sentinel.monitoring.ton_replay import compare
+
+            raw = read_regular_file(args.profil, MAX_BYTES)
+            checked = checked_inputs(raw, history)
+            source, mapping = (read_regular_file(path, MAX_BYTES) for path in args.ton[0])
+            probe = compare(source, mapping, checked, rust=args.rust_vergleich)
+            result = checked.summary
+            report = (result.report() + f"\nST-Mischprofil SHA-256: {sha256(raw).hexdigest()}"
+                      f"\nVerlaufsdatei SHA-256: {sha256(history).hexdigest()}\nST-STOP bestätigt.\n\n" + probe)
+        elif args.revision:
             binding, raw = _read_revision(args.profil, *args.revision[0])
             result = _replay(raw, history, require_checksum=True, feedback=feedback, capture=False, revision=binding)
             report = (binding.describe() + "\nRevisionsbeleg stimmt · nur Ziel-ST nachgerechnet.\n"

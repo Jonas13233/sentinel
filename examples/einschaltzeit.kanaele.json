@@ -1,0 +1,15 @@
+{
+  "format": "sentinel-profile-map",
+  "version": 1,
+  "project_sha256": "1574a5cbaad9515d57bbc9f003e0f00e83f4b10955caaa57ea2ddcf6ae79fea2",
+  "master": 0,
+  "stations": [
+    {"address": 5, "ident": 23},
+    {"address": 6, "ident": 23},
+    {"address": 7, "ident": 21}
+  ],
+  "links": [
+    {"symbol": "Start", "address": 7, "port": "I", "bit": 31},
+    {"symbol": "Lampe", "address": 6, "port": "Q", "bit": 15}
+  ]
+}
