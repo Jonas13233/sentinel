@@ -595,6 +595,39 @@ Die stärkere Prüfung kostete in den meisten Fällen Zeit. Aus einzelnen
 Abweichungen folgt keine garantierte Beschleunigung. Kein Pi-, Bus-
 oder Echtzeitnachweis.
 
+## Private Prüfkerne der Engineering-API
+
+Die [drei Mischprofilprüfungen](PROFIBUS.md#wann-ist-eine-vorschau-bestätigt)
+verwenden weiterhin die Python-Referenz, unabhängig von der Kernwahl des
+laufenden Simulators. Die HTTP-Anfrage kann keine Bibliothek auswählen.
+`Runtime.confirms_words` prüft auf Wunsch auch die Anzahl übernommener
+RUN-Scans. Diese Zahl bleibt beim STOP erhalten. `dp_profile.private_preview`
+prüft den Abschluss anhand der tatsächlich in Python gehaltenen Wörter
+und der STOP-Generation. Eine zusätzliche Rust-Funktion könnte weder diese
+Python-Objekte noch den späteren Moduswechsel im Host bestätigen.
+Keine Änderung im zyklischen `Runtime.scan()` und keine neue ABI.
+
+Aufwand der zusätzlichen Prüfung, lokal Linux x86-64, CPU 3, Python 3.14.10.
+Verglichen wurden die unveränderten Module aus `f56090c` und die neue
+Fassung mit denselben vorbereiteten HTTP-Anfragen. Pro Messung:
+`test_engineering.MemoryHandler` mit frischem `GuardedServer` aus
+`test_runner_preview_service`, einschließlich JSON, Kompilierung, aller
+Scans mit Datenübergabe, STOP, Auslesen und Vergleich des Antwortkörpers.
+16 Aufwärmanfragen vor je 128 gemessenen Anfragen pro Route, ABBA dreimal,
+Median von sechs Blockmitteln je Fassung. Beispielprofil
+`mischprofil.shadow.json` mit `S5:0000 S6:0100 S7:01000080`; Vorschau
+und Probe mit `symbolik.json` und `mischprofil.kanaele.json`, bei der Probe
+`Start` aktiv. Alle Dateien aus `examples/`.
+
+| Speicher-HTTP | vorher → jetzt µs je Anfrage |
+|---|---:|
+| Profilprüfung | 158,77 → 198,00 |
+| V2-Vorschau | 259,90 → 284,18 |
+| Signalprobe | 278,92 → 326,09 |
+
+Alle drei Prüfungen waren langsamer. Das ist keine Messung der Zykluszeit
+oder des Netzwerks und kein Pi-, Bus- oder Echtzeitnachweis.
+
 ## Grafische Quellen mit dem RAM-Ziel vergleichen
 
 Bei [`kop-vergleichen` und `fup-vergleichen`](PROFIBUS.md#kop-und-fup-mit-dem-ram-ziel-vergleichen)

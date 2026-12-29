@@ -144,7 +144,7 @@ class StopProof(unittest.TestCase):
             "empty": lambda c: setattr(c.core, "station_words", lambda: ()),
             "order": lambda c: setattr(c.core, "_addresses", (2, 1, 3)),
             "duplicate": lambda c: setattr(c.core, "station_words", lambda: ((1, 0, 0),) * 3),
-            "truthy": lambda c: setattr(c.core, "confirms_words", lambda: 1),
+            "truthy": lambda c: setattr(c.core, "confirms_words", lambda **kwargs: 1),
         }
         for fault, inject in faults.items():
             with self.subTest(fault=fault), attempt() as c:

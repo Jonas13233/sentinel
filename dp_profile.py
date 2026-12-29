@@ -1,5 +1,6 @@
 """Gemischtes ET-200L-Prüfprofil: vollständige Beispielrunde ohne Buszugriff prüfen."""
 
+from contextlib import contextmanager
 import re
 import sys
 from threading import RLock
@@ -180,9 +181,27 @@ class ProfileScan:
                 raise primary from failure
             raise
 
-    def confirms_image(self, inputs, outputs):
+    def preview_image(self, replies, *, index=0):
+        """Ein Bild eines frischen, privaten Engineering-Prüflaufs übernehmen."""
+        # Die Vergleichswerte aus den ursprünglichen Bytes bilden, nicht aus
+        # dem Decoder-Ergebnis. Auch der erste Scan darf keine Daten verleihen.
+        expected = {a: int.from_bytes(data, "little") for a, data in replies.items()}
+        sample = self.evaluate(replies.copy(), now_ns=index, with_inputs=True)
+        if type(sample) is not tuple or len(sample) != 2:
+            raise ScanError("Unvollständige Beispielrunde.")
+        actual, result = sample
+        if (type(actual) is not dict or actual != expected
+                or self.confirms_image(actual, result, scans=index + 1) is not True
+                or self._ended is not False or self.mode != "RUN"
+                or type(self.stop_generation) is not int or self.stop_generation != 0):
+            raise ScanError("Prozessabbild der Beispielrunde nicht bestätigt.")
+        return result.copy()
+
+    def confirms_image(self, inputs, outputs, *, scans=None):
         """Beim Offline-Vergleich auch die gehaltenen Wörter reiner E-Stationen prüfen."""
-        if type(outputs) is not dict or any(type(a) is not int for a in outputs):
+        if (type(outputs) is not dict
+                or any(type(a) is not int or type(q) is not int or not 0 <= q <= 65535
+                       for a, q in outputs.items())):
             return False
         full = outputs.copy()
         for address, layout in self.plan.stations:
@@ -190,12 +209,13 @@ class ProfileScan:
                 if address in full:
                     return False
                 full[address] = 0
-        return (self._core.confirms_words(inputs=inputs, outputs=full) is True
+        return (self._core.confirms_words(inputs=inputs, outputs=full, scans=scans) is True
                 and self._core.addresses == self.plan.addresses)
 
-    def stopped_at_zero(self, generation):
+    def stopped_at_zero(self, generation, *, inputs=None, scans=None):
         """Genau ein STOP seit der Bezugsmarke, kein physischer AUS-Nachweis."""
-        if type(generation) is not int or generation < 0 or self._core.confirms_words() is not True:
+        if (type(generation) is not int or generation < 0
+                or self._core.confirms_words(inputs=inputs, scans=scans) is not True):
             return False
         current = self.stop_generation
         return (type(current) is int and current == generation + 1 and self._ended is True
@@ -236,6 +256,37 @@ def _inputs(args, plan):
     return replies
 
 
+@contextmanager
+def private_preview(scan, replies, *, scans=1, source=None, inputs=None):
+    """Erst nach bestätigtem STOP aller verwendeten Prüfkerne ein Ergebnis freigeben."""
+    addresses = source.addresses if source is not None else None
+    plan = scan.plan
+    # STOP löscht Q, nicht das letzte tatsächlich übernommene Eingangsbild.
+    expected = {a: int.from_bytes(data, "little") for a, data in replies.items()}
+    try:
+        try:
+            for core in (scan,) if source is None else (source, scan):
+                if core.mode != "STOP" or type(core.stop_generation) is not int or core.stop_generation != 0:
+                    raise ScanError("Kein frischer Prüfkern.")
+            yield
+        finally:
+            # Ein Fehler des ersten STOP darf den zweiten niemals überspringen.
+            try:
+                if source is not None:
+                    stop_private(source.set_mode, "STOP")
+            finally:
+                stop_private(scan.stop)
+        if scan.stopped_at_zero(0, inputs=expected, scans=scans) is not True or scan.plan is not plan:
+            raise ScanError("Ziel-STOP nicht bestätigt.")
+        if source is not None and (source.confirms_words(inputs=inputs, scans=1) is not True
+                                   or source.mode != "STOP" or source.addresses != addresses
+                                   or type(source.stop_generation) is not int or source.stop_generation != 1):
+            raise ScanError("Quell-STOP nicht bestätigt.")
+    except (RuntimeError, ValueError, TypeError, LookupError, OSError, ArithmeticError, AttributeError) as exc:
+        # Keine internen Ausnahmen, Eingaben oder Teilergebnisse im HTTP-Fehler.
+        raise ValueError("Prüfabbild oder abschließender STOP nicht bestätigt. Kein Ergebnis.") from exc
+
+
 def check_request(body):
     """Zwei rein rechnerische Abbildungen für den Profil-Editor; keine laufende SPS."""
     data = parse_project_json(body.decode("utf-8"))
@@ -243,23 +294,19 @@ def check_request(body):
             or type(data["profile"]) is not str or type(data["inputs"]) is not list):
         raise ValueError("Profiltext und vollständige Eingangsfolge erforderlich.")
     scan = ProfileScan(data["profile"].encode("utf-8"))
-    try:
-        plan = scan.plan
-        args = data["inputs"]
-        if len(args) != len(plan.stations) or any(type(arg) is not str for arg in args):
-            raise ValueError("Eine Eingangsangabe je Station erforderlich.")
-        replies = _inputs(args, plan)
-        plan.words(replies)  # Vor dem ersten Scan auf Vollständigkeit und Länge prüfen.
-        zero = scan.evaluate(_inputs([], plan), now_ns=0)
-        result = scan.evaluate(replies, now_ns=1)
+    plan = scan.plan
+    args = data["inputs"]
+    if len(args) != len(plan.stations) or any(type(arg) is not str for arg in args):
+        raise ValueError("Eine Eingangsangabe je Station erforderlich.")
+    replies = _inputs(args, plan)
+    plan.words(replies.copy())  # Vor dem ersten Scan auf Vollständigkeit und Länge prüfen.
+    with private_preview(scan, replies, scans=2):
+        zero = scan.preview_image(_inputs([], plan))
+        result = scan.preview_image(replies, index=1)
         return {"master": plan.master, "stations": [
             {"address": a, "ident": layout.ident, "input": replies[a].hex(),
              "computed": result.get(a), "at_zero": zero.get(a)}
             for a, layout in plan.stations]}
-    except ScanError as exc:
-        raise ValueError("Die Beispielrunde konnte nicht ausgewertet werden.") from exc
-    finally:
-        scan.stop()
 
 
 def stop_private(reset, *args):

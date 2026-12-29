@@ -12,6 +12,7 @@ import subprocess
 import unittest
 from unittest.mock import patch
 
+from dp_profile import ProfileScan
 import dp_runner
 import profile_map
 from live_service import LiveHandler
@@ -268,6 +269,208 @@ class RunnerPreviewServiceTest(unittest.TestCase):
                 answer = self.request(path=PROBE, raw=encoded(data), status=400)
                 self.assertNotIn("intern", answer["error"])
                 self.assertEqual((job.runtime.mode, job.scan.mode), ("STOP", "STOP"))
+
+    def _private_requests(self, *, zero=False):
+        data = self._probe()
+        inputs = ["S5:0000", "S6:0000", "S7:00000000"] if zero else self.inputs
+        return {PROFILE: encoded(dict(profile=self.profile, inputs=inputs)),
+                MAPPING: encoded(dict(source=data["source"], mapping=data["mapping"])),
+                PROBE: encoded(dict(data, active=[] if zero else ["Start"]))}
+
+    def _rejected(self, path, raw):
+        reply = self.request(path=path, raw=raw, status=400)
+        self.assertEqual(reply, {"error": "Prüfabbild oder abschließender STOP nicht bestätigt. Kein Ergebnis."})
+
+    def test_preview_incomplete_or_damaged_stop_never_releases_rows(self):
+        stop = ProfileScan.stop
+        for path, raw in self._private_requests().items():
+            for fault in ("missing", "extra", "mode", "restart", "ended", "count", "generation",
+                          "input", "output", "input_only", "extra_key", "duplicate", "exception"):
+                def damaged(scan):
+                    core = scan._core
+                    if fault == "missing":
+                        return
+                    stop(scan)
+                    if fault == "extra":
+                        stop(scan)
+                    elif fault == "mode":
+                        core.set_mode("RUN")
+                    elif fault == "restart":
+                        core.set_mode("RUN")
+                        core.set_mode("STOP")
+                    elif fault == "ended":
+                        scan._ended = False
+                    elif fault == "count":
+                        core._scan_seq = True
+                    elif fault == "generation":
+                        core._stop_generation = True
+                    elif fault == "input":
+                        core._inputs[5] ^= 1
+                    elif fault == "output":
+                        core._outputs[6] = 1
+                    elif fault == "input_only":
+                        core._outputs[7] = 1
+                    elif fault == "extra_key":
+                        core._inputs[99] = 0
+                    elif fault == "duplicate":
+                        rows = core.station_words()
+                        core.station_words = lambda: (rows[0], rows[0], rows[2])
+                    elif fault == "exception":
+                        raise OSError("intern")
+
+                with self.subTest(path=path, fault=fault), patch.object(ProfileScan, "stop", damaged):
+                    self._rejected(path, raw)
+
+    def test_preview_checks_each_held_and_returned_image_before_next_scan(self):
+        evaluate = ProfileScan.evaluate
+        for path, raw in self._private_requests().items():
+            for index in range(2 if path == PROFILE else 1):
+                for fault in ("restart", "extra", "input", "missing", "output", "bool", "hidden",
+                              "oversize", "negative", "stale", "partial", "alias", "ended"):
+                    attempts = []
+
+                    def damaged(scan, replies, **options):
+                        attempts.append(options["now_ns"])
+                        if attempts[-1] != index:
+                            return evaluate(scan, replies, **options)
+                        if fault == "alias":
+                            replies[5] = b"\x01\x00"
+                        actual, result = evaluate(scan, replies, **options)
+                        core = scan._core
+                        if fault == "restart":
+                            core.set_mode("STOP")
+                            core.set_mode("RUN")
+                        elif fault == "extra":
+                            core._outputs[99] = 1
+                        elif fault == "input":
+                            core._inputs[5] = False
+                        elif fault == "missing":
+                            core._inputs = None
+                        elif fault == "output":
+                            core._outputs[6] ^= 2
+                        elif fault == "bool":
+                            result[5] = False
+                        elif fault == "hidden":
+                            result[7] = 0
+                        elif fault in ("oversize", "negative"):
+                            core._outputs[6] = result[6] = 65536 if fault == "oversize" else -1
+                        elif fault == "stale":
+                            actual[7] ^= 1
+                        elif fault == "partial":
+                            return (actual,)
+                        elif fault == "ended":
+                            scan._ended = True
+                        return actual, result
+
+                    with self.subTest(path=path, index=index, fault=fault), \
+                            patch.object(ProfileScan, "evaluate", damaged):
+                        self._rejected(path, raw)
+                        self.assertEqual(attempts, list(range(index + 1)))
+
+    def test_identical_zero_words_do_not_prove_a_scan(self):
+        scan = Runtime.scan
+        for path, raw in self._private_requests(zero=True).items():
+            for position in range(1 if path == MAPPING else 2):
+                for fault in ("skip", "double", "lost_inputs"):
+                    calls = []
+
+                    def damaged(core, *args, **kwargs):
+                        calls.append(core)
+                        if len(calls) == position + 1:
+                            if fault == "skip":
+                                return core._outputs.copy()
+                            if fault == "double":
+                                scan(core, *args, **kwargs)
+                            if fault == "lost_inputs":
+                                result = scan(core, *args, **kwargs)
+                                core._inputs = None
+                                return result
+                        return scan(core, *args, **kwargs)
+
+                    with self.subTest(path=path, position=position, fault=fault), patch.object(Runtime, "scan", damaged):
+                        self._rejected(path, raw)
+                        self.assertEqual(len(calls), position + 1)
+                        self.assertTrue(all(c.mode == "STOP" for c in calls))
+
+    def test_probe_source_damage_or_reset_error_always_stops_target(self):
+        data = dict(self._probe(), active=["Start"])
+        for fault in ("missing", "extra", "restart", "held", "alias", "unmapped", "bool", "stop_input",
+                      "stop_output", "exception", "stop_before_run", "during_target"):
+            job = profile_map._verified(data["source"].encode(), data["mapping"].encode())
+            core, target = job.runtime, job.scan
+            mode, scan, evaluate = core.set_mode, core.scan, target.evaluate
+            calls = []
+
+            def change(value, **options):
+                if value == "STOP" and fault == "missing":
+                    return
+                if value == "RUN" and fault == "stop_before_run":
+                    mode("STOP")
+                mode(value, **options)
+                if value == "STOP":
+                    if fault == "extra":
+                        mode("STOP")
+                    elif fault == "stop_input":
+                        core._inputs[5] ^= 1
+                    elif fault == "stop_output":
+                        core._outputs[5] = 1
+                    elif fault == "exception":
+                        raise RuntimeError("intern")
+
+            def calculate(image, **options):
+                calls.append("source")
+                if fault == "alias":
+                    image[5] |= 2
+                result = scan(image, **options)
+                if fault == "restart":
+                    mode("STOP")
+                    mode("RUN")
+                elif fault == "held":
+                    core._outputs[5] = 0
+                elif fault == "unmapped":
+                    core._outputs[5] = result[5] = 3
+                elif fault == "bool":
+                    result[5] = True
+                return result
+
+            def compare(*args, **kwargs):
+                calls.append("target")
+                if fault == "during_target":
+                    core._outputs[5] = 0
+                return evaluate(*args, **kwargs)
+
+            with self.subTest(fault=fault), patch.object(profile_map, "_verified", return_value=job), \
+                    patch.object(core, "set_mode", change), patch.object(core, "scan", calculate), \
+                    patch.object(target, "evaluate", compare):
+                self._rejected(PROBE, encoded(data))
+                self.assertTrue(target.stopped_at_zero(0))
+                if fault == "stop_before_run":
+                    self.assertEqual(calls, [])
+                if fault == "exception":
+                    self.assertEqual(calls, ["source", "target"])
+
+    def test_interrupt_in_either_private_stop_retries_only_reset(self):
+        mode = Runtime.set_mode
+        for path, raw in self._private_requests().items():
+            for source in ([True, False] if path == PROBE else [False]):
+                attempts = []
+
+                def change(core, value, **options):
+                    if value == "STOP":
+                        first = core not in attempts
+                        attempts.append(core)
+                        if first and (core.addresses == (5,)) == source:
+                            raise KeyboardInterrupt
+                    mode(core, value, **options)
+
+                with self.subTest(path=path, source=source), patch.object(Runtime, "set_mode", change):
+                    with self.assertRaises(KeyboardInterrupt):
+                        self.request(path=path, raw=raw, status=200)
+                    self.assertEqual(len(attempts), 3 if path == PROBE else 2)
+                    self.assertEqual(len(set(attempts)), 2 if path == PROBE else 1)
+                    for core in attempts:
+                        self.assertEqual((core.mode, core.stop_generation), ("STOP", 1))
+                        self.assertTrue(core.confirms_words(scans=2 if path == PROFILE else 1))
 
     def test_static_profile_usage_without_scan_or_service_state(self):
         doc = json.loads(self.profile)

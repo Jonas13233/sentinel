@@ -107,6 +107,30 @@ Kern zwei zustandslose Scans aus. Die Antwort enthält `master` und
 Eingängen beide `null`). Keine Speicherung, keine Bedienroute und kein
 Zugriff auf den Laufzustand des Simulators. Fehler ergeben keinen Teilbericht.
 
+### Wann ist eine Vorschau bestätigt?
+
+Für die Profilprüfung (`/api/profile-check`), die V2-Vorschau
+(`/api/profile-map-preview`) und die Signalprobe (`/api/profile-map-probe`)
+verwendet der Simulator private Prüfkerne. Die Profilprüfung rechnet erst
+mit Nulleingängen und dann mit den gewählten Eingängen, auch wenn beide
+Bilder gleich sind. Die Vorschau rechnet einmal mit Nulleingängen, die
+Signalprobe einmal je Kern mit den gewählten Symbolen.
+
+Jede Runde muss tatsächlich übernommen sein. Der Server vergleicht die
+Eingänge mit den vorgegebenen Bytes und die berechneten Ausgänge mit den
+im Kern gehaltenen Wörtern. Bei der Signalprobe dürfen auch in der Quelle
+keine zusätzlichen, nicht zugeordneten Ausgänge aktiv sein. Vor der Antwort
+muss jeder verwendete Kern genau einmal in STOP gegangen sein: alle QW
+sind jetzt null, die letzten IW bleiben erhalten. Die Antwort zeigt die
+**Berechnung vor STOP**, nicht die genullten Ausgänge danach.
+
+Fehlt die Bestätigung, antwortet der Server mit HTTP 400 ohne Teilergebnis.
+Bei einem Abbruch kann die Antwort ganz ausbleiben. Es gibt keinen
+automatischen Ersatzscan. Auch ein bestätigter STOP betrifft nur den
+jeweiligen Prüfkern, weder die laufende Simulation noch physische Stationen.
+
+Offline-Test ohne Listener: `python3 -B -m unittest test_runner_preview_service`.
+
 ### Kanalbelegung im ST prüfen
 
 Im geladenen Beispiel **Kanalbelegung am Simulatorserver prüfen** wählen

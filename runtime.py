@@ -1612,7 +1612,7 @@ class Runtime:
         return tuple((address, self._inputs[address], self._outputs[address])
                      for address in self._addresses)
 
-    def confirms_words(self, *, inputs=None, outputs=None):
+    def confirms_words(self, *, inputs=None, outputs=None, scans=None):
         """Geordnete Kopie prüfen; ohne IW-Vorgabe nur Form, ohne Q-Vorgabe überall 0."""
         for image in (inputs, outputs):
             if image is not None and (type(image) is not dict or len(image) != len(self._addresses)
@@ -1640,7 +1640,10 @@ class Runtime:
                     or (inputs is not None and iw != inputs.get(address))
                     or qw != (0 if outputs is None else outputs.get(address))):
                 return False
-        return True
+        # Identische Werte allein belegen keinen neuen RUN-Scan. Der Zähler
+        # steigt erst bei der Übernahme und bleibt auch nach STOP erhalten.
+        return scans is None or (type(scans) is int and type(self._scan_seq) is int
+                                 and self._scan_seq == scans)
 
     @property
     def scan_error(self) -> str | None:

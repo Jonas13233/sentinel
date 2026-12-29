@@ -432,18 +432,14 @@ def preview_request(body):
     """Zwei unveränderte UTF-8-Dateitexte, keine Pfade, keine Dateizugriffe."""
     _, job = _request(body, "source mapping")
     scan, review = job.scan, job.review
-    try:
-        zeros = {a: bytes(layout.input_bytes) for a, layout in scan.plan.stations}
-        result = scan.evaluate(zeros, now_ns=0)
+    zeros = {a: bytes(layout.input_bytes) for a, layout in scan.plan.stations}
+    with profile.private_preview(scan, zeros):
+        result = scan.preview_image(zeros)
         words = [result.get(a) for a in scan.plan.addresses]
         # Separater Abgleich, damit die bestehende CLI-Prüfsumme unverändert bleibt.
         binding = b"sentinel-profile-zero-v1\n" + review.encode("ascii") + b"\n" + canonical_json(words)
         return {"target": job.raw.decode("utf-8"), "review": review,
                 "at_zero": words, "zero_sha256": _digest(binding)}
-    except ScanError as exc:
-        raise ValueError("Nullbild des Mischprofils konnte nicht berechnet werden.") from exc
-    finally:
-        scan.stop()
 
 
 def probe_request(body):
@@ -465,24 +461,29 @@ def probe_request(body):
             inputs[key[0]] |= key[2]
             words[address] |= mask
     replies = {a: words[a].to_bytes(layout.input_bytes, "little") for a, layout in target.plan.stations}
-    try:
-        source.set_mode("RUN")
-        reference = source.scan(inputs, now_ns=0)
+    with profile.private_preview(target, replies, source=source, inputs=inputs):
+        source.set_mode("RUN", expected_stop_generation=0)
+        reference = source.scan(inputs.copy(), now_ns=0)
+        if (type(reference) is not dict or source.mode != "RUN"
+                or source.confirms_words(inputs=inputs, outputs=reference, scans=1) is not True
+                or type(source.stop_generation) is not int or source.stop_generation != 0):
+            raise ScanError("Quellabbild nicht bestätigt.")
+        mapped = dict.fromkeys(source.addresses, 0)
         expected = {a: 0 for a, layout in target.plan.stations if layout.output_bytes}
         for (station, port, source_mask), (address, _, mask) in job.mapped.items():
             if port == "Q" and reference[station] & source_mask:
+                mapped[station] |= source_mask
                 expected[address] |= mask
-        actual, result = target.evaluate(replies, now_ns=0, with_inputs=True)
-        if source.mode != "RUN" or target.mode != "RUN" or actual != words or result != expected:
-            raise ValueError("Signalprobe nicht bestätigt: Quell- und Zielabbild prüfen.")
+        if not _same_words(reference, mapped):
+            raise ScanError("Nicht zugeordnete Quellausgänge.")
+        result = target.preview_image(replies)
+        if (not _same_words(result, expected)
+                or source.confirms_words(inputs=inputs, outputs=mapped, scans=1) is not True
+                or source.mode != "RUN" or type(source.stop_generation) is not int or source.stop_generation != 0):
+            raise ScanError("Signalprobe nicht bestätigt.")
         rows = [[a, replies[a].hex(), result.get(a)] for a in target.plan.addresses]
         binding = b"sentinel-profile-probe-v1\n" + canonical_json([job.review, active, rows])
         return {"stations": rows, "sample_sha256": _digest(binding)}
-    except ScanError as exc:
-        raise ValueError("Signalprobe fehlgeschlagen. Kein Ergebnis.") from exc
-    finally:
-        source.set_mode("STOP")
-        target.stop()
 
 
 def _export(directory, raw):

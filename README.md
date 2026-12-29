@@ -636,6 +636,8 @@ die separate Prüfung von Zieltext und Nullbild. Danach lässt sich per
 z. B. Start ein- und ausschalten und die Berechnung von Lampe in Quelle und
 Ziel vergleichen. Das ist keine Bedienung der Stationen. Weder der laufende
 Simulator noch das direkte ST im Mischprofil werden dadurch ersetzt.
+Die [Prüfergebnisse](PROFIBUS.md#wann-ist-eine-vorschau-bestätigt) erscheinen
+erst nach bestätigter Scanübernahme und STOP der privaten Prüfkerne.
 Nach der Vorprüfung kann der Browser [alle drei Dateien als V2-Paket
 herunterladen](PROFIBUS.md#v2-paket-im-engineering-herunterladen).
 Die STOP-Konsole liest die einzelne Revision erst auf ausdrücklichen
