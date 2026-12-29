@@ -207,10 +207,15 @@
     text.disabled = false;
     text.addEventListener("input", reset);
     remove.addEventListener("click", () => { text.value = ""; reset(); text.focus(); });
+    function matches(context) {
+      const now = snapshot();
+      return now.profile === context.profile && now.proof === context.proof &&
+        now.expected === context.expected && now.revisionFile === context.revisionFile;
+    }
     function refresh(field) {
       if (!current) return;
       try {
-        if (current.source !== text.value || current.profile !== snapshot().profile
+        if (current.source !== text.value || !matches(current.context)
             || !input.value || !output.value || !round.value) return reset();
         // Kein automatisches Übertragen einer Paarung auf ein anderes Ziel.
         if (current.contacts.length) {
@@ -232,13 +237,13 @@
       reset();
       const id = generation, source = text.value;
       try {
-        const context = snapshot(), {profile} = context;
+        const context = snapshot();
         status.textContent = "Verlauf wird lokal geprüft …";
         status.focus();
         load.disabled = true;
         const history = await resolve(source, context);
         if (id !== generation) return;
-        if (text.value !== source || profile !== snapshot().profile) return reset();
+        if (text.value !== source || !matches(context)) return reset();
         const { receipt, samples, span, deltas } = history;
         const inputs = channels(history, "input", input), outputs = channels(history, "output", output);
         samples.forEach((s, i) => round.append(option(i, "#" + (i + 1) + " · +" + ms(s.ns) + " ms")));
@@ -254,7 +259,7 @@
           contact.value = "-";
           feedback.hidden = false;
         }
-        current = { ...history, inputs, outputs, source, profile, contacts, output: output.value, contact: contact.value };
+        current = { ...history, inputs, outputs, source, context, contacts, output: output.value, contact: contact.value };
         draw();
         status.textContent = "Lauf-ID der Kopie: " + receipt.run + " · " + samples.length +
           (samples.length === 1 ? " Runde" : " Runden") +

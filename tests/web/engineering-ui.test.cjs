@@ -3751,18 +3751,18 @@ test("KOP-Kanaldatei: bei Planwechsel sperren und nach Wiederherstellung auf Ter
   assert.deepEqual(requests,[]);
 });
 
-async function openV2Mapping(panel) {
+async function openV2Mapping(panel, options = {}) {
   const {field, pick, requests} = panel;
   const sha = text => require("node:crypto").createHash("sha256").update(text).digest("hex");
-  const source = readFileSync(join(__dirname, "../..","examples","symbolik.json"), "utf8");
-  const mapping = readFileSync(join(__dirname, "../..","examples","mischprofil.kanaele.json"), "utf8");
+  const source = options.project ?? readFileSync(join(__dirname, "../..","examples","symbolik.json"), "utf8");
+  const mapping = options.mapping ?? readFileSync(join(__dirname, "../..","examples","mischprofil.kanaele.json"), "utf8");
   await pick("source", source);
   await pick("file", mapping);
   field("check").click();
   const request = requests.at(-1);
   assert.equal(request.url, "/api/profile-map-preview");
   assert.deepEqual(JSON.parse(request.options.body), {source,mapping});
-  const target = JSON.stringify({format:"sentinel-dp-shadow", master:0, program:"S6.Q15 := S7.I31;\n",
+  const target = JSON.stringify({format:"sentinel-dp-shadow", master:0, program:options.program ?? "S6.Q15 := S7.I31;\n",
     stations:JSON.parse(mapping).stations, version:1});
   const review = sha(["sentinel-profile-export-v1",sha(source),sha(mapping),sha(target)].join("\n"));
   const at_zero = [0,0,null], zero_sha256 = sha("sentinel-profile-zero-v1\n"+review+"\n"+JSON.stringify(at_zero));
@@ -4257,6 +4257,193 @@ async function openGraphicHistory(panel, record) {
   await pick("bundle-file",record.target);
   return {p,paste,show};
 }
+
+// Referenz unabhängig vom Browser-Erzeuger, einschließlich beider Belegzeilen.
+function revisionExample(language, options = {}) {
+  const v2 = language === "V2";
+  const record = graphicRecords.find(row => row.language === language.toLowerCase());
+  const sample = name => readFileSync(join(__dirname,"../..","examples",name),"utf8");
+  const project = options.project ?? (v2 ? sample("symbolik.json") : record.project);
+  const mapping = options.mapping ?? (v2 ? sample("mischprofil.kanaele.json") : record.mapping);
+  const target = options.target ?? (v2 ? JSON.stringify({format:"sentinel-dp-shadow", master:0,
+    program:"S6.Q15 := S7.I31;\n",stations:JSON.parse(mapping).stations,version:1}) : record.target);
+  const stem = language === "KOP" ? "kontaktplan" : "funktionsplan";
+  const source = v2 ? {"mischprofil.kanaele.json":mapping, "mischprofil.shadow.json":target, "projekt.json":project}
+    : {[stem+".json"]:project, [stem+".kanaele.json"]:mapping, "mischprofil.shadow.json":target};
+  const format = "sentinel-dp-" + (v2 ? "" : language.toLowerCase()+"-") + "package-revision";
+  const payload = {created_utc:"2026-03-01T18:17:12.123456Z",format,label:"Prüfung",number:256,
+    sha256:graphDigest(JSON.stringify(source)),source,version:1,...options.fields};
+  const original = JSON.stringify({checksum:graphDigest(JSON.stringify(payload)),...payload}, null, 2);
+  const raw = options.modify ? options.modify(original) : original;
+  const digest = graphDigest(raw);
+  const rows = v2 ? [0,1,0].map((bit,i) => "#"+(i+1)+" +"+i*40+".000000 ms · S5 IW=0 berechnet=0 · S6 IW=0 berechnet="+
+    (options.constant ? 0 : bit*32768)+" · S7 IW="+(bit*2147483648)+" keine Ausgänge") : record.text.trim().split("\n").slice(1,-1);
+  const header = ["SENTINEL-MISCHLAUF 2","d".repeat(16),options.ram ?? "e".repeat(32),rows.length,
+    graphDigest(target),graphDigest(target)].join(" ");
+  const run = header + " " + graphDigest([header,...rows].join("\n"));
+  const prefix = ["SENTINEL-REVISIONSLAUF 1",language,"0256",digest,graphDigest(project),graphDigest(mapping)].join(" ");
+  const revision = prefix + " " + graphDigest(prefix+"\n"+run);
+  const file = Object.assign(new Blob([raw]),{name:"0256.sentinel-rev"});
+  return {file,digest,raw,rows,revision,run,text:[...rows,revision,run].join("\n")};
+}
+
+async function revisionPanel(language) {
+  const panel = await fupMappingPanel();
+  const {field,pick} = panel;
+  if (language === "V2") {
+    const answer = await openV2Mapping(panel);
+    assert.ok(field("past").hidden);
+    await answer();
+  } else {
+    await openGraphicHistory(panel,graphicRecords.find(row=>row.language===language.toLowerCase()));
+  }
+  assert.equal(field("past").hidden,false);
+  const p = key => field("past-"+key);
+  const edit = (name,value) => { p(name).value=value; p(name).dispatchEvent(new Event("input")); };
+  const show = async ({file,digest,text}) => {
+    await pick("past-revision",file);
+    edit("hash",digest);
+    edit("text",text);
+    assert.ok(!p("load").disabled);
+    p("load").click();
+    await flush();
+  };
+  return {...panel,p,change:edit,show};
+}
+
+test("Revisionslauf: ST, KOP, FUP nur lokal und bytegenau; Rückmeldung und Löschen",async()=>{
+  for (const language of ["V2","KOP","FUP"]) {
+    const {p,show,field,requests,files,edit} = await revisionPanel(language);
+    const example = revisionExample(language);
+    await show({...example,text:example.text.replaceAll("\n","\r\n")+"\r\n"});
+    assert.equal(p("view").hidden,false,p("status").textContent);
+    assert.match(p("status").textContent,new RegExp(language+" · Revision 0256"));
+    assert.match(p("status").textContent,/kein Abschlussnachweis.*nicht nachgerechnet/);
+    assert.equal(p("round").children.length,language==="V2" ? 3 : 6);
+    assert.match(p("sequences").textContent,language==="V2" ? /Start · 010\nLampe · 010/ :
+      language==="KOP" ? /Lampe · 010100/ : /Lampe · 011010/);
+    edit("past-contact","63");
+    p("next").click();
+    assert.equal(p("round").value,"1");
+    assert.match(p("values").textContent,/S7\.I31 = 1.*Nullvorgabe/);
+    assert.equal(requests.length,language==="V2" ? 1 : 0);
+    assert.deepEqual(files,[]);
+    p("clear").click();
+    assert.ok(p("view").hidden && !p("chart").children.length);
+    assert.equal(p("hash").value,"");
+    assert.equal(p("revision").files.length,0);
+    assert.equal(p("text").value,"");
+    assert.equal(field("review").hidden,language!=="V2");
+  }
+});
+
+test("Revisionslauf: keine Spur bei vertauschten Dateien, Prüfsummen, Zeiten oder Belegen",async()=>{
+  const {show,p,requests,browser} = await revisionPanel("V2");
+  const good = revisionExample("V2");
+  const {digest,text,run,revision,rows} = good;
+  const modified = options=>revisionExample("V2",options);
+  const project = readFileSync(join(__dirname,"../..","examples","symbolik.json"),"utf8");
+  const mapping = readFileSync(join(__dirname,"../..","examples","mischprofil.kanaele.json"),"utf8");
+  for (const bad of [{digest:""},{digest:digest.toUpperCase()},{digest:"a".repeat(64)},
+    {file:{name:"0256.sentinel-rev",size:524289}},{file:{name:"0001.sentinel-rev",size:12}},
+    {file:{name:"0256.sentinel-rev",size:2,arrayBuffer:async()=>new ArrayBuffer(1)}},
+    {file:{name:"0256.sentinel-rev",size:1,arrayBuffer:async()=>{throw Error("intern");}}},
+    {file:modified({fields:{label:"Andere"}}).file},
+    {text:text.replace("+40.", "+41.")},{text:text.replace("IW=0","IW=1")},
+    {text:[...rows,run].join("\n")},{text:[...rows,run,revision].join("\n")},
+    {text:text.replace("MISCHLAUF 2","MISCHLAUF 1")},{text:text.replace("0256","0000")},
+    {text:text.replace(" 0256 "," 0257 ")},{text:text.replace("REVISIONSLAUF 1","REVISIONSLAUF 2")},
+    {text:text+"\n\n"},{text:"x".repeat(65537)},modified({ram:"-"}),
+    modified({project:project+" "}), modified({mapping:mapping+"\n"}),modified({target:"{}"}),
+    modified({fields:{number:1}}),modified({fields:{created_utc:"2025-02-29T11:00:00Z"}}),
+    modified({fields:{label:"\u202e"}}),modified({fields:{foo:1}}),modified({fields:{sha256:digest}}),
+    modified({modify:s=>s.replace('"number": 256','"number": 256.0')}),
+    modified({modify:s=>s.replace('"version": 1','"version": 1,"version": 1')}),
+    modified({modify:s=>s.replace('"Prüfung"','"Falsche Prüfsumme"')})]) {
+    await show({...good,...bad});
+    assert.ok(p("view").hidden,p("status").textContent);
+    assert.equal(p("status").dataset.error,"true");
+    assert.equal(p("values").textContent,"");
+    assert.equal(p("chart").children.length,0);
+  }
+  browser.crypto={};
+  await show(good);
+  assert.match(p("status").textContent,/SHA-256 fehlt/);
+  assert.equal(requests.length,1);
+});
+
+test("Revisionslauf: kein Rückfall auf Grafikpaket bei begonnener Revisionsprüfung",async()=>{
+  const {show,p,change,pick,requests} = await revisionPanel("KOP");
+  const good = revisionExample("KOP");
+  await show(good);
+  assert.equal(p("view").hidden,false);
+  change("text",graphicRecords[0].text);
+  p("load").click();
+  await flush();
+  assert.ok(p("view").hidden);
+  p("forget").click();
+  p("load").click();
+  await flush();
+  assert.equal(p("view").hidden,false,p("status").textContent);
+  assert.doesNotMatch(p("status").textContent,/Revision/);
+  await pick("bundle-file",graphicRecords[0].target+" ");
+  await show(good);
+  assert.ok(p("view").hidden);
+  assert.match(p("status").textContent,/ST-Export/);
+  assert.deepEqual(requests,[]);
+});
+
+test("Revisionslauf: Wechsel während Datei- und Hashprüfung verwirft auch verspätete Ergebnisse",async()=>{
+  for (const action of ["file","hash","text","plan","clear","cancel","silent"]) {
+    const {p,show,pick,change,plan,notify,browser,field} = await revisionPanel("V2");
+    const example = revisionExample("V2");
+    let deliver;
+    const pending = {name:example.file.name,size:example.file.size,
+      arrayBuffer:()=>new Promise(resolve=>{deliver=()=>resolve(Buffer.from(example.raw));})};
+    await show({...example,file:pending});
+    assert.equal(typeof deliver,"function");
+    if (action==="file") await pick("past-revision",example.file);
+    if (action==="silent") p("hash").value = "";
+    if (action==="hash") change("hash","0".repeat(64));
+    if (action==="text") change("text","neu");
+    if (action==="plan") {plan.master=1; notify();}
+    if (action==="clear") p("clear").click();
+    if (action==="cancel") {browser.yes=false;await pick("source-kop",kopMapExample);}
+    deliver();
+    await flush();
+    assert.ok(p("view").hidden,action);
+    assert.doesNotMatch(p("status").textContent,/stimmen überein/);
+    if (action==="plan") assert.ok(field("past").hidden);
+  }
+});
+
+test("Revisionslauf: konstantes ST ohne Eingangssymbol zeigt den gewählten Stationskanal",async()=>{
+  const panel = await fupMappingPanel();
+  const {field,edit,pick} = panel;
+  const source = JSON.parse(readFileSync(join(__dirname,"../..","examples","symbolik.json"),"utf8"));
+  source.symbols = source.symbols.filter(s=>s.port==="Q");
+  source.program = "Lampe := FALSE;\n";
+  const project = JSON.stringify(source);
+  const map = JSON.parse(readFileSync(join(__dirname,"../..","examples","mischprofil.kanaele.json"),"utf8"));
+  map.project_sha256 = graphDigest(project);
+  map.links = map.links.filter(s=>s.port==="Q");
+  const mapping = JSON.stringify(map), program = "S6.Q15 := FALSE;\n";
+  await (await openV2Mapping(panel,{project,mapping,program}))();
+  const target = JSON.stringify({format:"sentinel-dp-shadow", master:0,program,stations:map.stations,version:1});
+  const sample = revisionExample("V2",{project,mapping,target,constant:true});
+  await pick("past-revision",sample.file);
+  const p = key=>field("past-"+key);
+  for (const [key,value] of [["hash",sample.digest],["text",sample.text]]) {
+    p(key).value=value;
+    p(key).dispatchEvent(new Event("input"));
+  }
+  p("load").click();
+  await flush();
+  assert.equal(p("view").hidden,false,p("status").textContent);
+  assert.equal(p("in").children.length,64);
+  edit("past-in","63");
+  assert.match(p("sequences").textContent,/S7\.I31 · ohne Quellsymbol · 010\nLampe · 000/);
+});
 
 test("Grafikverlauf: beide Originaldateien, Quellsymbole, Zeiten und Spuren ohne Anfrage", async () => {
   const panel = await fupMappingPanel();

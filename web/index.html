@@ -818,11 +818,25 @@ S5.Q0 := M.Aktiv;</code></pre>
             <p id="pm-bundle-status" role="status" aria-atomic="true" tabindex="-1"></p>
           </section>
           <section id="pm-past" hidden aria-labelledby="pm-past-title">
-            <strong id="pm-past-title">Historische Signalspuren · Grafikpaket</strong>
-            <p id="pm-past-hint">Oben den ST-Export wählen. Hier den ganzen Verlauf einfügen:
-              SENTINEL-GRAFIKPAKET, dann #1 bis SENTINEL-MISCHLAUF. Nur Kopien vollständig
-              abgeschlossener Versuche verwenden. Keine Neuberechnung oder physische Rückmeldung.</p>
-            <label for="pm-past-text">Paketzeile, Runden und Laufzeile</label>
+            <strong id="pm-past-title">Historische Signalspuren · Paketvergleich</strong>
+            <p id="pm-past-hint">Für einen Revisionslauf die Originaldatei wählen und den vorab
+              notierten Sollwert einfügen. Ab #1 alle Runden, SENTINEL-REVISIONSLAUF und
+              SENTINEL-MISCHLAUF 2 kopieren. Nur nach bestätigtem Dienstende mit Exit 0.
+              Prüfung lokal, keine Übernahme oder Nachrechnung.</p>
+            <p id="pm-past-legacy">KOP/FUP: Oben zusätzlich den ST-Export wählen. Für ältere Kopien
+              beide Revisionsfelder leer lassen und SENTINEL-GRAFIKPAKET vor #1 einfügen.</p>
+            <p id="pm-past-v2" hidden>V2: Vergleich mit dem geprüften Zieltext der aktuellen Vorschau.</p>
+            <div class="actions">
+              <button type="button" id="pm-past-open" aria-describedby="pm-past-name">Originalrevision wählen</button>
+              <button type="button" id="pm-past-forget">Revisionsfelder leeren</button>
+            </div>
+            <input id="pm-past-revision" type="file" accept=".sentinel-rev" autocomplete="off" hidden>
+            <p id="pm-past-name" role="status"></p>
+            <label>SHA-256-Sollwert der Revisionsdatei
+              <textarea id="pm-past-hash" rows="3" spellcheck="false" autocomplete="off"
+                autocapitalize="off" placeholder="64 kleine Hexziffern"></textarea>
+            </label>
+            <label for="pm-past-text">Kopierter Verlauf mit Beleg</label>
             <textarea id="pm-past-text" rows="5" spellcheck="false" autocomplete="off"
               aria-describedby="pm-past-hint" disabled></textarea>
             <div class="actions">
@@ -832,7 +846,7 @@ S5.Q0 := M.Aktiv;</code></pre>
             <p id="pm-past-status" tabindex="-1" role="status" aria-atomic="true"></p>
             <div id="pm-past-view" hidden>
               <div class="mp-pair">
-                <label id="pm-past-source">Eingangssymbol<select id="pm-past-in"></select></label>
+                <label id="pm-past-source">Eingang<select id="pm-past-in"></select></label>
                 <label>Ausgangssymbol<select id="pm-past-out"></select></label>
               </div>
               <div class="past-feedback" id="pm-past-feedback" hidden>

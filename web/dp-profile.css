@@ -98,6 +98,14 @@
 .simulator :is(#mp-past-values, #pm-past-values) { font: bold 1rem/1.4 var(--mono); }
 .simulator :is(#mp-past-status, #pm-past-status)[data-error="true"] { padding: .45rem; color: #7d2235; background: #fff3f4; }
 .simulator #pm-past { margin-top: .8rem; border-top: 1px solid #647c93; padding-top: .65rem; }
+.simulator #pm-past-name { margin: .4rem 0; }
+.simulator #dp-profile #pm-past-hash {
+  margin-bottom: .6rem;
+  min-height: 5rem;
+  height: 5rem;
+  font: .9rem/1.4 var(--mono);
+  overflow-wrap: anywhere;
+}
 .simulator #pm-past-sequences { white-space: pre-line; font: 1rem/1.5 var(--mono); }
 .simulator #pm-sd {
   border-top: 1px solid #647c93;

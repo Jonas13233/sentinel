@@ -813,7 +813,10 @@ erkennt versehentlich vermischte Kopien vor Anzeige und Nachrechnung.
 [Beispiel mit Prüfsumme](examples/mischprofil.verlauf-v2.txt) · kein
 Echtheits- oder Abschlussnachweis.
 Der optionale [Revisionsbeleg](docs/PROFIBUS.md#dienstlauf-an-eine-paketrevision-binden)
-unterscheidet auch Pakete mit identischem Ziel-ST. Die Nachrechnung
+unterscheidet auch Pakete mit identischem Ziel-ST. Für V2, KOP und FUP
+lässt sich der [vollständige Verlauf im Engineering](docs/PROFIBUS.md#revisionslauf-im-engineering-anzeigen)
+mit Originalrevision, getrennt notiertem Sollhash, Projekt, Kanaldatei
+und Ziel vergleichen. Das Diagramm zeigt die Berichtswerte. Die Nachrechnung
 `profile_replay.py --revision V2 SHA256 0001.sentinel-rev verlauf.txt`
 prüft denselben vorher festgehaltenen Sollhash wie der Dienst.
 Mit `profile_replay.py` lassen sich alle Ausgangswörter

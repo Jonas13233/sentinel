@@ -653,6 +653,12 @@ bleibt unabhängig davon wählbar. Die Offline-Prüfung mit
 nach, auch nach einem nativ ausgeführten Prüflauf. Kein neuer Rust-Kern
 und keine Aussage über eine Beschleunigung.
 
+Der [lokale Vergleich im Engineering](PROFIBUS.md#revisionslauf-im-engineering-anzeigen)
+nutzt JavaScript für Dateiauswahl, Textfeld und Diagramm sowie WebCrypto
+für SHA-256. Revision und Verlauf bleiben im Browser. Kein weiterer
+Interpreter oder Rust/Wasm-Kern: Die Anzeige prüft die Zusammengehörigkeit
+der Daten und führt keinen SPS-Zyklus aus.
+
 Bei zwei Runden mit drei synthetischen Stationen blieben es 18
 Data-Exchange-Nullanforderungen, beim kontrollierten STOP im Test 15
 ohne Abschlussbeleg. Keine Messung am Pi oder am realen Bus.

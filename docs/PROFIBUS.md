@@ -2835,9 +2835,8 @@ SENTINEL-MISCHLAUF 2 LAUF RAM RUNDEN DATEIHASH PLANHASH RUNDENHASH
 abschließendes LF (ASCII). Diese enthält RAM-ID, Lauf-ID und
 [Rundenprüfsumme](#rundenprüfsumme-für-vollständige-kopien). Beide
 Zielhashes müssen zum exakten Paketexport passen. Die vollständige Kopie
-ist auf 64 KiB begrenzt. Für den bisherigen Zielvergleich im Editor nur
-die Runden und die letzte Zeile in eine separate Kopie übernehmen; dieser
-Vergleich prüft **keine Revision**.
+ist auf 64 KiB begrenzt. Dieselbe Kopie lässt sich auch
+[im Engineering anzeigen](#revisionslauf-im-engineering-anzeigen).
 
 Ein Treffer zeigt Konsistenz mit dem vorgegebenen Sollwert, nicht Herkunft,
 Authentizität, tatsächlich gesendete Telegramme oder physische Wirkung.
@@ -2846,6 +2845,44 @@ sind möglich. Ohne die Option gilt das bisherige Ausgabeformat.
 
 Offline-Test mit synthetischen Stationen und temporären Archiven:
 `python3 -B -m unittest tests.projects.test_revision_run`.
+
+### Revisionslauf im Engineering anzeigen
+
+**Nur nach gesondert bestätigtem Dienstende mit Exit 0.** Den Verlauf
+vollständig lassen. Die einfache ST-Nachschau ist kein Revisionsvergleich.
+
+1. Im Mischprofil den passenden Stationsplan einstellen. Unter der
+   Kanalzuordnung **V2-Projekt öffnen**, **KOP V3 öffnen** oder
+   **FUP V4 öffnen**, danach **Kanaldatei öffnen**. Die beiden
+   Originaldateien verwenden: Schon geänderte Leerzeichen zählen.
+2. Bei V2 **Übersetzung vorprüfen**. Nur diese Vorschau sendet Projekt und
+   Kanaldatei an den Simulator. Bei KOP/FUP stattdessen **ST-Export wählen**
+   und die zugehörige `mischprofil.shadow.json` auswählen. Der Vergleich
+   verwendet dieses Ziel, nicht das direkte ST aus dem Mischprofil-Editor.
+3. Unter **Historische Signalspuren · Paketvergleich** mit
+   **Originalrevision wählen** die unveränderte `NNNN.sentinel-rev`
+   (0001–0256, höchstens 512 KiB) öffnen. Als Sollwert die **vor dem
+   Versuch getrennt notierten** 64 kleinen Hexziffern einfügen. Nicht aus
+   der vorliegenden Kopie ablesen oder aus der vorgelegten Datei ableiten.
+4. Ab `#1` alle Runden, direkt danach `SENTINEL-REVISIONSLAUF 1` und
+   `SENTINEL-MISCHLAUF 2` einfügen. **Signalspuren lokal anzeigen** prüft
+   mit WebCrypto die Originalrevision, ihre internen Prüfsummen, Sprache,
+   Nummer, Projekt, Kanäle, ST-Ziel und die beiden zusammengehörigen Belege
+   einschließlich Rundenprüfsumme. Für den eingefügten Text gelten 64 KiB
+   UTF-8 **nach** Umbruchnormalisierung im Textfeld. Auch einzelne CR können
+   dort zu LF werden. Für die Dateiprüfung mit der CLI nur LF oder CRLF verwenden.
+5. Bei Übereinstimmung Eingang, Ausgang und Runde wählen. Bei Programmen
+   ohne Eingangssymbol sind die Stationseingänge direkt wählbar.
+   Eine optionale [Rückmeldung](#rückmeldeeingang-mit-der-nullvorgabe-vergleichen)
+   vergleicht den gewählten Eingang mit der Nullvorgabe, nicht mit dem
+   berechneten Ausgang. **Verlauf leeren** entfernt auch die Revisionsauswahl
+   und den Sollwert. Bei externen Dateiänderungen erneut auswählen.
+
+Die Prüfung der Kopie bleibt im Browser. Sie übernimmt nichts und zeigt
+nur Berichtswerte. Sie übersetzt keine Grafik und rechnet keine Runden
+nach. Dafür die [CLI mit Originalrevision](#dienstlauf-an-eine-paketrevision-binden)
+verwenden. Bei Fehlern gibt es keinen automatischen Wechsel auf die
+[ältere Grafikansicht](#historische-signalspuren-mit-quellsymbolen).
 
 ## Signalverlauf im Mischprofil
 
@@ -3141,7 +3178,8 @@ verwenden.
    **Kanaldatei öffnen** die zugehörige Zuordnung laden. Bei vollständiger
    Belegung unter **Grafikpaket mit RAM-Kopie vergleichen** den
    **ST-Export wählen**: `mischprofil.shadow.json` aus demselben Paket.
-3. Unter **Historische Signalspuren · Grafikpaket** den ganzen Text aus
+3. Unter **Historische Signalspuren · Paketvergleich** beide Revisionsfelder
+   leer lassen (**Revisionsfelder leeren**). Den ganzen Text aus
    [kontaktplan.verlauf.txt](../examples/kontaktplan.verlauf.txt) oder
    [funktionsplan.verlauf.txt](../examples/funktionsplan.verlauf.txt)
    einfügen. Anders als bei der einfachen ST-Nachschau gehört die

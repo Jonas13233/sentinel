@@ -138,6 +138,16 @@
     return fields.slice(3);
   }
 
+  async function readExport(file) {
+    // Nie den ST-Entwurf aus dem Mischprofil-Editor einsetzen oder das Ziel neu formatieren.
+    if (!file?.size || file.size > maxBytes) throw Error("ST-Export mit 1 Byte bis 64 KiB wählen.");
+    let raw;
+    try { raw = new Uint8Array(await file.arrayBuffer()); }
+    catch { throw Error("ST-Export nicht lesbar. Datei erneut wählen."); }
+    if (raw.byteLength !== file.size) throw Error("ST-Export unvollständig gelesen.");
+    return raw;
+  }
+
   async function readBundle(text, proof, subtle, file) {
     const [installation, project, mapping, target] =
       await graphFields(text, proof, subtle, "SENTINEL-GRAFIKPAKET");
@@ -145,12 +155,7 @@
     if (mapping === mapHash && project !== proof.projectHash)
       throw Error("Grafikpaketzeile widerspricht der Projektbindung der Kanaldatei.");
 
-    // Nie den ST-Entwurf aus dem Mischprofil-Editor einsetzen oder das Ziel neu formatieren.
-    if (!file?.size || file.size > maxBytes) throw Error("ST-Export mit 1 Byte bis 64 KiB wählen.");
-    let raw;
-    try { raw = new Uint8Array(await file.arrayBuffer()); }
-    catch { throw Error("ST-Export nicht lesbar. Datei erneut wählen."); }
-    if (raw.byteLength !== file.size) throw Error("ST-Export unvollständig gelesen.");
+    const raw = await readExport(file);
     const targetHash = await hashBytes(raw, subtle);
     const result = {installation, language: proof.language, sameProject: project === proof.projectHash,
       sameMap: mapping === mapHash, sameTarget: target === targetHash};
@@ -161,28 +166,117 @@
     return (await readBundle(text, proof, subtle, file)).result;
   }
 
-  async function graphHistory(text, {profile, proof, plan, symbols, links}, subtle, recordedExport) {
-    const lines = history.splitHistory(text);
-    if (lines.length < 3 || lines.length > 258)
-      throw Error("Paketzeile, 1 bis 256 Runden und Laufzeile einfügen.");
+  async function revisionSource(file, expected, language, number, subtle) {
+    if (!/^[0-9a-f]{64}$/.test(expected)) throw Error("Vorher festgehaltenen SHA-256-Sollwert angeben.");
+    const limit = 512 * 1024;
+    if (file?.name !== number + ".sentinel-rev" || !file.size || file.size > limit)
+      throw Error("Originalrevision " + number + ".sentinel-rev mit höchstens 512 KiB wählen.");
+    let raw;
+    try { raw = new Uint8Array(await file.arrayBuffer()); }
+    catch { throw Error("Revisionsdatei nicht lesbar."); }
+    if (raw.length !== file.size || await hashBytes(raw, subtle) !== expected)
+      throw Error("Revisionsdatei weicht vom Sollwert ab.");
+    const record = model.fields.record;
+    const doc = record(bus.readStrictJson(raw, {maxBytes:limit, maxDepth:2, integerSyntax:true,
+      subject:"Revision", file:"Revisionsdatei"}),
+      ["format","version","number","created_utc","label","source","sha256","checksum"], "Revision");
+    const kind = language === "V2" ? "" : language.toLowerCase() + "-";
+    if (doc.format !== "sentinel-dp-" + kind + "package-revision" || doc.version !== 1 || doc.number !== Number(number))
+      throw Error("Sprache, Version oder Nummer der Revision weicht ab.");
+    const {created_utc: utc, label} = doc;
+    if (typeof utc !== "string" || !/^(?!0000)\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/.test(utc) ||
+        !Number.isFinite(Date.parse(utc.slice(0,19) + "Z")) ||
+        new Date(utc.slice(0,19) + "Z").toISOString().slice(0,19) !== utc.slice(0,19) ||
+        typeof label !== "string" || !label || label.trim() !== label || [...label].length > 80 ||
+        /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(label)) throw Error("Ungültige Revisionsangaben.");
+    const stem = language === "KOP" ? "kontaktplan" : "funktionsplan";
+    const names = language === "V2" ? ["projekt.json", "mischprofil.kanaele.json"]
+      : [stem + ".json", stem + ".kanaele.json"];
+    names.push("mischprofil.shadow.json");
+    const files = record(doc.source, names, "Revisionsdateien");
+    for (const value of Object.values(files)) {
+      if (typeof value !== "string" || !value || /[\uD800-\uDFFF]/u.test(value) || bytes(value).length > maxBytes)
+        throw Error("Ungültige Quelldatei in der Revision.");
+    }
+    // Nur die festen ASCII-Feldnamen sortieren. Keine Quelldatei neu formatieren.
+    const source = Object.fromEntries([...names].sort().map(key => [key, files[key]]));
+    const payload = {created_utc:utc, format:doc.format, label, number:doc.number,
+      sha256:doc.sha256, source, version:1};
+    if (doc.sha256 !== await hash(JSON.stringify(source), subtle) ||
+        doc.checksum !== await hash(JSON.stringify(payload), subtle))
+      throw Error("Interne Prüfsummen der Revision stimmen nicht.");
+    return names.map(key => files[key]);
+  }
+
+  async function revisionHistory(lines, last, context, subtle, recordedExport) {
+    const {profile, proof, plan, expected, revisionFile} = context;
+    const {language, projectHash, mapping} = proof;
+    const fields = lines.pop().split(" ");
+    const [tag, version, kind, number, revision, project, channels, binding] = fields;
+    if (fields.length !== 8 || tag !== "SENTINEL-REVISIONSLAUF" || version !== "1" || kind !== language ||
+        !/^\d{4}$/.test(number) || Number(number) < 1 || Number(number) > 256 ||
+        !fields.slice(4).every(value => /^[0-9a-f]{64}$/.test(value)))
+      throw Error("Passenden Revisionsbeleg direkt vor der V2-Laufzeile einfügen.");
+    if (revision !== expected) throw Error("Revisionsbeleg weicht vom SHA-256-Sollwert ab.");
+    if (binding !== await hash(fields.slice(0,7).join(" ") + "\n" + last, subtle))
+      throw Error("Revisionsbeleg und Laufzeile passen nicht zusammen.");
+    const [source, map, target] = await revisionSource(revisionFile, expected, language, number, subtle);
+    if (source !== context.project || project !== projectHash || map !== mapping || channels !== await hash(map, subtle))
+      throw Error("Projekt oder Kanaldatei weichen von der Revision oder dem Beleg ab.");
+    const raw = bytes(target);
+    if (language === "V2") {
+      if (profile !== target) throw Error("Geprüftes ST-Ziel weicht von der Revision ab.");
+    } else {
+      const file = await readExport(profile);
+      if (file.length !== raw.length || !file.every((byte, i) => byte === raw[i]))
+        throw Error("Gewählter ST-Export weicht von der Revision ab.");
+    }
+    const {doc, receipt} = recordedExport(raw, bus, last, await hashBytes(raw, subtle));
+    if (!receipt.checksum || receipt.installation === "-" || !doc.program.trim())
+      throw Error("V2-Laufzeile mit RAM-ID und ST-Ziel erforderlich.");
+    if (planKey(doc) !== planKey(plan)) throw Error("Stationsplan im ST-Export weicht ab.");
+    const rows = await history.checkedRows(lines, doc, receipt, last, subtle);
+    return {rows, doc, receipt, label:language + " · Revision " + number +
+      " · Sollwert, Projekt, Kanäle und ST-Ziel stimmen überein"};
+  }
+
+  async function graphHistory(lines, last, {profile, proof, plan}, subtle, recordedExport) {
     const {result, raw, targetHash} = await readBundle(lines.shift(), proof, subtle, profile);
     if (!result.sameProject || !result.sameMap || !result.sameTarget)
       throw Error("Dateien weichen von der Paketzeile ab. Die drei Dateien oben vergleichen.");
-    const last = lines.pop();
     const {doc, receipt} = recordedExport(raw, bus, last, targetHash);
     if (receipt.installation !== result.installation) throw Error("RAM-IDs in Paket- und Laufzeile weichen ab.");
     if (planKey(doc) !== planKey(plan)) throw Error("Stationsplan im ST-Export weicht ab.");
-    const historyRows = await history.checkedRows(lines, doc, receipt, last, subtle);
-    const signals = symbols.map(symbol => {
+    const rows = await history.checkedRows(lines, doc, receipt, last, subtle);
+    return {rows, doc, receipt, label:proof.language};
+  }
+
+  async function packageHistory(text, context, subtle, recordedExport) {
+    const {proof, symbols, links, expected, revisionFile} = context;
+    const lines = history.splitHistory(text);
+    if (lines.length < 3 || lines.length > 258)
+      throw Error("Paket- oder Revisionsbeleg, 1 bis 256 Runden und Laufzeile einfügen.");
+    const last = lines.pop();
+    const revision = proof.language === "V2" || expected || revisionFile || lines.at(-1).startsWith("SENTINEL-REVISIONSLAUF");
+    const readHistory = revision ? revisionHistory : graphHistory;
+    const {rows, doc, receipt, label} = await readHistory(lines, last, context, subtle, recordedExport);
+    const signals = symbols.filter(symbol => links.some(row => row.symbol === symbol.name)).map(symbol => {
       const link = links.find(row => row.symbol === symbol.name);
       const station = doc.stations.findIndex(row => row.address === link.address);
       const input = symbol.port === "I";
       const label = symbol.name + " · " + channel(symbol) + (input ? " ← " : " → ") + channel(link);
       return {name: symbol.name, label, station, port: input ? "input" : "output", bit: link.bit};
     });
-    const notice = proof.language + " · RAM-ID der Kopie: " + result.installation +
+    // Ein konstantes ST-Programm kann ohne Eingangssymbol auskommen.
+    if (!signals.some(signal => signal.port === "input")) {
+      doc.stations.forEach(({address, ident}, station) => {
+        for (let bit = 0; bit < width(ident, "I"); bit++)
+          signals.push({station, port:"input", bit, label:"S" + address + ".I" + bit + " · ohne Quellsymbol"});
+      });
+    }
+    const notice = label + " · RAM-ID der Kopie: " + receipt.installation +
       ". Nur Berichtswerte, nicht nachgerechnet oder authentifiziert. Kein Online-Status.";
-    return {...historyRows, doc, signals, receipt, notice};
+    return {...rows, doc, signals, receipt, notice};
   }
 
   async function compareGraph(text, proof, subtle) {
@@ -496,11 +590,29 @@
     const targetFile = get("bundle-file");
     const bundleCopy = copyPanel(get, browser, available, "bundle", compareGraphPackage, packageMessage, targetFile);
     let historyProof;
-    const historyReady = () => !!historyProof && available() && !!targetFile.files?.[0];
+    const original = get("past-revision"), expected = get("past-hash");
+    const historyReady = () => !!historyProof && available() &&
+      (historyProof.language === "V2" || !!targetFile.files?.[0]);
     const resetHistory = history?.mountView(root, "pm-past-", () => {
-      if (!historyReady()) throw Error("Grafikpaket oder ST-Export fehlt.");
-      return {profile: targetFile.files[0], proof: historyProof, plan, symbols: src.symbols, links};
-    }, (source, context) => graphHistory(source, context, browser.crypto?.subtle, draft.recordedExport), historyReady);
+      if (!historyReady()) throw Error("Paket oder ST-Export fehlt.");
+      return {profile: historyProof.target ?? targetFile.files[0], proof:historyProof, plan,
+        symbols:src.symbols, links, project:src.text, expected:expected.value, revisionFile:original.files?.[0]};
+    }, (source, context) => packageHistory(source, context, browser.crypto?.subtle, draft.recordedExport), historyReady);
+    function updateRevision() {
+      const file = original.files?.[0];
+      get("past-name").textContent = !file ? "Keine Originalrevision gewählt." :
+        /^\d{4}\.sentinel-rev$/.test(file.name) ? file.name : "Dateiname muss NNNN.sentinel-rev sein.";
+      resetHistory?.();
+    }
+    function clearRevisionInputs() {
+      original.value = expected.value = "";
+      updateRevision();
+    }
+    get("past-open").addEventListener("click", () => original.click());
+    original.addEventListener("change", updateRevision);
+    expected.addEventListener("input", () => resetHistory?.());
+    get("past-clear").addEventListener("click", clearRevisionInputs);
+    get("past-forget").addEventListener("click", clearRevisionInputs);
     targetFile.addEventListener("change", () => resetHistory?.());
     get("bundle-open").addEventListener("click", () => resetHistory?.());
     const draftOnly = () => src?.graphic === fup && src.inputs.length > 12;
@@ -509,17 +621,18 @@
     const bindDiagram = diagram?.mount(root, browser, () =>
       available() && graphReady() && src.graphic === sfc ? {src, mapping:text, links, plan} : null,
       {bus, record:model.fields.record, originalProfile:draft.originalProfile, hashBytes, planKey});
-    function showComparisons(visible) {
+    function showComparisons(visible, showHistory = false) {
       get("graph").hidden = get("bundle").hidden = !visible;
-      get("past").hidden = !visible || !resetHistory;
+      get("past").hidden = !showHistory || !resetHistory;
     }
     function bindGraph(active, keepReview = false) {
       bindDiagram?.(active && graphReady() && src.graphic === sfc, keepReview);
-      // Nur die beiden zustandslosen Sprachen haben einen ST-Export
-      // und können mit einem Grafikpaket oder Verlauf verglichen werden.
+      // KOP/FUP verwenden den gewählten ST-Export, V2 nur die bestätigte Vorschau.
       const ready = active && graphReady() && (src.graphic === kop || src.graphic === fup);
-      showComparisons(ready);
-      if (ready && keepReview && historyProof) {
+      showComparisons(ready, ready || reviewed);
+      get("past-legacy").hidden = !ready;
+      get("past-v2").hidden = !reviewed;
+      if ((ready || reviewed) && keepReview && historyProof) {
         // Noch kein bestätigter Wechsel: keine fertigen Vergleiche,
         // Verlaufseingaben oder die manuelle ST-Dateiauswahl löschen.
         graphCopy.cancelPending(true);
@@ -533,9 +646,9 @@
       const proof = ready ? {language: src.graphic.language, projectHash: src.digest, mapping: text} : null;
       graphCopy.reset(proof);
       bundleCopy.reset(proof);
-      historyProof = proof;
+      historyProof = reviewed ? {language:"V2", target:reviewed.target, mapping:text, projectHash:src.digest} : proof;
       get("past-text").value = "";
-      resetHistory?.();
+      clearRevisionInputs();
     }
     function clear(keepReview = false) {
       generation++;
@@ -795,6 +908,7 @@
         reviewed = {project: src.text, mapping: text, target: proof.target,
           bus: get("bound").textContent, zero: get("zero").textContent};
         resetRevision(reviewed);
+        bindGraph(true);
         get("review").hidden = false;
         say(proof.warning ? "Warnung: Bei Eingängen 0 wären Ausgänge EIN." : "Übersetzung und Nullbild geprüft.", proof.warning);
       } catch (error) {
