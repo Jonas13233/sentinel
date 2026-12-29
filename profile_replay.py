@@ -240,6 +240,24 @@ def checked_inputs(raw, history):
     return _replay(raw, history, require_checksum=True, feedback=None, capture=True)
 
 
+def valid_revision(language, expected):
+    return language in ("V2", "KOP", "FUP") and re.fullmatch("[0-9a-f]{64}", expected) is not None
+
+
+def _read_revision(path, language, expected):
+    from project_versions import PackageRevision
+    from sentinel.projects.revision_run import RevisionBinding
+
+    return RevisionBinding.read(PackageRevision.read(path), language, expected)
+
+
+def checked_revision_inputs(path, language, expected, history):
+    """Eingänge erst nach Prüfung beider Belege, aller Ziel-ST-Wörter und STOP."""
+    binding, raw = _read_revision(path, language, expected)
+    checked = _replay(raw, history, require_checksum=True, feedback=None, capture=True, revision=binding)
+    return binding, checked
+
+
 def _checked_scan(scan, context):
     from profile_map import _same_words
 
@@ -435,8 +453,7 @@ def main(argv=None):
     parser.add_argument("profil", help="Mischprofil als JSON, gewählter Paketordner oder Einzelrevision")
     parser.add_argument("verlauf", help="#1 bis SENTINEL-MISCHLAUF; bei Grafikpaketen davor SENTINEL-GRAFIKPAKET")
     args = parser.parse_args(argv)
-    if args.revision and (len(args.revision) != 1 or args.revision[0][0] not in ("V2", "KOP", "FUP")
-                          or not re.fullmatch("[0-9a-f]{64}", args.revision[0][1])):
+    if args.revision and (len(args.revision) != 1 or not valid_revision(*args.revision[0])):
         parser.error("--revision einmal mit V2, KOP oder FUP und 64 kleinen Hexzeichen angeben.")
     if args.rueckmeldung and len(args.rueckmeldung) != 1:
         parser.error("--rueckmeldung nur einmal angeben.")
@@ -446,9 +463,7 @@ def main(argv=None):
     try:
         history = read_regular_file(args.verlauf, MAX_BYTES)
         if args.revision:
-            from project_versions import PackageRevision
-            from sentinel.projects.revision_run import RevisionBinding
-            binding, raw = RevisionBinding.read(PackageRevision.read(args.profil), *args.revision[0])
+            binding, raw = _read_revision(args.profil, *args.revision[0])
             result = _replay(raw, history, require_checksum=True, feedback=feedback, capture=False, revision=binding)
             report = (binding.describe() + "\nRevisionsbeleg stimmt · nur Ziel-ST nachgerechnet.\n"
                       + result.report())

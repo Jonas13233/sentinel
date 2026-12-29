@@ -2249,6 +2249,25 @@ Differenzen belegen keine Beschleunigung durch die Prüfungen. Die
 Rust-Tabelle war bei sieben Bildern insgesamt langsamer als Python.
 Keine Aussage zu Pi, Bus oder Echtzeit.
 
+### SFC mit Paketrevision nachrechnen
+
+Bei [`sfc_profile.py --revision`](SFC.md#sfc-mit-einem-revisionsgebundenen-verlauf-prüfen)
+verwendet `--rust-scan` die geprüfte SFC-Schritttabelle, nicht einen neuen
+ST-Kern. Die erste Phase bleibt die Python-Referenz des vorhandenen
+Revisionslesers. `profile_replay.checked_revision_inputs` prüft die
+Originalrevision, beide Belegzeilen und die vollständige Ziel-ST-Folge bis
+STOP. Die V5-Prüfung übernimmt nur Eingänge und Startzeiten und vergleicht
+den geordneten Plan vor der Tabellenbindung. Ein zweiter Archivparser oder
+eine separate native Kopie der Beleg- und STOP-Prüfungen ist dafür nicht
+erforderlich. Die Rust-ABI bleibt unverändert.
+
+`python3 -B -m unittest tests.projects.test_sfc_revision` nach lokalem
+Bibliotheksbau prüft unter anderem die Reihenfolge der beiden Kerne,
+identische Zeitwerte, übereinstimmende Berichte bis auf die Kernangabe und
+Abbruch bei fehlender Tabelle. Im erweiterten Offline-Vergleich stimmten
+für V2, KOP und FUP je 1–256 synthetische Runden mit Python und Rust überein.
+Das ist ein Funktionsvergleich, keine Beschleunigungs- oder Echtzeitzusage.
+
 ### Zyklische SFC-Einzelbilder
 
 Der [Speicheradapter](SFC.md#einzelbilder-am-speicheradapter) nutzt

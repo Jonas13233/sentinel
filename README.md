@@ -659,6 +659,9 @@ Die Schrittkette bleibt ein V5-Projekt. Die Eingangsfolge lässt sich
 mit `sfc_profile.py` offline prüfen, ohne ST-Export oder Transfer.
 Auch die [historischen Eingänge einer V2-Verlaufskopie](docs/SFC.md#historische-eingänge-mit-einer-schrittkette-erproben)
 sind nach erfolgreicher ST-Nachrechnung für eine separate SFC-Probe nutzbar.
+Für [revisionsgebundene Verläufe](docs/SFC.md#sfc-mit-einem-revisionsgebundenen-verlauf-prüfen)
+mit V2-, KOP- oder FUP-Paket prüft `sfc_profile.py --revision` zusätzlich
+Originalrevision, Sollhash und Revisionsbeleg.
 Das [lokale Zeitdiagramm](docs/SFC.md#zeitdiagramm-der-sfc-probe) zeigt Eingang,
 ausgeführten Schritt, ST-Bericht und neue SFC-Rechnung für dieselbe Runde.
 

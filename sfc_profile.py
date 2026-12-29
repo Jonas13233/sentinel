@@ -76,7 +76,7 @@ class _Probe:
     def __init__(self, source, mapping, rust_backend, *, expected_plan=None):
         doc, self.plan = _bound_mapping(source, mapping, "SFC")
         if expected_plan is not None and self.plan != expected_plan:
-            raise ValueError("Master, Stationen, Reihenfolge oder Typen weichen vom Eingangsplan ab.")
+            raise ValueError("Plan stimmt nicht: Master, Stationen, Reihenfolge oder Typen weichen vom Eingangsplan ab.")
         try:
             original = parse_project_json(source.decode("utf-8"), graph_diagnostics=True)
             if type(original) is not dict or original.get("version") != 5:
@@ -391,14 +391,18 @@ def _replay(source, mapping, raw, history, backend):
     from profile_replay import checked_inputs
 
     checked = checked_inputs(raw, history)
-    job = _Probe(source, mapping, backend)
-    if job.plan != checked.plan:
-        raise ValueError("Master, Stationen, Reihenfolge oder Typen weichen vom historischen Plan ab.")
+    return _from_checked(source, mapping, _digest(raw), history, backend, checked)
+
+
+def _from_checked(source, mapping, profile_hash, history, backend, checked, *, revision=None):
+    job = _Probe(source, mapping, backend, expected_plan=checked.plan)
     samples = job.run([dict(image) for image in checked.images], starts=checked.starts)
     report = "\n".join([
         "Historischer ST-Verlauf · Prüfung der Kopie",
+        *([revision.describe(), "Revisionsbeleg stimmt · nur Ziel-ST des Pakets nachgerechnet."]
+          if revision is not None else []),
         checked.summary.report(),
-        f"ST-Mischprofil SHA-256: {_digest(raw)}",
+        f"ST-Mischprofil SHA-256: {profile_hash}",
         f"Verlaufsdatei SHA-256: {_digest(history)}",
         "ST-Nachrechnung in STOP beendet.",
         "",
@@ -433,6 +437,9 @@ def main(argv=None):
                         help="Einmal je Scan: vollständige Eingangsbytes in Empfangsreihenfolge")
     inputs.add_argument("--verlauf", action="append", nargs=2, type=Path, metavar=("ST-PROFIL", "VERLAUF"),
                         help="Eingänge und Zeiten einer geprüften V2-Kopie statt manueller Bilder")
+    inputs.add_argument("--revision", action="append", nargs=4,
+                        metavar=("SPRACHE", "SHA256", "ORIGINAL", "VERLAUF"),
+                        help="Eingänge aus einem revisionsgebundenen Verlauf (V2, KOP oder FUP)")
     parser.add_argument("--rust-scan", action="store_true", help="Rust-SFC-Schritttabelle verlangen")
     parser.add_argument("--diagramm", action="append", type=Path, metavar="ORDNER",
                         help="Nur mit --verlauf: ST-Original, Prozessdaten und neue SFC-Werte privat speichern")
@@ -441,6 +448,12 @@ def main(argv=None):
         parser.error("--diagramm genau einmal und nur mit --verlauf verwenden.")
     if args.verlauf and len(args.verlauf) != 1:
         parser.error("--verlauf nur einmal angeben.")
+    if args.revision:
+        from profile_replay import checked_revision_inputs, valid_revision
+
+        language, expected, path, log = args.revision[0]
+        if len(args.revision) != 1 or not valid_revision(language, expected):
+            parser.error("--revision einmal mit V2, KOP oder FUP, 64 kleinen Hexzeichen, Original und Verlauf.")
     output = sys.stdout
     try:
         check_output(output)
@@ -450,7 +463,11 @@ def main(argv=None):
         if args.rust_scan:
             from sentinel.native.rust_scan import RustScan
             backend = RustScan()
-        if args.verlauf:
+        if args.revision:
+            history = read_regular_file(Path(log), MAX_BYTES)
+            binding, checked = checked_revision_inputs(path, language, expected, history)
+            report, _ = _from_checked(source, mapping, binding.target, history, backend, checked, revision=binding)
+        elif args.verlauf:
             raw, history = (read_regular_file(path, MAX_BYTES) for path in args.verlauf[0])
             report, samples = _replay(source, mapping, raw, history, backend)
         else:

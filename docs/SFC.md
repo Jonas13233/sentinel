@@ -322,6 +322,64 @@ verwenden, Teilberichte verwerfen.
 
 Offline-Tests: `python3 -B -m unittest tests.projects.test_sfc_replay tests.projects.test_sfc_profile tests.projects.test_profile_replay tests.monitoring.test_round_checksum`.
 
+## SFC mit einem revisionsgebundenen Verlauf prüfen
+
+Enthält die Kopie vor der letzten Laufzeile eine Zeile
+`SENTINEL-REVISIONSLAUF 1 …`, den **vollständigen** Verlauf mit
+`--revision` prüfen. Dieser Modus verbindet zwei getrennte Projekte:
+
+- **Paket des damaligen Versuchs:** die unveränderte Originalrevision
+  `0001.sentinel-rev` bis `0256.sentinel-rev` (höchstens 512 KiB) und ihr
+  **vorher unabhängig festgehaltener** SHA-256-Sollwert. `V2`, `KOP` oder
+  `FUP` bezeichnet die Sprache dieses Pakets, nicht die SFC und nicht die
+  Version der Laufzeile. Der Sollwert gilt für alle Bytes der Archivdatei.
+  Keinen Wert aus dem zu prüfenden Bericht oder einer nachträglich
+  vorgelegten Kopie übernehmen.
+- **Neu auszuwertende Schrittkette:** ein V5-Projekt und seine eigene
+  Kanaldatei mit genau demselben Master und denselben Stationen, Typen und
+  Reihenfolge wie im Paket. Es ist keine ST-Übersetzung der Schrittkette nötig.
+
+Nur nach [bestätigtem Abschluss des Versuchs](PROFIBUS.md#dienstlauf-an-eine-paketrevision-binden)
+einschließlich Sperrfreigabe und Exit 0 die Zeilen ab `#1 +` bis einschließlich
+`SENTINEL-MISCHLAUF 2 …` privat sichern. Keine vorläufigen `SFC #`-Zeilen
+mitkopieren. Die Verlaufsdatei darf höchstens 64 KiB groß sein. UTF-8,
+LF oder CRLF, letzter Zeilenumbruch optional.
+
+Aufruf aus dem Projektordner, hier für eine KOP-Revision. Die Dateipfade
+anpassen und `SHA256` durch die 64 kleinen Hexzeichen des Sollwerts ersetzen:
+
+```sh
+python3 -B sfc_profile.py schrittkette.json schrittkette.kanaele.json \
+  --revision KOP SHA256 0001.sentinel-rev verlauf.txt
+```
+
+1. **Historischer ST-Verlauf:** Die Prüfung vergleicht Archiv, Quellprojekt,
+   Kanaldatei, Ziel-ST und beide Belegzeilen. Sie rechnet alle Ausgangswörter
+   des Ziel-ST nach, nicht den KOP- oder FUP-Stromfluss. Bei einer Abweichung
+   oder fehlendem ST-STOP startet keine SFC-Probe.
+2. **Getrennte SFC-Probe:** Erst jetzt erhält die Schrittkette die bestätigten
+   Eingangsbytes und relativen Startzeiten. Nur bei bestätigtem SFC-STOP
+   erscheinen beide Ergebnisse. Die SHA-256-Werte im ersten Teil gehören zum
+   Paket und Verlauf, die im zweiten Teil zum neuen SFC-Paar.
+   Optional verlangt `--rust-scan` die Rust-Tabelle für diese zweite Phase.
+3. **Ergebnis:** Vollständiger Bericht und Exit 0 erforderlich. Fehlerprobe:
+   eine Hexziffer im Sollwert ändern. Erwartet: Exit 1, keine Ergebnisausgabe.
+   Weder der Beleg noch die Nachrechnung bestätigen eine damalige
+   SFC-Ausführung, die Herkunft der Daten oder physische Ausgänge.
+
+`--revision` ist nicht mit `--bild`, `--verlauf` oder `--diagramm` kombinierbar
+(Exit 2). Das bisherige Diagrammformat enthält keine Revisionsbindung.
+**Keine Belegzeile entfernen und nicht auf den alten Aufruf ausweichen.**
+Der gewöhnlichen Rundenprüfsumme ist nicht anzusehen, ob ursprünglich
+zusätzlich ein Revisionsbeleg vorhanden war.
+
+Reproduzierbare Probe nur am Speicherbus:
+`python3 -B -m unittest tests.projects.test_sfc_revision`. Die Tests erzeugen
+das jeweilige Paket und eine passende Schrittkette im temporären Ordner.
+Bei zwei Runden: vier ST-Ausgangswörter ohne Abweichung, Schritt 1 → 2
+bei +0 ms, 2 → 2 bei +45 ms, S2 Soll-QW 0 → 32768, danach STOP auf Schritt 1.
+Die Nachrechnung fordert keine weiteren Telegramme an.
+
 ## Zeitdiagramm der SFC-Probe
 
 Die Frage „Was hätte die Kette mit denselben Eingängen berechnet?“ lässt

@@ -2362,9 +2362,9 @@ bisherigen ST-Versuch.
    V2-Rundenprüfsumme und ein etwaiger Revisionsbeleg binden **keine**
    SFC-Dateien oder SFC-Zeilen. Bei einem normalen V2-Verlauf ohne
    Revisionszeile lässt sich die [historische SFC-Probe](SFC.md#historische-eingänge-mit-einer-schrittkette-erproben)
-   mit demselben Paar wiederholen. Einen revisionsgebundenen Verlauf
-   unverändert mit `profile_replay.py --revision` prüfen; die historische
-   SFC-Probe unterstützt diesen Zusatz nicht.
+   mit demselben Paar wiederholen. Bei einem revisionsgebundenen Verlauf
+   beide Belegzeilen unverändert für [`sfc_profile.py --revision`](SFC.md#sfc-mit-einem-revisionsgebundenen-verlauf-prüfen)
+   verwenden. Für die reine ST-Nachrechnung genügt `profile_replay.py --revision`.
 
 Offline-Prüfung: `python3 -B -m unittest tests.profibus.test_shadow_sfc`
 (inklusive Rust-Fällen nach lokalem Bau). Der Speicherbus liefert bei zwei
@@ -3306,7 +3306,12 @@ und identischer geordneter Stationsplan Pflicht. Nur die neuen SFC-Werte
 tragen das Präfix `SFC #`. Keine Übernahme und kein Beleg dafür, dass die
 Kette auf der Anlage ausgeführt wurde.
 
-Optional mit `--diagramm ORDNER` eine [lokale Diagrammdatei](SFC.md#zeitdiagramm-der-sfc-probe)
+Für einen [revisionsgebundenen Verlauf](#dienstlauf-an-eine-paketrevision-binden)
+stattdessen [`--revision SPRACHE SHA256 ORIGINAL VERLAUF`](SFC.md#sfc-mit-einem-revisionsgebundenen-verlauf-prüfen)
+verwenden. Der Leser prüft die genaue Paketrevision und entnimmt ihr das
+Ziel-ST. Den zusätzlichen Beleg nicht entfernen.
+
+Nur bei `--verlauf` optional mit `--diagramm ORDNER` eine [lokale Diagrammdatei](SFC.md#zeitdiagramm-der-sfc-probe)
 anlegen. Sie enthält ST-Original und Prozessdaten. Die Speicherbestätigung
 mit Datei-SHA-256 und Exit 0 der Probe sind zusätzlich zum erfolgreichen
 Abschluss des ursprünglichen Mischprofilversuchs erforderlich. Der Browser
