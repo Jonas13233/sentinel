@@ -143,7 +143,8 @@ Optional verarbeitet ein [lokal gebauter Rust-Codec](docs/MODBUS.md#optionaler-r
 die Telegramme. `--rust-modbus` ersetzt keine Port- oder Stationsfreigabe.
 Erkennt der Adapter [vor der FC04-Datenantwort](docs/MODBUS.md#letzte-prüfung-vor-der-fc04-datenantwort)
 einen STOP oder Projektwechsel seit dem Abbild, verwirft er die Antwort
-und schließt die Verbindung. Bereits begonnene Ausgaben sind nicht widerrufbar.
+und schließt die Verbindung. Das gilt auch bei einem Wechsel während
+der letzten Zeitprüfung. Bereits begonnene Ausgaben sind nicht widerrufbar.
 Für die Modbus-Offline-Prüfung gezielt
 `python3 -B -m unittest tests.protocols.test_modbus_read tests.protocols.test_modbus_service tests.native.test_rust_modbus` ausführen.
 Die manuelle Verbindung wurde nicht erprobt; echte TCP-Interoperabilität ist

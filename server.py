@@ -1463,7 +1463,7 @@ def _station_callbacks(server, stopping, copy_words, *, batch=False, handoff=Fal
                     or not _recent_cycle(server, captured)):
                 return False
             if slack_seconds is not None:
-                # Die MQTT-Zeitabfrage kann selbst eine Taktgrenze überqueren.
+                # Die Zeitabfrage für MQTT oder FC04 kann eine Taktgrenze überqueren.
                 # Die beiden Watchdog-Lesungen umschließen sie. Konservativ
                 # das ganze Intervall gegen die verbleibende Reserve rechnen.
                 watch = getattr(server, "watch", None)
@@ -1486,7 +1486,7 @@ def _station_callbacks(server, stopping, copy_words, *, batch=False, handoff=Fal
         if stamp is None or not matches(stamp):
             return False
         if handoff:
-            # MQTT: auch bei Fristfehler oder belegter Sperre nur ein Versuch.
+            # MQTT/FC04: auch bei Fristfehler oder belegter Sperre nur ein Versuch.
             def release(*, slack_seconds):
                 nonlocal stamp
                 saved, stamp = stamp, None
@@ -1769,7 +1769,8 @@ def main(argv=None):
                 if modbus_port is not None and not adapters_stopping():
                     try:
                         # Nur die Freigabe bleibt fest, nicht die beim Start aktive Runtime.
-                        snapshot, current = _word_callbacks(server, modbus_stations, adapters_stopping)
+                        snapshot, current = _word_callbacks(
+                            server, modbus_stations, adapters_stopping, handoff=True)
                         reader = ModbusReader(modbus_port, snapshot, current=current,
                                               stopping=adapters_stopping, codec=codec)
                         if not adapters_stopping():

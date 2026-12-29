@@ -372,7 +372,7 @@ class ModbusServiceTest(unittest.TestCase):
 
     def _check_handoff(self, argv):
         def exercise(sim):
-            for point in ("codec", "lookup", "timeout"):
+            for point in ("codec", "lookup", "timeout", "budget"):
                 for change in ("stable", "STOP", "restart", "replace", "busy", "unready", "input",
                                "fault", "STOP again", "start"):
                     with self.subTest(point=point, change=change):
@@ -436,6 +436,20 @@ class ModbusServiceTest(unittest.TestCase):
             interrupt("codec")
             return data
 
+        checked = False
+
+        def current():
+            nonlocal checked
+            guard = self.current()
+            checked = True
+            return guard
+
+        def clock():
+            if checked and not calls:
+                self.assertFalse(lock.locked())
+                interrupt("budget")
+            return 0.0
+
         stream = Client(fc04(10) * 2)
         # A normal input change can overtake a snapshot in the same RUN.
         permitted = change in ("stable", "input")
@@ -444,8 +458,8 @@ class ModbusServiceTest(unittest.TestCase):
         try:
             with patch.object(sim, "lock", NonblockingLock(lock)), patch.object(
                     original, "station_words", wraps=original.station_words) as read:
-                serve_client(stream, self.snapshot, threading.Event(), clock=lambda: 0,
-                             codec=codec, current=self.current, stopping=self.stopping)
+                serve_client(stream, self.snapshot, threading.Event(), clock=clock,
+                             codec=codec, current=current, stopping=self.stopping)
                 read.assert_called_once_with()
         finally:
             if change == "busy" and lock.locked():
@@ -458,6 +472,99 @@ class ModbusServiceTest(unittest.TestCase):
         if change == "STOP":
             self.assertEqual(self.exchange(self.snapshot, fc04(10)),
                              [bytes.fromhex("1234 0000 0007 ff 04 04 0001 0000")])
+
+    def test_fc04_final_clock_is_inside_single_use_guard(self):
+        self._check_final_clock(OPT_IN)
+
+    @unittest.skipUnless(LIBRARY.is_file(), "Optionalen Rust-Codec zuerst lokal bauen.")
+    def test_native_fc04_final_clock_is_inside_single_use_guard(self):
+        self._check_final_clock(OPT_IN + ["--rust-modbus"])
+
+    def _check_final_clock(self, argv):
+        def exercise(sim):
+            for change in ("stable", "STOP", "restart", "replace", "unready", "close", "watchdog",
+                           "stale", "slack", "slow", "deadline", "clock error", "signal"):
+                with self.subTest(change=change), patch.object(sim, "watch", type(sim.watch)()):
+                    self._locked_read(sim, change)
+
+        self.on_web_request = exercise
+        main(argv)
+        self.assert_closed()
+
+    def _locked_read(self, sim, change):
+        core = sim.runtime = build_runtime(PROJECT)
+        core.set_mode("RUN")
+        core._outputs[5] = 1
+        watch = sim.watch
+        now = watch.last
+        watch.clock = lambda: now
+        stop = threading.Event()
+        guards = []
+        locked_reads = []
+        io_locked = []
+        stream = MemoryStream(fc04(10) + fc04(12))
+        send = stream.sendall
+
+        def sendall(data):
+            io_locked.append(sim.lock.locked())
+            send(data)
+            stop.set()  # Even on success, exercise just one transaction.
+
+        def current():
+            guard = self.current()
+            guards.append(guard)
+            return guard
+
+        def clock():
+            nonlocal now
+            if sim.lock.locked():
+                locked_reads.append(change)
+                if change in ("STOP", "restart"):
+                    core.set_mode("STOP")
+                    if change == "restart":
+                        core.set_mode("RUN")
+                elif change == "replace":
+                    sim.runtime = build_runtime(PROJECT)
+                    sim.runtime.set_mode("RUN")
+                elif change == "unready":
+                    sim._ready.clear()
+                elif change == "close":
+                    stop.set()
+                elif change == "watchdog":
+                    now += 1_500_000_000
+                elif change == "stale":
+                    # The latest tick is fresh; the copied sample is not.
+                    watch.last = now = now + 1_500_000_000
+                elif change == "slack":
+                    now += 999_999
+                elif change == "slow":
+                    now += 1_000_001
+                elif change == "deadline":
+                    return 2.0
+                elif change == "clock error":
+                    raise OSError("Uhr nicht verfügbar")
+                elif change == "signal":
+                    self.deliver_signal()
+            return 0.0
+
+        stream.sendall = sendall
+        try:
+            serve_client(stream, self.snapshot, stop, clock=clock, codec=self.codec,
+                         current=current, stopping=self.stopping)
+        finally:
+            sim._ready.set()
+        self.assertEqual(locked_reads, [change])
+        self.assertFalse(sim.lock.locked())
+        guard, = guards
+        self.assertFalse(guard(slack_seconds=lambda: self.fail("Freigabe erneut benutzt")))
+        self.assertFalse(self.current())
+        self.assertEqual(stream.data, fc04(12))
+        allowed = change in ("stable", "slack")
+        self.assertEqual(io_locked, [False] if allowed else [])
+        self.assertEqual(stream.sent, [bytes.fromhex("1234 0000 0007 ff 04 04 0000 0001")] if allowed else [])
+        self.assertEqual(watch.blocked, change == "watchdog")
+        if change == "watchdog":
+            self.assertEqual(core.mode, "STOP")
 
     def test_project_replacement_uses_same_static_allowlist_on_new_runtime(self):
         self._check_replacement(OPT_IN)

@@ -36,11 +36,13 @@ class _Stream:
 
 def _exchange(sim, allowed, frames, expected):
     from sentinel.protocols.modbus_read import serve_client
-    from server import _word_callbacks
+    from server import _CycleWatch, _word_callbacks
 
     stop = Event()
     stopping = sim.done.is_set
-    snapshot, current = _word_callbacks(sim, allowed, stopping)
+    sim.watch = _CycleWatch()
+    sim.watch.clock = lambda: sim.watch.last
+    snapshot, current = _word_callbacks(sim, allowed, stopping, handoff=True)
     batches = [b"".join(frames[:128]), b"".join(frames[128:])]
 
     def run(codec):

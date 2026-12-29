@@ -10,7 +10,7 @@ import socket
 import struct
 import threading
 import time
-from typing import Callable, Optional
+from typing import Callable, Optional, Protocol, Union
 
 
 _MBAP = struct.Struct("!HHH")  # The first six bytes, excluding Unit ID.
@@ -21,6 +21,13 @@ _MAX_ADUS = 128
 _ACCEPT_TIMEOUT = 0.25
 _BACKLOG = 2
 _STDERR_BUSY = threading.Lock()
+
+
+class _Release(Protocol):
+    def __call__(self, *, slack_seconds: Callable[[], float]) -> bool: ...
+
+
+_Current = Callable[[], Union[bool, _Release]]
 
 
 class ModbusProtocolError(ValueError):
@@ -96,10 +103,8 @@ def reply(adu: bytes, snapshot) -> bytes:
     return response(struct.pack(f"!BB{count}H", function, count * 2, *values))
 
 
-def _prepare_io(client, is_stopping, deadline, clock) -> Optional[float]:
-    if is_stopping():
-        return None
-    remaining = deadline - clock()
+def _prepare_io(client, budget) -> Optional[float]:
+    remaining = budget()
     # Leave room for setup and recheck. If setup took longer, allow one
     # correction using the newly measured budget, never a busy retry loop.
     for _ in range(2):
@@ -107,22 +112,20 @@ def _prepare_io(client, is_stopping, deadline, clock) -> Optional[float]:
             return None
         timeout = remaining - min(_IO_SETUP_RESERVE, remaining / 2)
         client.settimeout(timeout)
-        if is_stopping():
-            return None
-        remaining = deadline - clock()
+        remaining = budget()
         if timeout <= remaining:
             return timeout
     return None
 
 
-def _read_exact(client, size, is_stopping, deadline, clock) -> Optional[bytes]:
+def _read_exact(client, size, budget) -> Optional[bytes]:
     data = bytearray()
     while len(data) < size:
         remaining = size - len(data)
-        if not _prepare_io(client, is_stopping, deadline, clock):
+        if not _prepare_io(client, budget):
             return None
         chunk = client.recv(remaining)
-        if is_stopping() or clock() >= deadline or not chunk:
+        if budget() <= 0 or not chunk:
             return None
         if len(chunk) > remaining:
             raise ModbusProtocolError("Modbus-TCP-Lesegrenze überschritten")
@@ -132,10 +135,27 @@ def _read_exact(client, size, is_stopping, deadline, clock) -> Optional[bytes]:
 
 def serve_client(client, snapshot, stop, *, clock=time.monotonic, codec=reply,
                  stopping: Optional[Callable[[], bool]] = None,
-                 current: Optional[Callable[[], bool]] = None) -> None:
+                 current: Optional[_Current] = None) -> None:
     """Serve a bounded connection; the caller owns and closes the socket."""
     def is_stopping():
         return stop.is_set() or (stopping is not None and stopping())
+
+    def budget():
+        # Include the external stop check in the ADU budget. Check the
+        # worker's own event even if it was set during the clock read.
+        if stop.is_set():
+            return 0.0
+        now = clock()
+        if not now < deadline:
+            return 0.0
+        if stopping is not None:
+            if stopping():
+                return 0.0
+            after = clock()
+            if not (now <= after < deadline):
+                return 0.0
+            now = after
+        return 0.0 if stop.is_set() else deadline - now
 
     def capture():
         nonlocal captured
@@ -150,17 +170,17 @@ def serve_client(client, snapshot, stop, *, clock=time.monotonic, codec=reply,
             # One software budget for header, body, snapshot and reply. I/O
             # already in progress is not cancelled by this check or by stop.
             deadline = clock() + _ADU_TIMEOUT
-            header = _read_exact(client, _MBAP.size, is_stopping, deadline, clock)
+            header = _read_exact(client, _MBAP.size, budget)
             if header is None:
                 return
             _, length = _header(header)
-            body = _read_exact(client, length, is_stopping, deadline, clock)
-            if body is None or is_stopping() or clock() >= deadline:
+            body = _read_exact(client, length, budget)
+            if body is None or budget() <= 0:
                 return
             captured = False
             answer = codec(header + body, snapshot if current is None else capture)
             send = client.sendall
-            timeout = _prepare_io(client, is_stopping, deadline, clock)
+            timeout = _prepare_io(client, budget)
             if not timeout:
                 return
             if current is not None:
@@ -169,16 +189,23 @@ def serve_client(client, snapshot, stop, *, clock=time.monotonic, codec=reply,
                 if type(answer) is not bytes or len(answer) < 9:
                     return
                 if answer[7] == 4:
-                    if not captured or current() is not True:
+                    if not captured:
                         return
-                    # Checking the sample also spends the ADU's time budget.
-                    # Never set up the socket again after consuming the stamp.
-                    if is_stopping() or timeout > deadline - clock():
+                    guard = current()
+                    if guard is not True and not callable(guard):
+                        return
+                    if not (timeout <= budget()):
+                        return
+                    # The simulator consumes this ADU's guard under its lock.
+                    # Only read the clock there; never touch the transport.
+                    if callable(guard):
+                        guard = guard(slack_seconds=lambda: deadline - clock() - timeout)
+                    if guard is not True or stop.is_set():
                         return
                 elif len(answer) != 9 or answer[7] != (body[1] | 0x80):
                     return
             send(answer)
-            if is_stopping() or clock() >= deadline:
+            if budget() <= 0:
                 return
     except (OSError, ModbusProtocolError):
         return
@@ -210,7 +237,7 @@ class ModbusReader:
 
     def __init__(self, port, snapshot, *, socket_factory=None, report=report_to_stderr, codec=reply,
                  stopping: Optional[Callable[[], bool]] = None,
-                 current: Optional[Callable[[], bool]] = None):
+                 current: Optional[_Current] = None):
         if type(port) is not int or not 1024 <= port <= 65535:
             raise ValueError("Der Modbus-TCP-Port muss zwischen 1024 und 65535 liegen.")
         self._port = port

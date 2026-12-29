@@ -396,6 +396,91 @@ class StreamTests(unittest.TestCase):
         self.assertEqual(client.position, len(REFERENCE_REQUEST))
         self.assertEqual(client.send_attempts, 0)
 
+    def test_stop_during_timeout_clock_blocks_io_including_exception(self):
+        for request in (REFERENCE_REQUEST, adu(b'\x06')):
+            for phase in ("recv", "send"):
+                with self.subTest(function=request[7], phase=phase):
+                    stop = threading.Event()
+                    armed = False
+
+                    def setup(client):
+                        nonlocal armed
+                        armed = client.position == (0 if phase == "recv" else len(request))
+
+                    def clock():
+                        if armed:
+                            stop.set()
+                        return 0.0
+
+                    client = Client(request + REFERENCE_REQUEST, after_timeout=setup)
+                    current = Mock(return_value=True)
+                    serve_client(client, lambda: WORDS, stop, clock=clock, codec=self.codec, current=current)
+                    self.assertTrue(stop.is_set())
+                    self.assertEqual(client.position, 0 if phase == "recv" else len(request))
+                    self.assertEqual(client.send_attempts, 0)
+                    current.assert_not_called()
+
+    def test_stop_in_budget_clock_after_bool_check_discards_data(self):
+        stop = threading.Event()
+        current = Mock(return_value=True)
+        client = Client(REFERENCE_REQUEST * 2)
+
+        def clock():
+            if current.called:
+                stop.set()
+            return 0.0
+
+        serve_client(client, lambda: WORDS, stop, clock=clock, codec=self.codec, current=current)
+        current.assert_called_once_with()
+        self.assertTrue(stop.is_set())
+        self.assertEqual(client.send_attempts, 0)
+        self.assertEqual(client.position, len(REFERENCE_REQUEST))
+
+    def test_external_stop_and_time_spent_checking_it_are_both_binding(self):
+        for phase in ("recv", "exception", "bool"):
+            for action in ("stop", "delay", "local"):
+                with self.subTest(phase=phase, action=action):
+                    request = adu(b'\x06') if phase == "exception" else REFERENCE_REQUEST
+                    stage = "waiting"
+                    stop = threading.Event()
+
+                    def after_timeout(client):
+                        nonlocal stage
+                        if (phase == "recv" and not client.position or
+                                phase == "exception" and client.position == len(request)):
+                            stage = "armed"
+
+                    def current():
+                        nonlocal stage
+                        self.assertEqual(phase, "bool")
+                        stage = "armed"
+                        return True
+
+                    def clock():
+                        nonlocal stage
+                        if stage == "armed":
+                            stage = "checking"
+                        elif stage == "finished" and action == "local":
+                            stop.set()
+                        return client.clock.now
+
+                    def stopping():
+                        nonlocal stage
+                        if stage == "checking":
+                            stage = "finished"
+                            if action == "delay":
+                                client.clock.now += 2.01
+                            return action == "stop"
+                        return False
+
+                    client = Client(request * 2, after_timeout=after_timeout)
+                    serve_client(client, lambda: WORDS, stop, clock=clock, codec=self.codec,
+                                 stopping=stopping, current=current)
+                    self.assertEqual(stage, "finished")
+                    self.assertEqual(client.position, 0 if phase == "recv" else len(request))
+                    self.assertEqual(client.send_attempts, 0)
+                    self.assertEqual(stop.is_set(), action == "local")
+
     def test_only_data_uses_final_check_and_every_adu_needs_its_own_sample(self):
         requests = [adu(b'\x06'), read_request(8, 0), read_request(10),
                     REFERENCE_REQUEST, REFERENCE_REQUEST, REFERENCE_REQUEST, REFERENCE_REQUEST]

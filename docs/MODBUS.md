@@ -110,7 +110,7 @@ mit den vorher ermittelten Referenzbytes verglichen. Kein Socket, Listener
 oder laufender SPS-Zyklus. Wie oben sechs Blöcke mit je 2.048 Anfragen
 und wechselnder Reihenfolge der Codecs.
 
-Vergleich mit `0973421` auf derselben lokalen x86-64-CPU 3, Python
+Historischer Vergleich mit `0973421` auf derselben lokalen x86-64-CPU 3, Python
 3.14.10 und derselben Rust-Bibliothek. Für den historischen Vergleich zwei
 Kopien von `c4ad29e` verwenden. Damals lagen alle Module im Hauptverzeichnis:
 `bench_rust_modbus.py --stream` statt `-m benchmarks.bench_rust_modbus --stream`.
@@ -135,6 +135,40 @@ bei 125 Stationen mit Python belegen keine Beschleunigung durch die Prüfung.
 Bei einem einzelnen Teilnehmer ist der Rust-Codec langsamer als Python, bei
 den größeren FC04-Fällen hier schneller. Keine Aussage über echte TCP-Latenz,
 Raspberry Pi oder Echtzeit.
+
+### Zeitabgleich bei der Übergabe
+
+Der heutige `--stream`-Vergleich verwendet zusätzlich eine feste Watchdog-Uhr
+und prüft jede vorbereitete Datenantwort nach der letzten Zeitabfrage.
+Für den direkten Vergleich in einer separaten Kopie von `859cbcd` denselben
+heutigen `benchmarks/bench_rust_modbus.py` verwenden. Nur in der alten
+Kopie `, handoff=True` beim Aufruf von `_word_callbacks` weglassen.
+Beide Läufe verwenden dieselbe lokale Rust-Bibliothek, CPU 3 und die
+[oben beschriebenen Eingaben und Messblöcke](#kosten-der-letzten-prüfung-im-speichertransport).
+Die frühere Messreihe zu `0973421` ist **kein** Ausgangswert für diesen Vergleich.
+
+Median in µs je Anfrage auf x86-64, Python 3.14.10 und rustc 1.100.1:
+
+| Funktion | Stationen | Register | Python bisher → jetzt | Rust bisher → jetzt |
+|---|---:|---:|---:|---:|
+| FC04 | 1 | 2 | 6,86 → 9,65 | 7,67 → 10,62 |
+| FC04 | 16 | 2 | 11,70 → 14,25 | 10,76 → 13,70 |
+| FC04 | 16 | 32 | 12,53 → 15,51 | 10,63 → 13,81 |
+| FC04 | 63 | 125 | 29,43 → 32,49 | 19,66 → 22,36 |
+| FC04 | 125 | 2 | 43,37 → 46,40 | 31,00 → 33,49 |
+| FC04 | 125 | 125 | 47,52 → 57,27 | 31,04 → 41,72 |
+| FC06 abgewiesen | 1 | 1 | 3,12 → 4,86 | 3,57 → 5,64 |
+
+Die zusätzlichen Prüfungen waren in allen gemessenen Fällen langsamer.
+Der Rust-Codec war bei einer Station langsamer als Python, bei 16 bis
+125 Stationen schneller. Gemessen wurde der Speichertransport, kein
+SPS-Scan, keine TCP-Verbindung und kein Raspberry Pi.
+
+Separater Bytevergleich gegen `859cbcd`: die sieben Fälle der Tabelle
+sowie FC04 mit Anzahl 0 und mit drei angefragten Registern bei nur einer
+Station. Pro Fall und Codec 256 Transaktions- und Unit-IDs. Alle 4.608
+Antworten (336.384 Byte) stimmten überein. In jedem Teststrom blieben
+nach 128 Anfragen die Bytes der zusätzlich angehängten Anfrage ungelesen.
 
 ## Register und E/A-Bindungen
 
@@ -172,11 +206,13 @@ wartet nicht auf den Lock und löst keine Aktualisierung aus.
 
 Der Simulator merkt sich beim Kopieren die Runtime, den Modus und den
 STOP-Zähler. Nach dem Aufbereiten und dem Einstellen des Sendetimeouts
-prüft der Worker diese Bindung **einmal** unter der nicht blockierend
-angeforderten Simulatorsperre. Er hält die Sperre nicht beim Senden.
-Die Bindung gilt nur für die aktuelle Anfrage, nicht für den nächsten
-Frame. Sie wird auch bei identischen Projektdateien nach einem Austausch
-der Runtime ungültig. MQTT verwendet einen eigenen, getrennten Stand.
+prüft der Worker diese Bindung. Erst nach der anschließenden Budgetprüfung
+gibt der Simulator **dieselbe Kopie einmalig** frei. Dafür liest er unter
+der Simulatorsperre die Zeitreserve zwischen zwei Watchdog-Prüfungen und
+vergleicht danach Runtime, Betriebsart und STOP-Zähler. Er wartet nicht
+auf die Sperre und hält sie nicht beim Senden. Die Freigabe gilt nur für
+diese Anfrage. Auch bei identischen Projektdateien macht ein Austausch
+der Runtime die Kopie ungültig. MQTT verwendet einen getrennten Stand.
 
 - **STOP, STOP und erneutes RUN, Projektwechsel oder belegte Sperre
   bei der letzten Prüfung:** keine Datenantwort, Verbindung endet.
@@ -193,14 +229,19 @@ der Runtime ungültig. MQTT verwendet einen eigenen, getrennten Stand.
   prüft beim Kopieren und bei der Freigabe. Bei Taktausfall gibt es
   keine neue Datenprobe. Ist die Kopie bei der Übergabe bereits 1.500 ms
   seit dem zugehörigen erfolgreichen Takt alt, entfällt die Datenantwort.
-- **Zeitbudget:** Passt der eingerichtete Timeout nach der Prüfung nicht
-  mehr in das Restbudget, entfällt die Antwort. Kein erneutes Einrichten
-  oder Nachprüfen. Bei erkanntem Adapterende beginnt kein neuer Versand.
+- **Zeitbudget:** Die externe Stoppabfrage zählt zum Zeitbudget, auch
+  beim Empfang und bei Ausnahmeantworten. Für Datenantworten muss nach
+  Abzug des gesetzten Timeouts noch das gesamte Intervall zwischen den
+  beiden Watchdog-Lesungen ins Restbudget passen. Sonst endet die
+  Verbindung ohne Antwort und ohne Lesen der nächsten Anfrage. Kein
+  zweiter Freigabeversuch und keine Verlängerung des Timeouts.
 
-Beispiel aus dem Speicherdoppel: Bei QW = 1 erfolgte STOP während der
-Timeout-Einstellung. Früher ging trotzdem QW = 1 an `sendall`, jetzt
-wird die Antwort verworfen. **Letzte Prüfung und Übergabe sind nicht
-atomar.** Wenn STOP erst innerhalb von `sendall` eintrifft, kann die alte
+Beispiel aus dem Speicherdoppel: Bei IW = 1 und QW = 1 erfolgte STOP
+während der Zeitabfrage nach dem ersten Abgleich. Früher ging trotzdem
+QW = 1 an `sendall`, jetzt wird die Antwort verworfen. Die neue Anfrage
+in STOP liefert IW = 1 und QW = 0. **Letzte Prüfung und Übergabe sind
+nicht atomar.** Nach der jeweiligen letzten Zustandsprüfung bleibt ein
+Zeitfenster. Wenn STOP erst innerhalb von `sendall` eintrifft, kann die alte
 Antwort den Client noch erreichen. Das wurde mit einer angehaltenen
 Speicherausgabe für beide Codecs geprüft. Keine Garantie einer TCP-Zustellung,
 keine physische Abschaltbestätigung.
