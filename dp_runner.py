@@ -351,6 +351,15 @@ def open_bus(port, addresses, *, stop_requested=lambda: False):
         phy.close()
 
 
+def _check_start_image(runtime, addresses, *, running=False):
+    try:
+        if runtime.confirms_start(addresses, running=running) is True:
+            return
+    except Exception:
+        pass
+    raise RunnerError("Unbenutzter Kern-STOP oder Nullabbild vor Laufbeginn nicht bestätigt.")
+
+
 class _Target(NamedTuple):
     """Eine Bindung für Vorprüfung, Busöffnung und optionale Meldungen."""
 
@@ -372,8 +381,8 @@ class _Target(NamedTuple):
                 and not runtime.uses_locals and runtime.stateless_assignments() is self.plan)
 
     def check_start(self, runtime, addresses):
-        if (not self.matches(runtime) or addresses != self.addresses
-                or runtime.mode != "STOP" or runtime.stop_generation != 0):
+        _check_start_image(runtime, addresses)
+        if not self.matches(runtime) or addresses != self.addresses:
             raise RunnerError("Geprüftes Runner-Ziel oder STOP-Zustand vor Laufbeginn geändert.")
 
 
@@ -565,6 +574,9 @@ def run(bus, runtime, addresses, duration, *, enable_outputs=False, publish=None
     latest_inputs = zeros.copy()
     outputs = zeros
     evaluate = enable_outputs or shadow is not None
+    # Die CLI bindet immer ein V1-Ziel. Nur ein direkter reiner Nullbetrieb
+    # darf wie bisher einen laufenden Kern vor seinem ersten STOP-Tick anhalten.
+    check_start = evaluate or expected_target is not None
     last_seen = {}
     round_inputs = {}
     ready = False
@@ -602,6 +614,8 @@ def run(bus, runtime, addresses, duration, *, enable_outputs=False, publish=None
                          ((ready or require_round) and runtime.mode != "RUN") or
                          runtime.stop_generation != stop_generation):
             raise RunnerError("Runtime-STOP erkannt; keine Sollausgänge freigegeben.")
+        if not evaluate and (check_start or ready or require_round) and runtime.mode != "STOP":
+            raise RunnerError("Kein Runtime-STOP im Nullbetrieb.")
         if not ready and now >= sync_deadline:
             raise RunnerError("Synchronisations-Timeout: nicht alle Stationen antworten frisch.")
         if ready or require_round:
@@ -644,8 +658,12 @@ def run(bus, runtime, addresses, duration, *, enable_outputs=False, publish=None
                 next_status = now + 0.1
                 # Eine Statusdatei darf keine verspätete Freigabe verursachen.
                 active_time()
+            if not ready and check_start:
+                _check_start_image(runtime, addresses)
             sample = bus.poll(outputs, before_live_send=before_live_send)
             now = active_time()
+            if not ready and check_start:
+                _check_start_image(runtime, addresses)
             if sample is not None:
                 a, data = sample
                 if (type(a) is not int or a not in latest_inputs or
@@ -659,12 +677,18 @@ def run(bus, runtime, addresses, duration, *, enable_outputs=False, publish=None
                     ready or all(now < last_seen[a] + INPUT_TIMEOUT for a in addresses)):
                 if evaluate and not ready:
                     active_time()
-                    runtime.set_mode("RUN", expected_stop_generation=stop_generation)
+                    _check_start_image(runtime, addresses)
+                    runtime.set_mode("RUN", expected_stop_generation=0)
+                    _check_start_image(runtime, addresses, running=True)
                 elif not evaluate and runtime.mode != "STOP":
                     runtime.set_mode("STOP")
                 # Pollzeit bleibt beim Eingang. Der Scan beginnt erst nach
                 # Übernahme des vollständigen Bildes und ggf. RUN-Wechsel.
                 now_ns = int(active_time(require_round=True) * 1_000_000_000)
+                if not ready and check_start:
+                    # Nach den fremden Uhr- und Abbruchcallbacks keine weitere
+                    # Rückfrage zwischen Startbildprüfung und erstem Scan.
+                    _check_start_image(runtime, addresses, running=evaluate)
                 if native and now_ns >= 1 << 64:
                     raise RunnerError("Scanzeit außerhalb des Rust-Zeitbereichs.")
                 scanned = runtime.scan(round_inputs, now_ns=now_ns)
@@ -790,6 +814,9 @@ def main(argv=None):
             raise ValueError("--port muss ein absoluter Pfad zu einem Zeichengerät sein.")
         if expected is None:
             addresses, runtime = load_project(args.project)
+            # Auch ohne externen Sollhash dieses eine geladene Ziel festhalten.
+            expected = _Target.capture(runtime)
+            expected.check_start(runtime, addresses)
         if args.enable_outputs and len(addresses) > 1:
             raise ValueError("Reale Mehrstationen-Ausgänge bleiben ohne Busvalidierung gesperrt.")
         status_path = args.status_file
@@ -810,7 +837,7 @@ def main(argv=None):
         return stopped
 
     def opening_stop():
-        if expected is not None and not stopped:
+        if not stopped:
             expected.check_start(runtime, addresses)
         return stopped
 

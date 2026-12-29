@@ -1673,6 +1673,21 @@ class Runtime:
         return tuple((address, self._inputs[address], self._outputs[address])
                      for address in self._addresses)
 
+    def confirms_start(self, addresses, *, running=False):
+        """Unbenutzter Prüfkern vor dem ersten Scan, optional direkt nach STOP → RUN."""
+        addresses = tuple(addresses)
+        if (type(running) is not bool or addresses != self._addresses
+                or any(type(a) is not int for a in addresses)
+                or self.confirms_words(inputs=dict.fromkeys(self._addresses, 0), scans=0) is not True):
+            return False
+        # Auch im ersten RUN gibt es noch keine Übernahme oder Beobachtung.
+        generation = self.stop_generation
+        return (type(generation) is int and generation == 0
+                and self.mode == ("RUN" if running else "STOP")
+                and self.scan_error is None and self.scan_error_code is None
+                and self._last_scan_ns is None and self._observation is None
+                and self._observation_clock_ns is None)
+
     def confirms_run_at(self, now_ns):
         """Übernahmezeit im ersten RUN eines privaten Prüfkerns, keine Altersmessung."""
         stamp = self._last_scan_ns

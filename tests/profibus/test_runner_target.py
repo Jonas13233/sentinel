@@ -204,6 +204,224 @@ class Target(unittest.TestCase):
         self.assertFalse(status["active"])
         self.assertIn("weicht", self.reject(*PORT, EXPECT, digest))
 
+    def test_start_image_before_and_after_open_with_or_without_expected_hash(self):
+        digest = self.write(SINGLE)
+        for expected in ((), (EXPECT, digest)):
+            for mode in ((), ("--shadow",), ("--enable-outputs",)):
+                for stage in ("before_open", "after_open"):
+                    for fault in ("iw", "qw", "tick", "run", "restart", "time", "truthy", "exception"):
+                        with self.subTest(expected=bool(expected), mode=mode, stage=stage, fault=fault):
+                            self.before_open = self.after_open = None
+                            self.openings.clear()
+
+                            def damage():
+                                if fault == "iw":
+                                    self.core._inputs[5] = 1
+                                elif fault == "qw":
+                                    self.core._outputs[5] = 1
+                                elif fault == "tick":
+                                    self.core.scan({5: 0}, now_ns=0)
+                                elif fault in ("run", "restart"):
+                                    if fault == "restart":
+                                        self.core.set_mode("STOP")
+                                    self.core.set_mode("RUN")
+                                elif fault == "time":
+                                    self.core._last_scan_ns = 0
+                                elif fault == "truthy":
+                                    self.core.confirms_start = lambda *a, **k: 1
+                                else:
+                                    self.core.confirms_start = self.fail
+
+                            setattr(self, stage, damage)
+                            code, out, err = self.cli(*PORT, *expected, *mode)
+                            self.assertEqual((code, out), (1, ""), err)
+                            self.assertIn("Nullabbild vor Laufbeginn", err)
+                            self.assertTrue(self.marker.is_file())
+                            if stage == "before_open":
+                                self.assertFalse(self.openings)
+                            else:
+                                self.assertEqual((len(self.openings), self.bus.null_start, self.core.mode),
+                                                 (1, 0, "STOP"))
+                                self.assertTrue(self.bus.calls)
+                                self.assertTrue(all(q == {5: 0} for _, q in self.bus.calls))
+                            self.marker.unlink()  # Nur die eigene temporäre Testsperre.
+
+    def test_target_check_and_legacy_loader_reject_before_pin_and_marker(self):
+        digest = self.write(SINGLE)
+        self.pin = self.fail
+        for args in ((CHECK, EXPECT, digest), (*PORT, EXPECT, digest), PORT):
+            with self.subTest(args=args), patch.object(Runtime, "confirms_words", return_value=1):
+                self.assertIn("Nullabbild", self.reject(*args))
+                self.assertFalse(self.marker.exists())
+
+    def test_legacy_loader_binds_program_and_stop_before_marker(self):
+        self.write(SINGLE)
+
+        def pin(port):
+            self.core.set_program("")
+            return nullcontext(port)
+
+        self.pin = pin
+        code, _, err = self.cli(*PORT, "--enable-outputs")
+        self.assertEqual((code, self.openings), (1, []), err)
+        self.assertIn("Runner-Ziel", err)
+        self.assertFalse(self.marker.exists())
+
+    def test_plain_api_first_poll_and_first_scan_boundaries(self):
+        for fault in ("restart", "status", "reply", "switch", "clock", "extra", "signal"):
+            with self.subTest(fault=fault):
+                core = Runtime((5,))
+                bus = FakeBus((5,))
+                switch, poll, check = core.set_mode, bus.poll, core.confirms_start
+                injected = []
+
+                def change():
+                    if not injected:
+                        injected.append(True)
+                        core._inputs[5] = 1
+
+                def publish(status):
+                    if fault == "status" and not bus.calls:
+                        change()
+
+                def receive(*args, **kwargs):
+                    if fault == "reply" and not bus.calls:
+                        change()
+                    return poll(*args, **kwargs)
+
+                def mode(name, **kwargs):
+                    switch(name, **kwargs)
+                    if fault == "switch" and name == "RUN":
+                        change()
+
+                def clock():
+                    if core.mode == "RUN" and not injected:
+                        if fault == "clock":
+                            change()
+                        elif fault == "extra":
+                            injected.append(True)
+                            core.scan({5: 0}, now_ns=0)
+                    return bus.clock()
+
+                def confirm(*args, **kwargs):
+                    ready = check(*args, **kwargs)
+                    if fault == "signal" and core.mode == "RUN":
+                        injected.append(True)
+                    return ready
+
+                if fault == "restart":
+                    switch("STOP")
+                    switch("RUN")
+                    injected.append(True)
+                core.set_mode, core.confirms_start, bus.poll = mode, confirm, receive
+                code, msg = dp.run(bus, core, (5,), 1, enable_outputs=True, publish=publish,
+                                   stop_requested=lambda: fault == "signal" and bool(injected),
+                                   clock=clock, pause=bus.pause)
+                self.assertEqual(injected, [True])
+                self.assertEqual((code, core.mode, core._scan_seq), (1, "STOP", int(fault == "extra")), msg)
+                self.assertEqual(bus.null_start, int(fault not in ("restart", "status")))
+                self.assertTrue(bus.calls and all(q == {5: 0} for _, q in bus.calls))
+
+    @unittest.skipUnless(rust_scan.LIBRARY.is_file(), "Optionalen Rust-Kern zuerst lokal bauen.")
+    def test_native_bound_before_open_and_after_driver(self):
+        digest = self.write(LARGE)
+        for expected in ((), (EXPECT, digest)):
+            for stage in ("before_open", "after_open"):
+                with self.subTest(expected=bool(expected), stage=stage):
+                    self.before_open = self.after_open = None
+                    self.openings.clear()
+
+                    def damage():
+                        self.assertTrue(self.core.native_scan_bound)
+                        self.core._outputs[6] = 1
+
+                    setattr(self, stage, damage)
+                    code, out, err = self.cli(*PORT, *expected, "--shadow", "--rust-scan")
+                    self.assertEqual((code, self.core._scan_seq), (1, 0), err)
+                    self.assertIn("Nullabbild", err)
+                    self.assertNotIn("berechnet=", out)
+                    self.assertEqual(len(self.openings), int(stage == "after_open"))
+                    if self.bus is not None:
+                        self.assertEqual(self.bus.null_start, 0)
+                        self.assertTrue(all(not any(q.values()) for _, q in self.bus.calls))
+                    self.assertTrue(self.marker.is_file())
+                    self.marker.unlink()  # Nur die eigene temporäre Testsperre.
+
+    def test_abort_callback_cannot_change_start_image_or_expire_first_round(self):
+        for fault in ("iw", "time"):
+            with self.subTest(fault=fault):
+                core, bus = Runtime((5,)), FakeBus((5,))
+                check = core.confirms_start
+                checked, injected = [], []
+
+                def proof(*args, **kwargs):
+                    result = check(*args, **kwargs)
+                    if core.mode == "RUN":
+                        checked.append(True)
+                    return result
+
+                def cancel():
+                    if checked and not injected:
+                        injected.append(True)
+                        if fault == "iw":
+                            core.set_input(5, 0, True)
+                        else:
+                            bus.now += dp.INPUT_TIMEOUT
+                    return False
+
+                core.confirms_start = proof
+                code, msg = dp.run(bus, core, (5,), 1, enable_outputs=True, stop_requested=cancel,
+                                   clock=bus.clock, pause=bus.pause)
+                self.assertEqual(injected, [True])
+                self.assertEqual((code, core._scan_seq, bus.null_start, core.mode), (1, 0, 1, "STOP"), msg)
+                self.assertTrue(all(q == {5: 0} for _, q in bus.calls))
+
+    def test_null_mode_never_evaluates_after_late_run(self):
+        for previous_run in (False, True):
+            with self.subTest(previous_run=previous_run):
+                core, bus = Runtime((5,)), FakeBus((5,))
+                target = None
+                if previous_run:
+                    core.set_mode("RUN")  # Direkter Aufruf ohne Auswertung.
+                else:
+                    target = dp._Target.capture(core)
+                injected = []
+                reads = []
+
+                def clock():
+                    if len(bus.calls) == 2:
+                        reads.append(core.mode)
+                    # Zweite Abfrage nach der Antwort: direkt vor dem Scan.
+                    if (not injected and bus.null_start is None
+                            and (core.stop_generation if previous_run else len(reads) == 2)):
+                        core.set_mode("RUN")
+                        injected.append(True)
+                    return bus.clock()
+
+                code, msg = dp.run(bus, core, (5,), 1, clock=clock, pause=bus.pause, expected_target=target)
+                self.assertEqual(injected, [True])
+                self.assertEqual((code, core._scan_seq, core.mode), (1, 0, "STOP"), msg)
+                self.assertEqual(bus.null_start, 1 if previous_run else 2)
+                self.assertTrue(all(q == {5: 0} for _, q in bus.calls))
+
+    def test_partial_round_cannot_hide_a_changed_start_image(self):
+        for shadow in (None, dp.ShadowTrace()):
+            core, bus = Runtime((5, 6)), FakeBus()
+            poll = bus.poll
+
+            def receive(*args, **kwargs):
+                if bus.null_start is None:
+                    core.set_input(5, 0, not bus.calls)
+                return poll(*args, **kwargs)
+
+            bus.poll = receive
+            code, msg = dp.run(bus, core, (5, 6), 1, enable_outputs=shadow is None, shadow=shadow,
+                               clock=bus.clock, pause=bus.pause)
+            self.assertEqual((code, core._scan_seq, bus.null_start, core.mode), (1, 0, 1, "STOP"), msg)
+            self.assertTrue(all(q == {5: 0, 6: 0} for _, q in bus.calls))
+            if shadow is not None:
+                self.assertEqual(shadow.count, 0)
+
     def test_replaced_ram_or_signal_at_opening_boundary(self):
         digest = self.write(SINGLE)
         for stage in ("signal", "stop", "text"):

@@ -39,6 +39,51 @@ class ScanTest(unittest.TestCase):
         self.assertEqual(third, {6: 0, 5: 0, 0: 0})
         self.assertEqual(images(runtime), ([0, 1, 0], [0, 0, 0]))
 
+    def test_confirm_unused_private_core_before_and_after_first_run_switch(self):
+        for fault in ("iw", "qw", "bool", "missing", "extra", "scan", "stop-tick", "restart",
+                      "clock", "observation", "age", "generation", "error", "code", "sequence"):
+            with self.subTest(fault=fault):
+                core = Runtime((1, 5))
+                self.assertTrue(core.confirms_start((1, 5)))
+                self.assertFalse(core.confirms_start((5, 1)))
+                self.assertFalse(core.confirms_start((True, 5)))
+                self.assertFalse(core.confirms_start((1, 5), running=0))
+                if fault == "stop-tick":
+                    core.scan({1: 0, 5: 0}, now_ns=0)
+                elif fault == "restart":
+                    core.set_mode("STOP")
+                core.set_mode("RUN")
+                self.assertFalse(core.confirms_start((1, 5)))
+                if fault not in ("stop-tick", "restart"):
+                    self.assertTrue(core.confirms_start((1, 5), running=True))
+                if fault == "iw":
+                    core._inputs[5] = 1
+                elif fault == "qw":
+                    core._outputs[1] = 1
+                elif fault == "bool":
+                    core._outputs[1] = False
+                elif fault == "missing":
+                    del core._inputs[5]
+                elif fault == "extra":
+                    core._outputs[2] = 0
+                elif fault == "scan":
+                    core.scan({1: 0, 5: 0}, now_ns=0)
+                elif fault == "clock":
+                    core._last_scan_ns = 0
+                elif fault == "observation":
+                    core._observation = ()
+                elif fault == "age":
+                    core._observation_clock_ns = 0
+                elif fault == "generation":
+                    core._stop_generation = False
+                elif fault == "error":
+                    core._scan_error = "intern"
+                elif fault == "code":
+                    core._scan_error_code = "INPUT"
+                elif fault == "sequence":
+                    core._scan_seq = False
+                self.assertFalse(core.confirms_start((1, 5), running=True))
+
     def test_stop_tick_allowed_in_simulator_but_not_in_private_scan_proof(self):
         for before in (False, True):
             core = Runtime((5,))

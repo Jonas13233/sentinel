@@ -2162,6 +2162,40 @@ mit Sollwertvergleich und gebundenem Ziel. Ohne Datei- oder Portzugriff.
 Der Scan selbst ist unverändert. Der gebundene Speicherlauf war hier
 durchweg langsamer. Keine Aussage zu Pi, Buslaufzeit oder Echtzeit.
 
+### Startbildprüfung im festen Runner
+
+Die [Startbildprüfung](PROFIBUS.md#startbild-des-festen-runners)
+verwendet `Runtime.confirms_start()` auch beim Mischprofil. Die gehaltenen
+Wörter, die STOP-Generation, der Scanzähler und die Beobachtung gehören
+dem Python-Kern. Der Python-Adapter kennt zusätzlich den Öffnungszeitpunkt,
+die Zielbindung und den Stand der ersten Antwortrunde. Die Prüfung liest
+diese Zustände ohne zweiten Scan und ohne neue FFI-Schnittstelle.
+`Runtime.scan()` und die Rust-Auswertung selbst sind unverändert.
+
+Vergleich mit `11c6a2c`, je Feld **vorher → jetzt**, µs pro Runde.
+Der Speicherlauf enthält die zusätzliche Prüfung während der Synchronisation,
+aber weder die CLI noch das Öffnen des Adapters. Der getrennte Scanwert
+zeigt auch die Streuung bei unverändertem Berechnungspfad.
+
+| Stationen / Zuweisungen | Scan Python | Scan Rust | Speicherlauf Python | Speicherlauf Rust |
+|---|---:|---:|---:|---:|
+| 1 / 1 | 2,34 → 2,44 | 3,71 → 3,84 | 8,78 → 9,19 | 10,43 → 10,90 |
+| 1 / 6 | 5,73 → 5,81 | 3,81 → 3,91 | 12,16 → 12,91 | 10,47 → 10,93 |
+| 1 / 7 | 6,41 → 6,58 | 3,88 → 4,00 | 12,79 → 13,58 | 10,41 → 11,05 |
+| 2 / 16 | 14,62 → 13,01 | 4,45 → 4,58 | 23,09 → 23,53 | 14,84 → 14,81 |
+| 2 / 32 | 22,84 → 23,34 | 4,70 → 4,79 | 32,37 → 33,56 | 14,18 → 14,95 |
+| 16 / 256 | 185,68 → 179,16 | 12,29 → 12,71 | 266,73 → 260,36 | 82,95 → 87,69 |
+
+Zwei getrennte Kopien mit jeweils lokal gebauter Bibliothek
+(`-O -C codegen-units=1`), Linux x86-64, Python 3.14.10, rustc 1.100.1.
+In der Reihenfolge alt, neu, neu, alt jeweils
+`MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B -m benchmarks.bench_rust_runner`.
+Pro Stand Mittel der beiden ausgegebenen Mediane; Blockgrößen, komplette
+Scans mit Datenübergabe und 256-Runden-Läufe wie oben. Rust jeweils
+erzwungen. Zehn der zwölf Speicherlaufwerte stiegen. Im ersten einfachen
+Vorher-/Nachher-Durchgang stiegen alle zwölf. Kein Beleg für eine
+Beschleunigung durch die Startprüfung oder für reale Buszeiten.
+
 ## DP-Eingangsabbild und BOOL in einem Aufruf
 
 Im [Mischprofil](PROFIBUS.md#32-eingänge-offline-nachrechnen) prüft

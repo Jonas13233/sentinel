@@ -186,9 +186,13 @@ class ShadowTests(unittest.TestCase):
                 calls.append(out.getvalue())
                 return code
 
+            def open_checked(port, addresses, *, stop_requested):
+                self.assertFalse(stop_requested())
+                return nullcontext(self.bus)
+
             with (patch.object(dp, "_pinned_port", nullcontext),
                   patch.object(dp, "_LOCK_ROOT", Path(tmp)),
-                  patch.object(dp, "open_bus", return_value=nullcontext(self.bus)) as opening,
+                  patch.object(dp, "open_bus", side_effect=open_checked) as opening,
                   patch.object(dp, "run", drive), patch.object(dp.signal, "signal"),
                   redirect_stdout(out), redirect_stderr(io.StringIO())):
                 with self.assertRaises(SystemExit):
@@ -197,7 +201,9 @@ class ShadowTests(unittest.TestCase):
                 self.assertEqual(dp.main(args), 0)
                 opening.assert_called_once()
                 self.assertEqual(opening.call_args.args, (str(port), (5, 6)))
-                self.assertFalse(opening.call_args.kwargs["stop_requested"]())
+                # Derselbe Öffnungswächter darf keinen zweiten Start erlauben.
+                with self.assertRaisesRegex(dp.RunnerError, "vor Laufbeginn"):
+                    opening.call_args.kwargs["stop_requested"]()
             self.assertTrue(all(not any(words.values()) for _, words in self.bus.calls))
             self.assertEqual(calls, [""])
             self.assertIn("S5 IW=1 berechnet=32768", out.getvalue())

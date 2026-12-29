@@ -97,8 +97,24 @@ class Selection(Harness):
                 self.assertNotIn("berechnet", out)
 
     def test_stop_during_driver_import_and_before_reopening(self):
-        stop = self.stop
+        self._driver_interlock(False)
+
+    def test_changed_input_during_driver_import_and_before_reopening(self):
+        self._driver_interlock(True)
+
+    def _driver_interlock(self, change_input):
         events = []
+        decode = dp.decode_project
+
+        def load(raw):
+            addresses, self.core = decode(raw)
+            return addresses, self.core
+
+        def stop():
+            if change_input:
+                self.core.set_input(5, 0, True)
+            else:
+                self.stop()
 
         class Late:
             @property
@@ -135,10 +151,11 @@ class Selection(Harness):
         for case in ("import", "constructor", "lookup", "configure"):
             events.clear()
             with (self.subTest(case=case), patch.dict(sys.modules, modules),
+                  patch.object(dp, "decode_project", load),
                   patch.object(rust_scan, "RustScan", return_value=SimpleNamespace(compile=lambda *_: None))):
                 code, _, err = self.cli(driver=True)
                 self.assertEqual(code, 1)
-                self.assertIn("Abbruchsignal", err)
+                self.assertIn("Nullabbild" if change_input else "Abbruchsignal", err)
                 expected = ["open", "configure", "close"] if case == "configure" else ["open", "close"]
                 self.assertEqual(events, [] if case == "import" else expected)
                 master.DPM1.assert_not_called()

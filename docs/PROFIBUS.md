@@ -4272,6 +4272,42 @@ Offline-Nachweis: `python3 -B -m unittest tests.profibus.test_runner_target` mit
 temporären Dateien, kontrollierter Uhr und Speicherbus. Für den
 optionalen Rust-Test den [Scankern](RUST.md) vorher lokal bauen.
 
+### Startbild des festen Runners
+
+Auch **ohne** `--expected-target-sha256` bindet die CLI das einmal geladene
+V1-Programm samt Stationsfolge an den Lauf. Nur ein **separat vorgegebener**
+Sollwert prüft zusätzlich, ob es das beabsichtigte Ziel ist.
+
+1. Vor dem Öffnen verlangt die CLI einen unbenutzten Kern in STOP:
+   kein früherer STOP-Wechsel, kein RUN- oder STOP-Scan, keine Scanstörung,
+   keine alte Zeit oder Beobachtung. Alle Ein- und Ausgangswörter im
+   Kern müssen vollständig und null sein. Das gilt auch beim erneuten
+   Öffnen zur Konfiguration. Die Prüfung startet selbst keinen Scan.
+2. Nach dem Öffnen bleiben die Antworten bis zur vollständigen ersten
+   Runde im Puffer des Adapters. Vor und nach jedem regulären Poll dieser
+   Startphase muss das Nullabbild noch stimmen. Im Prüfbetrieb und bei
+   freigegebener Auswertung folgen Kontrollen vor und nach dem RUN-Wechsel
+   sowie nach der Zeit- und Abbruchabfrage vor dem ersten Scan.
+   Nichtnull-Eingänge **vom Bus** sind zulässig. Das Startbild sagt nichts
+   über den elektrischen Zustand oder das erste berechnete Sollwort aus.
+3. Bei „Nullabbild vor Laufbeginn nicht bestätigt“ den Versuch verwerfen.
+   Vor Busöffnung wird der Treiber nicht gestartet. Bei einem Fehler
+   während der Öffnung wird ein bereits erzeugter Adapter geschlossen.
+   Ist der Bus an den Runner übergeben, folgen STOP, Verwerfen der
+   Warteschlange und die bisherige Nullphase. Eine bereits angelegte
+   Sperre bleibt bestehen. Kein automatischer Neustart.
+
+Im reinen Nullbetrieb wertet der Runner das Programm nicht aus. Nur
+die direkte Python-Funktion ohne Zielbindung, Prüfbetrieb oder
+Ausgangsfreigabe darf einen laufenden Kern zum Anhalten übernehmen.
+Auch sie verlangt vor jedem Scan STOP. Die Kontrollen sind nicht atomar
+mit einem Treiberaufruf. Weder Dateivergleich noch Kernzustand erteilen
+eine Geräte- oder Schaltfreigabe.
+
+Offline mit synthetischem Treiber und Speicherbus prüfen:
+`python3 -B -m unittest tests.profibus.test_runner_target tests.native.test_rust_runner tests.profibus.test_runner_shadow`.
+Für die optionalen nativen Fälle die [Bibliothek](RUST.md) lokal bauen.
+
 ### Geprüfte Kopie am freigegebenen Prüfstand starten
 
 1. Stationsliste und Programm zunächst in der Web-IDE simulieren. STOP, speichern,
