@@ -189,10 +189,14 @@ class MappedProject(NamedTuple):
     channel_hash: str
     description: str
 
+    def bind(self, backend):
+        """Privater Scanadapter für Speichertakt oder einzelne Zeitstempel."""
+        original = bind_scan(self.core, self.guard, "ST", self.digest, backend)
+        return _MappedScan(original, self.plan, self.incoming, self.outgoing)
+
     def run(self, reader, writer, backend, period, count, *, rust_io, check_source):
         check_source()
-        original = bind_scan(self.core, self.guard, "ST", self.digest, backend)
-        scan = _MappedScan(original, self.plan, self.incoming, self.outgoing)
+        scan = self.bind(backend)
         display = tuple((a, bool(layout.output_bytes)) for a, layout in self.plan.stations)
         run_scans(scan, reader, writer, period=period, count=count, current=scan.current,
                   prepare=scan.prepare_native if rust_io else scan.prepare, channels=display,

@@ -785,6 +785,50 @@ mit Auto und Python-E/A lagen bei 128 Scans für 1 TON, 16 TON und
 128 BOOL bei 6178,01 / 8834,74 / 27636,45 µs. Dieser Vergleich ist
 kein isolierter Rust-Effekt und keine Vorhersage für Pi oder Bus.
 
+### Gemischte Einzelbilder mit Zeitstempel
+
+[MappedCycle](../sentinel/monitoring/mapped_series.py) nutzt denselben
+privaten ST-Scanadapter wie der [Dateilauf](../README.md#v2-st-direkt-am-gemischten-ea-abbild-prüfen).
+Das [Beispiel mit Einzelbildern](../README.md#gemischte-einzelbilder-mit-zeitstempel-prüfen)
+benötigt keine native Bibliothek.
+Mit `rust_backend=RustScan()` aus `sentinel.native.rust_scan` entscheidet
+die automatische Kernwahl, mit `rust_io=True` sind beide nativen
+Bitprojektionen zwingend. Ohne diese Optionen rechnet Python. Keine
+neue ABI. Die Prüfung des Plans, der vorigen Übernahme, der Zeitstempel,
+des Kern-STOP und der Ergebnisfreigabe bleibt beim Python-Aufrufer.
+Ein Fehler löst keine Wiederholung des Scans aus.
+
+```sh
+python3 -B -m unittest tests.monitoring.test_mapped_series
+MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B -m benchmarks.bench_mapped_cycle --einzelbilder
+```
+
+Nach dem [lokalen Bau](#bauen-und-prüfen), gleiche Programme, Eingänge
+und Zeitpunkte wie beim [Vergleich der Bitzuordnung](#native-bitzuordnung-im-speichertakt).
+Linux x86-64, Python 3.14.10, rustc 1.100.1, sechs rotierende Blöcke.
+Median der Blockmittel in µs, jeweils ST-Kern **Python / Auto / erzwungenes Rust**.
+Scan: je vollständigem `Runtime.scan()` einschließlich Datenübergabe.
+Alle anderen Spalten: gesamte Folge. Dateipaar mit Python-E/A, Dateizugriff,
+simuliertem Dialog und Bericht. Einzelbilder ab vorliegenden Projekt- und
+Kanalbytes, Plan und Eingangsbytes, inklusive Kompilierung, Bindung,
+Übergaben, STOP und Ergebnisabruf. Kein Dialog, Dateilesen oder Textbericht.
+Die Unterschiede zum Dateipaar sind deshalb kein isolierter Rust-Effekt.
+
+| Programm | Scans | Scan | Dateipaar | Einzelbilder Python-E/A | Einzelbilder Rust-E/A |
+|---|---:|---:|---:|---:|---:|
+| 1 TON | 4 | 5,53 / 5,49 / 7,10 | 493,96 / 507,28 / 533,12 | 349,46 / 363,39 / 387,50 | 420,96 / 438,92 / 453,36 |
+| 1 TON | 128 | 2,95 / 2,94 / 4,05 | 6764,65 / 6785,94 / 7079,73 | 5535,27 / 5546,68 / 5870,05 | 6533,19 / 6552,61 / 6680,65 |
+| 16 TON | 4 | 25,35 / 8,42 / 8,51 | 1029,09 / 1037,95 / 1026,40 | 855,04 / 854,54 / 849,07 | 941,56 / 923,09 / 920,88 |
+| 16 TON | 128 | 22,24 / 4,54 / 4,44 | 11231,63 / 8659,57 / 8572,94 | 10083,80 / 7586,14 / 7434,88 | 10911,07 / 8084,24 / 8022,39 |
+| 128 BOOL | 4 | 25,98 / 8,45 / 8,12 | 2455,25 / 2455,50 / 2454,92 | 2202,84 / 2217,64 / 2205,33 | 2273,82 / 2293,72 / 2273,78 |
+| 128 BOOL | 128 | 23,93 / 5,89 / 5,86 | 22893,52 / 20934,72 / 20821,38 | 20360,65 / 18485,37 / 18476,16 | 19908,27 / 17713,49 / 17727,25 |
+
+Mit 16 TON und 128 Bildern dauerte die Einzelbildfolge mit Auto und
+Python-E/A rund 25 % weniger lang als mit Python-Kern. Bei einem TON
+bleibt Auto in Python, erzwungenes Rust war langsamer. Die zusätzliche
+Rust-E/A lohnte sich hier nur bei 128 BOOL und 128 Bildern. Keine
+Aussage über Raspberry Pi, PROFIBUS oder Echtzeit.
+
 ### Direkter Grafikspeicherlauf
 
 Für [KOP, FUP und SFC](../README.md#kop-fup-und-sfc-ohne-browser-ausführen)

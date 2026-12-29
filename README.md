@@ -872,6 +872,55 @@ keinen Ersatzlauf. Nach einer Taktüberschreitung wird kein Bild nachgeholt.
 Die [Messwerte](docs/RUST.md#native-bitzuordnung-im-speichertakt) zeigen,
 warum Rust für kleine Kanalpläne nicht automatisch eingeschaltet wird.
 
+### Gemischte Einzelbilder mit Zeitstempel prüfen
+
+Für einen synchronen Erzeuger im selben Prozess gibt es
+[MappedCycle](sentinel/monitoring/mapped_series.py). Anders als der
+Dateilauf wartet der Adapter nicht auf Bedienbefehle und gibt keinen
+Takt vor. Der Erzeuger liefert vollständige Bilder und Startzeiten.
+Beispiel im Projektordner mit `python3 -B`:
+
+```python
+from pathlib import Path
+from sentinel.monitoring.mapped_series import MappedCycle
+
+source = Path("examples/zeitzaehler.json").read_bytes()
+mapping = Path("examples/zeitzaehler.kanaele.json").read_bytes()
+stations = [{"address": a, "ident": t} for a, t in [(5, 23), (6, 23), (7, 21)]]
+with MappedCycle(source, mapping, master=0, stations=stations, rounds=7) as cycle:
+    for i, pulse in enumerate([1, 0, 1, 0, 1, 0, 1]):
+        reset = 128 if i == 6 else 0
+        frame = {5: bytes([pulse, 0]), 6: bytes([0, reset]), 7: bytes([0, 0, 0, 128])}
+        cycle.feed(frame, number=i + 1, now_ns=i * 250_000_000)
+
+for row in cycle.result():
+    print(row.start_ns // 1_000_000, [q for address, iw, q in row.stations])
+```
+
+Bis einschließlich 750 ms stehen beide Sollwörter auf 0. Bei 1000 und
+1250 ms erscheinen `[8, 32768, None]`, bei 1500 ms `[0, 32768, None]`.
+`None` bedeutet **kein Ausgang**. Die Werte sind Berechnungen vor STOP,
+keine Befehle. Master, Stationen und Reihenfolge müssen mit dem separat
+vorgegebenen Plan übereinstimmen. Die Regeln des V2-Originals gelten
+weiter. [Optionale Rust-Auswahl und Messwerte](docs/RUST.md#gemischte-einzelbilder-mit-zeitstempel).
+
+- Genau ein Aufrufer, 1–256 Bilder ab Nummer 1 ohne Lücken. Je Station
+  zwei oder vier Eingangsbytes, niederwertiges Byte zuerst. Startzeiten
+  in Nanosekunden (0 bis 2⁶⁴−1), nicht rückläufig. Abstand unter 300 ms,
+  erster bis letzter Start unter 10 s. Kein Warten oder Nachholen.
+- `feed` liefert keine Werte. Das letzte Bild löst direkt STOP aus.
+  `result()` erst nach vollständiger Folge und regulärem Kontextende
+  aufrufen. `cycle.stop()` im Kontext verwirft auch die letzte Runde.
+  Fehler des Erzeugers nicht unterdrücken und seinen Abschluss noch im
+  Kontext prüfen. Nach einem Fehler einen neuen Adapter verwenden.
+- Kein Watchdog: Bleibt der Erzeuger stehen, läuft keine eigene Uhr,
+  die den Kern anhalten könnte. Die Zeitstempel allein belegen weder
+  Frische noch Herkunft der Bytes. Keine Verbindung zu einem Dienst,
+  Gerät oder Bus. Ein fehlgeschlagener STOP kann den privaten Kern im
+  RUN lassen; ein Ergebnis wird dann nicht freigegeben.
+
+Offline prüfen: `python3 -B -m unittest tests.monitoring.test_mapped_series`.
+
 ## Eingänge im E/A-Monitor umschalten
 
 Unter **E/A-Monitor → Stationsstatus** einen Eingang der simulierten
