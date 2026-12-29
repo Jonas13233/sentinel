@@ -752,6 +752,57 @@ Bei zwei Runden mit drei synthetischen Stationen blieben es 18
 Data-Exchange-Nullanforderungen, beim kontrollierten STOP im Test 15
 ohne Abschlussbeleg. Keine Messung am Pi oder am realen Bus.
 
+## Grafische Signalprobe aus dem RAM
+
+Bei [kop-probe und fup-probe](PROFIBUS.md#kop-und-fup-symbolisch-im-ram-prüfen)
+prüft die STOP-Konsole vor und nach der Rechnung die Referenzen auf die
+bei Übernahme bestätigten unveränderlichen Paketbestandteile, einschließlich
+Revision, Bericht und Kernwahl. Der Befehlsleser arbeitet seriell. Das ist
+keine Absicherung gegen fremden Code im selben Prozess. Der Befehl liefert
+nur Text. Der getrennte Aufruf von `select()` vor dem Startdialog bleibt
+bei der vollständigen Maskenprüfung.
+
+`profile_map.probe_package` übersetzt die RAM-Quellen neu und vergleicht
+Exportprüfung, Zielbytes und kompilierten Plan mit dem tatsächlichen
+RAM-Ziel. Die Python-Bittabellen aus dem geprüften Kontakt- bzw. Blockplan
+bleiben unabhängig von ST und den beiden Scankernen. So können zwei
+übereinstimmende, aber falsche Ergebnisse nicht allein den Vergleich
+bestehen. Kein zweiter Parser und keine neue ABI. Bei nativer Wahl laufen
+Grafik und ST-Ziel über `sentinel_flow_scan_v1` und `sentinel_dp_scan_v1`.
+Bei einem Ausführungsfehler keine Wiederholung mit Python.
+
+Die Einzelprobe verwendet je Kern **einen** vollständigen `Runtime.scan()`,
+prüft übernommene E/A, Zähler und künstlichen Zeitpunkt 0, anschließend
+STOP mit unverändertem Eingang und Q=0. Auch bei zwölf Eingängen kein
+erneuter Lauf über 4096 Bilder. In den nativ erzwungenen Beispielen wurden
+vor dem ersten RUN zusätzlich zwei zustandslose Zielaufrufe beim Binden
+gezählt (Nullbild und DP-Prüfmuster), keine weiteren RUN-Scans.
+
+```sh
+taskset -c 3 python3 -B -m benchmarks.bench_profile_transfer --signalprobe
+```
+
+Linux x86-64, Python 3.14.10, Rust 1.100.1, optimierte lokale Bibliothek
+(`-O -C codegen-units=1`). Dieselbe Revision je Zeile, aktive Quelleingänge
+`@S5.I0 @S5.I1`. Median der Blockmittel aus allen sechs Reihenfolgen,
+32 Befehle pro Beispielblock bzw. vier pro großem Block. Zeit für
+`_command()` in µs einschließlich RAM-Abgleich, Übersetzung, Tabellen,
+Kernbindung, Datenübergabe, beider Scans, STOP und Berichtserzeugung.
+Ohne vorangehende Übernahme, Bibliotheksladen oder Terminalausgabe.
+Die Signalprüfsummen mussten zwischen allen Varianten übereinstimmen.
+
+| Paket | Python | Automatik | Rust erzwungen |
+| --- | ---: | ---: | ---: |
+| KOP Beispiel | 440,95 | 468,61 | 540,07 |
+| KOP 16 Netzwerke mit je 64 Kontakten | 11954,80 | 13716,43 | 13346,35 |
+| FUP Beispiel | 542,99 | 562,71 | 635,60 |
+| FUP 64 Blöcke, 15 Ausgänge | 6256,22 | 6798,33 | 6767,97 |
+
+Die Automatik wählte für die Beispiele zweimal Python, für die großen
+Pakete zweimal Rust. Beide Varianten mit Rust-Backend waren hier langsamer
+als reines Python. Die Bindung fällt für jedes Einzelbild neu an. Keine
+Aussage zur zyklischen Ausführung, zum Pi, zum Bus oder zur Echtzeit.
+
 ## V2-Signalprobe aus dem RAM
 
 Für [v2-probe](PROFIBUS.md#symbolische-signalprobe-im-ram) prüft

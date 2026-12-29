@@ -83,14 +83,59 @@ def graphics():
             yield lang, large, raw
 
 
+def measure_graph_probe(path, raw, lang, large):
+    """Gleiche Revision und Signale, je ein kompletter Befehl pro Messung."""
+    from sentinel.native.rust_scan import RustScan
+
+    path.write_bytes(raw)
+    stations, lines, times = [], [], [[], [], []]
+    for backend in (None, RustScan(), RustScan(force=True)):
+        station = console.ProfileStation()
+        offer = station.prepare_revision(path, lang.upper(), backend, expected=sha(raw))
+        job = station.install(offer.confirmation)
+        stations.append(station)
+        lines.append(f"{lang}-probe {job.installation} @S5.I0 @S5.I1")
+    path.unlink()
+
+    def run(index):
+        start = perf_counter_ns()
+        report = console._command(stations[index], lines[index])
+        elapsed = perf_counter_ns() - start
+        return elapsed, report
+
+    reports = [run(i)[1] for i in range(3)]
+    results = [r.split("Signalprobe SHA-256: ")[1] for r in reports]
+    if len(set(results)) != 1 or "Quelle Rust · RAM-Ziel Rust" not in reports[2]:
+        raise ValueError("Signalprobe oder Kernwahl weicht ab.")
+    repeats = 4 if large else 32
+    for order in ((0, 1, 2), (1, 2, 0), (2, 0, 1), (2, 1, 0), (0, 2, 1), (1, 0, 2)):
+        for i in order:
+            total = 0
+            for _ in range(repeats):
+                elapsed, report = run(i)
+                if report != reports[i]:
+                    raise ValueError("Signalprobe nicht wiederholbar.")
+                total += elapsed
+            times[i].append(total / repeats / 1000)
+    auto = next(line for line in reports[1].splitlines() if line.startswith("Quelle ") and "RAM-Ziel" in line)
+    print(lang, "groß" if large else "Beispiel", auto)
+    print("Python / Auto / Rust in µs:", " / ".join(f"{median(t):.2f}" for t in times))
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--grafik", action="store_true", help="KOP und FUP mit und ohne Rust-Kernwahl")
     parser.add_argument("--sollwert", action="store_true", help="Direkten Sollabgleich statt Sender messen")
+    parser.add_argument("--signalprobe", action="store_true", help="Einzelprobe nach Grafikübernahme messen")
     args = parser.parse_args()
+    if args.signalprobe and (args.grafik or args.sollwert):
+        parser.error("--signalprobe allein verwenden")
     with TemporaryDirectory() as folder:
         source = Path(folder) / "0001.sentinel-rev"
-        if args.grafik:
+        if args.signalprobe:
+            for lang, large, data in graphics():
+                measure_graph_probe(source, data, lang, large)
+        elif args.grafik:
             from sentinel.native.rust_scan import RustScan
             native = RustScan()
             for lang, large, data in graphics():

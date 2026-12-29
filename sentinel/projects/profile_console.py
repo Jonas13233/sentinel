@@ -128,6 +128,22 @@ class _PackageJob:
     package: _Package
     rust_backend: object
     received_sha256: Optional[str] = None
+    _graph_binding: Optional[tuple] = None
+
+    def graph_parts(self):
+        # Nur Referenzen auf die unveränderlichen Bestandteile des bei der
+        # Übernahme vollständig geprüften Pakets. Keine zweite Dateikopie.
+        p = self.package
+        rev = p.revision
+        return (self.installation, p, p.language, p.project, p.channels, p.profile, p.review, p.report,
+                rev, rev.number if rev else None, rev.raw if rev else None, self.rust_backend, self.received_sha256)
+
+    def check_graph_binding(self):
+        parts = self.graph_parts()
+        saved = self._graph_binding
+        if (saved is None or len(saved) != len(parts)
+                or any(old is not current for old, current in zip(saved, parts))):
+            raise ValueError("RAM-Paket nicht bestätigt. Neu prüfen und übernehmen.")
 
     # Wie bei der Einzeldatei sind source die tatsächlichen Profilbytes und
     # target das kanonische Dokument. Beim geprüften Export sind sie identisch.
@@ -216,6 +232,8 @@ class ProfileStation(Station):
         job = _PackageJob(secrets.token_hex(16), package, offer.rust_backend, received)
         if package.revision is not None:
             _confirm_revision(offer.path, package.revision)
+        if language in ("KOP", "FUP"):
+            job = replace(job, _graph_binding=job.graph_parts())
         return job
 
     def compare_package(self, directory, language="V2"):
@@ -249,6 +267,30 @@ class ProfileStation(Station):
             details = _package_comparison(job, project, channels, profile, target, language).replace("\n", " · ")
             raise ValueError(f"Paket nicht übernehmbar: Profil weicht vom Export ab. {details}")
         return _package_comparison(job, project, channels, profile, expected, language)
+
+    def signal_probe(self, installation, language, signals):
+        if language == "V2":
+            job = self.select(installation, require_v2=True)
+        else:
+            # Nur die Einzelprobe, niemals eine Freigabe oder Rückgabe des Jobs.
+            # select() prüft für den Busstart weiterhin sämtliche Masken.
+            job = super().select(installation)
+            if (language not in ("KOP", "FUP") or not isinstance(job, _PackageJob)
+                    or job.package.language != language):
+                raise ValueError(f"Signalprobe benötigt ein vollständiges {language}-Paket im RAM.")
+            job.check_graph_binding()
+        if not signals:
+            raise ValueError("Eingangssymbole oder - für alle Eingänge 0 angeben.")
+        active = [] if signals == "-" else signals.split(" ")
+        p = job.package
+        report = profile_map.probe_package(p.project, p.channels, job.target, p.review, active,
+                                           rust_backend=job.rust_backend, language=language)
+        result = _status(job) + "\n" + report
+        if language != "V2":
+            job.check_graph_binding()
+        if self.installed is not job:
+            raise ValueError("RAM-Stand während der Signalprobe ersetzt. Erneut abgleichen.")
+        return result
 
     def select(self, installation, *, require_v2=False):
         job = super().select(installation)
@@ -454,19 +496,10 @@ def _command(station, line, rust_backend=None, *, copies=None, receive=None):
         return _status(station.install(arg))
     if command == "empfang-sichern" and receive is not None:
         return _save_received(station, arg)
-    if command == "v2-probe":
+    if command in ("v2-probe", "kop-probe", "fup-probe"):
+        language = command.partition("-")[0].upper()
         identity, _, signals = arg.partition(" ")
-        job = station.select(identity, require_v2=True)
-        if not signals:
-            raise ValueError("Eingangssymbole oder - für alle Eingänge 0 angeben.")
-        active = [] if signals == "-" else signals.split(" ")
-        p = job.package
-        report = profile_map.probe_package(p.project, p.channels, job.target, p.review, active,
-                                           rust_backend=job.rust_backend)
-        result = _status(job) + "\n" + report
-        if station.installed is not job:
-            raise ValueError("RAM-Stand während der Signalprobe ersetzt. Erneut abgleichen.")
-        return result
+        return station.signal_probe(identity, language, signals)
     if command in ("kop-vergleichen", "fup-vergleichen"):
         message, copy = _compare_graph(station, command, arg, rust_backend)
         if copies is not None:
@@ -562,6 +595,7 @@ def select_profile(reader, writer, *, allow_shadow=False, rust_backend=None, rec
            "fup-paket-pruefen ORDNER | fup-paket-vergleichen ORDNER\n"
            "kop-vergleichen ID ORDNER | fup-vergleichen ID ORDNER\n"
            "v2-probe ID SYMBOL … (auch @S5.I0 für zugeordneten Quelleingang) | v2-probe ID - (alle Eingänge 0)\n"
+           "kop-probe ID SYMBOL … | fup-probe ID SYMBOL … (auch @S5.I0 oder - wie bei v2-probe)\n"
            "pruefen PFAD | uebernehmen CODE | vergleichen PFAD | stand | stop | probe ID S…:HEX … | ende")
     if receive is not None:
         if allow_shadow:

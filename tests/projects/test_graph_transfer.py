@@ -130,6 +130,15 @@ class GraphTransfer(unittest.TestCase):
                 ": gleich"), 5)
             self.path.unlink()
             self.assertIn(f"SENTINEL-GRAFIKPAKET 1 {lang.upper()} {job.installation}", self.command("stand"))
+            with (patch.object(transfer, "receive", side_effect=AssertionError) as receive,
+                  patch.object(transfer, "_send", side_effect=AssertionError) as send):
+                for signals, word in (("-", 0), ("@S5.I0 @S5.I1", 32768)):
+                    text = self.command(f"{lang}-probe {job.installation} {signals}")
+                    self.assertIn(f"S6 · Eingangsbytes=0000 · Soll-QW={word}\n", text)
+                receive.assert_not_called()
+                send.assert_not_called()
+            self.assertIs(self.station.installed, job)
+            self.assertEqual(job.received_sha256, sha(self.raw))
 
     def test_resealed_wrong_export_or_original_change_cannot_replace(self):
         for case in CASES:

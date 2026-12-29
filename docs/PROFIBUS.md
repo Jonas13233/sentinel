@@ -1429,12 +1429,60 @@ authentifiziert Absender oder Bediener.
 Offline-Prüfung: `python3 -B -m unittest tests.projects.test_graph_package tests.projects.test_graph_comparison tests.projects.test_profile_package tests.profibus.test_shadow_service`.
 Für die optionalen nativen Fälle vorher die [Bibliothek bauen](RUST.md).
 
+### KOP und FUP symbolisch im RAM prüfen
+
+Mit `kop-probe` oder `fup-probe` lässt sich ein künstliches Eingangsbild
+an der Originalgrafik **und** am übernommenen ST-Ziel prüfen. Dazu das
+[vollständige Grafikpaket](#grafikpaket-in-der-stop-konsole) übernehmen.
+Auch eine einzeln übernommene Revision oder ein bestätigter Empfang im
+lokalen Projektkanal genügt. Ein ST-Profil allein genügt nicht.
+
+Vor `ende` die Befehle für das **jeweils installierte** Beispiel
+einzeln eingeben. `ID` durch die aktuelle 32-stellige RAM-ID aus `stand`
+ersetzen. Kein Pfad und kein erneuter Empfang nötig.
+
+| KOP · Kontaktplan | FUP · Funktionsplan | Maske | S6 Soll-QW |
+| --- | --- | ---: | ---: |
+| `kop-probe ID -` | `fup-probe ID -` | 0 | 0 |
+| `kop-probe ID Start Freigabe` | `fup-probe ID Wahl Links` | 3 | 32768 |
+| `kop-probe ID -` | `fup-probe ID -` | 0 | 0 |
+
+In der mittleren Zeile bedeuten die Eingänge in beiden Beispielen
+S5:`0100`, S6:`0000`, S7:`00000080`. Die Konsole zeigt
+`Lampe · S5.Q0 → S6.Q15 = 1`. Das ist ein **Rechenwert vor STOP**,
+kein Schaltbefehl und keine physische Rückmeldung. In KOP zum Vergleich
+`kop-probe ID Start Freigabe Sperre` eingeben: Maske 11, Lampe aus.
+Die Sperre setzt S6.I15. Deshalb stehen bei S6 die Eingangsbytes
+`0080`, während das berechnete Ausgangswort 0 ist.
+In FUP genügt auch `fup-probe ID Rechts`: Maske 4, Lampe ein.
+
+- Die Maskenbits stehen in der Reihenfolge **Maskenbits ab Bit 0**
+  aus der Paketprüfung. Für die Beispiele ist `@S5.I0 @S5.I1` die
+  Kurzform der mittleren Zeile. Nur zugeordnete Quelleingänge, jeden
+  genau einmal und mit einem Leerzeichen getrennt angeben. Nicht genannte
+  Eingänge sind 0. Für alle 0 ausdrücklich `-` angeben. Bei negierten
+  Signalen können trotzdem Sollausgänge EIN sein.
+- Ein offenes Angebot wird verworfen und die Probe abgelehnt. Nach
+  einem Paketwechsel die ID erneut abgleichen. Nur den vollständigen
+  Bericht mit bestätigter Wahrheitstabelle, STOP beider Prüfkerne und
+  letzter Zeile `Signalprobe SHA-256` verwenden. Die Prüfsumme bindet
+  Exportprüfung, aufgelöste Namen in Eingabereihenfolge und Stationswerte,
+  nicht die RAM-ID, den Revisionsumschlag oder die Herkunft.
+- Eine Einzelprobe prüft **nur diese Maske** gegen die Wahrheitstabelle.
+  Sie ersetzt keine Vollprüfung, übernimmt kein Paket und gibt keinen
+  Start frei. Die Rohbyte-Probe `probe ID S…:HEX …` bleibt ein eigener
+  Zieltest. Der HTTP-Signalvergleich bleibt auf V2 beschränkt.
+
+Offline prüfen: `python3 -B -m unittest tests.projects.test_graph_probe tests.projects.test_graph_transfer tests.projects.test_profile_transfer`.
+Siehe [Kernwahl und Messung](RUST.md#grafische-signalprobe-aus-dem-ram).
+
 ### Scanprüfung vor der RAM-Übernahme
 
 Bei V2, KOP und FUP gilt dieselbe Regel für Paketordner und
 Einzelrevisionen, auch nach Empfang über den lokalen Projektkanal.
 Die Konsole prüft das Paket vor dem Angebot, vor dem Austausch im RAM
-und bei der erneuten Auswahl des übernommenen Pakets.
+und bei der erneuten Auswahl für einen Startdialog. Die symbolische
+Grafikprobe oben ist keine solche Auswahl.
 
 - Für KOP und FUP müssen Quelle und übersetztes ST pro Eingangsmaske
   **je einen** Scan übernehmen. Die Kontrolle läuft nach jeder Maske,

@@ -787,6 +787,9 @@ Mit der RAM-ID aus `stand` kannst du am [installierten V2-Paket](docs/PROFIBUS.m
 `v2-probe ID -`, `v2-probe ID Start`, `v2-probe ID -` eingeben. Im Beispiel
 berechnen Quelle und Ziel für `Lampe` dieselbe Folge (S6 Soll-QW **0 → 32768 → 0**).
 Das ist eine Rechenprobe ohne Buszugriff und keine Rückmeldung vom Schütz.
+Für [installierte Grafikpakete](docs/PROFIBUS.md#kop-und-fup-symbolisch-im-ram-prüfen)
+prüfen `kop-probe ID Start Freigabe` bzw. `fup-probe ID Wahl Links` die
+Beispielgrafik und das RAM-Ziel zusätzlich gegen die Wahrheitstabelle.
 Nur bei einem V2-Paket liefert `stand` die Zeile `SENTINEL-MISCHPAKET`.
 Nach der Übersetzungsvorschau lassen sich damit [Projekt, Kanaldatei und
 Ziel getrennt vergleichen](docs/PROFIBUS.md#v2-paket-im-browser-vergleichen).

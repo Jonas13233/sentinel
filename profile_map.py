@@ -445,20 +445,44 @@ def preview_request(body):
                 "at_zero": words, "zero_sha256": _digest(binding)}
 
 
-def probe_package(project, channels, installed, review, active, *, rust_backend=None):
-    """Einen V2-RAM-Stand gegen seine unabhängige Python-Quelle prüfen."""
-    job = _verified(project, channels)
+def _graph_image(job, language, active):
+    """Sollbild aus den Grafikspalten, unabhängig von ST-Text und Scan-Kernen."""
+    inputs, coils, tables = _kop_tables(job) if language == "KOP" else _fup_tables(job)
+    if set(inputs + coils) != job.mapped.keys() or len(coils) != len(tables):
+        raise ValueError(f"Kanalbelegung weicht vom {language}-Scanplan ab.")
+    index = sum(1 << bit for bit, key in enumerate(inputs) if job.names[key] in active)
+    expected = dict.fromkeys(job.runtime.addresses, 0)
+    for (address, _, mask), table in zip(coils, tables):
+        if table & (1 << index):
+            expected[address] |= mask
+    return index, expected
+
+
+def probe_package(project, channels, installed, review, active, *, rust_backend=None, language="V2"):
+    """Einzelbild gegen das tatsächliche RAM-Ziel und bei Grafik die Wahrheitstabelle prüfen."""
+    if language not in ("V2", "KOP", "FUP"):
+        raise ValueError("Signalprobe nur für V2, KOP oder FUP.")
+    job = _verified(project, channels, kop=language == "KOP", fup=language == "FUP")
     if type(installed) is not bytes or installed != job.raw or review != job.review:
-        raise ValueError("V2-Paket und RAM-Ziel stimmen nicht überein.")
+        raise ValueError(f"{language}-Paket und RAM-Ziel stimmen nicht überein.")
     active = _active_inputs(job, active, shorthand=True)
     # Das übernommene Ziel selbst ausführen, nicht die Neuübersetzung.
     target = profile.ProfileScan(installed, rust_backend=rust_backend, expected_scan=job.scan)
-    answer = _probe(job._replace(scan=target), active)
+    job = job._replace(scan=target)
+    lines = [f"{language}-Signalprobe · künstliche Eingänge · kein Buszugriff"]
+    if language == "V2":
+        answer = _probe(job, active)
+    else:
+        index, expected = _graph_image(job, language, active)
+        if rust_backend is not None:
+            job.runtime.enable_rust_scan(rust_backend)
+        answer = _probe(job, active, graph_outputs=expected)
+        lines.append(f"Maske {index} · Wahrheitstabelle der Originalgrafik bestätigt")
+    source_kernel = "Rust" if job.runtime.native_scan_bound else "Python"
+    kernel = "Rust" if target.native else "Python"
+    lines.append(f"Quelle {source_kernel} · RAM-Ziel {kernel} · beide Prüfkerne in STOP")
     rows = answer["stations"]
     values = {a: (int.from_bytes(bytes.fromhex(iw), "little"), qw) for a, iw, qw in rows}
-    kernel = "Rust" if target.native else "Python"
-    lines = ["V2-Signalprobe · künstliche Eingänge · kein Buszugriff",
-             f"Quelle Python · RAM-Ziel {kernel} · beide Prüfkerne in STOP"]
     for key in sorted(job.mapped):
         dest = job.mapped[key]
         a, port, mask = dest
@@ -495,7 +519,7 @@ def _active_inputs(job, active, *, shorthand=False):
     return active
 
 
-def _probe(job, active):
+def _probe(job, active, *, graph_outputs=None):
     """Gemeinsamer Bildvergleich mit STOP-Freigabe für HTTP und RAM-Konsole."""
     source, target = job.runtime, job.scan
     inputs = dict.fromkeys(source.addresses, 0)
@@ -525,6 +549,11 @@ def _probe(job, active):
                 or source.confirms_words(inputs=inputs, outputs=mapped, scans=1) is not True
                 or source.mode != "RUN" or type(source.stop_generation) is not int or source.stop_generation != 0):
             raise ScanError("Signalprobe nicht bestätigt.")
+        if graph_outputs is not None and (
+                not _same_words(mapped, graph_outputs)
+                or source.confirms_run_at(0) is not True
+                or target.confirms_round(words, expected, scans=1, now_ns=0) is not True):
+            raise ScanError("Grafik-Signalprobe nicht bestätigt.")
         rows = [[a, replies[a].hex(), result.get(a)] for a in target.plan.addresses]
         binding = b"sentinel-profile-probe-v1\n" + canonical_json([job.review, active, rows])
         return {"stations": rows, "sample_sha256": _digest(binding)}

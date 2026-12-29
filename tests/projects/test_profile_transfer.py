@@ -356,6 +356,8 @@ class Native(Fixture):
                     commands.extend(f"v2-probe {identity} {name}" for name in ("-", "Start", "-"))
                 else:
                     commands.insert(2, f"{lang}-revision-vergleichen {identity} {saved}")
+                    high = "Start Freigabe" if lang == "kop" else "Wahl Links"
+                    commands.extend(f"{lang}-probe {identity} {signals}" for signals in ("-", high, "-"))
                 iw = "0000" if lang == "v2" else "0100"
                 commands.extend(f"probe {identity} S5:{iw} S6:0000 S7:000000{byte}" for byte in ("00", "80", "00"))
                 out, err = proc.communicate(("\n".join(commands)+"\nende\n").encode(), timeout=6)
@@ -381,10 +383,12 @@ class Native(Fixture):
                 self.assertIn("Keine passende offene Prüfung", report)
                 self.assertIn("Unbekannter Befehl", report)
                 stand, probes = report.split("Unbekannter Befehl")
-                if lang == "v2":
-                    self.assertEqual(re.findall(r"^S6 · Eingangsbytes=0000 · Soll-QW=(\d+)$", probes, re.M),
-                                     ["0", "32768", "0"])
-                    self.assertEqual(probes.count("Signalprobe SHA-256: "), 3)
+                self.assertEqual(re.findall(r"^S6 · Eingangsbytes=0000 · Soll-QW=(\d+)$", probes, re.M),
+                                 ["0", "32768", "0"])
+                self.assertEqual(probes.count("Signalprobe SHA-256: "), 3)
+                if lang != "v2":
+                    self.assertEqual(re.findall(r"^Maske (\d+) · Wahrheitstabelle", probes, re.M),
+                                     ["0", "3", "0"])
                 self.assertEqual(re.findall(r"^S6 .*berechnet=(\d+)", stand, re.M), ["0"])
                 self.assertEqual(re.findall(r"^S6 .*berechnet=(\d+)", probes, re.M), ["0", "32768", "0"])
             finally:
