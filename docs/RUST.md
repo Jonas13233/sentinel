@@ -2249,6 +2249,37 @@ Differenzen belegen keine Beschleunigung durch die Prüfungen. Die
 Rust-Tabelle war bei sieben Bildern insgesamt langsamer als Python.
 Keine Aussage zu Pi, Bus oder Echtzeit.
 
+### Zyklische SFC-Einzelbilder
+
+Der [Speicheradapter](SFC.md#einzelbilder-am-speicheradapter) nutzt
+dieselbe in STOP aufgebaute Rust-Tabelle wie die vollständige Probe.
+Python prüft vor dem nächsten Bild den gehaltenen Schritt, die E/A-Wörter,
+Zähler und Übernahmezeit erneut. Diese Daten liegen im gemeinsamen
+`Runtime`-Objekt. Eine zweite native Kopie würde nicht dessen tatsächlichen
+Zustand prüfen. Der Adapter verwaltet die Folge und hält die Ergebnisse bis
+zum bestätigten STOP und Abschluss zurück. Keine neue FFI oder Treiberlogik.
+
+Nach lokalem Bibliotheksbau:
+`MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B -m benchmarks.bench_sfc_profile --zyklisch`.
+Der letzte Tabellenblock vergleicht die bisherige Gesamtprobe und den
+neuen Adapter mit denselben Bytes und 39 ms **vorgegebenem** Startabstand.
+Gesamtzeit in µs ab Projekt- und Kanalbytes im RAM, mit Bindung,
+Eingangsübernahme, vollständigen `Runtime.scan()`-Aufrufen, Gegenprüfung,
+STOP und Ergebnisübergabe. Ohne Warten, Treiber und Berichtstext.
+Gleiche Plattform wie oben, Median aus vier Blöcken je Variante;
+Spaltenreihenfolge vorwärts und rückwärts, zweimal, 100/20/10 Folgen pro Block.
+
+| Folge | Gesamtprobe Python | Gesamtprobe Rust | Einzelbilder Python | Einzelbilder Rust |
+| --- | ---: | ---: | ---: | ---: |
+| Beispiel, 7 Bilder | 212,54 | 244,69 | 260,16 | 291,88 |
+| Beispiel, 256 Bilder | 2 172,73 | 2 180,41 | 3 813,01 | 3 738,52 |
+| 32 Schritte, 125 virtuelle Stationen, 256 Bilder | 28 074,29 | 28 921,04 | 45 399,24 | 41 368,21 |
+
+Die Einzelübergabe mit erneuter Zustandsprüfung war in allen Fällen
+langsamer als die Gesamtprobe. Im neuen Adapter lag die Rust-Variante
+bei sieben Bildern über, bei beiden langen Folgen unter der Python-Zeit.
+Keine Messung am Pi oder Bus und kein Nachweis einer Zyklusfrist.
+
 ## SFC-Schritttabelle
 
 Im [SFC-Simulatorprofil V5](SFC.md) hat ein Schritt höchstens eine Aktion

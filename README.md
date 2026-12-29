@@ -396,7 +396,10 @@ Diagnose und API](docs/SFC.md). Mit `sfc_profile.py` lässt sich dieselbe Kette
 [offline mit Mischprofilkanälen erproben](docs/SFC.md#sfc-mit-mischprofilkanälen-erproben):
 pro Eingangsbild ausgeführter Schritt, Folgeschritt und berechnete Zielwörter.
 Auch bei unverändertem Schritt prüft die Probe genau eine Scanübernahme
-je Bild und das letzte Eingangsabbild beim STOP. Keine ST-Übersetzung oder Busfreigabe.
+je Bild und das letzte Eingangsabbild beim STOP. Für einzeln eintreffende
+Bilder hält der [SFC-Speicheradapter](docs/SFC.md#einzelbilder-am-speicheradapter)
+den Schritt bis zum nächsten Aufruf. Ergebnisse erst nach STOP und
+vollständigem Abschluss. Keine ST-Übersetzung oder Busfreigabe.
 
 ## Scan-Kern offline ausprobieren
 

@@ -6,7 +6,7 @@ import sys
 from typing import NamedTuple
 
 from sentinel.services.console_output import check_output, write_line
-from dp_profile import MAX_BYTES, _inputs, stop_private
+from dp_profile import MAX_BYTES, _inputs, _plan, stop_private
 from profile_map import _bound_mapping, _digest, _resolve, _same_words
 from sentinel.projects.project_store import MAX_FILE_BYTES, decode_project, parse_project_json, project_of
 from project_versions import _export_new, read_regular_file
@@ -73,8 +73,10 @@ def _reference(graph, compiled, names, mapped):
 class _Probe:
     """Ein privater V5-Kern pro Folge. Keine Installation oder Anbindung an einen Treiber."""
 
-    def __init__(self, source, mapping, rust_backend):
+    def __init__(self, source, mapping, rust_backend, *, expected_plan=None):
         doc, self.plan = _bound_mapping(source, mapping, "SFC")
+        if expected_plan is not None and self.plan != expected_plan:
+            raise ValueError("Master, Stationen, Reihenfolge oder Typen weichen vom Eingangsplan ab.")
         try:
             original = parse_project_json(source.decode("utf-8"), graph_diagnostics=True)
             if type(original) is not dict or original.get("version") != 5:
@@ -114,10 +116,13 @@ class _Probe:
                                              and self.core.sfc_table_bound):
             raise ValueError("Rust-SFC-Tabelle nicht verfügbar. Kein Ersatzlauf.")
 
-    def _at_initial(self):
+    def _at(self, following, executed):
         position = self.core.sfc_position()
-        return (type(position) is tuple and position == (self.initial, None)
-                and type(position[0]) is int)
+        return (type(position) is tuple and position == (following, executed)
+                and type(position[0]) is int and (executed is None or type(position[1]) is int))
+
+    def _at_initial(self):
+        return self._at(self.initial, None)
 
     def _running(self):
         generation = self.core.stop_generation
@@ -149,9 +154,7 @@ class _Probe:
                 inputs=inputs, outputs=outputs, scans=index + 1) is not True
                 or self.core.confirms_run_at(now_ns) is not True):
             raise ScanError(f"Bild {index + 1}: SFC-Prozessabbild nicht bestätigt.")
-        position = self.core.sfc_position()
-        if (type(position) is not tuple or position != (following, active)
-                or any(type(v) is not int for v in position)):
+        if not self._at(following, active):
             raise ScanError(f"Bild {index + 1}: SFC-Schrittfolge nicht bestätigt.")
         # Vor dem Weglassen unbenutzter Bits auch das gesamte Quell-Q prüfen.
         calculated = self.zeros.copy()
@@ -163,7 +166,7 @@ class _Probe:
         if any(remaining.values()) or calculated != expected:
             raise ScanError(f"Bild {index + 1}: SFC-Ausgangsaktion nicht bestätigt.")
         stations = tuple((a, words[a], calculated.get(a)) for a in self.plan.addresses)
-        return Sample(active, following, stations), inputs
+        return Sample(active, following, stations), inputs, outputs
 
     def _snapshot(self, image):
         # Auch eine mit Nullbytes aufgefüllte Antwort kann denselben Zahlenwert
@@ -181,6 +184,18 @@ class _Probe:
             raise ValueError("Eingangsfolge nicht vollständig übernommen.")
         return words
 
+    def _confirm_stop(self, *, inputs=None, scans=None):
+        if (self.core.confirms_words(inputs=inputs, scans=scans) is not True
+                or self.core.mode != "STOP" or not self._at_initial()):
+            raise ScanError("STOP nach SFC-Probe nicht bestätigt.")
+        generation = self.core.stop_generation
+        if scans is not None and (type(generation) is not int or generation != self.generation + 1):
+            raise ScanError("Zusätzlicher STOP während der SFC-Probe.")
+
+    def _stop(self, **expected):
+        stop_private(self.core.set_mode, "STOP")
+        self._confirm_stop(**expected)
+
     def run(self, images, *, starts=None):
         if type(images) not in (tuple, list) or not 1 <= len(images) <= 256:
             raise ValueError("1 bis 256 vollständige Eingangsbilder erforderlich.")
@@ -197,20 +212,145 @@ class _Probe:
         try:
             self.core.set_mode("RUN", expected_stop_generation=self.generation)
             for index, words in enumerate(snapshots):
-                sample, inputs = self._scan(words, active, index, starts[index])
+                sample, inputs, _ = self._scan(words, active, index, starts[index])
                 samples.append(sample)
                 active = sample.following
             self._running()
             expected = dict(inputs=inputs, scans=len(snapshots))
         finally:
-            stop_private(self.core.set_mode, "STOP")
-            if (self.core.confirms_words(**expected) is not True or self.core.mode != "STOP"
-                    or not self._at_initial()):
-                raise ScanError("STOP nach SFC-Probe nicht bestätigt.")
-        generation = self.core.stop_generation
-        if type(generation) is not int or generation != self.generation + 1:
-            raise ScanError("Zusätzlicher STOP während der SFC-Probe.")
+            self._stop(**expected)
         return tuple(samples)
+
+
+class SfcCycle:
+    """Einmaliger, synchroner Speicheradapter. Ein Aufrufer, keine Bus- oder Zeitquelle.
+
+    feed übernimmt je ein vollständiges Eingangsbild, gibt aber keine
+    Prozesswerte frei. result ist erst nach erfolgreichem Kontextende lesbar.
+    """
+
+    def __init__(self, source, mapping, *, master, stations, rounds, rust_backend=None):
+        if type(rounds) is not int or not 1 <= rounds <= 256:
+            raise ValueError("1 bis 256 SFC-Runden erforderlich.")
+        self._job = _Probe(source, mapping, rust_backend, expected_plan=_plan(master, stations))
+        self._rounds = rounds
+        self._state = "ready"
+        self._samples = []
+        self._first = self._last = None
+        self._inputs = self._outputs = None
+        self._native = rust_backend is not None
+
+    def __enter__(self):
+        if self._state != "ready":
+            self.stop()
+            raise ValueError("SFC-Zyklusadapter nur einmal verwenden.")
+        self._state = "open"
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        if exc_type is not None or self._state == "discarded":
+            self.stop()
+            return
+        try:
+            if self._state != "complete" or len(self._samples) != self._rounds:
+                raise ScanError("SFC-Folge nicht vollständig.")
+            self._job._confirm_stop(inputs=self._inputs, scans=self._rounds)
+            if self._state != "complete":
+                raise ScanError("SFC-Abschluss abgebrochen.")
+            self._state = "finished"
+        except BaseException:
+            self.stop()
+            raise
+
+    def stop(self):
+        """Abbrechen, auch zwischen Bildern. Kein automatischer Wiederanlauf."""
+        previous = self._state
+        if previous in ("discarded", "finished"):
+            return
+        try:
+            self._state = "discarded"
+            self._samples.clear()
+            if previous in ("open", "feeding"):
+                self._job._stop()
+            elif previous in ("closing", "complete"):
+                # Unterbrechung vor dem Rücksetzen oder Verlust des STOP
+                # zwischen letztem Bild und Verlassen des Kontexts.
+                if (self._job.core.mode != "STOP" or self._job.core.confirms_words() is not True
+                        or not self._job._at_initial()):
+                    self._job._stop()
+        except (Exception, KeyboardInterrupt, SystemExit):
+            # Auch zwischen Abbruchmarke und Aufruf von _stop möglich.
+            # Nur das Rücksetzen nachholen, die Folge bleibt verworfen.
+            self._state = "discarded"
+            if self._job.core.mode != "STOP" or self._job.core.confirms_words() is not True:
+                self._job.core.set_mode("STOP")
+            raise
+
+    def _previous_step(self, index):
+        # Zwischen zwei Aufrufen besitzt der Adapter weiterhin genau diesen
+        # Kern. Ein Austausch oder STOP darf nicht durch das neue Bild verschwinden.
+        job = self._job
+        core = job.core
+        if core.sfc_table_bound is not self._native:
+            raise ScanError("SFC-Tabellenbindung geändert.")
+        if not index:
+            if (core.mode != "STOP" or core.stop_generation != 0 or not job._at_initial()
+                    or core.confirms_words(scans=0) is not True):
+                raise ScanError("SFC-Anfangszustand nicht bestätigt.")
+            return job.initial
+        previous = self._samples[-1]
+        if (core.confirms_words(inputs=self._inputs, outputs=self._outputs, scans=index) is not True
+                or core.confirms_run_at(self._last) is not True
+                or not job._at(previous.following, previous.executed)):
+            raise ScanError("Vorherige SFC-Runde nicht mehr bestätigt.")
+        return previous.following
+
+    def feed(self, image, *, number, now_ns):
+        """Genau eine nummerierte Runde mit vom Aufrufer gelieferter Startzeit."""
+        if self._state != "open":
+            self.stop()
+            raise ScanError("Keine offene SFC-Runde.")
+        self._state = "feeding"
+        try:
+            index = len(self._samples)
+            if type(number) is not int or number != index + 1 or number > self._rounds:
+                raise ValueError(f"SFC-Runde {index + 1} erwartet.")
+            if type(now_ns) is not int or not 0 <= now_ns < 1 << 64:
+                raise ValueError("Ungültige SFC-Startzeit.")
+            if index and (not 0 <= now_ns - self._last < 300_000_000
+                          or now_ns - self._first >= 10_000_000_000):
+                raise ValueError("SFC-Startabstand oder Gesamtdauer unzulässig.")
+            job = self._job
+            words = job._snapshot(image)
+            active = self._previous_step(index)
+            if not index:
+                self._first = now_ns
+                job.core.set_mode("RUN", expected_stop_generation=job.generation)
+            sample, inputs, outputs = job._scan(words, active, index, now_ns)
+            if self._state != "feeding" or job.core.sfc_table_bound is not self._native:
+                raise ScanError("STOP während der SFC-Runde.")
+            self._last = now_ns
+            self._inputs, self._outputs = inputs, outputs.copy()
+            self._samples.append(sample)
+            if number == self._rounds:
+                # Bereits beim letzten Bild zurücksetzen. Auch ein späterer
+                # Fehler des Bildlieferanten muss die ganze Folge verwerfen.
+                self._state = "closing"
+                job._stop(inputs=inputs, scans=number)
+                if self._state != "closing":
+                    raise ScanError("SFC-Abschluss abgebrochen.")
+                self._state = "complete"
+            else:
+                self._state = "open"
+        except BaseException:
+            self.stop()
+            raise
+
+    def result(self):
+        """Nur die abgeschlossene Folge, keine laufenden Werte oder Ausgangsbefehle."""
+        if self._state != "finished":
+            raise ValueError("Keine abgeschlossene SFC-Folge.")
+        return tuple(self._samples)
 
 
 def validate_pair(source, mapping):

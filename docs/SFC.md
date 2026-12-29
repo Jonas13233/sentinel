@@ -188,6 +188,76 @@ Prüfungen: `python3 -B -m unittest tests.projects.test_sfc_profile` (native Fä
 die Bibliothek). Die Probe prüft nur die eingegebene Folge, nicht alle
 möglichen Zustandsfolgen. Sie erstellt kein installierbares Mischprofil.
 
+## Einzelbilder am Speicheradapter
+
+`sfc_profile.SfcCycle` ist für eine **schrittweise gelieferte** Eingangsfolge
+gedacht. Der Aufrufer kennt die geplante Bildzahl, aber noch nicht die
+nächsten Eingangswerte. Ein einzelner privater V5-Kern behält seinen Schritt
+zwischen den Aufrufen. Zwei getrennte Aufrufe von `probe(..., [bild])`
+würden dagegen beide im Initialschritt beginnen.
+
+Beispiel mit künstlichen Bytes, im Projektverzeichnis ohne laufenden
+Simulator, Adapter oder Netzwerk:
+
+```sh
+python3 -B - <<'PY'
+from pathlib import Path
+from sfc_profile import SfcCycle
+
+cycle = SfcCycle(
+    Path("examples/schrittkette.json").read_bytes(),
+    Path("examples/schrittkette.kanaele.json").read_bytes(),
+    master=0, stations=[{"address": 5, "ident": 23}, {"address": 6, "ident": 23},
+                        {"address": 7, "ident": 21}], rounds=2)
+
+with cycle:
+    cycle.feed({5: bytes(2), 6: bytes(2), 7: bytes.fromhex("00000080")},
+               number=1, now_ns=0)
+    cycle.feed({5: bytes(2), 6: bytes(2), 7: bytes(4)},
+               number=2, now_ns=40_000_000)
+
+for row in cycle.result():
+    print(row.executed, row.following, row.stations[1][2])
+PY
+```
+
+Erwartet: `1 2 0`, dann `2 2 32768` (ausgeführter Schritt, Folgeschritt,
+berechnetes S6.QW). Das erste Bild wählt den Linksweg, das zweite hält
+ihn, obwohl S7.I31 schon wieder 0 ist. Der Wert 32768 ist **kein
+Ausgangsbefehl**. Der Adapter öffnet keinen Anschluss, sendet auch keine
+Nulltelegramme und ist kein Modus von `dp_shadow.py`.
+
+- Den Eingangsplan ausdrücklich mitgeben. Master, Stationsadressen, Reihenfolge
+  und Identnummern müssen genau zur Kanaldatei passen. Die Bildschlüssel
+  dürfen in beliebiger Reihenfolge stehen. Pro Station unveränderliche
+  Eingangsbytes in Empfangsreihenfolge, keine fehlenden oder zusätzlichen Stationen.
+- Nur einen synchronen Aufrufer verwenden. Die Rundennummern beginnen bei 1
+  und gehen lückenlos bis `rounds` (1–256). `now_ns` ist die Startzeit
+  des Bildes in ns als ganze Zahl von 0 bis 2⁶⁴−1. Gleiche Zeiten sind
+  möglich, Rücksprünge nicht. Startabstand unter 300 ms, vom ersten bis zum
+  letzten Start unter 10 s. Diese Grenzen betreffen nur die **mitgegebenen**
+  Zeiten. Es gibt keine eigene Uhr und keine Überwachung eines blockierten
+  Aufrufers. Bei ausbleibenden Daten muss der Lieferant selbst abbrechen.
+- Das erste gültige Bild startet die private Berechnung. `feed` führt genau
+  einen Scan aus und gibt nur `None` zurück. Das letzte Bild löst sofort STOP
+  aus. Erst nach regulärem Verlassen des `with`-Blocks gibt `result()` die
+  unveränderliche Folge zurück. Den erfolgreichen Abschluss des Bildlieferanten
+  daher noch **im** Block prüfen und Fehler nicht verschlucken.
+- Bei unvollständiger Folge, ungültigem Bild, Scanfehler oder einer Ausnahme
+  im Block gibt es kein Teilergebnis. `cycle.stop()` verwirft die Folge
+  ausdrücklich, auch zwischen Bildern. Kein erneutes Starten derselben Instanz.
+  Fehlerprobe: die zweite Nummer von 2 auf 3 ändern. Erwartet: `ValueError`
+  statt Ausgabe. Auch eine nachträgliche Korrektur startet den Adapter nicht neu.
+- Optional beim Aufbau `rust_backend=RustScan()` aus
+  `sentinel.native.rust_scan` mit [lokal gebauter Bibliothek](RUST.md#zyklische-sfc-einzelbilder)
+  übergeben. Dann ist eine gebundene Rust-Schritttabelle Pflicht.
+
+`python3 -B -m unittest tests.projects.test_sfc_cycle` prüft auch einen
+synthetischen Mischprofil-Speicherbus. Nur der Test reicht Kopien bereits
+bestätigter Eingangsbytes weiter. Er vergleicht die 18 Nulltelegramme
+des unveränderten Zweirundenversuchs mit und ohne SFC-Auswertung.
+Die Abschaltung und die Scanzeiten einer realen Anlage sind nicht geprüft.
+
 ## Historische Eingänge mit einer Schrittkette erproben
 
 **Wie hätte die Kette auf dieselbe Eingangsfolge reagiert?** Dafür eine
