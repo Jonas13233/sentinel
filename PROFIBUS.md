@@ -1324,6 +1324,34 @@ authentifiziert Absender oder Bediener.
 Offline-Prüfung: `python3 -B -m unittest test_graph_package test_graph_comparison test_profile_package test_shadow_service`.
 Für die optionalen nativen Fälle vorher die [Bibliothek bauen](RUST.md).
 
+### Scanprüfung vor der RAM-Übernahme
+
+Bei V2, KOP und FUP gilt dieselbe Regel für Paketordner und
+Einzelrevisionen, auch nach Empfang über den lokalen Projektkanal.
+Die Konsole prüft das Paket vor dem Angebot, vor dem Austausch im RAM
+und bei der erneuten Auswahl des übernommenen Pakets.
+
+- Für KOP und FUP müssen Quelle und übersetztes ST pro Eingangsmaske
+  **je einen** Scan übernehmen. Die Kontrolle läuft nach jeder Maske,
+  nicht erst am Ende. Auch ohne benutzte Eingänge gibt es eine Maske.
+- Bei allen drei Paketarten rechnet ein separater Prüfkern **einmal**
+  mit Nulleingängen. Das ist bei V2 kein Vergleich aller Eingangsbilder.
+  Auch die manuelle Zielprobe mit `probe ID …` verlangt genau eine
+  Übernahme des angegebenen Bildes im dafür angelegten Kern.
+- Beim abschließenden STOP bleiben die letzten Eingangswörter erhalten
+  und alle Ausgangswörter werden null. Ein zusätzlicher Scan im STOP
+  ist bei diesen privaten Kernen ein Fehler, auch bei identischen Werten.
+
+Bei „Prozessabbild der Beispielrunde nicht bestätigt“, einer abgelehnten
+Maske oder einem nicht bestätigten STOP die Prüfung verwerfen. Ein
+fehlgeschlagener Übernahmeversuch verbraucht den Code, der bisherige
+RAM-Stand bleibt erhalten. Ursache klären und das Paket erneut prüfen.
+Es gibt keinen automatischen Ersatzscan. Diese Prüfung bestätigt weder
+physische Ausgänge noch einen laufenden Busbetrieb.
+
+Offline-Nachweis nach lokalem [Rust-Bau](RUST.md):
+`python3 -B -m unittest test_graph_package test_profile_package test_scan_core test_dp_profile test_runner_preview_service`.
+
 ### Grafikrevision aus Projekt und Kanaldatei erzeugen
 
 Mit `--paket-export` erhältst du **eine** Datei für die STOP-Konsole.

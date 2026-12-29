@@ -16,11 +16,12 @@ import project_versions
 from profile_console import ProfileStation, _command, select_profile
 from project_store import canonical_json
 from project_versions import read_regular_file
-from runtime import ScanError
+from runtime import Runtime, ScanError
 from rust_scan import LIBRARY, RustScan
 import test_fup_profile as fup
 import test_kop_profile as kop
 from test_profile_console import CODE, JOB
+from test_profile_package import export_words
 import test_shadow_service as service
 
 
@@ -365,6 +366,115 @@ class GraphPackages(unittest.TestCase):
                 with patch.object(profile_map, "preview_" + language, exchanged), self.assertRaisesRegex(
                         ValueError, "ersetzt"):
                     _command(self.station, cmd)
+
+    def _package_scan_faults(self, language, count, backend=None):
+        def prepare():
+            return self.station.prepare_package(self.folder, language, backend)
+
+        old = self.station.install(prepare().confirmation)
+        run, mode = Runtime.scan, Runtime.set_mode
+        # Erst Quelle und Ziel je Maske, dann das separate Nullbild. Bei
+        # V2 gibt es nur das Nullbild, keinen grafischen Vergleich.
+        for position in range(3 if count else 1):
+            preview = not count or position == 2
+            for fault in ("skip", "double", "stop-i", "stop-scan", "stop-tick"):
+                for stage in ("offer", "install", "select"):
+                    code = prepare().confirmation if stage == "install" else None
+                    cores = []
+                    calls = []
+
+                    def scan(core, words, **options):
+                        if core not in cores:
+                            cores.append(core)
+                        if cores.index(core) == position:
+                            calls.append(options["now_ns"])
+                            if len(calls) == 1:
+                                if fault == "skip":
+                                    return core._outputs.copy()
+                                if fault == "double":
+                                    run(core, words, **options)
+                        return run(core, words, **options)
+
+                    def change(core, value, **options):
+                        selected = value == "STOP" and core in cores and cores.index(core) == position
+                        if selected and fault == "stop-scan":
+                            run(core, core._inputs.copy(), now_ns=calls[-1])
+                        mode(core, value, **options)
+                        if selected and fault == "stop-i":
+                            core._inputs[core.addresses[-1]] ^= 1
+                        if selected and fault == "stop-tick":
+                            run(core, core._inputs.copy(), now_ns=calls[-1])
+
+                    message = ("STOP nach" if fault.startswith("stop-") else
+                               "Prozessabbild" if preview else "Maske 0")
+                    with self.subTest(language=language, core=position, fault=fault, stage=stage), \
+                            patch.object(Runtime, "scan", scan), patch.object(Runtime, "set_mode", change):
+                        with self.assertRaisesRegex(ValueError, message):
+                            if stage == "offer":
+                                prepare()
+                            elif stage == "install":
+                                self.station.install(code)
+                            else:
+                                self.station.select(old.installation)
+                        self.assertIs(self.station.installed, old)
+                        self.assertIsNone(self.station._offer)
+                        self.assertEqual(calls, list(range(count)) if not preview and fault.startswith("stop-")
+                                         else [0])
+                        self.assertEqual(cores[position].native_scan_bound, backend is not None and not preview)
+                        for core in cores:
+                            self.assertEqual((core.mode, core.stop_generation), ("STOP", 1))
+                            self.assertTrue(core.confirms_words())
+                        if code:
+                            with self.assertRaisesRegex(ValueError, "offene Prüfung"):
+                                self.station.install(code)
+        self.assertIs(self.station.select(old.installation), old)
+
+    def test_package_needs_each_committed_scan_and_retained_inputs(self):
+        export_words(self.folder)
+        self._package_scan_faults("V2", 0)
+        for language, graph, preview, count in CASES:
+            write(self.folder, graph, preview)
+            self._package_scan_faults(language.upper(), count)
+
+    @unittest.skipUnless(LIBRARY.exists(), "optionaler Rust-Kern nicht gebaut")
+    def test_native_package_needs_each_committed_scan_and_retained_inputs(self):
+        for language, graph, preview, count in CASES:
+            write(self.folder, graph, preview)
+            self._package_scan_faults(language.upper(), count, RustScan(force=True))
+
+    @unittest.skipUnless(LIBRARY.exists(), "optionaler Rust-Kern nicht gebaut")
+    def test_manual_probe_requires_one_scan_even_with_identical_words(self):
+        path = export_words(self.folder)
+        job = self.station.install(self.station.prepare(path)["confirmation"])
+        command = f"probe {job.installation} S1:0000 S2:0000 S3:01000080"
+        run, mode = Runtime.scan, Runtime.set_mode
+        for backend in (None, RustScan(force=True)):
+            report = _command(self.station, command, backend)
+            self.assertIn("berechnet=32768", report)
+            for fault in ("double", "stop-i", "stop-tick"):
+                seen = []
+
+                def scan(core, words, **options):
+                    seen.append(core)
+                    if fault == "double":
+                        run(core, words, **options)
+                    return run(core, words, **options)
+
+                def change(core, value, **options):
+                    mode(core, value, **options)
+                    if value == "STOP" and fault == "stop-i":
+                        core._inputs[3] ^= 1 << 31
+                    if value == "STOP" and fault == "stop-tick":
+                        run(core, core._inputs.copy(), now_ns=0)
+
+                with self.subTest(native=bool(backend), fault=fault), patch.object(Runtime, "scan", scan), \
+                        patch.object(Runtime, "set_mode", change):
+                    with self.assertRaisesRegex(ValueError, "nicht bestätigt"):
+                        _command(self.station, command, backend)
+                    self.assertIs(self.station.installed, job)
+                    self.assertEqual(len(seen), 1)
+                    self.assertEqual(seen[0].native_scan_bound, backend is not None)
+                    self.assertEqual((seen[0].mode, seen[0].stop_generation), ("STOP", 1))
 
     def test_stop_at_last_mask_prevents_install(self):
         for language, graph, preview, count in CASES:

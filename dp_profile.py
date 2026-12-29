@@ -324,8 +324,8 @@ def check(raw, args, *, rust_backend=None):
     try:
         replies = _inputs(args, scan.plan)
         words = {a: int.from_bytes(data, "little") for a, data in replies.items()}
-        result = scan.evaluate(replies, now_ns=0)
-        if (not scan.confirms_image(words, result) or scan.mode != "RUN"
+        result = scan.evaluate(replies.copy(), now_ns=0)
+        if (scan.confirms_image(words, result, scans=1) is not True or scan.mode != "RUN"
                 or scan.stop_generation != generation):
             raise ValueError("Prozessabbild der Beispielrunde nicht bestätigt.")
         lines = [f"Offline-Prüfung · Master {scan.plan.master} · kein Buszugriff",
@@ -342,7 +342,7 @@ def check(raw, args, *, rust_backend=None):
         report = "\n".join(lines)
     finally:
         stop_private(scan.stop)
-    if scan.stopped_at_zero(generation) is not True:
+    if scan.stopped_at_zero(generation, inputs=words, scans=1) is not True:
         raise ValueError("STOP nach Beispielrunde nicht bestätigt.")
     return report
 

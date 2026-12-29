@@ -39,6 +39,24 @@ class ScanTest(unittest.TestCase):
         self.assertEqual(third, {6: 0, 5: 0, 0: 0})
         self.assertEqual(images(runtime), ([0, 1, 0], [0, 0, 0]))
 
+    def test_stop_tick_allowed_in_simulator_but_not_in_private_scan_proof(self):
+        for before in (False, True):
+            core = Runtime((5,))
+            if before:
+                core.scan({5: 1}, now_ns=0)
+            core.set_mode("RUN")
+            self.assertEqual(core.scan({5: 1}, now_ns=1), {5: 1})
+            self.assertEqual(core.confirms_words(inputs={5: 1}, outputs={5: 1}, scans=1), not before)
+            core.set_mode("STOP")
+            self.assertEqual(core.confirms_words(inputs={5: 1}, scans=1), not before)
+            self.assertEqual(core.scan({5: 1}, now_ns=2), {5: 0})
+            self.assertTrue(core.confirms_words(inputs={5: 1}))
+            self.assertFalse(core.confirms_words(inputs={5: 1}, scans=1))
+            self.assertEqual((core._scan_seq, core.stop_generation), (1, 1))
+            core.set_mode("RUN")
+            self.assertEqual(core.scan({5: 1}, now_ns=3), {5: 1})
+            self.assertEqual(core._scan_seq, 2)
+
     def test_bad_samples_trip_before_evaluation_even_for_unused_station(self):
         class IntSubclass(int):
             pass

@@ -1158,6 +1158,7 @@ class Runtime:
         self._clock_ns = clock_ns
         self._last_scan_ns = None
         self._scan_seq = 0
+        self._has_stop_scan = False
         self._observation = None
         self._observation_clock_ns = None  # Letzte gültige Altersmessung im selben RUN.
         self._tick_capture = None
@@ -1320,6 +1321,10 @@ class Runtime:
             self._locals = pending
             self._sfc_cursor = sfc_cursor
             self._scan_seq += 1
+        else:
+            # STOP-Takte sind im Simulator normal, bei einem privaten
+            # Prüfablauf dagegen eine zusätzliche Übernahme. Kein RUN-Zähler.
+            self._has_stop_scan = True
         self._observation = (self._scan_seq, now, *observation) if observation is not None else None
         self._last_scan_ns = now if running else None
         if capture is not None:
@@ -1613,7 +1618,11 @@ class Runtime:
                      for address in self._addresses)
 
     def confirms_words(self, *, inputs=None, outputs=None, scans=None):
-        """Geordnete Kopie prüfen; ohne IW-Vorgabe nur Form, ohne Q-Vorgabe überall 0."""
+        """Ohne IW-Vorgabe nur Form, ohne Q-Vorgabe überall 0.
+
+        scans verlangt einen privaten Prüfkern mit exakt so vielen
+        RUN-Übernahmen seit Erzeugung und keiner Übernahme im STOP.
+        """
         for image in (inputs, outputs):
             if image is not None and (type(image) is not dict or len(image) != len(self._addresses)
                                       or any(type(a) is not int or type(v) is not int for a, v in image.items())):
@@ -1642,8 +1651,8 @@ class Runtime:
                 return False
         # Identische Werte allein belegen keinen neuen RUN-Scan. Der Zähler
         # steigt erst bei der Übernahme und bleibt auch nach STOP erhalten.
-        return scans is None or (type(scans) is int and type(self._scan_seq) is int
-                                 and self._scan_seq == scans)
+        return scans is None or (self._has_stop_scan is False and type(scans) is int
+                                 and type(self._scan_seq) is int and self._scan_seq == scans)
 
     @property
     def scan_error(self) -> str | None:

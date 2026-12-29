@@ -595,6 +595,45 @@ Die stärkere Prüfung kostete in den meisten Fällen Zeit. Aus einzelnen
 Abweichungen folgt keine garantierte Beschleunigung. Kein Pi-, Bus-
 oder Echtzeitnachweis.
 
+## Scanfolge der privaten Paketprüfung
+
+Die [STOP-Konsole](PROFIBUS.md#scanprüfung-vor-der-ram-übernahme) prüft
+die Übernahme im gemeinsamen Host, nicht die Zahl der Aufrufe einer
+Rust-Funktion. Ein Ergebnis der FFI ist noch keine Übernahme. Auch die
+Prüfmuster bei der Kernwahl in STOP sind keine Scans. Der vorhandene
+RUN-Zähler und ein internes Merkmal für mindestens einen tatsächlich
+übernommenen STOP-Scan unterscheiden diese Fälle. Das Merkmal bleibt
+während der Lebensdauer des Kerns gesetzt. Nur die explizite Prüfung
+mit `confirms_words(scans=…)` verlangt einen Kern ohne STOP-Scan.
+Der reguläre Simulator darf weiter in STOP takten und bewusst neu
+gestartet werden. Keine neue ABI, kein zusätzliches Feld im API-Status.
+
+Der KOP-/FUP-Vergleich kann beide Rust-Kerne nutzen. Das separate
+Nullbild für V2, KOP und FUP bleibt eine Python-Referenz. Für manuelle
+Zielproben gilt weiter die optionale Rust-Kernwahl. Vergleich gegen
+`6b1fa90`: 30 Übernahmen mit anschließender RAM-Auswahl, direkte Ordner
+und Einzelrevisionen, V2 und je zwei KOP-/FUP-Größen, Python, automatische
+und erzwungene Kernwahl. Dateien, Berichte und Prüfwerte stimmten jeweils
+mit dem Vorgänger überein.
+
+Zusätzlich vollständige `Runtime.scan()`-Aufrufe samt Datenübergabe,
+lokal x86-64, CPU 3, Python 3.14.10, rustc 1.100.1, dieselbe Bibliothek.
+`Runtime((5, 6))` mit `S5.Q15 := S6.I15; S6.Q0 := S5.I0;`, zunächst STOP,
+dann RUN. Eingaben `{5: i, 6: 65535-i}` für `i` von 0 bis 65535 in
+257er-Schritten, fortlaufende künstliche Nanosekunden je Modus. Nach
+256 Kontrollbildern Median aus sieben Blöcken zu 32 × 256 Aufrufen.
+Vorgänger zuerst, dann neue Fassung.
+
+| Modus | Python vorher → jetzt µs | Rust erzwungen vorher → jetzt µs |
+|---|---:|---:|
+| STOP | 1,708 → 1,739 | 1,677 → 1,755 |
+| RUN | 2,554 → 2,579 | 4,511 → 4,710 |
+
+Alle vier Messwerte lagen höher; kleine Unterschiede können Messstreuung
+sein. Im STOP läuft auch bei gebundenem Rust-Kern keine ST-Berechnung.
+Für dieses kleine Programm ist erzwungenes Rust in RUN langsamer.
+Keine Aussage über Pi, PROFIBUS oder Echtzeit.
+
 ## Private Prüfkerne der Engineering-API
 
 Die [drei Mischprofilprüfungen](PROFIBUS.md#wann-ist-eine-vorschau-bestätigt)
@@ -605,7 +644,7 @@ RUN-Scans. Diese Zahl bleibt beim STOP erhalten. `dp_profile.private_preview`
 prüft den Abschluss anhand der tatsächlich in Python gehaltenen Wörter
 und der STOP-Generation. Eine zusätzliche Rust-Funktion könnte weder diese
 Python-Objekte noch den späteren Moduswechsel im Host bestätigen.
-Keine Änderung im zyklischen `Runtime.scan()` und keine neue ABI.
+Die HTTP-Prüfung benötigt keine eigene native Schnittstelle.
 
 Aufwand der zusätzlichen Prüfung, lokal Linux x86-64, CPU 3, Python 3.14.10.
 Verglichen wurden die unveränderten Module aus `f56090c` und die neue

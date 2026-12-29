@@ -359,8 +359,8 @@ def _compare_images(job, language, version, inputs, coils, tables):
             actual, result = target.evaluate(replies, now_ns=index, with_inputs=True)
             if (not _same_words(reference, allowed) or not _same_words(actual, words)
                     or not _same_words(result, expected)
-                    or source.confirms_words(inputs=image, outputs=allowed) is not True
-                    or target.confirms_image(words, expected) is not True
+                    or source.confirms_words(inputs=image, outputs=allowed, scans=index + 1) is not True
+                    or target.confirms_image(words, expected, scans=index + 1) is not True
                     or source.addresses != addresses or source.mode != "RUN" or target.mode != "RUN"
                     or source.stop_generation != generation or target.stop_generation != target_generation):
                 raise ValueError(error)
@@ -372,7 +372,10 @@ def _compare_images(job, language, version, inputs, coils, tables):
             profile.stop_private(source.set_mode, "STOP")
         finally:
             profile.stop_private(target.stop)
-    if (source.confirms_words() is not True or target.stopped_at_zero(target_generation) is not True
+    # Auch ein Plan ohne Eingänge hat eine Maske. Beide Kerne müssen genau
+    # das letzte Bild behalten haben, ohne zusätzlichen Scan beim Rücksetzen.
+    if (source.confirms_words(inputs=image, scans=count) is not True
+            or target.stopped_at_zero(target_generation, inputs=words, scans=count) is not True
             or source.mode != "STOP" or source.addresses != addresses
             or type(generation) is not int or generation < 0
             or type(source.stop_generation) is not int or source.stop_generation != generation + 1):
