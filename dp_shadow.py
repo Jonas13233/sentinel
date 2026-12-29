@@ -568,6 +568,8 @@ def main(argv=None):
     parser.add_argument("--rounds", type=int, action="append")
     parser.add_argument("--runden-pruefsumme", action="store_true",
                         help="Laufzeile V2 mit Prüfsumme über alle ausgegebenen Rechenrunden")
+    parser.add_argument("--revisionsbeleg", action="append", metavar="SHA256",
+                        help="Dienst mit Rundenprüfsumme an die exakte Paketrevision binden")
     parser.add_argument("--rust-scan", action="store_true")
     parser.add_argument("--rust-diagnosis", action="store_true", help="Standarddiagnose zusätzlich mit Rust prüfen")
     parser.add_argument("--rust-fdl", action="store_true", help="FDL-Antworten zusätzlich mit Rust prüfen")
@@ -580,6 +582,11 @@ def main(argv=None):
     parser.add_argument("--rust-dx-plan", action="count", default=0,
                         help="Nullanforderungen im STOP mit Rust vorbereiten, keine Sollwerte übertragen")
     args = parser.parse_args(argv)
+    if args.revisionsbeleg is not None:
+        if (not args.service or not args.runden_pruefsumme or len(args.revisionsbeleg) != 1
+                or len(args.revisionsbeleg[0]) != 64
+                or any(c not in "0123456789abcdef" for c in args.revisionsbeleg[0])):
+            parser.error("--revisionsbeleg einmal mit 64 kleinen Hexzeichen, --service und --runden-pruefsumme.")
     if args.rust_dx_plan > 1:
         parser.error("--rust-dx-plan nur einmal angeben.")
     active = args.port is not None or args.rounds is not None
@@ -669,6 +676,13 @@ def main(argv=None):
         if job is not None and job.target != target:
             raise ValueError("RAM-Ziel passt nicht zum Prüfprofil des Scans. Kein Adapter geöffnet.")
         target_digest = sha256(target).hexdigest()
+        binding = None
+        if args.revisionsbeleg:
+            from profile_replay import revision_receipts
+            from sentinel.projects.revision_run import RevisionBinding
+            installation = job.installation
+            binding = RevisionBinding.select(job, args.revisionsbeleg[0], scan)
+            output(binding.describe())
         shadow_lock.check_available()
         output(f"AKTIVER BUSZUGRIFF · {str(port)!r} · {rounds} Rechenrunden · 19200 Baud 8E1")
         output("Parametriert Stationen mit Watchdog und sendet Nullanforderungen. Ausgänge können abschalten!")
@@ -699,12 +713,18 @@ def main(argv=None):
                 key += f" ENGINEERING-{web_port}-{source_hash[:12]}"
         if args.rust_dx_plan:
             key += " RUST-DX"
+        if binding:
+            key += f" REV-{binding.number:04d}-{binding.revision[:12]}"
         key += " " + secrets.token_hex(8)
         confirmed = (terminal.confirm(key) if args.service
                      else input(f"Zum einmaligen Start exakt eingeben: {key}\n") == key)
         if confirmed is not True:
             raise ValueError("Keine Bestätigung. Kein Adapter geöffnet.")
+        if binding:
+            binding.confirm(job, installation, scan)
         events = ShadowEvents(digest, job.installation if job else None, target_digest=target_digest)
+        if binding:
+            run_id = events.service_binding[0]
 
         def finish(trace):
             # Erst nach Adapterschluss, noch unter der Wiederanlaufsperre.
@@ -717,6 +737,9 @@ def main(argv=None):
                      "STOP · zwei Abschlussrunden mit Nullanforderungen beantwortet. Keine physische AUS-Bestätigung."]
             if job is not None:
                 lines.append(f"Geprüfter RAM-Stand: {job.installation} · Datei SHA-256: {digest}")
+            if binding:
+                binding.confirm(job, installation, scan)
+                receipt = revision_receipts(binding, report, receipt, scan.plan, run_id, installation, rounds)
             lines.append(report)
             message = "\n".join(lines)
             if args.service and terminal.read(0) is not None:
@@ -726,6 +749,8 @@ def main(argv=None):
                 output(message)
             except Exception:
                 raise WireError("Abschlussbericht nicht vollständig bestätigt.") from None
+            if binding:
+                binding.confirm(job, installation, scan)
             return receipt
 
         try:

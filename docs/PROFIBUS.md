@@ -2763,6 +2763,90 @@ fehlen. Vor Ort prüfen, nicht automatisch erneut starten.
 
 Tests ohne Bus: `python3 -B -m unittest tests.monitoring.test_round_checksum tests.projects.test_profile_replay tests.projects.test_graph_replay`.
 
+### Dienstlauf an eine Paketrevision binden
+
+Zwei verschiedene Kanaldateien können denselben ST-Export ergeben. Die
+normale Laufzeile unterscheidet diese Pakete nicht. Mit dem optionalen
+**Revisionsbeleg** prüft der Dienst deshalb zusätzlich, welche konkrete
+Archivdatei im RAM übernommen wurde. Das ist kein neuer Startweg.
+
+**Vorbereitung ohne Bus:** Die Originaldatei `0001.sentinel-rev` bis
+`0256.sentinel-rev` und ihren vorab geprüften SHA-256-Sollwert getrennt
+aufbewahren. Gemeint sind alle Dateibytes einschließlich Verpackung und
+Zeilenenden, nicht die Paket-, Export-, ST- oder Rundenprüfsumme. Ein
+lokaler Abgleich ist z. B. mit `sha256sum 0001.sentinel-rev` möglich.
+Den Sollwert bei der Auswertung nicht aus einer möglicherweise vertauschten
+Kopie oder aus deren Beleg übernehmen.
+
+**Nur bei separat freigegebenem aktivem Versuch:** Am
+[begrenzten Vordergrunddienst](#begrenzter-vordergrunddienst-für-mischprofile)
+zusätzlich `--runden-pruefsumme --revisionsbeleg SHA256` angeben.
+`SHA256` steht für genau 64 kleine Hexziffern.
+
+1. Je nach Sprache `v2-revision-pruefen PFAD`, `kop-revision-pruefen PFAD`
+   oder `fup-revision-pruefen PFAD` verwenden. Nach vollständigem Abgleich
+   einzeln übernehmen und mit `stand` prüfen. Paketordner und Einzelprofile
+   genügen hier nicht.
+2. Bei der Auswahl für den Nullversuch prüft der Dienst die Revisionsbytes
+   im RAM gegen den Sollwert und zeigt Sprache, Nummer, Datei-, Projekt-
+   und Kanalhash. Ein falscher Sollwert verhindert bereits den Startdialog.
+   Der separate Bestätigungstext enthält zusätzlich
+   `REV-NNNN-HASHANFANG` (erste zwölf Zeichen). Die Prüfung selbst
+   verwendet alle 64 Zeichen. Kein automatischer Start oder Wiederanlauf.
+3. Der Dienst prüft nach Bestätigung und beim Abschluss erneut die
+   RAM-Bindung einschließlich Ziel und Scanplan. Er öffnet die Datei
+   dafür nicht noch einmal. Es gibt keine zusätzlichen Telegramme.
+   Zwischenstände und der passive Lesekanal bleiben unverändert.
+4. **Nur bei bestätigtem Dienstende mit Exit 0** die vollständigen Zeilen
+   ab `#1` bis einschließlich der letzten Laufzeile privat als UTF-8
+   aufbewahren. Die vorletzte Zeile ist neu. Nicht die frühere Paketzeile
+   aus `stand` einsetzen. Beide Belegzeilen werden zusammen erst nach
+   bestätigter Sperrfreigabe ausgegeben. Ein später STOP während des
+   Berichts kann bereits sichtbare Runden nicht zurücknehmen, verhindert
+   aber die Belege. Ein Ausgabefehler danach kann trotz fehlender Sperre
+   eine lesbare Teilkopie hinterlassen. Vor Ort prüfen, nicht wiederholen.
+
+**Offline nachrechnen**, hier für V2, mit demselben vorher festgehaltenen
+Sollwert und der ursprünglichen Revisionsdatei:
+
+```sh
+python3 -B profile_replay.py --revision V2 SHA256 0001.sentinel-rev verlauf.txt
+```
+
+Statt `V2` sind `KOP` oder `FUP` möglich. Der Leser prüft Archivformat,
+Quelldateien, Zuordnung, exakten Export und beide Belegzeilen. Er rechnet
+**das Ziel-ST** aus dem Paket für alle kopierten Runden nach, nicht erneut
+den grafischen Stromfluss. Er bestätigt das übernommene Abbild pro Scan
+und abschließend STOP mit letztem Eingang und Nullausgängen. Kein Restore,
+kein Dienst, kein Gerätezugriff. Exit 0: Rechenwerte stimmen. Exit 1:
+Prüfung fehlgeschlagen. Exit 2: Aufruf prüfen. Exit 3: ST-Abweichung.
+Mit [zusätzlichem Rückmeldevergleich](#rückmeldeeingang-mit-der-nullvorgabe-vergleichen)
+bleibt Exit 4 für einen aktiven Rückmeldeeingang möglich. Exit 3 geht vor.
+
+```text
+#1 ...
+...
+SENTINEL-REVISIONSLAUF 1 SPRACHE NNNN REVISIONHASH PROJEKTHASH KANALHASH BINDUNG
+SENTINEL-MISCHLAUF 2 LAUF RAM RUNDEN DATEIHASH PLANHASH RUNDENHASH
+```
+
+`BINDUNG` ist SHA-256 über die erste Belegzeile bis einschließlich
+`KANALHASH`, genau ein LF und die vollständige zweite Belegzeile ohne
+abschließendes LF (ASCII). Diese enthält RAM-ID, Lauf-ID und
+[Rundenprüfsumme](#rundenprüfsumme-für-vollständige-kopien). Beide
+Zielhashes müssen zum exakten Paketexport passen. Die vollständige Kopie
+ist auf 64 KiB begrenzt. Für den bisherigen Zielvergleich im Editor nur
+die Runden und die letzte Zeile in eine separate Kopie übernehmen; dieser
+Vergleich prüft **keine Revision**.
+
+Ein Treffer zeigt Konsistenz mit dem vorgegebenen Sollwert, nicht Herkunft,
+Authentizität, tatsächlich gesendete Telegramme oder physische Wirkung.
+Die Prüfsummen sind nicht signiert. Änderungen mit neu berechneten Summen
+sind möglich. Ohne die Option gilt das bisherige Ausgabeformat.
+
+Offline-Test mit synthetischen Stationen und temporären Archiven:
+`python3 -B -m unittest tests.projects.test_revision_run`.
+
 ## Signalverlauf im Mischprofil
 
 1. Im Mischprofil-Editor **Beispiel laden**. Den vollständigen Text aus

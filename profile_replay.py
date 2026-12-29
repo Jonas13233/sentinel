@@ -139,13 +139,18 @@ def _sample(line, stations, number, previous):
     return ns, replies, recorded
 
 
-def _history(history, *, package=False, require_checksum=False):
+def _history(history, *, package=False, require_checksum=False, revision=None):
     if type(history) is not bytes or not 0 < len(history) <= MAX_BYTES:
         raise ValueError("Verlauf mit 1 Byte bis 64 KiB erforderlich.")
     lines = history.decode("utf-8").replace("\r\n", "\n").removesuffix("\n").split("\n")
     last = lines.pop()
     receipt = _RECEIPT.fullmatch(last)
     binding = lines.pop(0) if package and lines else None
+    if revision is not None:
+        if (not receipt or receipt["version"] != "2" or receipt["stand"] == "-"
+                or receipt["file"] != revision.target or receipt["target"] != revision.target
+                or not lines or lines.pop() != revision.line(last)):
+            raise ValueError("Revision, Projekt, Kanaldatei oder Laufzeile passen nicht zusammen.")
     if not receipt or not 1 <= len(lines) <= 256 or len(lines) != int(receipt["rounds"]):
         raise ValueError("1 bis 256 Runden und passende Vergleichszeile erforderlich.")
     if receipt["version"] == "2":
@@ -167,6 +172,20 @@ def _samples(lines, plan):
         ns, replies, recorded = _sample(line, plan.stations, number, ns)
         samples.append((ns, replies, recorded))
     return samples
+
+
+def revision_receipts(binding, report, receipt, plan, run, installation, rounds):
+    """Erst nach Adapterschluss: die zu veröffentlichende Kopie auch als Leser prüfen."""
+    _, separator, rows = report.partition("\n#")
+    if not separator:
+        raise ValueError("Keine abgeschlossenen Rechenrunden.")
+    pair = binding.line(receipt) + "\n" + receipt
+    history = ("#" + rows + "\n" + pair + "\n").encode("utf-8")
+    lines, parsed, _ = _history(history, require_checksum=True, revision=binding)
+    if parsed["run"] != run or parsed["stand"] != installation or len(lines) != rounds:
+        raise ValueError("Laufzeile passt nicht zur Revision.")
+    _samples(lines, plan)
+    return pair
 
 
 def _compare(raw, receipt, samples, calculate, channels):
@@ -221,12 +240,14 @@ def checked_inputs(raw, history):
     return _replay(raw, history, require_checksum=True, feedback=None, capture=True)
 
 
-def _checked_scan(scan):
+def _checked_scan(scan, *, confirm_image=False):
     from profile_map import _same_words
 
     generation = scan.stop_generation
+    number = 0
 
     def calculate(replies, *, now_ns):
+        nonlocal number
         # Den Bericht nicht an einen veränderlichen Eingabepuffer binden.
         expected = {a: int.from_bytes(data, "little") for a, data in replies.items()}
         actual, result = scan.evaluate(replies.copy(), now_ns=now_ns, with_inputs=True)
@@ -235,6 +256,10 @@ def _checked_scan(scan):
             raise ScanError("Eingangsübernahme bei der ST-Nachrechnung nicht bestätigt.")
         if type(result) is not dict or any(type(a) is not int or type(q) is not int for a, q in result.items()):
             raise ScanError("Ungültige Ausgangswörter bei der ST-Nachrechnung.")
+        if confirm_image:
+            number += 1
+            if scan.confirms_image(expected, result, scans=number) is not True:
+                raise ScanError("Revisionslauf: Prozessabbild nicht bestätigt.")
         return result
 
     return calculate
@@ -245,19 +270,21 @@ def replay(raw, history, *, require_checksum=False, feedback=None):
     return _replay(raw, history, require_checksum=require_checksum, feedback=feedback, capture=False)
 
 
-def _replay(raw, history, *, require_checksum, feedback, capture):
-    lines, receipt, _ = _history(history, require_checksum=require_checksum or feedback is not None)
+def _replay(raw, history, *, require_checksum, feedback, capture, revision=None):
+    lines, receipt, _ = _history(history, require_checksum=require_checksum or feedback is not None,
+                                 revision=revision)
     scan = ProfileScan(raw)
     generation = scan.stop_generation
     try:
         target = canonical_json(parse_project_json(raw.decode("utf-8")))
         if sha256(target).hexdigest() != receipt["target"]:
             raise ValueError("Plan oder ST passen nicht zur Vergleichszeile.")
-        if capture and (sha256(raw).hexdigest() != receipt["file"]
-                        or canonical_json(scan.document()) != target):
+        if (capture or revision) and (sha256(raw).hexdigest() != receipt["file"]
+                                      or canonical_json(scan.document()) != target):
             raise ValueError("Für die Bildfolge ist die Originaldatei des ST-Mischprofils erforderlich.")
         samples = _samples(lines, scan.plan)
-        calculate = _checked_scan(scan) if capture else scan.evaluate
+        calculate = (_checked_scan(scan, confirm_image=revision is not None)
+                     if capture or revision else scan.evaluate)
         result = _compare(raw, receipt, samples, calculate, _channels(scan, feedback))
     finally:
         try:
@@ -268,6 +295,10 @@ def _replay(raw, history, *, require_checksum, feedback, capture):
             raise
     if scan.mode != "STOP" or (capture and not scan.stopped_at_zero(generation)):
         raise ScanError("STOP nach ST-Nachrechnung nicht bestätigt.")
+    if revision:
+        inputs = {a: int.from_bytes(data, "little") for a, data in samples[-1][1].items()}
+        if scan.stopped_at_zero(generation, inputs=inputs, scans=len(samples)) is not True:
+            raise ScanError("Revisionslauf: STOP nicht bestätigt.")
     if not capture:
         return result
     if result.differences:
@@ -397,14 +428,19 @@ def main(argv=None):
     for language in ("KOP", "FUP"):
         mode.add_argument(f"--{language.lower()}-paket", dest="language", action="store_const", const=language,
                           help=f"{language}-Ordner mit Projekt, Kanaldatei und exportiertem Mischprofil")
+    mode.add_argument("--revision", nargs=2, metavar=("SPRACHE", "SHA256"), action="append",
+                      help="V2, KOP oder FUP und Sollhash der Originalrevision; nur Ziel-ST nachrechnen")
     parser.add_argument("--rust-scan", action="store_true", help="Kernwahl für Grafikpaket zusätzlich mit Rust")
     parser.add_argument("--runden-pruefsumme", action="store_true",
                         help="Nur Laufzeilen V2 mit passender Rundenprüfsumme akzeptieren")
     parser.add_argument("--rueckmeldung", nargs=2, action="append", metavar=("AUSGANG", "EINGANG"),
                         help="V2-Verlauf: Eingang (1 = aktiv) mit Nullvorgabe vergleichen, z. B. S5.Q15 S7.I30")
-    parser.add_argument("profil", help="Mischprofil als JSON oder gewählter Paketordner")
+    parser.add_argument("profil", help="Mischprofil als JSON, gewählter Paketordner oder Einzelrevision")
     parser.add_argument("verlauf", help="#1 bis SENTINEL-MISCHLAUF; bei Grafikpaketen davor SENTINEL-GRAFIKPAKET")
     args = parser.parse_args(argv)
+    if args.revision and (len(args.revision) != 1 or args.revision[0][0] not in ("V2", "KOP", "FUP")
+                          or not re.fullmatch("[0-9a-f]{64}", args.revision[0][1])):
+        parser.error("--revision einmal mit V2, KOP oder FUP und 64 kleinen Hexzeichen angeben.")
     if args.rueckmeldung and len(args.rueckmeldung) != 1:
         parser.error("--rueckmeldung nur einmal angeben.")
     feedback = tuple(args.rueckmeldung[0]) if args.rueckmeldung else None
@@ -412,7 +448,14 @@ def main(argv=None):
         parser.error("--rust-scan erfordert --kop-paket oder --fup-paket.")
     try:
         history = read_regular_file(args.verlauf, MAX_BYTES)
-        if args.language:
+        if args.revision:
+            from project_versions import PackageRevision
+            from sentinel.projects.revision_run import RevisionBinding
+            binding, raw = RevisionBinding.read(PackageRevision.read(args.profil), *args.revision[0])
+            result = _replay(raw, history, require_checksum=True, feedback=feedback, capture=False, revision=binding)
+            report = (binding.describe() + "\nRevisionsbeleg stimmt · nur Ziel-ST nachgerechnet.\n"
+                      + result.report())
+        elif args.language:
             from sentinel.projects.profile_console import _graph_directory, _read_package
             files = _read_package(_graph_directory(args.profil), args.language)
             backend = None

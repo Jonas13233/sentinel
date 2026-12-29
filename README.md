@@ -812,6 +812,10 @@ Die optionale [Rundenprüfsumme V2](docs/PROFIBUS.md#rundenprüfsumme-für-volls
 erkennt versehentlich vermischte Kopien vor Anzeige und Nachrechnung.
 [Beispiel mit Prüfsumme](examples/mischprofil.verlauf-v2.txt) · kein
 Echtheits- oder Abschlussnachweis.
+Der optionale [Revisionsbeleg](docs/PROFIBUS.md#dienstlauf-an-eine-paketrevision-binden)
+unterscheidet auch Pakete mit identischem Ziel-ST. Die Nachrechnung
+`profile_replay.py --revision V2 SHA256 0001.sentinel-rev verlauf.txt`
+prüft denselben vorher festgehaltenen Sollhash wie der Dienst.
 Mit `profile_replay.py` lassen sich alle Ausgangswörter
 [lokal nachrechnen](docs/PROFIBUS.md#historische-rechenwerte-lokal-nachrechnen).
 Für einen V2-Verlauf vergleicht [`--rueckmeldung S5.Q15 S7.I30`](docs/PROFIBUS.md#rückmeldeeingang-mit-der-nullvorgabe-vergleichen)

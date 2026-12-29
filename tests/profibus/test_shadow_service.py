@@ -196,7 +196,8 @@ class ServiceTests(unittest.TestCase):
                 raise AssertionError("Kein Bedienbefehl am Testhaltepunkt.")
 
     def invoke(self, *, args=ARGS, answer=None, command=b"stand\n", package=False,
-               package_command=None, late_report=False, copy_stand=False, revision=None, engineering=None):
+               package_command=None, late_report=False, copy_stand=False, revision=None, engineering=None,
+               after_confirm=None):
         output, error = StringIO(), StringIO()
         if revision is not None:
             prepare = f"{package_command or 'v2-revision-pruefen'} {revision}"
@@ -215,6 +216,8 @@ class ServiceTests(unittest.TestCase):
             channel = f" ENGINEERING-{port}-{reference[:12]}"
         if "--rust-dx-plan" in args:
             channel += " RUST-DX"
+        if "--revisionsbeleg" in args and revision is not None:
+            channel += f" REV-{revision.stem}-{sha256(revision.read_bytes()).hexdigest()[:12]}"
         key = f"NULLRUN M0 S1 S2 S3 {rounds} {digest[:12]} {STAND} DIENST{channel} {NONCE}"
         release = self.release
 
@@ -247,6 +250,8 @@ class ServiceTests(unittest.TestCase):
             if revision is not None:
                 revision.unlink()
             self.path.write_bytes(encode(master=9))
+            if after_confirm is not None:
+                after_confirm()
             return answer is None or answer == key
 
         self.terminal.readline.side_effect = script.readline

@@ -640,6 +640,23 @@ sein. Im STOP läuft auch bei gebundenem Rust-Kern keine ST-Berechnung.
 Für dieses kleine Programm ist erzwungenes Rust in RUN langsamer.
 Keine Aussage über Pi, PROFIBUS oder Echtzeit.
 
+## Revisionsbeleg des Mischprofildienstes
+
+Der [Revisionsbeleg](PROFIBUS.md#dienstlauf-an-eine-paketrevision-binden)
+ändert die Scan- und Transportpfade nicht. `sentinel/projects/revision_run.py`
+verwendet außerhalb des Zyklus den vorhandenen Python-Revisionsleser und
+`hashlib`. Damit gelten dieselben Dateigrenzen, Sprachen und Exportprüfungen
+wie bei der RAM-Übernahme. Eine zusätzliche Rust-ABI nur für das Verknüpfen
+zweier Textzeilen würde die Prüfregeln aufteilen. `--rust-scan` im Dienst
+bleibt unabhängig davon wählbar. Die Offline-Prüfung mit
+`profile_replay.py --revision` rechnet das Ziel mit dem Python-Referenzkern
+nach, auch nach einem nativ ausgeführten Prüflauf. Kein neuer Rust-Kern
+und keine Aussage über eine Beschleunigung.
+
+Bei zwei Runden mit drei synthetischen Stationen blieben es 18
+Data-Exchange-Nullanforderungen, beim kontrollierten STOP im Test 15
+ohne Abschlussbeleg. Keine Messung am Pi oder am realen Bus.
+
 ## V2-Signalprobe aus dem RAM
 
 Für [v2-probe](PROFIBUS.md#symbolische-signalprobe-im-ram) prüft
