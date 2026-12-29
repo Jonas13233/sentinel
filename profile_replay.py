@@ -2,6 +2,7 @@
 
 import argparse
 from hashlib import sha256
+from pathlib import Path
 import re
 import sys
 from typing import NamedTuple, Optional
@@ -9,7 +10,7 @@ from typing import NamedTuple, Optional
 from sentinel.services.console_output import check_output, write_line
 from dp_profile import MAX_BYTES, Plan, ProfileScan, stop_private
 from sentinel.projects.project_store import parse_project_json
-from project_versions import read_regular_file
+from project_versions import PackageRevision, read_regular_file
 from runner_service import canonical_json
 from runtime import ScanError
 
@@ -245,7 +246,6 @@ def valid_revision(language, expected):
 
 
 def _read_revision(path, language, expected):
-    from project_versions import PackageRevision
     from sentinel.projects.revision_run import RevisionBinding
 
     return RevisionBinding.read(PackageRevision.read(path), language, expected)
@@ -446,9 +446,10 @@ def main(argv=None):
     mode.add_argument("--revision", nargs=2, metavar=("SPRACHE", "SHA256"), action="append",
                       help="V2, KOP oder FUP und Sollhash der Originalrevision; nur Ziel-ST nachrechnen")
     timers = ("ton", "tof", "tp")
+    probe = parser.add_mutually_exclusive_group()
     for timer in timers:
-        mode.add_argument(f"--{timer}", nargs=2, metavar=("PROJEKT", "KANALDATEI"), action="append",
-                          help=f"Direkten {timer.upper()} mit Eingängen und Zeiten einer bestätigten V2-Kopie prüfen")
+        probe.add_argument(f"--{timer}", nargs=2, metavar=("PROJEKT", "KANALDATEI"), action="append",
+                           help=f"Direkten {timer.upper()} mit bestätigter V2-Kopie prüfen, auch mit --revision")
     parser.add_argument("--rust-vergleich", action="store_true",
                         help="Nur mit --ton, --tof oder --tp: dieselbe Probe zusätzlich mit Rust ausführen")
     parser.add_argument("--rust-scan", action="store_true", help="Kernwahl für Grafikpaket zusätzlich mit Rust")
@@ -466,6 +467,14 @@ def main(argv=None):
     timer = next((key for key in timers if getattr(args, key)), None)
     if timer and (len(getattr(args, timer)) != 1 or args.rueckmeldung):
         parser.error(f"--{timer} einmal mit Projekt und Kanaldatei, ohne --rueckmeldung verwenden.")
+    if timer and args.language:
+        parser.error("Timerprobe nur mit ST-Profil oder --revision, nicht mit Grafikordner.")
+    if timer and args.revision:
+        # Kein bisheriger Aufruf mit loser Profildatei wird zum Revisionsmodus.
+        try:
+            PackageRevision.file_number(Path(args.profil))
+        except ValueError as exc:
+            parser.error(str(exc))
     if args.rust_vergleich and not timer:
         parser.error("--rust-vergleich erfordert --ton, --tof oder --tp.")
     feedback = tuple(args.rueckmeldung[0]) if args.rueckmeldung else None
@@ -476,13 +485,22 @@ def main(argv=None):
         if timer:
             from sentinel.monitoring.ton_replay import compare
 
-            raw = read_regular_file(args.profil, MAX_BYTES)
-            checked = checked_inputs(raw, history)
+            if args.revision:
+                language, expected = args.revision[0]
+                binding, checked = checked_revision_inputs(args.profil, language, expected, history)
+                prefix = (binding.describe() + "\nRevisionsbeleg stimmt · nur Ziel-ST nachgerechnet.\n"
+                          "Die Revision bindet weder Timerprojekt noch Timerergebnis.\n")
+                target = binding.target
+            else:
+                raw = read_regular_file(args.profil, MAX_BYTES)
+                checked = checked_inputs(raw, history)
+                prefix, target = "", sha256(raw).hexdigest()
+            # Erst nach vollständig bestätigter Zielrechnung und STOP das unabhängige Paar laden.
             source, mapping = (read_regular_file(path, MAX_BYTES) for path in getattr(args, timer)[0])
-            probe = compare(source, mapping, checked, kind=timer.upper(), rust=args.rust_vergleich)
+            values = compare(source, mapping, checked, kind=timer.upper(), rust=args.rust_vergleich)
             result = checked.summary
-            report = (result.report() + f"\nST-Mischprofil SHA-256: {sha256(raw).hexdigest()}"
-                      f"\nVerlaufsdatei SHA-256: {sha256(history).hexdigest()}\nST-STOP bestätigt.\n\n" + probe)
+            report = (prefix + result.report() + f"\nST-Mischprofil SHA-256: {target}"
+                      f"\nVerlaufsdatei SHA-256: {sha256(history).hexdigest()}\nST-STOP bestätigt.\n\n" + values)
         elif args.revision:
             binding, raw = _read_revision(args.profil, *args.revision[0])
             result = _replay(raw, history, require_checksum=True, feedback=feedback, capture=False, revision=binding)

@@ -2434,9 +2434,8 @@ Nullversuch gelten zusätzlich zu den bisherigen Schutzbedingungen:
    Timerdateien oder Timerwerte. Den ST-Verlauf erst ab `#1 +` kopieren.
    Bei einem gewöhnlichen V2-Verlauf lassen sich dieselben Eingänge
    mit dem Timerpaar [nachrechnen](#ausschaltverzögerung-und-impuls-mit-historischen-eingängen-prüfen).
-   Bei Revisionsbindung beide Belegzeilen erhalten und für das ST-Ziel
-   `profile_replay.py --revision` verwenden. Die getrennte Timerprobe
-   unterstützt solche Verläufe nicht. Keine Belegzeilen entfernen.
+   Bei Revisionsbindung beide Belegzeilen erhalten und
+   [`--revision` mit der Timerprobe kombinieren](#timer-mit-einer-paketrevision-nachrechnen).
 
 Offline-Test: `python3 -B -m unittest tests.profibus.test_shadow_timer`.
 Das Testdouble nutzt eigene Kanaldateien für S1 bis S3, nicht den obigen
@@ -3421,8 +3420,9 @@ ist weder ein Busbefehl noch ein Nachweis einer damaligen Timer-Ausführung.
    und die bytegleiche ursprüngliche ST-Profildatei verwenden. Voraussetzung:
    separat bestätigter Abschluss des damaligen Versuchs einschließlich
    Adapterschluss, Sperrfreigabe und Exit 0. Je Datei höchstens 64 KiB.
-   Keine Revisions- oder Grafikpaketbelege entfernen. Solche Verläufe und
-   der Rückmeldevergleich sind in diesem Modus nicht unterstützt.
+   Keine Revisions- oder Grafikpaketbelege entfernen. Bei Revisionsbindung
+   stattdessen [`--revision` mit Originalarchiv](#timer-mit-einer-paketrevision-nachrechnen)
+   verwenden. Kein Rückmeldevergleich oder Grafikordner mit Timerprobe.
 4. Optional `--rust-vergleich` ergänzen. Das verlangt nach dem Python-Lauf
    einen [zweiten privaten Lauf mit Rust](RUST.md#ton-auf-historischen-eingängen).
    Kein Ersatzlauf bei fehlender Bibliothek oder Fehler. `--rust-scan`
@@ -3490,6 +3490,55 @@ Bericht mit Exit 0 verwenden. Optional je Aufruf `--rust-vergleich`
 ergänzen; die separate [Rust-Gegenprobe](RUST.md#tof-und-tp-auf-historischen-eingängen)
 muss dann ebenfalls gelingen. Fehlerprobe: im zweiten Aufruf nur `--tp`
 durch `--tof` ersetzen. Erwartet: Exit 1 ohne Ergebniszeilen.
+
+### Timer mit einer Paketrevision nachrechnen
+
+Für einen [revisionsgebundenen Dienstlauf](#dienstlauf-an-eine-paketrevision-binden)
+braucht die Timerprobe das **Originalarchiv** statt einer losen ST-Datei.
+Die Rechnung ist auch möglich, wenn der damalige Dienst gar keinen Timer
+mitgeführt hat.
+
+Beispiel für KOP-Revision 0001 und eine separate TP-Schaltung mit 60 ms:
+Im Projektordner `SOLLSHA` auf die **vor dem Versuch unabhängig festgehaltene**
+SHA-256 der Revisionsdatei setzen (64 kleine Hexzeichen). Die vier Pfade
+durch die privaten Dateien ersetzen. `timer.json` und `timer.kanäle.json`
+sind das [Timerpaar](#ausschaltverzögerung-und-impuls-mit-historischen-eingängen-prüfen),
+nicht Projekt und Kanaldatei des KOP-Pakets.
+
+```sh
+python3 -B profile_replay.py --revision KOP "$SOLLSHA" \
+  --tp timer.json timer.kanäle.json 0001.sentinel-rev verlauf.txt
+```
+
+1. Paketart explizit wählen: `V2`, `KOP` oder `FUP`. Originalname
+   `0001.sentinel-rev` bis `0256.sentinel-rev`, höchstens 512 KiB.
+   Nicht den Hash aus der Belegzeile übernehmen oder aus dem vorgelegten
+   Archiv neu gewinnen. Den erfolgreichen damaligen Abschluss einschließlich
+   Adapterschluss, Sperrfreigabe und Exit 0 separat prüfen.
+2. Verlauf ab `#1 +` einschließlich **beider** Schlusszeilen verwenden:
+   zuerst `SENTINEL-REVISIONSLAUF 1`, dann `SENTINEL-MISCHLAUF 2`.
+   Keine vorläufigen Timerzeilen mitkopieren. Verlauf und beide Timerdateien
+   jeweils höchstens 64 KiB. Keine Belegzeile entfernen: An der letzten
+   Zeile allein erkennt der gewöhnliche V2-Leser eine Entfernung nicht.
+3. Der Leser prüft Archiv, Zuordnung, Export, Belegpaar und Rundenprüfsumme.
+   Er rechnet nur das **Ziel-ST** des Pakets nach, nicht den Grafikplan.
+   Erst nach Übereinstimmung aller Ausgangswörter und bestätigtem ST-STOP
+   lädt er das Timerpaar. Master, Stationen, Typen und Reihenfolge müssen
+   übereinstimmen. Genau eine Option `--ton`, `--tof` oder `--tp` wählen.
+   Optional [`--rust-vergleich`](RUST.md#timer-mit-paketrevision-nachrechnen)
+   ergänzen, nicht `--rust-scan`, Grafikordner oder `--rueckmeldung`.
+4. Der Bericht trennt die Hashes von Archiv, Paketquellen, Ziel-ST und
+   Verlauf von denen des neuen Timerpaars. Beispiel am Speicherbus:
+   S3.I31 bei +0/+45 ms zuerst 1, dann 0. Der TP hält S2.Q15 in beiden
+   Scans auf 1 (ET 0/45 ms, Sollwort 32768), danach STOP mit ET und Q null.
+   Das ist **keine** Bestätigung des damaligen Timers oder eines Busbefehls.
+   Der Revisionsbeleg bindet weder Timerdateien noch Timerwerte.
+5. Nur den vollständigen Bericht mit Timer-STOP und Exit 0 verwenden.
+   Eine geänderte Hexziffer im Sollwert, ein fehlender Beleg oder bereits
+   eine ST-Abweichung führen zu Exit 1 ohne Timerbericht. Kein Rückfall
+   auf einen ungebundenen Verlauf. Aufruffehler: Exit 2.
+
+Offline-Test: `python3 -B -m unittest tests.monitoring.test_timer_revision`.
 
 ### Timer mit einzelnen Eingangsbildern prüfen
 

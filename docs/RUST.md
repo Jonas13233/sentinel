@@ -2461,6 +2461,26 @@ Für TOF und TP gab es zuvor keine solche Verlaufsprobe. Bei allen drei
 Einzelstrecken dauerte der erzwungene Rust-Lauf länger als der Python-Lauf.
 Kein Pi-, Bus- oder Echtzeitnachweis.
 
+## Timer mit Paketrevision nachrechnen
+
+Bei [`--revision` mit `--ton`, `--tof` oder `--tp`](PROFIBUS.md#timer-mit-einer-paketrevision-nachrechnen)
+prüft `profile_replay.checked_revision_inputs` wie bei SFC Archiv, Sollhash,
+Belegpaar, Ziel-ST und STOP. Diese einmalige Dateiprüfung bleibt beim
+Python-Revisionsleser. Ein zweiter Parser in Rust müsste dasselbe
+Archivformat und dieselben Zuordnungsregeln pflegen. Die zyklische
+Timerrechnung läuft unverändert: Python als Referenz, mit
+`--rust-vergleich` danach ein eigener, zwingend nativ gebundener Kern
+mit denselben Eingangsbildern und Zeitstempeln. Beide müssen einschließlich
+Timerzustand und STOP bestehen. Keine neue ABI, kein Ersatzlauf.
+
+`tests.monitoring.test_timer_revision` vergleicht alle neun Kombinationen
+am Speicherbus. In einer zusätzlichen synthetischen Reihe mit Revisionen
+0001–0256 und jeweils 1–256 Runden stimmten 296.064 Ergebniszeilen mit
+den erwarteten IN-, ET-, Q- und Sollwortfolgen überein (592.128 Timerscans
+in Python und Rust zusammen). Das ist ein Funktionsvergleich. Die obigen
+Messungen der Timerkerne enthalten keine Archivprüfung und belegen keine
+Beschleunigung für den Revisionsaufruf.
+
 ## Zyklische Timer-Einzelbilder
 
 [TimerCycle](PROFIBUS.md#timer-mit-einzelnen-eingangsbildern-prüfen)
