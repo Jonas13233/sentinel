@@ -441,6 +441,41 @@ kein Nachweis für Übertragung, Teilnehmeridentität oder sichere Ausgänge.
 Die Diagnoseprüfung gilt nicht für den festen Live-Prüfstand oder
 den DPM1-Runner. Keine neue Sendefunktion oder Freigabe.
 
+### Diagnoseanfragen in STOP vorbereiten
+
+`dp_shadow.py --rust-diag-plan` lässt Rust die drei `Slave_Diag`-Anfragen
+je Station für den Mischprofilversuch vorbereiten. Ohne diese Option
+erzeugt der bisherige DP-Codec jede Anfrage einzeln. Nach dem
+[lokalen Bau](RUST.md#vorbereitete-diagnoseanfragen) **ohne Port** prüfen:
+
+```sh
+python3 -B dp_shadow.py examples/mischprofil.shadow.json --rust-diag-plan
+python3 -B dp_shadow.py examples/mischprofil.shadow.json --rust-diag-plan --rust-diag-request --rust-setup-plan --rust-dx-plan
+```
+
+Beide Aufrufe melden **Rust-Diagnoseplan · 9 Anfragen vorbereitet und
+geprüft.** und **Nur Plananzeige. Kein Adapter geöffnet.** Der zweite
+Aufruf prüft die Anfragen zusätzlich mit Rust und bereitet auch sechs
+Einrichtungsaufträge und neun Null-DX-Vorlagen vor. Das sind keine
+Sendungen. `--rust-diagnosis` betrifft dagegen die empfangene
+Standarddiagnose. Keine der Optionen ersetzt die Python-Pflichtprüfung.
+
+- Die beiden Typabgleiche je Station benötigen nacheinander die
+  Steuerfelder `6D` und `5D` (hex). Die Bereitschaftsprüfung benötigt
+  `7D` nach bestätigtem `Set_Prm` und `Chk_Cfg`. Nur wenn das aktuelle
+  Steuerfeld zur Phase passt, kommt die vorbereitete Anfrage infrage.
+  Die Bytes werden vor der Übergabe erneut geprüft. Bei fehlender
+  Antwort gibt es keine Wiederholung.
+- Die Option gilt nur für den [begrenzten Mischprofilversuch](#begrenzter-mischprofil-prüflauf),
+  nicht für `dp_identify.py`, den Live-Prüfstand oder den DPM1-Runner.
+  Für einen gesondert freigegebenen Versuch kommt zur Bestätigung
+  `RUST-DIAG` hinzu, in Kombination vor `RUST-SETUP RUST-DX`.
+  Der bisherige Treiber bleibt für Empfang und Transport erforderlich.
+- Doppelte Option: Exit 2. Fehlendes Bibliothekssymbol oder ungültiger
+  Plan: kein Startdialog, kein Adapterzugriff. Kein Rückfall auf den
+  bisherigen Codec bei Fehlern. STOP, Fristen, Startsperre und Regeln
+  für Abschlussversuche bleiben unverändert.
+
 ### Parametrierung und Konfiguration vor dem Schreiben prüfen
 
 Im begrenzten Mischprofilversuch prüft SENTINEL bei jeder Station die

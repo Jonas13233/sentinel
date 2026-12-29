@@ -11,7 +11,8 @@ from time import monotonic_ns
 from types import MappingProxyType
 from typing import NamedTuple
 
-from sentinel.profibus.dp_diagnosis import MixedDiagnosticLink, RustDiagnosis, UNBOUND, WATCHDOG, _Reply, matches_sd2
+from sentinel.profibus.dp_diagnosis import (MixedDiagnosticLink, RustDiagnosis, UNBOUND, WATCHDOG,
+                                             _DiagRequest, _Reply, matches_sd2)
 from sentinel.services.console_output import write_line
 from dp_profile import Layout, MAX_BYTES, ProfileScan, check
 from sentinel.profibus.live_wire import _pinned_port, _REPLY, _Stop, WireError
@@ -73,6 +74,24 @@ class _SetupRequest(NamedTuple):
         return True
 
 
+def _prepare_diag(plan, encode, check=None):
+    """Erstdiagnose, Wiederholung und Bereitschaft vor der Bestätigung prüfen."""
+    frames = {}
+    for address in plan.addresses:
+        try:
+            block = encode(plan.master, address)
+        except Exception as exc:
+            raise WireError(f"S{address}: Rust-Diagnoseplan konnte nicht erstellt werden.") from exc
+        if type(block) is not bytes or len(block) != 33:
+            raise WireError(f"S{address}: Rust-Diagnoseplan unvollständig.")
+        for i, fc in enumerate((0x6D, 0x5D, 0x7D)):
+            raw = block[11*i:11*(i+1)]
+            if _DiagRequest(address, plan.master, fc, check).accepts(raw) is not True:
+                raise WireError(f"S{address}: Rust-Diagnoseplan widerspricht Slave_Diag.")
+            frames[address, 60, fc] = raw
+    return MappingProxyType(frames)
+
+
 def _prepare_setup(plan, encode, check=None):
     """Je Station ein festes Paar nach zwei erfolgreichen Diagnoserunden."""
     frames = {}
@@ -91,14 +110,14 @@ def _prepare_setup(plan, encode, check=None):
     return MappingProxyType(frames)
 
 
-class _PlannedSetup:
+class _PlannedService:
     """Nur der aktuelle FC aus _exchange kann den vorbereiteten Auftrag auswählen."""
 
     __slots__ = ("da", "fc", "_dsap", "_frames")
 
-    def __init__(self, expected, frames):
-        self.da = expected.da
-        self._dsap = expected.dsap
+    def __init__(self, address, dsap, frames):
+        self.da = address
+        self._dsap = dsap
         self._frames = frames
 
     def toFdlTelegram(self):
@@ -282,13 +301,25 @@ class _ShadowLink(MixedDiagnosticLink):
             self._mark("Schließen des Adapters fehlgeschlagen", error=exc)
             raise
 
-    def _verify(self, a, layout, *, ready):
+    def _planned_diag(self, address, frames, phase_fc):
+        expected = self._diag_expectation(address)
+        if expected.fc != phase_fc:
+            raise WireError(f"S{address}: Steuerfeld passt nicht zur Diagnosephase.")
+        request = _PlannedService(address, 60, frames)
+        frame = self._exchange(request, diagnostic=True, expected=expected)
+        if frame is None:
+            return None
+        diagnosis = self._decode_diag(address, frame)
+        self._accepted(expected)
+        return diagnosis
+
+    def _verify(self, a, layout, *, ready, diag_plan, phase_fc):
         self._guard()
         if ready and not self._verified:
             # Schon die erste Bereitschaftsantwort kann im Decoder warten.
             # Das 300-ms-Fenster beginnt daher vor ihrer Anforderung.
             self._budget(min(self._deadline, self._last + _FRESH_NS))
-        d = self._diag(a)
+        d = self._diag(a) if diag_plan is None else self._planned_diag(a, diag_plan, phase_fc)
         if d is None or d.ident != layout.ident:
             raise WireError(f"S{a}: Identnummer fehlt oder weicht ab.")
         if ready:
@@ -316,7 +347,7 @@ class _ShadowLink(MixedDiagnosticLink):
             prm.wdFact1, prm.wdFact2, prm.minTSDR = 100, 1, 30
             prm.addUserPrmData(bytes(5))
         else:
-            prm = _PlannedSetup(expected, setup_plan)
+            prm = _PlannedService(address, expected.dsap, setup_plan)
         self._ack(prm, expected)
         self._guard()
         expected = _SetupRequest(address, self._plan.master, self._fc.get(address, 0x6D),
@@ -326,7 +357,7 @@ class _ShadowLink(MixedDiagnosticLink):
             for value in layout.config:
                 cfg.addCfgDataElement(dp.DpCfgDataElement(value))
         else:
-            cfg = _PlannedSetup(expected, setup_plan)
+            cfg = _PlannedService(address, expected.dsap, setup_plan)
         self._ack(cfg, expected)
 
     def _frames(self, raw, address):
@@ -514,7 +545,7 @@ class _ShadowLink(MixedDiagnosticLink):
         if self._ending:
             self._guard()
 
-    def run(self, rounds, cancel, *, setup_plan=None):
+    def run(self, rounds, cancel, *, setup_plan=None, diag_plan=None):
         with self._exclusive():
             self._open()
             generation = self._scan.stop_generation
@@ -541,9 +572,9 @@ class _ShadowLink(MixedDiagnosticLink):
                     self._progress.phase(phase)
                 self._guard()
                 self._start(self._guard)
-                for _ in range(2):
+                for phase_fc in (0x6D, 0x5D):
                     for address, layout in self._stations:
-                        self._verify(address, layout, ready=False)
+                        self._verify(address, layout, ready=False, diag_plan=diag_plan, phase_fc=phase_fc)
                 for address, layout in self._stations:
                     self._guard()
                     phase = "Parametrierung und Bereitschaft"
@@ -551,7 +582,7 @@ class _ShadowLink(MixedDiagnosticLink):
                         self._progress.phase(f"{phase} · S{address}")
                     configuring = address
                     self._configure(address, layout, setup_plan)
-                    self._verify(address, layout, ready=True)
+                    self._verify(address, layout, ready=True, diag_plan=diag_plan, phase_fc=0x7D)
                     # Ident, Bindung und Watchdog stimmen. Auch bei STOP im
                     # Empfang die bisherigen Abschluss-Nullversuche erhalten,
                     # aber die Station nicht als bereit für den Lauf melden.
@@ -624,7 +655,7 @@ class _ShadowLink(MixedDiagnosticLink):
 
 def _run(port, scan, rounds, *, events=None, service=False, diagnosis=None, fdl=None,
          zero=None, diag_request=None, setup=None, terminal=None, finish=None, status_fd=None,
-         engineering=None, dx_plan=None, status_revision=None, companion=None, setup_plan=None):
+         engineering=None, dx_plan=None, status_revision=None, companion=None, setup_plan=None, diag_plan=None):
     if (service != (terminal is not None) or (status_fd is not None and not service)
             or (companion is not None and not service)
             or (status_revision is not None and status_fd is None)
@@ -665,7 +696,7 @@ def _run(port, scan, rounds, *, events=None, service=False, diagnosis=None, fdl=
             link.setup_check = setup
             link._open_cancel = cancel
             with link:
-                return link.run(rounds, cancel, setup_plan=setup_plan)
+                return link.run(rounds, cancel, setup_plan=setup_plan, diag_plan=diag_plan)
 
     with shadow_lock.restart_lock() as arm:
         previous = {}
@@ -741,6 +772,8 @@ def main(argv=None):
     parser.add_argument("--rust-fdl", action="store_true", help="FDL-Antworten zusätzlich mit Rust prüfen")
     parser.add_argument("--rust-diag-request", action="store_true",
                         help="Serialisierte Slave_Diag-Anfragen zusätzlich mit Rust prüfen")
+    parser.add_argument("--rust-diag-plan", action="count", default=0,
+                        help="Slave_Diag für den Mischprofilversuch in STOP mit Rust vorbereiten")
     parser.add_argument("--rust-setup", action="store_true",
                         help="Set_Prm und Chk_Cfg vor der Übergabe zusätzlich mit Rust prüfen")
     parser.add_argument("--rust-setup-plan", action="count", default=0,
@@ -755,6 +788,8 @@ def main(argv=None):
                 or len(args.revisionsbeleg[0]) != 64
                 or any(c not in "0123456789abcdef" for c in args.revisionsbeleg[0])):
             parser.error("--revisionsbeleg einmal mit 64 kleinen Hexzeichen, --service und --runden-pruefsumme.")
+    if args.rust_diag_plan > 1:
+        parser.error("--rust-diag-plan nur einmal angeben.")
     if args.rust_setup_plan > 1:
         parser.error("--rust-setup-plan nur einmal angeben.")
     if args.rust_dx_plan > 1:
@@ -843,6 +878,11 @@ def main(argv=None):
         output(f"Profil SHA-256: {digest} · Scankern: {'Rust' if scan.native else 'Python'}")
         if backend is not None:
             output("Eingangsdekodierung: " + ("Rust" if scan.native_inputs else "Python"))
+        diag_plan = None
+        if args.rust_diag_plan:
+            from sentinel.native.rust_fdl import RustDiagPlan
+            diag_plan = _prepare_diag(scan.plan, RustDiagPlan(), diag_request)
+            output(f"Rust-Diagnoseplan · {len(diag_plan)} Anfragen vorbereitet und geprüft.")
         setup_plan = None
         if args.rust_setup_plan:
             from sentinel.native.rust_fdl import RustSetupPlan
@@ -916,6 +956,8 @@ def main(argv=None):
                 output(f"Serverreferenz Datei SHA-256: {source_hash} · Plan und ST SHA-256: {plan_hash}")
                 output("Nur für diesen Versuch. Kein Bedienweg zum Dienst. Abfrage im Browser separat starten.")
                 key += f" ENGINEERING-{web_port}-{source_hash[:12]}"
+        if args.rust_diag_plan:
+            key += " RUST-DIAG"
         if args.rust_setup_plan:
             key += " RUST-SETUP"
         if args.rust_dx_plan:
@@ -974,7 +1016,7 @@ def main(argv=None):
                 diagnosis=diagnosis, fdl=fdl, zero=zero, diag_request=diag_request, setup=setup,
                 finish=finish, status_fd=status_fd, engineering=engineering, dx_plan=dx_plan,
                 status_revision=binding if args.stand_revision else None, companion=companion,
-                setup_plan=setup_plan)
+                setup_plan=setup_plan, diag_plan=diag_plan)
         except (Exception, KeyboardInterrupt, SystemExit) as exc:
             events.failed(exc)
             print(events.report(), file=sys.stderr)

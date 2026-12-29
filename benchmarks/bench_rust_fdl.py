@@ -26,7 +26,7 @@ class FragmentBus(FrameBus):
 
 
 def sample(check, backend, zero=None, diag=None, setup=None, *, bus_type=FrameBus, rounds=2, prepare=None,
-           sfc_paths=None, timer=None, prepare_setup=None):
+           sfc_paths=None, timer=None, prepare_setup=None, prepare_diag=None):
     scan = ProfileScan(encode(), rust_backend=backend)
     if scan.native != (backend is not None):
         raise ValueError("Unerwartete Kernwahl im Vergleich.")
@@ -56,7 +56,10 @@ def sample(check, backend, zero=None, diag=None, setup=None, *, bus_type=FrameBu
             setup_plan = None
             if prepare_setup is not None:
                 setup_plan = dp_shadow._prepare_setup(scan.plan, prepare_setup, setup)
-            trace = link.run(rounds, lambda: False, setup_plan=setup_plan)
+            diag_plan = None
+            if prepare_diag is not None:
+                diag_plan = dp_shadow._prepare_diag(scan.plan, prepare_diag, diag)
+            trace = link.run(rounds, lambda: False, setup_plan=setup_plan, diag_plan=diag_plan)
             elapsed = perf_counter_ns() - start
         finally:
             link.__exit__(None, None, None)
@@ -112,37 +115,58 @@ def compare_setup():
     from tests.profibus.test_setup_plan import SetupBus, reference
 
     codec = SetupBus()
-    variants = (None, lambda m, a, ident: reference(codec, m, a, ident), RustSetupPlan())
-    verifier = RustSetup()
+    _compare_services(SetupBus, dp_shadow._prepare_setup, lambda m, a, ident: reference(codec, m, a, ident),
+                      RustSetupPlan(), RustSetup(), "setup")
+
+
+def compare_diag():
+    from sentinel.native.rust_fdl import RustDiagPlan, RustDiagRequest, RustDXPlan, RustSetupPlan
+    from tests.profibus.test_diag_plan import PlanBus, reference
+
+    codec = PlanBus()
+    _compare_services(PlanBus, dp_shadow._prepare_diag, lambda m, a: reference(codec, m, a),
+                      RustDiagPlan(), RustDiagRequest(), "diag",
+                      combined=dict(prepare=RustDXPlan(), prepare_setup=RustSetupPlan()))
+
+
+def _compare_services(bus_type, prepare, codec, native, verifier, service, *, combined=None):
+    variants = (None, codec, native)
     backend = RustScan(force=True)
     plan = ProfileScan(encode()).plan
-    pairs = dp_shadow._prepare_setup(plan, variants[1])
+    frames = prepare(plan, codec)
     print("µs nur Vorbereitung für drei Stationen · Speicher-Codec / Rust")
     for check in (None, verifier):
         times = [[], []]
         for i in (0, 1, 1, 0) * 3:
-            encode_pair = variants[i + 1]
+            encoder = variants[i + 1]
             start = perf_counter_ns()
             for _ in range(256):
-                if dp_shadow._prepare_setup(plan, encode_pair, check) != pairs:
-                    raise ValueError("Einrichtungspläne weichen voneinander ab.")
+                if prepare(plan, encoder, check) != frames:
+                    raise ValueError("Vorbereitete Anfragen weichen voneinander ab.")
             times[i].append((perf_counter_ns() - start) / 256_000)
         validation = "Python + Rust" if check else "Python"
         print(f"Prüfung {validation}: " + " / ".join(f"{median(t):.2f}" for t in times))
-    print("µs je Speicherlauf · je Anfrage / Speicher-Codec in STOP / Rust in STOP")
+    cases = [{"prepare_" + service: encoder} for encoder in variants]
+    orders = ("012", "120", "201", "210", "021", "102")
+    title = "µs je Speicherlauf · je Anfrage / Speicher-Codec in STOP / Rust in STOP"
+    if combined is not None:
+        cases.append({**cases[2], **combined})
+        orders = ("0123", "1230", "2301", "3012", "3210", "0321", "1032", "2103")
+        title += " / alle drei Rust-Pläne"
+    print(title)
     for rounds, repeats in ((2, 32), (64, 8)):
-        expected = sample(None, None, bus_type=SetupBus, rounds=rounds)[1]
+        expected = sample(None, None, bus_type=bus_type, rounds=rounds)[1]
         for scan in (None, backend):
             for check in (None, verifier):
-                totals = [[], [], []]
-                for order in ("012", "120", "201", "210", "021", "102"):
+                totals = [[] for _ in cases]
+                for order in orders:
                     for i in map(int, order):
                         total = 0
                         for _ in range(repeats):
-                            elapsed, result = sample(None, scan, setup=check, bus_type=SetupBus,
-                                                     rounds=rounds, prepare_setup=variants[i])
+                            elapsed, result = sample(None, scan, bus_type=bus_type, rounds=rounds,
+                                                     **{service: check}, **cases[i])
                             if result != expected:
-                                raise ValueError("Einrichtungsplan verändert Anfragen oder Rechenrunden.")
+                                raise ValueError("Vorbereitung verändert Anfragen oder Rechenrunden.")
                             total += elapsed
                         totals[i].append(total / repeats / 1000)
                 label = "Rust erzwungen" if scan else "Python"
@@ -233,6 +257,7 @@ if __name__ == "__main__":
     mode.add_argument("--fragments", action="store_true", help="Antworten byteweise liefern")
     mode.add_argument("--dx-plan", action="store_true", help="Null-DX mit und ohne Vorberechnung vergleichen")
     mode.add_argument("--setup-plan", action="store_true", help="Vorbereitung von Set_Prm und Chk_Cfg vergleichen")
+    mode.add_argument("--diag-plan", action="store_true", help="Slave_Diag und alle drei Pläne vergleichen")
     mode.add_argument("--sfc", action="store_true", help="Nullversuch mit und ohne SFC-Nebenrechnung vergleichen")
     mode.add_argument("--timer", choices=("TON", "TOF", "TP"), help="Nullversuch mit und ohne Timer vergleichen")
     args = parser.parse_args()
@@ -242,5 +267,7 @@ if __name__ == "__main__":
         compare_plan()
     elif args.setup_plan:
         compare_setup()
+    elif args.diag_plan:
+        compare_diag()
     else:
         compare(FragmentBus if args.fragments else FrameBus)

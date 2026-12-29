@@ -1,4 +1,4 @@
-"""Optionale FDL-Prüfungen und Vorbereitung von Einrichtung und Null-DX ohne Transport."""
+"""Optionale FDL-Prüfungen und Vorbereitung von Diagnose, Einrichtung und Null-DX ohne Transport."""
 
 import ctypes
 
@@ -27,6 +27,30 @@ class RustDiagRequest:
             return False
         result = self._execute(raw, len(raw), master, station, fc)
         return type(result) is int and result == 1
+
+
+class RustDiagPlan:
+    """Drei feste Slave_Diag pro Station, kein Transport und keine FC-Fortschaltung."""
+
+    def __init__(self):
+        from sentinel.native.rust_scan import LIBRARY
+
+        try:
+            self._lib = ctypes.CDLL(str(LIBRARY))
+            self._execute = self._lib.sentinel_fdl_diag_plan_v1
+            self._execute.argtypes = [ctypes.c_uint32] * 2 + [ctypes.POINTER(ctypes.c_ubyte), ctypes.c_size_t]
+            self._execute.restype = ctypes.c_size_t
+        except (OSError, AttributeError) as exc:
+            raise ValueError("Rust-Diagnoseplan nicht verfügbar. libsentinel_scan.so neu bauen.") from exc
+
+    def __call__(self, master, station):
+        if any(type(a) is not int or not 0 <= a <= 125 for a in (master, station)) or master == station:
+            raise ValueError("Ungültige Adresse für den Rust-Diagnoseplan.")
+        buffer = (ctypes.c_ubyte * 33)()
+        result = self._execute(master, station, buffer, len(buffer))
+        if type(result) is not int or result != len(buffer):
+            raise ValueError("Rust-Diagnoseplan unvollständig.")
+        return bytes(buffer)
 
 
 class RustSetup:

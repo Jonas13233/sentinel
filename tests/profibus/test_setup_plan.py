@@ -221,7 +221,7 @@ class Native(unittest.TestCase):
         t.setUp()
         try:
             bus = t.bus = OnlyPlan()
-            original = cli._PlannedSetup.getRawData
+            original = cli._PlannedService.getRawData
             check = RustSetup.__call__
             calls = []
 
@@ -246,7 +246,7 @@ class Native(unittest.TestCase):
                         return False
                 return check(instance, raw, *args)
 
-            with patch.object(cli._PlannedSetup, "getRawData", select), patch.object(RustSetup, "__call__", verify):
+            with patch.object(cli._PlannedService, "getRawData", select), patch.object(RustSetup, "__call__", verify):
                 code, out, err, pins = t.invoke([OPTION, "--rust-setup", *ARGS], tty=True, answer=ANSWER)
             before = 6 + (dsap == 62)
             self.assertEqual((code, pins, bus.closed, len(bus.requests)), (1, 1, True, before), err)

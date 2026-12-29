@@ -712,6 +712,9 @@ Diagnosen bleiben Rohreferenzen.
 
 `python3 -B dp_shadow.py examples/mischprofil.shadow.json` zeigt offline
 den Plan, den Datei-Hash und das Rechenergebnis für Eingänge null.
+Mit [`--rust-diag-plan`](docs/PROFIBUS.md#diagnoseanfragen-in-stop-vorbereiten)
+kann Rust die Diagnoseanfragen in STOP vorbereiten. Die zusätzliche
+Prüfung der Anfragen mit `--rust-diag-request` bleibt separat wählbar.
 Im Mischprofil werden die [serialisierten Nullanforderungen](docs/PROFIBUS.md#nullanforderungen-im-mischprofil-prüfen)
 vor der Treiberübergabe immer geprüft. `--rust-zero-dx` ergänzt eine
 unabhängige Prüfung derselben Bytes und erteilt keine Ausgangsfreigabe.

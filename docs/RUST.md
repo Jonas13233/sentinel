@@ -1496,6 +1496,79 @@ kleine gegenläufige Unterschied bei der Kombination mit Python-Scan
 belegt keine Beschleunigung. Die Änderungen liegen außerhalb von
 `Runtime.scan()`. Keine Treiber-, Pi-, PROFIBUS- oder Echtzeitmessung.
 
+## Vorbereitete Diagnoseanfragen
+
+[`--rust-diag-plan`](PROFIBUS.md#diagnoseanfragen-in-stop-vorbereiten)
+nutzt `rust/fdl_diag_request.rs:sentinel_fdl_diag_plan_v1`.
+Ein Aufruf je Station: Master und Teilnehmer (je `u32`), Zielzeiger und
+Länge (`usize`). Nur verschiedene Adressen 0–125 und exakt 33
+beschreibbare Bytes sind zulässig. Ergebnis: 33 für drei SD2-Rahmen
+mit FC `6D/5D/7D`, DSAP 60 und SSAP 62 (dezimal), sonst 0 ohne
+Teilausgabe. Keine freie Nutzlast und keine E/A in Rust.
+
+`RustDiagPlan` kopiert die Bytes. `dp_shadow._prepare_diag` prüft alle
+drei Anfragen und legt sie unveränderlich nach Station, Dienst und FC ab.
+`_PlannedService` dient auch der Einrichtung. `_planned_diag` gleicht das
+Steuerfeld mit der Phase ab, verwendet dieselbe Übergabeprüfung und
+denselben Antwortdecoder wie die bisherige Diagnose. Erst nach
+erfolgreicher Dekodierung wird das FC fortgeschaltet. Der Python-Arbeiter
+behält diesen Zustand zusammen mit Fristen, STOP und Schreibübergabe.
+`--rust-diag-request` prüft zusätzlich bei Vorbereitung und Übergabe.
+
+```sh
+python3 -B -m unittest tests.profibus.test_diag_plan tests.profibus.test_fdl_diag_request
+MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B -m benchmarks.bench_rust_fdl --diag-plan
+```
+
+**47.250 Rahmen** (126 × 125 Adresspaare × drei FC) stimmten mit dem
+Speicher-Codec und beiden Prüfern überein. Tests: alle 33 Bytepositionen
+auch mit korrigierter FCS, fehlende Vorlage, falsches Phasen-FC, STOP,
+Zeitablauf und Fremdverkehr vor Übergabe, Ausfall jeder der neun
+Antworten. Bei STOP oder Fristablauf während der Bereitschaftsantwort
+von S2: kein Rechenscan, nur Abschlussnullen für S1/S2, Sperre bleibt.
+Mit allen drei Plänen: neun Diagnoseanfragen, sechs Einrichtungsaufträge
+und bei zwei Rechenrunden 18 Null-DX, bei Dienst-STOP nach der ersten
+Runde 15 Null-DX. Mit der Bibliothek aus `8d095a3` blieben die bisherigen
+Optionen nutzbar; der neue Plan wurde vor dem Öffnen abgelehnt.
+
+Messung auf Linux x86-64, Python 3.14.10, rustc 1.100.1, `-O -C codegen-units=1`.
+Nur Vorbereitung der neun Anfragen inklusive Prüfung und Planvergleich,
+Median der sechs Blockmittel aus je 256 Plänen, ABBA dreimal:
+Speicher-Codec → Rust **41,06 → 14,81 µs**, mit zusätzlicher
+Rust-Gegenprüfung **53,55 → 27,42 µs**. Zweite Messreihe unter denselben
+Vorgaben: **38,35 → 14,61 µs** bzw. **51,80 → 26,53 µs**.
+
+Vollständiger Speicherlauf in µs, Median aus acht rotierenden Blöcken
+je Variante, zweite Hälfte umgekehrt. Je Block 32 kurze bzw. acht lange
+Läufe mit drei Stationen und kontrollierter Uhr. Enthalten: Vorbereitung,
+Einrichtung, Datenübergabe, alle `Runtime.scan()`-Aufrufe, Aufzeichnung,
+STOP und Abschlussrunden. Ohne Projektaufbau, Laden der Bibliothek,
+Bedienung, Schließen und Bericht. Jeder Lauf muss dieselben Anfragen,
+Zeitabstände und Rechenergebnisse liefern. Die ersten drei Messspalten
+variieren nur die Erzeugung von `Slave_Diag`. Die letzte bereitet auch
+Einrichtung und Null-DX mit Rust vor. Die Spalte Prüfung bezieht sich
+nur auf die Diagnoseanfragen. Werte: erste / zweite Messreihe.
+
+| Runden | Scan | Prüfung | je Anfrage | Speicher-Codec in STOP | Rust in STOP | alle drei Rust-Pläne |
+|---:|---|---|---:|---:|---:|---:|
+| 2 | Python | Python | 1244,56 / 1245,92 | 1270,47 / 1267,53 | 1243,64 / 1247,03 | 1235,25 / 1205,09 |
+| 2 | Python | Python + Rust | 1391,06 / 1311,74 | 1437,80 / 1339,81 | 1437,26 / 1310,31 | 1378,00 / 1254,76 |
+| 2 | Rust erzwungen | Python | 1298,74 / 1314,07 | 1318,16 / 1317,31 | 1279,61 / 1297,87 | 1245,84 / 1259,62 |
+| 2 | Rust erzwungen | Python + Rust | 1247,73 / 1310,80 | 1293,80 / 1300,29 | 1283,01 / 1268,17 | 1216,70 / 1262,14 |
+| 64 | Python | Python | 11300,89 / 10978,37 | 10241,77 / 11954,91 | 9972,13 / 10556,61 | 9379,28 / 10260,72 |
+| 64 | Python | Python + Rust | 10093,78 / 9358,63 | 10139,54 / 9453,31 | 10249,15 / 9453,24 | 8995,45 / 8708,26 |
+| 64 | Rust erzwungen | Python | 15694,85 / 9784,93 | 15866,58 / 9781,93 | 15638,05 / 9804,64 | 14441,04 / 9109,87 |
+| 64 | Rust erzwungen | Python + Rust | 12270,74 / 9950,28 | 11707,56 / 9902,40 | 11507,57 / 10021,92 | 10538,33 / 9189,31 |
+
+Die isolierte Vorbereitung war mit Rust schneller. Im Gesamtlauf war
+der Diagnoseplan allein in drei bzw. vier von acht Fällen langsamer als
+die Erzeugung je Anfrage. Alle drei Rust-Pläne zusammen lagen in beiden
+Messreihen jeweils darunter. Das ist kein isolierter Vorteil der
+Diagnoseerzeugung: Auch die häufig wiederholten Null-DX werden dann
+vorbereitet. Die absoluten Zeiten schwankten teils stark, besonders bei
+64 Runden. Kein Test mit installiertem pyprofibus und kein
+Pi-, Bus- oder Echtzeitnachweis.
+
 ## Nullanforderungen im Mischprofil
 
 `dp_shadow._ZeroDX` hält vor der Telegrammerzeugung Master, Station,
