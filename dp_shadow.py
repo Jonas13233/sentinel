@@ -10,7 +10,7 @@ from time import monotonic_ns
 from types import MappingProxyType
 from typing import NamedTuple
 
-from sentinel.profibus.dp_diagnosis import MixedDiagnosticLink, RustDiagnosis, UNBOUND, WATCHDOG, matches_sd2
+from sentinel.profibus.dp_diagnosis import MixedDiagnosticLink, RustDiagnosis, UNBOUND, WATCHDOG, _Reply, matches_sd2
 from sentinel.services.console_output import write_line
 from dp_profile import Layout, MAX_BYTES, ProfileScan, check
 from sentinel.profibus.live_wire import _pinned_port, _REPLY, _Stop, WireError
@@ -149,12 +149,63 @@ class _PlannedDX:
         return self._frames[self.da, self.fc]
 
 
-def _confirm_stop(scan, generation=0, *, stop=False):
+class _RunTrace(ShadowTrace):
+    """Höchstens 256 Runden. Nur Verweise auf geprüfte, unveränderliche Proben."""
+
+    def __init__(self):
+        super().__init__()
+        self._confirmed = []
+
+    def confirm_record(self, number, stamp, inputs, calculated):
+        sample = self.samples[-1] if self.samples else None
+        if (type(self.count) is not int or self.count != number or len(self.samples) != number
+                or type(sample) is not tuple or len(sample) != 2 or type(sample[0]) is not int
+                or sample[0] != stamp or type(sample[1]) is not tuple or len(sample[1]) != len(inputs)):
+            raise WireError("Aufzeichnung der Rechenrunde nicht bestätigt.")
+        for row, (address, iw) in zip(sample[1], inputs.items()):
+            qw = calculated.get(address)
+            if (type(row) is not tuple or len(row) != 3 or type(row[0]) is not int
+                    or type(row[1]) is not int or type(row[2]) is not type(qw)
+                    or row != (address, iw, qw)):
+                raise WireError("Aufzeichnung der Rechenrunde nicht bestätigt.")
+        if self._confirmed:
+            delta = stamp - self._confirmed[-1][0]
+            if len(self._confirmed) == 1:
+                self._minimum = self._maximum = delta
+            else:
+                self._minimum = min(self._minimum, delta)
+                self._maximum = max(self._maximum, delta)
+        self._confirmed.append(sample)
+
+    def intervals(self):
+        # Aus bestätigten Startzeiten gegenprüfen, ohne pro Scan den
+        # gesamten Verlauf zu durchlaufen. Auch der Bericht benutzt first.
+        count = len(self._confirmed)
+        first = self._confirmed[0][0]
+        last = self._confirmed[-1][0]
+        expected = None if count == 1 else (self._minimum, (last - first) / (count - 1), self._maximum)
+        if (type(self.timing.first) is not int or self.timing.first != first
+                or super().intervals() != expected):
+            raise WireError("Startabstände der Rechenrunden nicht bestätigt.")
+        return expected
+
+    def stopped(self, scan, generation):
+        count = len(self._confirmed)
+        if (not count or type(self.count) is not int or self.count != count or len(self.samples) != count
+                or any(old is not current for old, current in zip(self._confirmed, self.samples))):
+            return False
+        self.intervals()
+        inputs = {a: iw for a, iw, _ in self._confirmed[-1][1]}
+        return scan.stopped_at_zero(generation, inputs=inputs, scans=count)
+
+
+def _confirm_stop(scan, generation=0, *, stop=False, trace=None):
     """Nur die private Berechnung prüfen. Ein Fehlschlag bleibt endgültig."""
     try:
         if stop:
             scan.stop()
-        if scan.stopped_at_zero(generation) is True:
+        confirmed = scan.stopped_at_zero(generation) if trace is None else trace.stopped(scan, generation)
+        if confirmed is True:
             return
     except (Exception, KeyboardInterrupt, SystemExit):
         pass
@@ -235,6 +286,30 @@ class _ShadowLink(MixedDiagnosticLink):
             cfg.addCfgDataElement(dp.DpCfgDataElement(value))
         self._ack(cfg, expected)
 
+    def _frames(self, raw, address):
+        frame = super()._frames(raw, address)
+        # Nur die beiden als Eingangsdaten nutzbaren DX-Formate. Fehlende
+        # oder zu kurze Antworten behandelt weiterhin _round als DP-Fehler.
+        raw_dx = (len(raw) in (11, 13) and raw[0] == 0x68
+                  and raw[4:7] == bytes((self._master, address, 8)))
+        if frame.fc != 8 or frame.dae or frame.sae or len(frame.du or b"") not in (2, 4):
+            if raw_dx:
+                self._activity(f"S{address}: DX-Antwort vom Decoder nicht bestätigt.")
+            return frame
+        # SD2 ohne SAPs, Gegenrichtung zur Nullanforderung. Nicht allein
+        # auf die veränderliche DU des Decoders oder optionale FFI vertrauen.
+        du = frame.du
+        if type(du) not in (bytes, bytearray) or len(du) not in (2, 4):
+            self._activity("Ungültiges DX-Datenfeld.")
+        payload = bytes(du)
+        size = len(payload) + 3
+        if (type(frame.sd) is not int or frame.sd != 0x68
+                or len(raw) != size + 6 or raw[:4] != bytes((0x68, size, size, 0x68))
+                or raw[4:7] != bytes((self._master, address, 8)) or raw[7:-2] != payload
+                or raw[-2] != sum(raw[4:-2]) % 256 or raw[-1] != 0x16):
+            self._activity(f"S{address}: DX-Eingangsdaten widersprechen dem Empfangsrahmen.")
+        return _Reply(0x68, self._master, address, 8, b"", b"", payload)
+
     def _round(self):
         replies = {}
         for address, layout in self._verified:
@@ -251,9 +326,37 @@ class _ShadowLink(MixedDiagnosticLink):
             if (frame is None or frame.fc != 8 or frame.dae or frame.sae
                     or len(frame.du or b"") != layout.input_bytes):
                 raise WireError(f"S{address}: Data_Exchange fehlt oder ist nicht eindeutig.")
+            if type(frame) is not _Reply:
+                self._activity(f"S{address}: DX-Antwort nach der Prüfung geändert.")
             self._accepted(zero)
-            replies[address] = bytes(frame.du)
+            replies[address] = frame.du
         return replies
+
+    def _record_scan(self, trace, number, stamp, replies):
+        # Unabhängig vom ausgewählten Decoder aus den Antwortbytes bilden.
+        # Der Scan erhält eine eigene Zuordnung; die Bytes selbst sind unveränderlich.
+        inputs = {a: int.from_bytes(replies[a], "little") for a, _ in self._stations}
+        sample = self._scan.evaluate(replies.copy(), now_ns=stamp, with_inputs=True)
+        self._guard()
+        if (type(sample) is not tuple or len(sample) != 2 or type(sample[0]) is not dict
+                or sample[0] != inputs or type(sample[1]) is not dict):
+            raise WireError("Prozessabbild der Rechenrunde nicht bestätigt.")
+        actual, calculated = sample
+        calculated = calculated.copy()
+        if self._scan.confirms_round(actual, calculated, scans=number, now_ns=stamp) is not True:
+            raise WireError("Prozessabbild der Rechenrunde nicht bestätigt.")
+        self._guard()
+        trace.record(stamp, inputs.copy(), {a: calculated.get(a) for a in inputs})
+        trace.confirm_record(number, stamp, inputs, calculated)
+        intervals = trace.intervals()
+        self._guard()
+        # Auch eine Änderung beim Aufzeichnen darf nicht im Dienststand landen.
+        if self._scan.confirms_round(inputs, calculated, scans=number, now_ns=stamp) is not True:
+            raise WireError("Prozessabbild nach Aufzeichnung nicht bestätigt.")
+        self._guard()
+        if self._progress is not None:
+            self._progress.scan(number, stamp, intervals)
+            self._guard()
 
     def _budget(self, deadline):
         self._deadline = deadline
@@ -326,7 +429,7 @@ class _ShadowLink(MixedDiagnosticLink):
             self._round()
         self._guard()
 
-    def _shutdown(self, uncertain):
+    def _shutdown(self, uncertain, trace):
         preparation_error = None
         generation = self._generation
         try:
@@ -340,7 +443,7 @@ class _ShadowLink(MixedDiagnosticLink):
                     # Nur beim Abbruch relativ zum jetzigen Stand prüfen.
                     generation = self._scan.stop_generation
             finally:
-                _confirm_stop(self._scan, generation, stop=True)
+                _confirm_stop(self._scan, generation, stop=True, trace=trace)
         except (Exception, KeyboardInterrupt, SystemExit) as exc:
             preparation_error = exc
             raise
@@ -356,7 +459,7 @@ class _ShadowLink(MixedDiagnosticLink):
                         if preparation_error is not None:
                             self._mark("Fehler vor den Abschlussrunden", error=preparation_error)
                         raise WireError(f"Abschluss-Nulltransfer nicht bestätigt: {reason(exc)}") from exc
-        _confirm_stop(self._scan, generation)
+        _confirm_stop(self._scan, generation, trace=trace)
         if self._ending:
             self._guard()
 
@@ -374,7 +477,7 @@ class _ShadowLink(MixedDiagnosticLink):
             self._cancel = cancel
             self._ending = False
             self._budget(self._now() + _SYNC_NS)
-            trace = ShadowTrace()
+            trace = _RunTrace()
             trace.claim()
             configuring = None
             closing_only = None
@@ -426,17 +529,8 @@ class _ShadowLink(MixedDiagnosticLink):
                         continue  # zwei vollständige Nullrunden vor RUN, keine Altwerte übernehmen
                     self._guard()
                     stamp = self._last
-                    inputs, calculated = self._scan.evaluate(replies, now_ns=stamp, with_inputs=True)
-                    self._guard()
-                    if self._scan.mode != "RUN":
-                        raise WireError("Kein bestätigter RUN-Scan.")
-                    trace.record(stamp, inputs, {a: calculated[a] if layout.output_bytes else None
-                                                for a, layout in self._stations})
-                    self._guard()
+                    self._record_scan(trace, number, stamp, replies)
                     previous = stamp
-                    if self._progress is not None:
-                        self._progress.scan(trace.count, stamp, trace.intervals())
-                        self._guard()
                 complete = True
             except (Exception, KeyboardInterrupt, SystemExit) as exc:
                 if self._progress is not None:
@@ -456,7 +550,7 @@ class _ShadowLink(MixedDiagnosticLink):
             finally:
                 try:
                     try:
-                        self._shutdown(not complete)
+                        self._shutdown(not complete, trace if complete else None)
                     finally:
                         if self._progress is not None:
                             self._progress.window = None
@@ -545,11 +639,11 @@ def _run(port, scan, rounds, *, events=None, service=False, diagnosis=None, fdl=
             raise _Stop()
         if trace.count != rounds:
             raise WireError("Anzahl der bestätigten Rechenrunden stimmt nicht.")
-        _confirm_stop(scan)
+        _confirm_stop(scan, trace=trace)
         result = finish(trace) if finish is not None else trace
         if service and terminal.read(0) is not None:
             raise WireError("Ausstehende Terminaleingabe nach dem Abschlussbericht.")
-        _confirm_stop(scan)
+        _confirm_stop(scan, trace=trace)
         return result
 
 
@@ -752,7 +846,7 @@ def main(argv=None):
             message = "\n".join(lines)
             if args.service and terminal.read(0) is not None:
                 raise WireError("Ausstehende Terminaleingabe vor dem Abschlussbericht.")
-            _confirm_stop(scan)
+            _confirm_stop(scan, trace=trace)
             try:
                 output(message)
             except Exception:

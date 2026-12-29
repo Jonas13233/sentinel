@@ -1071,6 +1071,63 @@ Das ist ein künstlicher Blockierfall, **keine normale STOP-Latenz**.
 Keine Messung von HTTP, Scans, Pi oder Bus; andere Lock-Nutzer, GIL und
 Betriebssystem können STOP weiterhin verzögern.
 
+## Bestätigte Rechenrunden im Mischprofil
+
+Die [Rundenprüfung](PROFIBUS.md#wie-eine-rechenrunde-bestätigt-wird)
+ist bei Python- und Rust-Scan gleich. Die Prüfung der zwei zulässigen
+DX-Nutzdatenbreiten gegen die empfangenen Bytes gilt auch ohne optionale
+Bibliothek. Die zusätzliche native Rahmenprüfung bleibt separat wählbar.
+Der Python-Adapter hält die Antwortbytes, kontrolliert STOP und Fristen
+und prüft nach Rückkehr aus dem Scan den tatsächlich übernommenen Zustand.
+Nur er kann auch die spätere Aufzeichnung und den Abschluss vergleichen.
+Keine weitere FFI-Schnittstelle. Der Rust-Kern bleibt für die native
+Eingangsdekodierung und ST-Berechnung zuständig.
+
+Lokaler Vergleich gegen `c32799a`, Median in µs **pro ganzem Speicherlauf**.
+Eingeschlossen sind Einrichtung, zwei Vorrunden, alle `Runtime.scan()`-Aufrufe
+mit Datenübergabe und Aufzeichnung sowie STOP und zwei Abschlussrunden.
+Ohne Profilaufbau, Konsolenausgabe und Schließen. Alle gemessenen Varianten
+sind durch die zusätzlichen Prüfungen langsamer geworden.
+
+| Rechenrunden | Scan | ohne Rust-FDL vorher → jetzt | mit Rust-FDL vorher → jetzt |
+|---:|---|---:|---:|
+| 2 | Python | 770,25 → 882,77 | 971,57 → 1068,22 |
+| 2 | Rust erzwungen | 784,96 → 892,90 | 963,93 → 1090,89 |
+| 64 | Python | 5500,98 → 7294,71 | 6326,57 → 8186,14 |
+| 64 | Rust erzwungen | 5351,37 → 7108,07 | 6523,15 → 8346,43 |
+
+Nachstellen mit zwei getrennten Kopien: in beiden die Testdoppel unter
+`tests/` aus `c32799a` und dieselbe lokal gebaute Bibliothek verwenden,
+damit auch die Kosten der synthetischen Telegrammerzeugung gleich sind.
+Jeweils vom Projektstamm, Python 3.14.10, Linux x86-64, CPU 3:
+
+```sh
+taskset -c 3 python3 -B - <<'PY'
+from statistics import median
+from benchmarks.bench_rust_fdl import RustFDL, RustScan, sample
+fdl, core = RustFDL(), RustScan(force=True)
+cases = [(None, None), (None, core), (fdl, None), (fdl, core)]
+for n, repeat in ((2, 32), (64, 8)):
+    ref = sample(None, None, rounds=n)[1]
+    times = [[] for _ in cases]
+    for block in range(8):
+        order = [(block + i) % 4 for i in range(4)]
+        for i in (order if block < 4 else reversed(order)):
+            total = 0
+            for _ in range(repeat):
+                ns, result = sample(*cases[i], rounds=n)
+                assert result == ref
+                total += ns
+            times[i].append(total / repeat / 1000)
+    print(n, [round(median(t), 2) for t in times])
+PY
+```
+
+Zusätzlich 60 Vergleiche der Proben, Abstände und Aufträge mit dem
+Vorgänger, darunter byteweise Antworten und mit schneller künstlicher
+Uhr bis zu 256 Runden. Keine Messung am Pi, am echten Bus oder unter
+Echtzeitbedingungen.
+
 ## FDL-Antworten
 
 `--rust-fdl` ist standardmäßig aus. Nur [Mischprofil und Typabgleich](PROFIBUS.md#fdl-antworten-im-mischprofil-gegenprüfen)

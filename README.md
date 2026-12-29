@@ -772,6 +772,10 @@ ist mit Port- und Rundenoption **aktiver Busbetrieb**: Parametrierung,
 Watchdog und Nullanforderungen, kein Schalten nach Rechenergebnis.
 Aktive Aufrufe benötigen die gemeinsame
 [Wiederanlaufsperre](docs/PROFIBUS.md#wiederanlaufsperre-für-mischprofile).
+Vor dem Dienststand werden [Empfangsbytes, Scan und Aufzeichnung](docs/PROFIBUS.md#wie-eine-rechenrunde-bestätigt-wird)
+miteinander verglichen. Auch beim Abschluss müssen das letzte Eingangsbild
+und die Scananzahl stimmen.
+
 Bei ungeklärtem Busabschluss, fehlender Bestätigung von
 [Kern-STOP und Nullabbild](docs/PROFIBUS.md#kern-stop-vor-bericht-und-entsperrung)
 oder unvollständiger Berichtsausgabe bleibt eine gesetzte Sperre

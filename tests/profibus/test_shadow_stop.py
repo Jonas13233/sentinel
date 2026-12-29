@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 
 import dp_shadow as cli
+from sentinel.profibus.shadow_service import Progress
 from tests.profibus import test_dp_shadow as direct
 from tests.profibus import test_shadow_service as service
 
@@ -57,6 +58,157 @@ class StopProof(unittest.TestCase):
             self.assertEqual(c.scan.stop_generation, 1)
             for baseline in (False, 0.0, -1, 1):
                 self.assertFalse(c.scan.stopped_at_zero(baseline))
+
+    def _bad_round(self, native):
+        for fault in ("shift", "held input", "held output", "returned", "bool", "extra", "double",
+                      "skipped", "stop tick", "time", "missing", "truthy"):
+            with self.subTest(fault=fault, native=native), attempt(terminal=True) as c:
+                c.marker = 6
+                c.path = service.export_words(c.path.parent)
+
+                def install():
+                    evaluate = c.scan.evaluate
+
+                    def change(replies, **kwargs):
+                        if fault == "double":
+                            evaluate(replies, **kwargs)
+                        elif fault == "stop tick":
+                            c.core.scan({1: 0, 2: 0, 3: 0}, now_ns=0)
+                        elif fault == "skipped":
+                            c.core.scan = lambda *a, **k: {1: 0, 2: 0, 3: 0}
+                        elif fault == "shift":
+                            replies[3] = bytes(4)
+                        elif fault == "time":
+                            kwargs["now_ns"] = 0
+                        inputs, outputs = evaluate(replies, **kwargs)
+                        if fault == "held input":
+                            c.core._inputs[3] ^= 1
+                        elif fault == "held output":
+                            c.core._outputs[1] ^= 1
+                        elif fault == "returned":
+                            outputs[1] ^= 1
+                        elif fault == "bool":
+                            outputs[1] = True  # berechnet ist 1
+                        elif fault == "extra":
+                            outputs[3] = 0
+                        elif fault == "missing":
+                            return None
+                        return inputs, outputs
+
+                    c.scan.evaluate = change
+                    if fault == "truthy":
+                        c.scan.confirms_image = lambda *a, **k: 1
+
+                c.install = install
+                args = (["--rust-scan"] if native else []) + service.ARGS
+                with patch.object(cli.ShadowTrace, "record") as record, \
+                        patch.object(Progress, "scan") as progress:
+                    result = c.invoke(args=args, package=True)
+                self.assertIs(c.scan.native_inputs, native)
+                self.rejected(c, result, dx=15, message="Prozessabbild")
+                record.assert_not_called()
+                progress.assert_not_called()
+                self.assertEqual(c.scan.mode, "STOP")
+
+    def test_exact_run_image_and_scan_before_trace(self):
+        self._bad_round(False)
+
+    @unittest.skipUnless(direct.LIBRARY.is_file(), "Rust-Bibliothek lokal bauen")
+    def test_native_image_and_scan_before_trace(self):
+        self._bad_round(True)
+
+    def test_first_valid_round_does_not_authorize_unconfirmed_second(self):
+        for fault in ("drop", "stamp", "word", "held", "count", "min", "max", "mean", "first"):
+            with self.subTest(fault=fault), attempt(terminal=True) as c:
+                record = cli.ShadowTrace.record
+
+                def change(trace, stamp, inputs, outputs):
+                    if trace.count == 0:
+                        return record(trace, stamp, inputs, outputs)
+                    if fault == "drop":
+                        return
+                    if fault == "word":
+                        outputs[1] ^= 1
+                    record(trace, stamp + int(fault == "stamp"), inputs, outputs)
+                    if fault == "held":
+                        c.core._inputs[1] ^= 1
+                    if fault == "count":
+                        c.core._scan_seq += 1
+                    if fault == "min":
+                        trace.timing._minimum -= 1
+                    if fault == "max":
+                        trace.timing._maximum += 1
+                    if fault == "mean":
+                        trace.timing._last += 1
+                    if fault == "first":
+                        trace.timing.first = stamp
+
+                progress = Progress
+                with patch.object(cli.ShadowTrace, "record", change), \
+                        patch.object(progress, "scan", autospec=True, side_effect=progress.scan) as publish:
+                    result = c.invoke()
+                detail = ("Prozessabbild" if fault in ("held", "count") else
+                          "Startabstände" if fault in ("first", "min", "max", "mean") else "Aufzeichnung")
+                self.rejected(c, result, message=detail)
+                self.assertEqual([call.args[1] for call in publish.call_args_list], [1])
+
+    def test_proof_cannot_extend_deadline_or_ignore_stop(self):
+        for step in (1, 2):
+            for fault in ("timeout", "stop"):
+                with self.subTest(check=step, fault=fault), attempt(terminal=True) as c:
+                    c.marker = 6
+                    calls = 0
+
+                    def install():
+                        check = c.scan.confirms_round
+
+                        def delay(*args, **kwargs):
+                            nonlocal calls
+                            valid = check(*args, **kwargs)
+                            calls += 1
+                            if calls == step:
+                                if fault == "stop":
+                                    c.scan.stop()
+                                else:
+                                    c.bus.now += .300
+                            return valid
+
+                        c.scan.confirms_round = delay
+
+                    c.install = install
+                    with patch.object(Progress, "scan") as publish:
+                        result = c.invoke()
+                    self.rejected(c, result, dx=15, message="Zeit" if fault == "timeout" else "STOP")
+                    publish.assert_not_called()
+                    self.assertEqual(calls, step)
+
+    def test_final_stop_retains_last_iw_and_exact_run_count(self):
+        for fault in ("input", "count", "tick", "close"):
+            with self.subTest(fault=fault), attempt() as c:
+                close = c.bus.close
+
+                def install():
+                    stop = c.scan.stop
+
+                    def change():
+                        stop()
+                        if fault == "input":
+                            c.core._inputs[3] ^= 1
+                        elif fault == "count":
+                            c.core._scan_seq += 1
+                        elif fault == "tick":
+                            c.core.scan(c.core._inputs.copy(), now_ns=0)
+
+                    c.scan.stop = change
+
+                def closed():
+                    close()
+                    if fault == "close":
+                        c.core._inputs[1] ^= 1
+
+                c.install = install
+                c.bus.close = closed
+                self.rejected(c, c.confirmed())
 
     def test_active_calculated_bits_are_cleared_before_every_closing_request(self):
         with attempt(terminal=True) as c:
@@ -230,11 +382,11 @@ class StopProof(unittest.TestCase):
                 def install():
                     check = c.scan.stopped_at_zero
 
-                    def delay(generation):
+                    def delay(generation, **expected):
                         nonlocal clock
                         if c.bus.dx == 18:
                             clock = boundary
-                        return check(generation)
+                        return check(generation, **expected)
 
                     c.scan.stopped_at_zero = delay
 

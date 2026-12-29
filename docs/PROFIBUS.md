@@ -2067,6 +2067,52 @@ und vertrauenswürdig sein. Der Beispielplan ist kein realer Gerätebefund.
    belegt. `tests/profibus/test_dp_shadow.py` nutzt ausschließlich künstliche Frames und
    Speichertransport, keinen realen Codec oder Bus.
 
+### Wie eine Rechenrunde bestätigt wird
+
+Die Prüfung läuft automatisch im begrenzten Nullversuch, auch im
+Vordergrunddienst. Keine neue Startoption. Die zwei Vorrunden und die
+Abschlussrunden sind **keine** Rechenrunden.
+
+1. Für ein verwendbares DX-Eingangsbild muss der Decoder zu den empfangenen
+   SD2-Bytes passen: Länge, Adressen ohne SAPs, FC 08, zwei oder vier
+   Nutzbytes, Prüfsumme und Endzeichen. Der Leser übernimmt die bestätigten
+   Bytes unveränderlich. Ein Widerspruch zwischen Empfangsrahmen und
+   Decoder sperrt weitere Telegramme **einschließlich der Abschlussnullen**.
+   Stimmt der Rahmen dagegen mit dem Decoder überein, aber die Datenbreite
+   nicht mit dem Stationsplan, entfällt der Scan. Die Abschlussversuche
+   bleiben bei eindeutiger Buslage und ausreichender Zeit zulässig. Die optionale
+   [Rust-Gegenprüfung](#fdl-antworten-im-mischprofil-gegenprüfen) umfasst
+   zusätzlich andere Rahmentypen und Teilantworten.
+2. Vor dem Aufzeichnen vergleicht der Dienst die unabhängig aus den
+   Antwortbytes gebildeten Eingangswörter mit dem übernommenen Scan.
+   RUN, Startzeit, Rundennummer und alle gehaltenen E/A-Wörter müssen
+   passen. Eine reine Eingangsstation hat intern QW 0, im Bericht steht
+   weiterhin „keine Ausgänge“. Ein zweiter identischer Scan zählt nicht
+   als derselbe Scan.
+3. Vor dem Zwischenstand prüft der Dienst die gespeicherte Probe, die
+   Startabstände und das gehaltene Abbild erneut. Die Prüfungen zählen
+   zur laufenden Frist. Der Standkanal erhält keine Prozesswerte.
+   Ein schon übergebener Zwischenstand bestätigt weder den weiteren
+   Verlauf noch den Abschluss.
+4. Zum erfolgreichen [Kern-STOP](#kern-stop-vor-bericht-und-entsperrung)
+   müssen die bestätigten Proben erhalten bleiben, das letzte IW jeder
+   Station und die Anzahl der RUN-Scans stimmen. Auch ein zusätzlicher
+   Scan im STOP macht den Nachweis ungültig.
+
+Bei „Prozessabbild“, „Aufzeichnung“ oder „Startabstände … nicht bestätigt“
+keinen erfolgreichen Verlauf annehmen. Bei eindeutiger Buslage bleiben
+die vorgesehenen Abschlussversuche zulässig. Keine Wiederholung des
+Scans, keine Vergleichszeile, die Wiederanlaufsperre bleibt bestehen.
+Die Prüfung erkennt widersprüchliche Daten, nicht jeden logisch falschen
+Rechenwert, eine vertauschte Verdrahtung oder eine verspätete Doppelantwort.
+
+Offline im Projektordner:
+`python3 -B -m unittest tests.profibus.test_dp_shadow tests.profibus.test_shadow_stop`.
+Die Tests nutzen einen Speicherbus. Bei zwei erfolgreichen Rechenrunden
+mit drei Stationen sind es 18 Nullanforderungen; bei einem unbestätigten
+ersten Scan mit eindeutiger Buslage 15 und kein Laufbeleg. Optionale
+Rust-Fälle erfordern die lokal gebaute Bibliothek.
+
 ### Kern-STOP vor Bericht und Entsperrung
 
 Der begrenzte Nullversuch prüft zwei verschiedene Ergebnisse:

@@ -125,7 +125,12 @@ class Bus(Medium):
             if req.kind == "cfg":
                 self.configured.add(a)
         self.frame = frame
-        self.rx = b"\xe5" if frame.sd == 229 else bytes(8)
+        if req.kind == "dx":
+            frame.sd = 0x68
+            body = bytes((frame.da, frame.sa, frame.fc)) + frame.du
+            self.rx = bytes((104, len(body), len(body), 104)) + body + bytes((sum(body) % 256, 22))
+        else:
+            self.rx = b"\xe5" if frame.sd == 229 else bytes(8)
         return len(raw)
 
     def read(self, n):
@@ -140,7 +145,13 @@ class Bus(Medium):
     def bind(self, link):
         super().bind(link)
         link._fdl.FdlTelegram.SC = 229
-        link._fdl.FdlTelegram.getSizeFromRaw = lambda raw: 1 if raw[0] == 229 else 8
+
+        def size(raw):
+            if raw[0] == 104:
+                return raw[1] + 6 if len(raw) >= 3 else -1
+            return 1 if raw[0] == 229 else 8
+
+        link._fdl.FdlTelegram.getSizeFromRaw = size
         link._fdl.FdlTelegram.fromRawData = lambda raw: self.frame
         link._dp.DpTelegram_SlaveDiag_Req = lambda a, m: self.request("diag", a, m)
 
@@ -204,6 +215,24 @@ class ShadowTests(unittest.TestCase):
         receipt = events.comparison_line(trace.count, sha256(canonical_json(json.loads(raw))).hexdigest())
         expected = trace.report().splitlines()[3:] + [receipt]
         self.assertEqual((examples / "mischprofil.verlauf.txt").read_text(encoding="utf-8").splitlines(), expected)
+
+    def test_confirmed_256_rounds_keep_first_and_last_images(self):
+        def read(n):
+            self.bus.now += .001
+            part, self.bus.rx = self.bus.rx[:n], self.bus.rx[n:]
+            return part
+
+        self.bus.read = read
+        trace = self.drive(rounds=256)
+        self.assertEqual((self.bus.dx, trace.count, len(trace.samples)), (780, 256, 256))
+        self.assertEqual(trace.samples[0][1][-1], (3, 2147483649, None))
+        self.assertEqual(trace.samples[-1][1][-1], (3, 0, None))
+        stamps = [stamp for stamp, _ in trace.samples]
+        gaps = [b - a for a, b in zip(stamps, stamps[1:])]
+        self.assertEqual(trace.intervals(), (min(gaps), sum(gaps) / 255, max(gaps)))
+        self.assertTrue(trace.stopped(self.scan, 0))
+        trace.samples[0] = trace.samples[1]
+        self.assertFalse(trace.stopped(self.scan, 0))
 
     def test_complete_plan_order_configuration_and_zero_payloads(self):
         trace = self.drive(raw=encode(master=9))
@@ -545,7 +574,8 @@ class ShadowTests(unittest.TestCase):
                 return result
             scan.evaluate = slow
 
-        with patch.object(cli.ShadowTrace, "record") as record, self.assertRaisesRegex(cli.WireError, "Zeitgrenze"):
+        with patch.object(cli.ShadowTrace, "record", autospec=True, side_effect=cli.ShadowTrace.record) as record, \
+                self.assertRaisesRegex(cli.WireError, "Zeitgrenze"):
             self.drive(hook=hook)
         self.assertEqual(record.call_count, 1)
         self.assertEqual(self.bus.dx, 10 + 6)
@@ -803,6 +833,58 @@ class ShadowTests(unittest.TestCase):
                     self.assertRaisesRegex(cli.WireError, "Zeitgrenze" if failure == "time" else "STOP-Generation"):
                 self.drive()
             self.assertFalse(self.bus.requests)
+
+    def test_dx_requires_same_payload_as_received_even_without_native_check(self):
+        for at in (1, 7, 9, 13):
+            for fault in ("decoded", "width", "address", "fc", "checksum", "end"):
+                with self.subTest(at=at, fault=fault):
+                    self.bus = Bus()
+                    write = self.bus.write
+
+                    def change(raw):
+                        length = write(raw)
+                        if self.bus.dx == at:
+                            if fault == "width":
+                                self.bus.frame.du = b"\x01"
+                            elif fault == "decoded":
+                                data = bytearray(self.bus.frame.du)
+                                data[0] ^= 1
+                                self.bus.frame.du = data
+                            else:
+                                i = {"address": 5, "fc": 6, "checksum": -2, "end": -1}[fault]
+                                data = bytearray(self.bus.rx)
+                                data[i] ^= 1
+                                if i > 0:
+                                    data[-2] = sum(data[4:-2]) % 256
+                                self.bus.rx = bytes(data)
+                        return length
+
+                    self.bus.write = change
+                    with self.assertRaises(cli.WireError):
+                        self.drive()
+                    self.assertTrue(self.link._contended)
+                    self.assertEqual(self.bus.dx, at)
+
+    def test_valid_dx_with_wrong_plan_width_still_attempts_final_zeros(self):
+        for at, size in ((1, 4), (3, 2)):
+            with self.subTest(station=at):
+                self.bus = Bus()
+                write = self.bus.write
+
+                def change(raw):
+                    length = write(raw)
+                    if self.bus.dx == at:
+                        self.bus.frame.du = bytes(size)
+                        body = bytes((0, at, 8)) + self.bus.frame.du
+                        self.bus.rx = bytes((104, len(body), len(body), 104)) + body + bytes((sum(body), 22))
+                    return length
+
+                self.bus.write = change
+                with self.assertRaisesRegex(cli.WireError, "Data_Exchange"):
+                    self.drive()
+                self.assertFalse(self.link._contended)
+                self.assertEqual(self.bus.dx, at + 6)
+                self.assertEqual([r.da for r in self.bus.requests[-6:]], [1, 2, 3] * 2)
 
     def test_unreadable_prefix_cannot_hide_foreign_frame_before_shutdown(self):
         for fault in ("size", "decode"):

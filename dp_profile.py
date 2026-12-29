@@ -216,6 +216,16 @@ class ProfileScan:
         return (self._core.confirms_words(inputs=inputs, outputs=full, scans=scans) is True
                 and self._core.addresses == self.plan.addresses)
 
+    def confirms_round(self, inputs, outputs, *, scans, now_ns):
+        """Gehaltenes Bild und Übernahmezeit des frischen Mischprofil-Laufs."""
+        if self.confirms_image(inputs, outputs, scans=scans) is not True:
+            return False
+        stamp = self._core._last_scan_ns
+        generation = self.stop_generation
+        return (type(stamp) is int and stamp == now_ns and type(now_ns) is int
+                and self._ended is False and self.mode == "RUN"
+                and type(generation) is int and generation == 0)
+
     def stopped_at_zero(self, generation, *, inputs=None, scans=None):
         """Genau ein STOP seit der Bezugsmarke, kein physischer AUS-Nachweis."""
         if (type(generation) is not int or generation < 0
