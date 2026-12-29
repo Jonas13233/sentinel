@@ -222,6 +222,8 @@ class ServiceTests(unittest.TestCase):
             channel += " RUST-SETUP"
         if "--rust-dx-plan" in args:
             channel += " RUST-DX"
+        if "--rust-dx-input" in args:
+            channel += " RUST-DX-IN"
         if "--revisionsbeleg" in args and revision is not None:
             channel += f" REV-{revision.stem}-{sha256(revision.read_bytes()).hexdigest()[:12]}"
         if companion_key is not None:

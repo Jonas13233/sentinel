@@ -1372,6 +1372,10 @@ kann Rust beide Aufträge in STOP vorbereiten. Die Prüfung vor dem
 Schreiben bleibt Pflicht. Eine Kurzquittung muss als einzelnes Byte
 `E5` empfangen worden sein.
 
+In Gegenrichtung dekodiert `--rust-dx-input` die
+[Eingangsdaten der DX-Antwort](docs/PROFIBUS.md#eingangsdaten-der-dx-antwort)
+zusätzlich in Rust. Das ist keine neue Sendefunktion.
+
 Mit [Symbolprojekt und Kanaldatei](docs/PROFIBUS.md#symbolisches-st-als-mischprofil-exportieren)
 lässt sich ein neues Mischprofil offline erzeugen. Das Beispiel übersetzt
 `Lampe := Start;` mit ausdrücklicher Zuordnung zu `S6.Q15 := S7.I31;`.

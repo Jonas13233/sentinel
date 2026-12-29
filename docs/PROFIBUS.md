@@ -587,6 +587,32 @@ für Diagnose-, Parametrier- oder Konfigurationsanfragen, Live-Schütztest
 oder festen DPM1-Runner. Sie bestätigt weder die tatsächliche Übertragung
 noch AUS am Gerät. Keine neue Freigabe; unabhängig abschalten können.
 
+### Eingangsdaten der DX-Antwort
+
+`--rust-dx-input` prüft die empfangenen Eingangsdaten zusätzlich in Rust.
+Die Option ist standardmäßig aus. Nach dem [Bau](RUST.md#dx-eingangsdaten)
+zuerst **ohne Port** prüfen:
+
+```sh
+python3 -B dp_shadow.py examples/mischprofil.shadow.json --rust-dx-input
+```
+
+**Rust-DX-Empfang geladen** und **Nur Plananzeige** bestätigen allein
+die Verfügbarkeit. Bei fehlendem Symbol scheitert die Auswahl vor dem
+Öffnen. Der Zusatz `RUST-DX-IN` gehört bei einem gesondert freigegebenen
+Nullversuch zum einmaligen Bestätigungstext, auch im Vordergrunddienst.
+Unabhängig von `--rust-fdl` (allgemeine Rahmenprüfung), `--rust-dx-plan`
+und `--rust-zero-dx` (Sendeweg). Nicht mit `--speicher`: Dort kommen
+bereits Eingangsbytes ohne Empfangsrahmen an.
+
+Vor-, Rechen- und Abschlussrunden prüfen dieselben zwei oder vier
+Eingangsbytes. Ein Widerspruch zwischen Rahmen, Treiber und Rust sperrt
+weitere Sendungen. Ist die Antwort dagegen eindeutig, aber die Bytezahl
+für die Station falsch, wird kein Eingangsbild übernommen. Die bisherigen
+Abschluss-Nullversuche bleiben bei eindeutigem Bus innerhalb der Frist
+möglich. Keine Wiederholung mit einem anderen Decoder. Der Empfang
+bestätigt weder physische Ausgänge noch eine sichere Abschaltung.
+
 ### Nulltelegramme vor dem Start vorbereiten
 
 `dp_shadow.py --rust-dx-plan` lässt Rust die Nullanforderungen einmal im

@@ -303,8 +303,11 @@ class _ShadowLink(MixedDiagnosticLink):
     companion = None
     setup_check = None
 
-    def __init__(self, port, scan, events=None, progress=None):
+    def __init__(self, port, scan, events=None, progress=None, *, dx_input=None):
         super().__init__(port, scan.plan)
+        if dx_input is not None and not callable(dx_input):
+            raise WireError("Rust-DX-Empfang nicht gebunden.")
+        self._dx_input = self._start_dx_input = dx_input
         self._events = events
         self._progress = progress
         self._scan = scan
@@ -314,6 +317,8 @@ class _ShadowLink(MixedDiagnosticLink):
         self._cancel = None
 
     def _check_start(self, *, shutdown_pending=False):
+        if self._dx_input is not self._start_dx_input:
+            raise WireError("Rust-DX-Empfang vor Start geändert.")
         if self._scan is not self._start_scan or self._scan.plan is not self._plan:
             raise WireError("Prüfkern oder Stationsplan bei der Startprüfung ersetzt.")
         _require_ready(self._scan, self._cancel, shutdown_pending=shutdown_pending)
@@ -394,6 +399,9 @@ class _ShadowLink(MixedDiagnosticLink):
         self._ack(cfg, expected)
 
     def _frames(self, raw, address):
+        decode = self._dx_input
+        if decode is not self._start_dx_input:
+            self._activity("Rust-DX-Empfang während des Prüflaufs geändert.")
         frame = super()._frames(raw, address)
         # Nur die beiden als Eingangsdaten nutzbaren DX-Formate. Fehlende
         # oder zu kurze Antworten behandelt weiterhin _round als DP-Fehler.
@@ -415,6 +423,14 @@ class _ShadowLink(MixedDiagnosticLink):
                 or raw[4:7] != bytes((self._master, address, 8)) or raw[7:-2] != payload
                 or raw[-2] != sum(raw[4:-2]) % 256 or raw[-1] != 0x16):
             self._activity(f"S{address}: DX-Eingangsdaten widersprechen dem Empfangsrahmen.")
+        if decode is not None:
+            try:
+                native = decode(bytes(raw), self._master, address)
+            except Exception as exc:
+                raise WireError(f"S{address}: Rust-DX-Empfang fehlgeschlagen.") from exc
+            if self._dx_input is not decode or type(native) is not bytes or native != payload:
+                self._activity(f"S{address}: DX-Eingangsdaten nicht durch Rust bestätigt.")
+            payload = native
         return _Reply(0x68, self._master, address, 8, b"", b"", payload)
 
     def _round(self):
@@ -510,6 +526,8 @@ class _ShadowLink(MixedDiagnosticLink):
 
     def _write_guard(self, latest):
         super()._write_guard(latest)
+        if self._dx_input is not self._start_dx_input:
+            self._activity("Rust-DX-Empfang vor dem Schreiben geändert.")
         # Empfang während der Zeit-/Abbruchprüfung und die Dauer der
         # RX-Abfrage mitprüfen. Kein atomarer Übergang zum Schreibaufruf.
         self._guard()
@@ -691,7 +709,8 @@ class _ShadowLink(MixedDiagnosticLink):
 
 def _run(port, scan, rounds, *, events=None, service=False, diagnosis=None, fdl=None,
          zero=None, diag_request=None, setup=None, terminal=None, finish=None, status_fd=None,
-         engineering=None, dx_plan=None, status_revision=None, companion=None, setup_plan=None, diag_plan=None):
+         engineering=None, dx_plan=None, status_revision=None, companion=None, setup_plan=None, diag_plan=None,
+         dx_input=None):
     if (service != (terminal is not None) or (status_fd is not None and not service)
             or (companion is not None and not service)
             or (status_revision is not None and status_fd is None)
@@ -718,7 +737,7 @@ def _run(port, scan, rounds, *, events=None, service=False, diagnosis=None, fdl=
         # Die Nebenrechnung erst nach Schließen von Link und Port abschließen.
         with (companion if companion is not None else nullcontext()), _pinned_port(port) as pinned:
             _require_ready(scan, cancel)
-            link = _ShadowLink(pinned, scan, events, progress)
+            link = _ShadowLink(pinned, scan, events, progress, dx_input=dx_input)
             link.diagnosis_check = diagnosis
             link.fdl_check = fdl
             link.diag_request_check = diag_request
@@ -826,7 +845,11 @@ def main(argv=None):
                         help="Serialisierte Data_Exchange-Nullanforderungen zusätzlich mit Rust prüfen")
     parser.add_argument("--rust-dx-plan", action="count", default=0,
                         help="Nullanforderungen im STOP mit Rust vorbereiten, keine Sollwerte übertragen")
+    parser.add_argument("--rust-dx-input", action="count", default=0,
+                        help="DX-Antworten mit 2 oder 4 Eingangsbytes zusätzlich in Rust dekodieren")
     args = parser.parse_args(argv)
+    if args.rust_dx_input > 1:
+        parser.error("--rust-dx-input nur einmal angeben.")
     if args.rust_takt and (not args.speicher or args.rust_takt != 1):
         parser.error("--rust-takt nur einmal mit --speicher verwenden.")
     if args.speicher and any(value is not None and value is not False and value != 0
@@ -891,6 +914,13 @@ def main(argv=None):
             from sentinel.native.rust_fdl import RustFDL
             fdl = RustFDL()
             output("Rust-FDL-Prüfung geladen.")
+        dx_input = None
+        if args.rust_dx_input:
+            from sentinel.native.rust_fdl import RustDXInput
+            dx_input = RustDXInput()
+            if not callable(dx_input):
+                raise ValueError("Rust-DX-Empfang nicht gebunden.")
+            output("Rust-DX-Empfang geladen.")
         diag_request = None
         if args.rust_diag_request:
             from sentinel.native.rust_fdl import RustDiagRequest
@@ -1028,6 +1058,8 @@ def main(argv=None):
             key += " RUST-SETUP"
         if args.rust_dx_plan:
             key += " RUST-DX"
+        if args.rust_dx_input:
+            key += " RUST-DX-IN"
         if binding:
             key += f" REV-{binding.number:04d}-{binding.revision[:12]}"
         if companion is not None:
@@ -1085,7 +1117,7 @@ def main(argv=None):
                 diagnosis=diagnosis, fdl=fdl, zero=zero, diag_request=diag_request, setup=setup,
                 finish=finish, status_fd=status_fd, engineering=engineering, dx_plan=dx_plan,
                 status_revision=binding if args.stand_revision else None, companion=companion,
-                setup_plan=setup_plan, diag_plan=diag_plan)
+                setup_plan=setup_plan, diag_plan=diag_plan, dx_input=dx_input)
         except (Exception, KeyboardInterrupt, SystemExit) as exc:
             events.failed(exc)
             print(events.report(), file=sys.stderr)

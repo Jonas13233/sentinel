@@ -99,12 +99,69 @@ pub unsafe extern "C" fn sentinel_fdl_reply_v1(
     reply(data, master, station).map_or(0, u32::from_be_bytes)
 }
 
+/// SD2-Eingangsdaten des Mischprofils ohne SAPs. Ob die Breite zum
+/// Stationsplan passt, entscheidet erst der DP-Aufrufer.
+/// Bits 32..39: Bytezahl (2/4), Bits 0..31: Eingangswert, sonst 0 bei Fehler.
+///
+/// # Safety
+/// Bei 11 oder 13 Bytes muss ein nichtleerer Zeiger für diese Anzahl
+/// Bytes während des Aufrufs lesbar und unverändert bleiben.
+#[no_mangle]
+pub unsafe extern "C" fn sentinel_fdl_dx_input_v1(
+    raw: *const u8,
+    len: usize,
+    master: u32,
+    station: u32,
+) -> u64 {
+    if raw.is_null() || !matches!(len, 11 | 13) {
+        return 0;
+    }
+    let data = unsafe { std::slice::from_raw_parts(raw, len) };
+    if reply(data, master, station) != Some([0x68, 8, 0, 0]) {
+        return 0;
+    }
+    match &data[7..len - 2] {
+        [a, b] => (2 << 32) | u64::from(u16::from_le_bytes([*a, *b])),
+        [a, b, c, d] => (4 << 32) | u64::from(u32::from_le_bytes([*a, *b, *c, *d])),
+        _ => 0,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn check(raw: &[u8]) -> u32 {
         unsafe { sentinel_fdl_reply_v1(raw.as_ptr(), raw.len(), 0, 1) }
+    }
+
+    #[test]
+    fn dx_inputs() {
+        let decode =
+            |raw: &[u8], m, s| unsafe { sentinel_fdl_dx_input_v1(raw.as_ptr(), raw.len(), m, s) };
+        let zero = [104, 5, 5, 104, 0, 1, 8, 0, 0, 9, 22];
+        let wide = [104, 7, 7, 104, 125, 0, 8, 1, 2, 0, 128, 8, 22];
+        assert_eq!(decode(&zero, 0, 1), 2 << 32);
+        assert_eq!(decode(&wide, 125, 0), 0x4_8000_0201);
+        assert_eq!(decode(&wide, 0, 125), 0);
+        assert_eq!(decode(&wide, 381, 0), 0);
+        assert_eq!(
+            unsafe { sentinel_fdl_dx_input_v1(std::ptr::null(), 11, 0, 1) },
+            0
+        );
+        for i in 0..wide.len() {
+            assert_eq!(decode(&wide[..i], 125, 0), 0);
+            let mut changed = wide;
+            changed[i] ^= 1;
+            assert_eq!(decode(&changed, 125, 0), 0);
+        }
+        // Gültige Hülle, aber fremder Dienst bzw. Adresserweiterung.
+        assert_eq!(decode(&[104, 5, 5, 104, 0, 1, 9, 0, 0, 10, 22], 0, 1), 0);
+        assert_eq!(decode(&[104, 5, 5, 104, 128, 1, 8, 0, 0, 137, 22], 0, 1), 0);
+        assert_eq!(decode(&[104, 5, 5, 104, 0, 129, 8, 0, 0, 137, 22], 0, 1), 0);
+        let sd3 = [162, 0, 1, 8, 0, 0, 0, 0, 0, 0, 0, 0, 9, 22];
+        assert_ne!(check(&sd3), 0);
+        assert_eq!(decode(&sd3, 0, 1), 0);
     }
 
     #[test]

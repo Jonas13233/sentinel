@@ -7,6 +7,35 @@ def _equal(field, expected):
     return type(field) in (bytes, bytearray) and field == expected
 
 
+class RustDXInput:
+    """Dekodiert einen einzelnen SD2-Dateneingang, ohne DP-Plan oder Transport."""
+
+    def __init__(self):
+        from sentinel.native.rust_scan import LIBRARY
+
+        try:
+            self._lib = ctypes.CDLL(str(LIBRARY))
+            self._execute = self._lib.sentinel_fdl_dx_input_v1
+            self._execute.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.c_uint32]
+            self._execute.restype = ctypes.c_uint64
+        except (OSError, AttributeError) as exc:
+            raise ValueError("Rust-DX-Empfang nicht verfügbar. libsentinel_scan.so neu bauen.") from exc
+
+    def __call__(self, raw, master, station):
+        if (type(raw) is not bytes or len(raw) not in (11, 13)
+                or any(type(a) is not int or not 0 <= a <= 125 for a in (master, station))
+                or master == station):
+            return None
+        result = self._execute(raw, len(raw), master, station)
+        width = len(raw) - 9
+        if type(result) is not int or result >> 32 != width:
+            return None
+        value = result & 0xffffffff
+        if value >= 1 << (8 * width):
+            return None
+        return value.to_bytes(width, "little")
+
+
 class RustDiagRequest:
     """Prüft nur die geplante Diagnoseanforderung, liefert nie Sendebytes."""
 

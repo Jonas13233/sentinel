@@ -2178,6 +2178,59 @@ byteweise **848,08 → 889,38** bzw. **873,87 → 923,71** µs. Die
 zusätzliche Prüfung kostet Zeit, besonders bei vielen kleinen Fragmenten.
 Keine Beschleunigung oder Aussage zu Raspberry Pi und realer Leitung.
 
+## DX-Eingangsdaten
+
+Bei [dieser Empfangsoption](PROFIBUS.md#eingangsdaten-der-dx-antwort)
+dekodiert `rust/fdl_reply.rs:sentinel_fdl_dx_input_v1` genau einen
+11 oder 13 Byte langen Rahmen aus dem unveränderten Empfang. Die
+FDL-Prüfung oben muss SD2, FC 8, beide Adressen und keine Erweiterungen
+ergeben. Das Ergebnis ist ein `u64`: Bytezahl in Bits 32–39, Eingangswert
+aus Little-Endian-Bytes in Bits 0–31. Rückgabe 0 bedeutet Fehler, nicht
+Eingangswert 0. Kein gespeicherter Zeiger, kein Treiberaufruf in Rust.
+
+`sentinel/native/rust_fdl.py:RustDXInput` prüft Typ, Breite und Wertebereich.
+`dp_shadow._ShadowLink._frames` vergleicht die zurückgewonnenen Bytes mit
+dem unabhängig am Rohrahmen geprüften Decoderergebnis. Erst danach
+prüft `_round` Zeit, STOP und Planbreite. Busbesitz, Fristen, STOP und
+Abschluss bleiben beim Python-Transport. Die Rust-Funktion arbeitet auf
+höchstens 13 Bytes ohne Warten. Wie bei anderen synchronen Aufrufen kann
+die Aufsicht eine blockierte Fremdfunktion nicht unterbrechen.
+
+Offline nach dem Neubau, ohne Geräte:
+
+```sh
+rustc -C codegen-units=1 --edition=2021 -D warnings -O --crate-type cdylib rust/scan_kernel.rs -o libsentinel_scan.so
+python3 -B -m unittest tests.native.test_rust_dx_input tests.native.test_rust_fdl
+taskset -c 3 python3 -B -m benchmarks.bench_rust_fdl --dx-input
+```
+
+Der Vergleich misst `link.run` am Speicherbus mit drei Stationen,
+Einrichtung, Vor-, Rechen- und Abschlussrunden samt STOP. Ganze Antworten
+ohne allgemeine Rust-FDL-Prüfung bzw. byteweise mit dieser Prüfung.
+Je Variante identische Eingaben, kontrollierte Buszeit und Vergleich
+von Scanbildern, Abständen und Anfragen. Median der Blockmittel in µs
+pro Lauf, Linux x86-64, Python 3.14.10, rustc 1.100.1, CPU 3.
+
+| Runden | Empfang | Scankern | ohne Zusatz | mit Zusatz |
+|---:|---|---|---:|---:|
+| 2 | ganz | Python | 1229,39 | 1303,76 |
+| 2 | ganz | Rust erzwungen | 1218,19 | 1297,35 |
+| 2 | byteweise | Python | 2146,48 | 2215,52 |
+| 2 | byteweise | Rust erzwungen | 2199,62 | 2270,11 |
+| 64 | ganz | Python | 9343,68 | 10158,37 |
+| 64 | ganz | Rust erzwungen | 9398,70 | 10227,60 |
+| 64 | byteweise | Python | 15709,67 | 16546,88 |
+| 64 | byteweise | Rust erzwungen | 16045,66 | 16631,02 |
+
+Die Tabelle isoliert die Zusatzprüfung im selben Stand (acht Blöcke
+je Variante, 32 bzw. sechs Läufe, Reihenfolge ABBA). Separater
+Versionsvergleich mit `cda054e`, jeweils eigene Bibliothek und
+`sample()` mit denselben Parametern, sechs Blöcke je Stand in wechselnder
+Reihenfolge: 64 Runden, ganze Antworten, Python-Kern **9108,44 → 9001,89**
+ohne Zusatz bzw. **9966,61** mit Zusatz. Bei zwei Runden mit erzwungenem
+Rust-Kern **1222,46 → 1241,96** bzw. **1311,65**. Die zusätzliche
+Dekodierung kostet Zeit. Kein Beschleunigungs-, Pi- oder Echtzeitnachweis.
+
 ## Einrichtung im Mischprofil
 
 `dp_shadow._SetupRequest` bindet vor der Telegrammerzeugung den

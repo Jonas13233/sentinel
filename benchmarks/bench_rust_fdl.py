@@ -26,7 +26,7 @@ class FragmentBus(FrameBus):
 
 
 def sample(check, backend, zero=None, diag=None, setup=None, *, bus_type=FrameBus, rounds=2, prepare=None,
-           sfc_paths=None, timer=None, mapped=None, prepare_setup=None, prepare_diag=None):
+           sfc_paths=None, timer=None, mapped=None, prepare_setup=None, prepare_diag=None, dx_input=None):
     scan = ProfileScan(encode(), rust_backend=backend)
     if scan.native != (backend is not None):
         raise ValueError("Unerwartete Kernwahl im Vergleich.")
@@ -47,7 +47,7 @@ def sample(check, backend, zero=None, diag=None, setup=None, *, bus_type=FrameBu
         if companion._project.core.native_scan_bound != (backend is not None):
             raise ValueError("Unerwarteter Kern der E/A-Probe.")
     bus = bus_type()
-    link = bus.bind(dp_shadow._ShadowLink("synthetic", scan))
+    link = bus.bind(dp_shadow._ShadowLink("synthetic", scan, dx_input=dx_input))
     link.fdl_check = check
     link.zero_check = zero
     link.diag_request_check = diag
@@ -121,6 +121,30 @@ def compare(bus_type=FrameBus):
           "alle drei / Einrichtung / alle vier")
     for start, label in ((0, "Python-Scan"), (len(variants), "Rust-Scan (erzwungen)")):
         print(label + ": " + " / ".join(f"{median(row):.2f}" for row in times[start:start + len(variants)]))
+
+
+def compare_input():
+    """Gleicher Empfang mit und ohne zusätzliche DX-Dekodierung."""
+    from sentinel.native.rust_fdl import RustDXInput
+
+    decode, check, native = RustDXInput(), RustFDL(), RustScan(force=True)
+    print("µs je Speicherlauf · ohne / mit Rust-DX-Empfang")
+    for rounds, repeats in ((2, 32), (64, 6)):
+        for transport, fdl in ((FrameBus, None), (FragmentBus, check)):
+            reference = sample(None, None, rounds=rounds, bus_type=transport)[1]
+            for backend in (None, native):
+                times = [[], []]
+                for i in (0, 1, 1, 0) * 4:
+                    total = 0
+                    for _ in range(repeats):
+                        elapsed, result = sample(fdl, backend, rounds=rounds, bus_type=transport,
+                                                 dx_input=decode if i else None)
+                        if result != reference:
+                            raise ValueError("Abweichende Scans oder Telegramme beim DX-Empfang.")
+                        total += elapsed
+                    times[i].append(total / repeats / 1000)
+                label = "Python" if backend is None else "Rust erzwungen"
+                print(rounds, transport.__name__, label, " / ".join(f"{median(t):.2f}" for t in times))
 
 
 def compare_setup():
@@ -281,6 +305,7 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--fragments", action="store_true", help="Antworten byteweise liefern")
     mode.add_argument("--dx-plan", action="store_true", help="Null-DX mit und ohne Vorberechnung vergleichen")
+    mode.add_argument("--dx-input", action="store_true", help="DX-Antworten mit und ohne Rust-Dekodierung")
     mode.add_argument("--setup-plan", action="store_true", help="Vorbereitung von Set_Prm und Chk_Cfg vergleichen")
     mode.add_argument("--diag-plan", action="store_true", help="Slave_Diag und alle drei Pläne vergleichen")
     mode.add_argument("--sfc", action="store_true", help="Nullversuch mit und ohne SFC-Nebenrechnung vergleichen")
@@ -291,6 +316,8 @@ if __name__ == "__main__":
         compare_companion("EA")
     elif args.sfc or args.timer:
         compare_companion(args.timer or "SFC")
+    elif args.dx_input:
+        compare_input()
     elif args.dx_plan:
         compare_plan()
     elif args.setup_plan:
