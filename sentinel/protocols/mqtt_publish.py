@@ -113,6 +113,8 @@ def _check_active(is_stopping, deadline, clock):
     if is_stopping():
         raise _Stopped
     remaining = deadline - clock()
+    if is_stopping():
+        raise _Stopped
     if remaining <= 0:
         raise TimeoutError("MQTT-Zeitbudget abgelaufen")
     return remaining
@@ -138,7 +140,8 @@ def _write_notice(message: str) -> None:
 class MqttPublisher:
     """One-shot worker with a fixed station allowlist and no pending samples.
 
-    The optional current callback revalidates the sample just before PUBLISH.
+    The optional current callback returns a bool or a sample-bound guard.
+    The simulator guard also checks the time left after reacquiring its lock.
     Checks are best effort: scheduling can intervene before connect/sendall,
     so runtime replacement or stop is not atomic with socket calls. The software
     deadline limits new I/O and does not cancel calls already in progress.
@@ -269,13 +272,20 @@ class MqttPublisher:
                 _check_active(stopping, deadline, clock)
                 if rows is not None:
                     packet = self._encode(rows, self._stations)
+                    send = client.sendall
                     timeout = prepare(client)
-                    is_current = self._current is None or self._current()
+                    guard = self._current is None or self._current()
                     remaining = _check_active(stopping, deadline, clock)
-                    # Nach dem einmaligen Identitätscheck weder den Timeout neu
-                    # einrichten noch eine überholte Probe erneut prüfen.
-                    if is_current and timeout <= remaining:
-                        client.sendall(packet)
+                    if timeout <= remaining:
+                        # Unter der Simulatorsperre nur die Zeit ablesen,
+                        # nie den Socket anfassen oder neu abtasten.
+                        def slack_seconds():
+                            return deadline - clock() - timeout
+
+                        if callable(guard):
+                            guard = guard(slack_seconds=slack_seconds)
+                        if guard is True and not self._stop.is_set():
+                            send(packet)
                 prepare(client)
                 client.sendall(DISCONNECT)
             finally:

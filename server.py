@@ -1426,7 +1426,7 @@ def _close_modbus_reader(reader):
             _report_modbus("Adapter konnte nicht sauber beendet werden.")
 
 
-def _station_callbacks(server, stopping, copy_words, *, batch=False):
+def _station_callbacks(server, stopping, copy_words, *, batch=False, handoff=False):
     """Bind each one-shot sample to its Runtime, mode and STOP generation."""
     sample = None
 
@@ -1453,15 +1453,29 @@ def _station_callbacks(server, stopping, copy_words, *, batch=False):
         finally:
             lock.release()
 
-    def matches(stamp):
+    def matches(stamp, slack_seconds=None):
         lock = server.lock
         if not lock.acquire(blocking=False):
             return False
         try:
             runtime, mode, generation, captured = stamp
-            return (server._ready.is_set() and not stopping() and _cycle_ok(server)
-                    and _recent_cycle(server, captured) and server.runtime is runtime
-                    and runtime.mode == mode and runtime.stop_generation == generation)
+            if (not server._ready.is_set() or stopping() or not _cycle_ok(server)
+                    or not _recent_cycle(server, captured)):
+                return False
+            if slack_seconds is not None:
+                # Die MQTT-Zeitabfrage kann selbst eine Taktgrenze überqueren.
+                # Die beiden Watchdog-Lesungen umschließen sie. Konservativ
+                # das ganze Intervall gegen die verbleibende Reserve rechnen.
+                watch = getattr(server, "watch", None)
+                before = watch.seen if watch is not None else 0
+                slack = slack_seconds()
+                if not _cycle_ok(server) or not _recent_cycle(server, captured):
+                    return False
+                elapsed = (watch.seen - before) / 1e9 if watch is not None else 0
+                if not (slack >= elapsed) or stopping() or not server._ready.is_set():
+                    return False
+            return (server.runtime is runtime and runtime.mode == mode
+                    and runtime.stop_generation == generation)
         finally:
             lock.release()
 
@@ -1471,6 +1485,14 @@ def _station_callbacks(server, stopping, copy_words, *, batch=False):
         stamp, sample = sample, None
         if stamp is None or not matches(stamp):
             return False
+        if handoff:
+            # MQTT: auch bei Fristfehler oder belegter Sperre nur ein Versuch.
+            def release(*, slack_seconds):
+                nonlocal stamp
+                saved, stamp = stamp, None
+                return saved is not None and callable(slack_seconds) and matches(saved, slack_seconds)
+
+            return release
         if not batch:
             return True
 
@@ -1488,10 +1510,10 @@ def _station_callbacks(server, stopping, copy_words, *, batch=False):
     return snapshot, current
 
 
-def _word_callbacks(server, stations, stopping):
+def _word_callbacks(server, stations, stopping, *, handoff=False):
     """Separate one-shot bindings for the Modbus and MQTT workers."""
     return _station_callbacks(server, stopping, lambda runtime: tuple(
-        row for row in runtime.station_words() if row[0] in stations))
+        row for row in runtime.station_words() if row[0] in stations), handoff=handoff)
 
 
 def _opcua_callbacks(server, stations, stopping):
@@ -1758,7 +1780,8 @@ def main(argv=None):
                         _report_modbus("Adapter konnte nicht gestartet werden; der Websimulator läuft weiter.")
                 if mqtt_port is not None and not adapters_stopping():
                     try:
-                        mqtt_snapshot, mqtt_current = _word_callbacks(server, mqtt_stations, adapters_stopping)
+                        mqtt_snapshot, mqtt_current = _word_callbacks(
+                            server, mqtt_stations, adapters_stopping, handoff=True)
                         publisher = MqttPublisher(mqtt_port, mqtt_stations, mqtt_snapshot,
                                                   current=mqtt_current, stopping=adapters_stopping,
                                                   report=_report_mqtt, encode=mqtt_encode)
@@ -1784,6 +1807,9 @@ def main(argv=None):
                     server.handle_request()
                     server.check_cycle()
             finally:
+                # Auch ein Fehler der Webschleife beendet alle Freigaben,
+                # bevor der erste Adapter auf seine Beendigung wartet.
+                stopping = True
                 try:
                     _close_opcua_reader(opcua_reader)
                 finally:

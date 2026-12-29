@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from sentinel.protocols.mqtt_publish import telemetry_packet
 from runtime import Runtime
 from sentinel.native.rust_mqtt import RustMqtt
-from server import _word_callbacks
+from server import _CycleWatch, _word_callbacks
 
 
 def compare(native, size):
@@ -16,17 +16,20 @@ def compare(native, size):
     core = Runtime(addresses)
     core.set_program("S125.Q15 := S125.I0;")
     core.set_mode("RUN")
-    sim = SimpleNamespace(lock=Lock(), _ready=Event(), runtime=core)
+    watch = _CycleWatch()
+    watch.clock = lambda: watch.last
+    sim = SimpleNamespace(lock=Lock(), _ready=Event(), runtime=core, watch=watch)
     sim._ready.set()
     allowed = frozenset(addresses if size else [5])
-    snapshot, current = _word_callbacks(sim, allowed, lambda: False)
+    snapshot, current = _word_callbacks(sim, allowed, lambda: False, handoff=True)
 
     def packet(codec):
         rows = snapshot()
         if rows is None or len(rows) != size:
             raise ValueError("Fehlendes oder unvollständiges Simulatorabbild")
         result = codec(rows, allowed)
-        if not current():
+        guard = current()
+        if not guard or not guard(slack_seconds=lambda: 0.001):
             raise ValueError("Unbestätigter Projektstand")
         return result
 

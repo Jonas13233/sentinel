@@ -55,17 +55,31 @@ Paket**. Pro Größe zuerst 256 wechselnde Abbilder byteweise verglichen,
 dann bei festem letztem Bild den Median von sechs Blöcken zu je 2.048
 Aufrufen ermittelt, mit wechselnder Reihenfolge. Gemessen wurden die
 Stationskopie samt Freigabefilter, Datenübergabe, vollständige Paketbildung
-und abschließende Prüfung bei freier Sperre. Null Treffer bedeuten eine
+und Zustandsprüfung bei freier Sperre. Null Treffer bedeuten eine
 konfigurierte, aber nicht freigegebene Station und eine leere Liste.
 
-| Enthaltene Stationen | Paketbytes | Python | Rust inkl. Übergabe |
+| Stationen | Paketbytes | Python bisher → jetzt | Rust inkl. Übergabe bisher → jetzt |
 |---:|---:|---:|---:|
-| 0 | 58 | 9,72 | 4,75 |
-| 1 | 100 | 8,98 | 4,20 |
-| 2 | 144 | 10,03 | 4,44 |
-| 16 | 746 | 21,29 | 9,28 |
-| 63 | 2.730 | 56,09 | 23,69 |
-| 125 | 5.325 | 95,86 | 40,45 |
+| 0 | 58 | 12,31 → 11,57 | 8,21 → 6,76 |
+| 1 | 100 | 11,21 → 12,28 | 5,83 → 7,20 |
+| 2 | 144 | 12,27 → 13,59 | 6,16 → 7,56 |
+| 16 | 746 | 25,51 → 25,67 | 11,81 → 12,81 |
+| 63 | 2.730 | 61,75 → 63,25 | 27,82 → 29,87 |
+| 125 | 5.325 | 109,53 → 109,45 | 48,28 → 49,63 |
+
+Für **bisher** in einer getrennten Kopie von `b4a4088` denselben heutigen
+`benchmarks/bench_rust_mqtt.py` verwenden. Nur `, handoff=True` beim
+Callback-Aufbau weglassen und die Freigabe mit `if not guard:` prüfen:
+Das frühere `current()` lieferte direkt einen Wahrheitswert. Beide Messungen
+verwenden dieselben Eingangswörter und eine feste Watchdog-Uhr. Der neue
+Pfad prüft zusätzlich die einmalige Übergabe mit 1 ms simulierter Reserve.
+Die zusätzliche Prüfung war in den meisten Fällen langsamer. Einzelne
+kleinere Werte belegen keine allgemeine Beschleunigung.
+
+Separat blieben in 3.072 vollständigen Speicherdialogen gegenüber
+`b4a4088` alle 4.765.692 ausgehenden Bytes gleich: dieselben sechs Größen,
+je 256 Bilder und beide Encoder, feste Test-Client-ID, CONNACK byteweise,
+CONNECT, PUBLISH und DISCONNECT. Die Dialoge sind nicht Teil der Zeitmessung.
 
 Die Zeiten betreffen weder TCP noch einen SPS-Scan. Sie ändern das
 Sendeintervall nicht und belegen keine Broker-, Pi- oder Echtzeitleistung.
@@ -82,7 +96,29 @@ Stationen sind nach Adresse aufsteigend sortiert. `inputs` ist das gehaltene sim
 
 Der begrenzte Daemon-Worker öffnet pro Durchlauf höchstens eine Verbindung. Frühestens eine Sekunde nach dem Ende des letzten Durchlaufs beginnt der nächste reguläre Durchlauf. CONNECT verwendet MQTT 3.1.1 (Level 4), Clean Session, Keep Alive `0` und eine zufällige portable Client-ID pro Adapter ohne Gerätebezug. Erst nach exakt `20 02 00 00` (erfolgreiches CONNACK ohne vorhandene Sitzung) wird einmal abgetastet: Der Simulator kopiert die Werte unter seinem Lock und merkt sich für die Nachprüfung Runtime-Identität, Betriebsart und STOP-Zähler. Die Werte werden beim Senden nicht erneut abgetastet.
 
-Nach Serialisierung und Setzen des Socket-Timeouts prüft der Worker unter dem Simulator-Lock, ohne darauf zu warten, ob Runtime, Betriebsart und STOP-Zähler noch übereinstimmen. Ein inhaltsgleicher Projektersatz oder STOP mit sofortigem RUN verwirft die alte Probe ebenfalls. Bei belegtem Lock oder einer Ausnahme wird nicht veröffentlicht. Der letzte Frist- und Stoppcheck verwirft die Probe auch dann, wenn der bereits gesetzte Timeout nicht mehr ins Restbudget passt. Socket-Aufrufe erfolgen nicht unter dem Simulator-Lock. Es gibt keine Offline-Warteschlange und keinen Wiederversand verworfener oder alter Werte. Bei regulärem Verbindungsende wird nach Möglichkeit DISCONNECT gesendet; der Socket wird beim Verlassen des Durchlaufs geschlossen. Ein Verbindungs- oder Protokollfehler beendet den Worker ohne automatischen Neustart.
+### Welche Probe darf gesendet werden?
+
+Nach der Paketbildung und dem Setzen des Socket-Timeouts prüft der
+Simulator die gespeicherte Identität. Der Worker prüft sein Restbudget.
+Erst danach gibt der Simulator dieselbe Probe **einmalig** frei. Dabei
+liest er die Zeitreserve zwischen zwei Watchdog-Prüfungen und vergleicht
+anschließend Runtime, Betriebsart und STOP-Zähler. Auch ein inhaltsgleicher
+Projektersatz oder STOP mit sofortigem RUN verwirft die alte Probe.
+
+Der bereits gesetzte Timeout muss ins Restbudget passen. Vorsichtshalber
+muss die darüber hinaus verbleibende Zeit das **gesamte** Intervall zwischen
+den beiden Watchdog-Lesungen abdecken. Bei belegter Sperre, zu wenig Zeit
+oder gescheiterter Prüfung entfällt die Veröffentlichung. Beispiel: Wird
+während des Zeitabgleichs aus RUN mit Soll-QW 1 ein STOP, wird die 1
+verworfen. Eine spätere Verbindung kann eine neue Probe mit Soll-QW 0
+liefern. Die alte Probe wird weder ersetzt noch erneut versucht.
+
+Der Simulator wartet bei der Prüfung nicht auf die Sperre und hält sie
+bei keinem Socket-Aufruf. Auch bei einer Ausnahme in der Webschleife
+endet die Freigabe vor dem Schließen des ersten Adapters. Bei regulärem
+Verbindungsende wird nach Möglichkeit DISCONNECT gesendet; der Socket
+wird beim Verlassen des Durchlaufs geschlossen. Ein Verbindungs- oder
+Protokollfehler beendet den Worker ohne automatischen Neustart.
 
 Die [Taktüberwachung](../README.md#taktüberwachung-und-wiederanlauf) prüft
 auch beim Kopieren und vor der PUBLISH-Übergabe. Bei Taktausfall oder

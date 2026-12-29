@@ -811,7 +811,126 @@ class SimulatorTest(OfflineTest):
         self.assertIsInstance(self.encoder, RustMqtt)
         self.assertIsNone(self.sim.rust_backend)
 
-    def _check_last_publish(self, argv):
+    def test_handoff_requires_recent_copy_and_sufficient_slack_once(self):
+        def exchange():
+            watch = self.sim.watch
+            now = watch.last
+            watch.clock = lambda: now
+            for elapsed in (999_999, 1_000_000, 1_000_001):
+                self.assertIsNotNone(self.snapshot())
+                release = self.current()
+
+                def slack():
+                    nonlocal now
+                    now += elapsed
+                    return 0.001
+
+                self.assertEqual(release(slack_seconds=slack), elapsed <= 1_000_000)
+                self.assertFalse(release(slack_seconds=forbidden))
+
+            # Ein jüngerer Tick frischt das Alter der alten Kopie nicht auf.
+            self.assertIsNotNone(self.snapshot())
+            release = self.current()
+            now = watch.last + 1_499_999_999
+            watch.last = now
+
+            def tick_boundary():
+                nonlocal now
+                now += 1
+                return 0.001
+
+            self.assertFalse(release(slack_seconds=tick_boundary))
+            self.assertFalse(watch.blocked)
+            self.assertFalse(release(slack_seconds=forbidden))
+
+        self.on_request = exchange
+        self.server.main(OPT_IN)
+
+    def test_change_during_budget_read_after_first_identity_check(self):
+        self._check_last_publish(OPT_IN, late=True)
+
+    @unittest.skipUnless(LIBRARY.is_file(), "Optionalen Rust-Codec zuerst lokal bauen.")
+    def test_native_change_during_budget_read_after_first_identity_check(self):
+        self._check_last_publish(OPT_IN + ["--rust-mqtt"], late=True)
+
+    def test_last_locked_read_is_budgeted_and_precedes_identity_and_stop_checks(self):
+        mqtt = importlib.import_module("sentinel.protocols.mqtt_publish")
+        for change in ("short", "slow", "deadline", "stop", "restart", "replace", "signal", "close", "error",
+                       "watchdog", "slow-watch"):
+            with self.subTest(change=change):
+                self.web_handle.reset_mock()
+
+                def exchange():
+                    case = Scenario()
+                    core = self.sim.runtime
+                    core.set_mode("RUN")
+                    core._outputs[5] = 1
+                    watch = self.sim.watch
+                    watch.clock = lambda: watch.last
+                    reads = []
+                    guards = []
+
+                    def current():
+                        guard = self.current()
+                        guards.append(guard)
+                        return guard
+
+                    def clock():
+                        if self.sim.lock.locked():
+                            reads.append(change)
+                            if change == "short":
+                                case.now += 0.0005
+                            elif change == "slow":
+                                case.now += 0.002
+                            elif change == "deadline":
+                                case.now += 2
+                            elif change in ("stop", "restart"):
+                                core.set_mode("STOP")
+                                if change == "restart":
+                                    core.set_mode("RUN")
+                            elif change == "replace":
+                                self.sim.runtime = self.runtime((4, 5, 6))
+                            elif change == "signal":
+                                self.deliver_stop()
+                            elif change == "close":
+                                worker.close()
+                            elif change == "watchdog":
+                                watch.clock = lambda: watch.last + 1_500_000_000
+                            elif change == "slow-watch":
+                                watch.clock = lambda: watch.last + 2_000_000
+                            else:
+                                raise OSError("Uhr nicht verfügbar")
+                        return case.now
+
+                    def unlocked(*args):
+                        self.assertFalse(self.sim.lock.locked())
+
+                    case.add_exchange(on_stage=unlocked, on_close=unlocked)
+                    worker = mqtt.MqttPublisher(PORT, self.stations, self.snapshot, current=current,
+                                                stopping=self.stopping, socket_factory=case.socket)
+                    if change in ("error", "deadline"):
+                        with self.assertRaises(TimeoutError if change == "deadline" else OSError):
+                            worker._publish_once(clock=clock)
+                    else:
+                        done = worker._publish_once(clock=clock)
+                        self.assertEqual(done, change not in ("signal", "close"))
+                    self.assertEqual(reads, [change])
+                    self.assertFalse(self.sim.lock.locked())
+                    guard, = guards
+                    self.assertFalse(guard(slack_seconds=forbidden))
+                    self.assertFalse(self.current())
+                    stream, = case.streams
+                    self.assertIsNotNone(stream.closed)
+                    packets = [packet for packet in stream.sent if packet[0] == 0x30]
+                    self.assertEqual(len(packets), int(change == "short"))
+                    if change == "watchdog":
+                        self.assertTrue(watch.blocked)
+                        self.assertEqual(core.mode, "STOP")
+
+                self.on_request = exchange
+                self.server.main(OPT_IN)
+
+    def _check_last_publish(self, argv, *, late=False):
         mqtt = importlib.import_module("sentinel.protocols.mqtt_publish")
         fresh_rows = ((5, 1, 0),)
         fresh_publish = expected_publish(b'{"version":1,"stations":[{"address":5,"inputs":1,"outputs":0}]}')
@@ -854,12 +973,27 @@ class SimulatorTest(OfflineTest):
                         copied.append(rows)
                         return rows
 
+                    checked = False
+
+                    def current():
+                        nonlocal checked
+                        result = self.current()
+                        checked = True
+                        return result
+
+                    def clock():
+                        if late and checked and copies_at_injection is None:
+                            interrupt()
+                        return case.now
+
                     def first_stage(stage):
+                        lock_free()
+                        if not late and stage == "settimeout" and copied and copies_at_injection is None:
+                            interrupt()
+
+                    def interrupt():
                         nonlocal copies_at_injection, busy
                         lock_free()
-                        # Trigger at socket timeout setup *after* the first copy, not at CONNACK.
-                        if stage != "settimeout" or not copied or copies_at_injection is not None:
-                            return
                         copies_at_injection = tuple(copied)
                         if interruption == "stop":
                             self.deliver_stop()
@@ -896,13 +1030,14 @@ class SimulatorTest(OfflineTest):
                         lock_free()
                         case.stop()
 
+                    case.clock = clock
                     case.add_exchange(on_stage=first_stage, on_close=first_close)
                     if interruption != "stop":
                         case.add_exchange(on_stage=lambda stage: lock_free(), on_close=last_close)
                     guard = Mock(acquire=Mock(side_effect=acquire), release=lock.release)
                     with manual_worker(mqtt, case), patch.object(self.sim, "lock", guard):
                         publisher = mqtt.MqttPublisher(
-                            self.mqtt_port, self.stations, snapshot, current=self.current,
+                            self.mqtt_port, self.stations, snapshot, current=current,
                             stopping=lambda: self.stopping() or case.stopping(),
                             socket_factory=case.socket, report=forbidden, encode=self.encoder,
                         )
@@ -957,9 +1092,20 @@ class SimulatorTest(OfflineTest):
         self.assert_closed_before_web()
 
     def test_exception_in_web_loop_still_closes_mqtt_before_web(self):
-        self.on_request = Mock(side_effect=RuntimeError("Simulated HTTP loop failure"))
-        with self.assertRaisesRegex(RuntimeError, "Simulated HTTP loop failure"):
-            self.server.main(OPT_IN)
+        def fail():
+            self.assertIsNotNone(self.snapshot())
+            raise RuntimeError("Simulated HTTP loop failure")
+
+        self.on_request = fail
+        observed = []
+
+        def before_mqtt_close(reader):
+            observed.append((self.stopping(), bool(self.current()), self.snapshot()))
+
+        with patch.object(self.server, "_close_opcua_reader", side_effect=before_mqtt_close):
+            with self.assertRaisesRegex(RuntimeError, "Simulated HTTP loop failure"):
+                self.server.main(OPT_IN)
+        self.assertEqual(observed, [(True, False, None)])
         self.mqtt.start.assert_called_once_with()
         self.assert_closed_before_web()
 

@@ -157,7 +157,10 @@ und mindestens einer ausdrücklichen Freigabe `--mqtt-station ADRESSE`.
 Er sendet nur simulierte Eingangs- und Sollausgangswörter an einen separat
 vertrauenswürdig konfigurierten rein lokalen Testbroker ohne Bridges.
 Klartext, keine Steuerung, keine Zustellgarantie und keine Live-, DP- oder
-Hardwarefreigabe. Siehe [Startoptionen, Datenformat und Protokollbelege](docs/MQTT.md).
+Hardwarefreigabe. Bei STOP oder Projektwechsel während der
+[abschließenden Prüfung](docs/MQTT.md#welche-probe-darf-gesendet-werden)
+verwirft der Simulator die alte Probe. Siehe
+[Startoptionen, Datenformat und Protokollbelege](docs/MQTT.md).
 Mit `--rust-mqtt` kann der freigegebene Adapter das
 [PUBLISH-Paket in Rust bilden](docs/MQTT.md#optionaler-rust-encoder).
 Offline-Prüfung ohne echte Sockets:
