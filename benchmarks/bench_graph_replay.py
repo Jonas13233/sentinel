@@ -5,8 +5,8 @@ from time import perf_counter_ns
 
 from profile_map import graph_export_bytes
 from profile_replay import replay_graph
-from rust_scan import RustScan
-from tests.test_graph_replay import fup, kop, series
+from sentinel.native.rust_scan import RustScan
+from tests.projects.test_graph_replay import fup, kop, series
 
 
 def compare(language, source, channels, history):

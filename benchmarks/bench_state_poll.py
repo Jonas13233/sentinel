@@ -8,9 +8,9 @@ from unittest.mock import patch
 
 from benchmarks.bench_rust_scan import flow_graph, pou_analog_program
 from benchmarks.bench_rust_sfc import ring
-from event_store import EventStore
+from sentinel.monitoring.event_store import EventStore
 from runtime import Runtime, kop_observation
-from rust_scan import RustScan
+from sentinel.native.rust_scan import RustScan
 from server import Handler
 
 

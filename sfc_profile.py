@@ -5,10 +5,10 @@ from pathlib import Path
 import sys
 from typing import NamedTuple
 
-from console_output import check_output, write_line
+from sentinel.services.console_output import check_output, write_line
 from dp_profile import MAX_BYTES, _inputs
 from profile_map import _bound_mapping, _digest, _resolve, _same_words
-from project_store import MAX_FILE_BYTES, decode_project, parse_project_json, project_of
+from sentinel.projects.project_store import MAX_FILE_BYTES, decode_project, parse_project_json, project_of
 from project_versions import _export_new, read_regular_file
 from runner_preview import _bindings, _name
 from runtime import ScanError
@@ -241,7 +241,7 @@ def _historical(source, mapping, raw, history, backend):
 
 
 def _diagram(source, mapping, raw, history, samples):
-    from project_store import canonical_json
+    from sentinel.projects.project_store import canonical_json
 
     # Zeit und IW nur einmal, im unveränderten ST-Bericht. Neue Q-Wörter
     # stehen in dessen Stationsreihenfolge (null = ohne Ausgang).
@@ -275,7 +275,7 @@ def main(argv=None):
         mapping = read_regular_file(args.channels, MAX_BYTES)
         backend = None
         if args.rust_scan:
-            from rust_scan import RustScan
+            from sentinel.native.rust_scan import RustScan
             backend = RustScan()
         if args.verlauf:
             raw, history = (read_regular_file(path, MAX_BYTES) for path in args.verlauf[0])

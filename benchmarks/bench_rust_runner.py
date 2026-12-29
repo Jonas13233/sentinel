@@ -5,7 +5,7 @@ from statistics import median
 from time import perf_counter_ns
 
 import dp_runner as dp
-from rust_scan import RustScan
+from sentinel.native.rust_scan import RustScan
 
 
 def scenario(count, assignments):

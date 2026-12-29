@@ -9,13 +9,16 @@ SENTINEL soll einen Raspberry Pi 4 zur programmierbaren Steuerung für dezentral
 | [docs/](docs/) | Handbücher zu Programmierung, Bedienung und PROFIBUS |
 | [examples/](examples/) | Beispielprojekte, Buspläne, Kanaldateien und Aufzeichnungen |
 | [libraries/](libraries/) | Wiederverwendbare ST-Bausteine |
+| [sentinel/](sentinel/) | Python-Bausteine nach Fachgebiet, mit Übersicht der Startprogramme |
 | [web/](web/) | Deutsche Engineering-Oberfläche und HMI |
 | [rust/](rust/) | Nativer Scankern, Protokollcode und lokaler Projektsender |
 | [tests/](tests/) · [tests/web/](tests/web/) | Python-Tests und Browsermodelle mit Node.js |
 | [benchmarks/](benchmarks/) | Vergleichsmessungen für Laufzeit und Datenübertragung |
 | [deploy/](deploy/) | Dienstvorlagen für den Raspberry Pi |
 
-Die Python-Anwendung bleibt im Hauptverzeichnis. Einstiegspunkte sind
+Im Hauptverzeichnis bleiben die direkt aufrufbaren Programme und der
+gemeinsame Laufzeitkern. Die Programme benötigen den Ordner `sentinel/`.
+Einstiegspunkte sind
 [server.py](server.py) für den Simulator, [runtime.py](runtime.py) für
 den gemeinsamen Kern und [dp_runner.py](dp_runner.py) für den getrennten
 DP-Betrieb. Alle Befehle in den Handbüchern gelten ab dem Hauptverzeichnis.
@@ -120,7 +123,7 @@ Keine Auswirkung auf Live oder PROFIBUS-DP.
 Offline prüfen, ohne Listener oder Bus:
 
 ```sh
-python3 -B -m unittest tests.test_simulator_watch tests.test_trace tests.test_events tests.test_hmi_service
+python3 -B -m unittest tests.services.test_simulator_watch tests.monitoring.test_trace tests.monitoring.test_events tests.services.test_hmi_service
 ```
 
 Beispiel mit kontrollierter Uhr: S5.I0 → S5.Q0, vor dem Ausfall IW/QW
@@ -142,7 +145,7 @@ Erkennt der Adapter [vor der FC04-Datenantwort](docs/MODBUS.md#letzte-prüfung-v
 einen STOP oder Projektwechsel seit dem Abbild, verwirft er die Antwort
 und schließt die Verbindung. Bereits begonnene Ausgaben sind nicht widerrufbar.
 Für die Modbus-Offline-Prüfung gezielt
-`python3 -B -m unittest tests.test_modbus_read tests.test_modbus_service tests.test_rust_modbus` ausführen.
+`python3 -B -m unittest tests.protocols.test_modbus_read tests.protocols.test_modbus_service tests.native.test_rust_modbus` ausführen.
 Die manuelle Verbindung wurde nicht erprobt; echte TCP-Interoperabilität ist
 nicht nachgewiesen.
 
@@ -158,7 +161,7 @@ Hardwarefreigabe. Siehe [Startoptionen, Datenformat und Protokollbelege](docs/MQ
 Mit `--rust-mqtt` kann der freigegebene Adapter das
 [PUBLISH-Paket in Rust bilden](docs/MQTT.md#optionaler-rust-encoder).
 Offline-Prüfung ohne echte Sockets:
-`python3 -B -m unittest tests.test_mqtt_publish tests.test_mqtt_service tests.test_rust_mqtt`.
+`python3 -B -m unittest tests.protocols.test_mqtt_publish tests.protocols.test_mqtt_service tests.native.test_rust_mqtt`.
 
 ## Simulator-Stationswörter lokal über OPC UA lesen
 
@@ -174,7 +177,7 @@ Bei [STOP oder Projektwechsel während der Ausgabe](docs/OPCUA.md#stop-während-
 verwirft der Adapter die überholte Runde. Bereits laufende SDK-Aufrufe
 lassen sich nicht zurücknehmen. Siehe [Startoptionen, Knoten und Bedienfolge](docs/OPCUA.md).
 Die gezielte Offline-Prüfung mit In-Memory-Doubles lautet
-`python3 -B -m unittest tests.test_opcua_read tests.test_opcua_service`. Echte
+`python3 -B -m unittest tests.protocols.test_opcua_read tests.protocols.test_opcua_service`. Echte
 SDK-Ausführung und Interoperabilität sind nicht nachgewiesen.
 
 ## Simulatorprojekte offline versionieren
@@ -279,7 +282,7 @@ Referenz mit genau 100 ms zwischen Scans (nicht durch Klicktempo erzeugen):
 | 7 | 1000 | 1 | 4000 | 1 |
 
 Nach dem [lokalen Rust-Bau](docs/RUST.md) prüft
-`python3 -B -m unittest -v -k test_pou_example tests.test_rust_analog`
+`python3 -B -m unittest -v -k test_pou_example tests.native.test_rust_analog`
 diese Folge mit beiden Kernen. Ohne die Bibliothek wird der Test übersprungen.
 
 ## Simulator-Signalaufzeichnung ausprobieren
@@ -1050,9 +1053,9 @@ aktive Auswertung. Das gilt auch bei STOP nach einem Scanfehler.
 Lokale Prüfbefehle im Projektverzeichnis:
 
 ```sh
-python3 -m unittest tests.test_st_program
-python3 -m unittest tests.test_st_blocks
-python3 -m unittest tests.test_flow
+python3 -m unittest tests.languages.test_st_program
+python3 -m unittest tests.languages.test_st_blocks
+python3 -m unittest tests.languages.test_flow
 node --test tests/web/engineering-ui.test.cjs
 ```
 
@@ -1179,7 +1182,7 @@ vorgegeben, nicht am Raspberry Pi gemessen:
 
 Nach STOP sind Ausgänge, Merker und Timer zurückgesetzt. Den Ablauf mit
 dem [lokal gebauten Rust-Kern](docs/RUST.md) und der Python-Referenz ohne
-Listener nachprüfen: `python3 -B -m unittest -v tests.test_rust_pou_blocks.TimedPouTests.test_example_with_exact_timer_boundary_and_stop`.
+Listener nachprüfen: `python3 -B -m unittest -v tests.native.test_rust_pou_blocks.TimedPouTests.test_example_with_exact_timer_boundary_and_stop`.
 Ohne Bibliothek wird der Test übersprungen.
 
 ### Beispiel: Zwei unabhängige Merker
@@ -1217,7 +1220,7 @@ an diesem Pin einen Fehler; den Entwurf nicht speichern.
 
 ### Neue Kernabhängigkeit
 
-`st_pou.py` ist eine neue Pflichtabhängigkeit des ST-Kerns, auch für Altprogramme
+`sentinel/languages/st_pou.py` ist eine neue Pflichtabhängigkeit des ST-Kerns, auch für Altprogramme
 ohne eigene Funktionen oder Funktionsbausteine.
 
 ## Wiederverwendbare ST-Bibliothek (2g)
@@ -1288,7 +1291,7 @@ des Kontaktplans (`a53a1ce`). Sie enthalten ihren Baustein bereits.
    Bausteinspeicher. Den Ablauf mit der anderen Projektversion wiederholen.
 
 Automatisierter Vergleich ohne Listener oder Bus:
-`python3 -B -m unittest -k pinned_st tests.test_st_library`. Der zweite Test
+`python3 -B -m unittest -k pinned_st tests.languages.test_st_library`. Der zweite Test
 verwendet den [lokal gebauten Rust-Kern](docs/RUST.md) und erzwingt ihn
 für die kleinen ST-Beispiele nur zum Vergleich. Ohne Bibliothek
 wird dieser Zusatztest übersprungen.
@@ -1377,7 +1380,7 @@ wird dieser Zusatztest übersprungen.
   Projekt zurückkehren.
 
 **Offline-Testroutine:** Im Projektverzeichnis
-`python3 -B -m unittest -v tests.test_st_library` (inklusive HTTP-Handler mit
+`python3 -B -m unittest -v tests.languages.test_st_library` (inklusive HTTP-Handler mit
 Speicherstreams, ohne Listener) und `node --test tests/web/engineering-ui.test.cjs`
 (mit simulierter Browser-API) ausführen. Für die manuelle Probe oben nur
 Loopback und frische, separate Testprojektpfade verwenden; der Rückweg ist
@@ -1412,7 +1415,7 @@ STOP. Zwischen ST, KOP, FUP und SFC gibt es keine automatische Übersetzung.
 - Das geordnete Prozessende (auch `SIGTERM` und Strg+C) speichert nur markierte
   BOOL-Werte in `<Projektdatei>.retain.json`, etwa `data/project.json.retain.json`.
   E/A-Abbilder, Timer-, Zähler- und andere FB-Zustände sowie RUN/STOP gehören
-  nicht in den Checkpoint. `retain_store.py` stellt dafür
+  nicht in den Checkpoint. `sentinel/projects/retain_store.py` stellt dafür
   `restore_checkpoint(project_path, runtime)` und `save_checkpoint(project_path, runtime)`
   bereit. Der Pfad ist ein `pathlib.Path` oder `None`. Ohne Pfad wird nichts
   geladen oder gespeichert, ohne markierte Werte wird keine Checkpoint-Datei
@@ -1689,65 +1692,65 @@ Inbetriebnahme. Für die Beispiele hier den Hardware-Prüfstand nicht öffnen.
 
 ## Abnahmetests
 
-- `python3 -B -m unittest -v tests.test_install` und `node --test tests/web/test_live_panel.cjs`:
+- `python3 -B -m unittest -v tests.services.test_install` und `node --test tests/web/test_live_panel.cjs`:
   Offline-Prüfungen für V1-Vorschau, flüchtige Übernahme, getrennten Start,
   Status- und Ticketwechsel. Nur In-Memory-Handler und simulierte Browser-API,
   kein echter Dienst, TLS-, Schlüssel-, Loopback- oder Gerätezugriff.
-- `python3 -B -m unittest -v tests.test_bench_scan tests.test_wire_stop`: Offline-Prüfweg
+- `python3 -B -m unittest -v tests.services.test_bench_scan tests.services.test_wire_stop`: Offline-Prüfweg
   für Freigabe, echten Scan-Kern, STOP, Fehler und Nullphase mit kontrollierter
   Uhr und Transportdoubles. Prüft auch die Abbruch- und Fristgrenze vor dem
   simulierten seriellen Schreiben. Kein Browser, Netzwerk oder Gerätezugriff,
   keine Freigabe für echte Bedienung.
-- `python3 -B -m unittest -v tests.test_live_access`: Live-Zugriffsregeln mit
+- `python3 -B -m unittest -v tests.services.test_live_access`: Live-Zugriffsregeln mit
   In-Memory-Handlern, ohne echten HTTPS-Listener, Netzwerk oder Geräte.
-- `python3 -B -m unittest -v tests.test_scan_core.ScanTest tests.test_dp_runner`: prüft
+- `python3 -B -m unittest -v tests.core.test_scan_core.ScanTest tests.profibus.test_dp_runner`: prüft
   Scanabbilder, STOP und Zeitfehler sowie DP-Runden, Fristen und den Nullpfad
   mit Testbussen, ohne HTTP-Server, echte Geräte oder Netzwerk. Der optionale
-  DPM1-Fall in `tests.test_dp_runner` wird ohne pyprofibus/pySerial übersprungen.
-- `python3 -B -m unittest tests.test_runner_restart tests.test_shadow_lock`: prüft
+  DPM1-Fall in `tests.profibus.test_dp_runner` wird ohne pyprofibus/pySerial übersprungen.
+- `python3 -B -m unittest tests.profibus.test_runner_restart tests.profibus.test_shadow_lock`: prüft
   [Wiederanlaufsperre und Betriebsvoraussetzungen](docs/PROFIBUS.md#wiederanlaufsperre-des-festen-runners)
   mit temporären Verzeichnissen, Kindprozessen und Ausgabefehlern. Die feste
   DP-CLI benötigt eine beschreibbare, blockierende Standardausgabe und für
   jeden Buslauf den geschützten Ordner `/var/lib/sentinel-dp-runner`.
-- `python3 -B -m unittest tests.test_runner_shutdown`: prüft den
+- `python3 -B -m unittest tests.profibus.test_runner_shutdown`: prüft den
   [Abschluss des festen Runners](docs/PROFIBUS.md#abschluss-des-festen-runners)
   mit STOP vor der Nullphase, verspäteten Schreibversuchen und Antworten,
   Uhr-, Transport- und Schließfehlern ohne Gerätezugriff.
-- `python3 -B -m unittest tests.test_runner_shadow tests.test_rust_runner`: prüft am Bus-Doppel den
+- `python3 -B -m unittest tests.profibus.test_runner_shadow tests.native.test_rust_runner`: prüft am Bus-Doppel den
   [Prüfbetrieb mit Nullausgängen](docs/PROFIBUS.md#prüfbetrieb-mit-nullausgängen).
   Der [optionale Rust-Kern](docs/RUST.md#fester-dp-runner-mit-nullausgängen)
   ist beim festen DP-Runner nur zusammen mit `--shadow` zulässig.
   Der echte CLI-Schalter `--shadow` startet dagegen aktive Buskommunikation.
-- `python3 -B -m unittest tests.test_dp_profile tests.test_rust_dp`: Offline-Mischprofil, Masterkonflikte,
+- `python3 -B -m unittest tests.profibus.test_dp_profile tests.native.test_rust_dp`: Offline-Mischprofil, Masterkonflikte,
   Signalfolge und alle 32 Eingangsbits ohne Bus oder Adapter.
-- `python3 -B -m unittest tests.test_profile_replay tests.test_graph_replay`: lokale Nachrechnung,
+- `python3 -B -m unittest tests.projects.test_profile_replay tests.projects.test_graph_replay`: lokale Nachrechnung,
   Grafikpaketbindung, Zeitgrenzen, Wortbreiten, Abweichungen und Abbruch ohne Bus.
-- `python3 -B -m unittest tests.test_graph_comparison tests.test_profile_package tests.test_profile_console tests.test_shadow_service`:
+- `python3 -B -m unittest tests.projects.test_graph_comparison tests.projects.test_profile_package tests.projects.test_profile_console tests.profibus.test_shadow_service`:
   Übernahme und Vergleich im RAM, erneute Übersetzung, alte Stände, getrennte
   Bestätigung und STOP mit Testdateien und Speichertransport.
-- `node --test tests/web/dp-profile.test.cjs` und `python3 -B -m unittest tests.test_runner_preview_service`:
+- `node --test tests/web/dp-profile.test.cjs` und `python3 -B -m unittest tests.services.test_runner_preview_service`:
   Mischprofil-Editor, statische Kanalbelegung, grafische Kanalwahl, Einzelbitprobe, doppelte Schreiber,
   getrennte Beispielrunde und Nullbild, V2-Kanaldatei, Übersetzung und veraltete Antworten; DOM und Speicher-HTTP.
-- `python3 -B -m unittest tests.test_dp_diagnosis tests.test_dp_identify tests.test_wire_stop`: Typabgleich,
+- `python3 -B -m unittest tests.profibus.test_dp_diagnosis tests.profibus.test_dp_identify tests.services.test_wire_stop`: Typabgleich,
   Ablehnungen und STOP an der Schreibgrenze mit Speichertransport.
 - `python3 -m unittest -v`: vollständiger Testlauf mit echten lokalen
   HTTP-Listenern auf Loopback, keine reine Offline-Prüfung. Prüft Parser,
   E/A-Zyklen, STOP, Projektdateien, Konfliktbehandlung und Runner-Fehlerpfade.
   Mit pyprofibus 1.13 und pySerial im Interpreter zusätzlich DPM1 mit zwei
   virtuellen ET 200L auf einer rein emulierten seriellen Leitung (keine echten Geräte).
-- `python3 -B -m unittest -v tests.test_events`: Simulator-Fehlerhistorie mit
+- `python3 -B -m unittest -v tests.monitoring.test_events`: Simulator-Fehlerhistorie mit
   kontrollierten Uhren und HTTP-Handler im Speicher, ohne Socket, Geräte oder
   Projektdatei. Referenzfolge und erwartete Ereignisse: [docs/FEHLERHISTORIE.md](docs/FEHLERHISTORIE.md#beispiel-wiederkehr-nach-einem-scanfehler).
-- `python3 -B -m unittest tests.test_engineering`: Symbolik, Projektformate,
+- `python3 -B -m unittest tests.services.test_engineering`: Symbolik, Projektformate,
   Validierungs-API und HMI-Assetgrenzen (Simulator liefert die Assets aus,
   Live-/Hardware-Handler nicht; Handler-Aufrufe im Speicher ohne Listener).
-- `python3 -B -m unittest -v tests.test_kop`: V3-Auswertung, Projektdatei, Grenzen,
+- `python3 -B -m unittest -v tests.languages.test_kop`: V3-Auswertung, Projektdatei, Grenzen,
   Konfliktprüfung und Profilwechsel (temporäre Dateien und HTTP-Handler ohne
   Listener oder Geräte). Manuelle Bedienprobe: [KOP-Signalfolge](docs/KOP.md#referenzsignalfolge).
-- `python3 -B -m unittest -v tests.test_fup`: Offline-Prüfroutine für V4-Scan und
+- `python3 -B -m unittest -v tests.languages.test_fup`: Offline-Prüfroutine für V4-Scan und
   STOP, Projektdatei und Grenzen, API und Profilwechsel (HTTP-Handler ohne
   Listener oder Geräte). Manuelle Bedienprobe: [FUP-Wahrheitstabelle](docs/FUP.md#wahrheitstabelle).
-- `python3 -B -m unittest -v tests.test_sfc`: V5-Scanfolge, STOP-Reset, Formatgrenzen,
+- `python3 -B -m unittest -v tests.languages.test_sfc`: V5-Scanfolge, STOP-Reset, Formatgrenzen,
   Profilwechsel und Epochenkonflikte (HTTP-Handler ohne Listener oder Geräte).
   Manuelle Bedienprobe: [SFC-Signalfolge](docs/SFC.md#signalfolge-beide-zweige-warten-reset-und-stop).
 - `node --test tests/web/logic-builder.test.cjs`: grafischer Assistent.
@@ -1761,10 +1764,10 @@ Inbetriebnahme. Für die Beispiele hier den Hardware-Prüfstand nicht öffnen.
   Diagnoseblöcke und Verlauf mit synthetischen Daten, ohne Server oder Geräte.
 - `node --test tests/web/runner-map.test.cjs tests/web/runner-map-panel.test.cjs`: ET-200L-Kanäle,
   explizite Verbindungen, Standvergleich, Import und Wiederherstellung.
-- `python3 -B -m unittest tests.test_runner_preview tests.test_runner_preview_service`:
+- `python3 -B -m unittest tests.projects.test_runner_preview tests.services.test_runner_preview_service`:
   Offline-Übersetzung, Gegenprüfung im Runner-Decoder, Eingangsfolgen,
   CLI- und Fehlerfälle sowie Simulator-Prüfanfragen über Speicherstreams.
-- `python3 -B -m unittest tests.test_runner_service tests.test_runner_export`: bestätigter
+- `python3 -B -m unittest tests.projects.test_runner_service tests.projects.test_runner_export`: bestätigter
   RAM-Stand, Ablehnungen, Vergleich, Neustart, V1-Export und Speicherbus.
 - `node --test tests/web/io-map.test.cjs`: Modell, Kanalprofil und Dateiformat der
   virtuellen E/A-Zuordnung, ohne Server oder Geräte. Bedien- und Fehlerprüfungen:
@@ -1773,20 +1776,20 @@ Inbetriebnahme. Für die Beispiele hier den Hardware-Prüfstand nicht öffnen.
   HMI-Dateimodell, Beispielbindung, HMI-Oberfläche, ST-Snapshot und virtuelle
   E/A-Zuordnung ohne Server oder Geräte. Manuelle Bedienproben: [docs/HMI.md](docs/HMI.md).
 - Prüfstandsentwurf: Browser-Ablauf oben im Simulator auf Loopback prüfen;
-  für Regressionen `python3 -B -m unittest -v tests.test_engineering tests.test_st_program`
+  für Regressionen `python3 -B -m unittest -v tests.services.test_engineering tests.languages.test_st_program`
   und `node --test tests/web/engineering-ui.test.cjs tests/web/test_live_panel.cjs`.
-- Remanenz: `python3 -B -m unittest -v tests.test_st_program tests.test_retain_store tests.test_retain_service`
+- Remanenz: `python3 -B -m unittest -v tests.languages.test_st_program tests.projects.test_retain_store tests.projects.test_retain_service`
   prüft unabhängig vom Browser den Scan- und STOP-Zustand, Checkpoint-Dateien
   und die Start-/Ende-Abfolge mit simuliertem Listener und Signalbehandlung
   ohne Netzwerk oder Geräte. Der Browser-Ablauf oben ist ein separater
   manueller Wiederanlaufnachweis am Simulator: alter Merkzustand trotz leerer
   Eingänge und null Sollausgängen in STOP, danach Ausgang 1 erst in RUN.
-- Eigene BOOL-Bausteine: `python3 -B -m unittest -v tests.test_st_pou` prüft
+- Eigene BOOL-Bausteine: `python3 -B -m unittest -v tests.languages.test_st_pou` prüft
   Instanzzustand, STOP-Reset, Diagnosen, transitive Grenzen und die Sperren
   mit Offline-Tests ohne Geräte. Den Importentwurf und die Signalfolge im
   Simulator wie oben beschrieben prüfen.
 - `node --test tests/web/st-editor.test.cjs`: ST-Editor.
-- PID-Regler: `python3 -B -m unittest tests.test_pid_math tests.test_pid` sowie
+- PID-Regler: `python3 -B -m unittest tests.languages.test_pid_math tests.languages.test_pid` sowie
   `node --test tests/web/st-editor.test.cjs tests/web/engineering-ui.test.cjs` für Editor und
   Beobachtung. Siehe [Offline-Referenzfolge mit kontrollierter Uhr](docs/PID.md#offline-referenzprobe-mit-kontrollierter-uhr).
 - Optional `node tests/web/browser-smoke.cjs` mit installiertem jsdom 26 im Node-Modulpfad:

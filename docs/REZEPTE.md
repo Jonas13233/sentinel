@@ -59,7 +59,7 @@ Mit `--local-recipes` brauchen **alle** RUN-Aufträge die aktuelle `run_epoch`, 
 Im Projektverzeichnis, ohne Server oder Geräte:
 
 ```sh
-python3 -B -m unittest tests.test_recipes
+python3 -B -m unittest tests.services.test_recipes
 node --test tests/web/recipe-model.test.cjs tests/web/recipes.test.cjs tests/web/recipe-host.test.cjs
 ```
 

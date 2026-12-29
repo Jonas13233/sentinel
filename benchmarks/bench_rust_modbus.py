@@ -7,9 +7,9 @@ from threading import Event, Lock
 from time import perf_counter_ns
 from types import SimpleNamespace
 
-from modbus_read import reply
+from sentinel.protocols.modbus_read import reply
 from runtime import Runtime
-from rust_modbus import RustModbus
+from sentinel.native.rust_modbus import RustModbus
 from server import Simulator
 
 
@@ -35,7 +35,7 @@ class _Stream:
 
 
 def _exchange(sim, allowed, frames, expected):
-    from modbus_read import serve_client
+    from sentinel.protocols.modbus_read import serve_client
     from server import _word_callbacks
 
     stop = Event()

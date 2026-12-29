@@ -4,8 +4,8 @@ from statistics import median
 from time import perf_counter_ns
 from types import SimpleNamespace
 
-from dp_diagnosis import MixedDiagnosticLink, RustDiagnosis
-from live_wire import _DiagnosticLink
+from sentinel.profibus.dp_diagnosis import MixedDiagnosticLink, RustDiagnosis
+from sentinel.profibus.live_wire import _DiagnosticLink
 
 
 def decode(frame):

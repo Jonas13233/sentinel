@@ -3,9 +3,9 @@
 from statistics import median
 from time import perf_counter_ns
 
-from rust_scan import RustScan
+from sentinel.native.rust_scan import RustScan
 from sfc_profile import _Probe, probe
-from tests.test_sfc_profile import CHANNELS, SOURCE, SEQUENCE, cycle, large
+from tests.projects.test_sfc_profile import CHANNELS, SOURCE, SEQUENCE, cycle, large
 
 
 def measure(label, pair, images, repeat, backend):
@@ -34,7 +34,7 @@ def measure(label, pair, images, repeat, backend):
 
 def historical(backend):
     from sfc_profile import _historical
-    from tests.test_sfc_replay import EXAMPLE, RAW, seal, series
+    from tests.projects.test_sfc_replay import EXAMPLE, RAW, seal, series
 
     print("ST + SFC bis Bericht im RAM | gesamt µs Python | Rust-Tabelle")
     for data, count, repeat in ((EXAMPLE.read_bytes(), 7, 100),

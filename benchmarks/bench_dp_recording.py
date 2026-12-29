@@ -5,11 +5,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter_ns
 
-from dp_diagnosis import standard
+from sentinel.profibus.dp_diagnosis import standard
 from dp_identify import Observation
 from dp_profile import ProfileScan
-from dp_recording import Recording, RustBlocks
-from tests.test_dp_profile import encode
+from sentinel.profibus.dp_recording import Recording, RustBlocks
+from tests.profibus.test_dp_profile import encode
 
 
 def reference(du):

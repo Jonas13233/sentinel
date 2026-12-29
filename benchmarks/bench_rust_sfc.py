@@ -5,9 +5,9 @@ from time import perf_counter_ns
 from types import SimpleNamespace
 
 from runtime import Runtime
-from rust_scan import RustScan
-from rust_sfc import descriptor
-from sfc import StepTable, scan_plan
+from sentinel.native.rust_scan import RustScan
+from sentinel.native.rust_sfc import descriptor
+from sentinel.languages.sfc import StepTable, scan_plan
 
 
 def ring(count, stations):

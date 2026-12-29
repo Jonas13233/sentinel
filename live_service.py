@@ -18,7 +18,7 @@ from math import ulp
 from pathlib import Path
 from typing import NamedTuple, Optional
 
-from live_access import Principal, configure_access
+from sentinel.services.live_access import Principal, configure_access
 from server import LAN_NETWORKS, ROOT
 from runtime import _BenchProgram, _BenchScan, compile_bench_program
 
@@ -873,7 +873,7 @@ class LiveHandler(BaseHTTPRequestHandler):
 
 
 def main():
-    from live_wire import Wire
+    from sentinel.profibus.live_wire import Wire
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--bind", required=True, type=IPv4Address)
     p.add_argument("--adapter", required=True)

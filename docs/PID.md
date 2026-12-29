@@ -261,7 +261,7 @@ PY
 Ergänzende Offline-Prüfbefehle im Projektverzeichnis:
 
 ```sh
-python3 -B -m unittest tests.test_pid_math tests.test_pid
+python3 -B -m unittest tests.languages.test_pid_math tests.languages.test_pid
 node --test tests/web/st-editor.test.cjs tests/web/engineering-ui.test.cjs
 ```
 

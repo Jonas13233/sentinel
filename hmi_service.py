@@ -9,8 +9,8 @@ import ssl
 import time
 from typing import Optional
 
-from live_access import Principal, configure_access
-from project_store import MAX_FILE_BYTES, decode_project, parse_project_json, project_of
+from sentinel.services.live_access import Principal, configure_access
+from sentinel.projects.project_store import MAX_FILE_BYTES, decode_project, parse_project_json, project_of
 from project_versions import read_regular_file
 from server import (ASSETS, ROOT, Handler, Simulator, _CycleWatch, _hex_id,
                     _LATE_REPLY_BYTES, _recent_cycle, _recipe_fields, _safe_counter)
@@ -464,7 +464,7 @@ def main(argv=None):
             raise ValueError
         backend = None
         if args.rust_scan:
-            from rust_scan import RustScan
+            from sentinel.native.rust_scan import RustScan
             backend = RustScan()
         for sig in (signal.SIGTERM, signal.SIGINT):
             previous[sig] = signal.signal(sig, stop)

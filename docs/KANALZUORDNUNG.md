@@ -225,7 +225,7 @@ Sitzung sofort. **Die Datei kann bereits existieren.** Auch eine teilweise
 ausgegebene Meldung ist keine Bestätigung. Nicht automatisch wiederholen,
 löschen oder starten; zuerst das Ziel prüfen.
 
-Offline-Nachweis: `python3 -B -m unittest tests.test_runner_service tests.test_runner_export`.
+Offline-Nachweis: `python3 -B -m unittest tests.projects.test_runner_service tests.projects.test_runner_export`.
 Die Konsole führt keinen Scan aus. Die Tests laden das Ergebnis separat im
 STOP und prüfen am Speicherbus unter anderem `0 → 65535 → 32769 → 0` als
 berechnete Wörter bei durchgehend null gesendeten Sollwörtern. Die Rust-Variante
@@ -316,5 +316,5 @@ gestartet werden. Es gibt keine automatische Verbindung zum Prüfstand mit
 Master 0 und keine Aussage über zulässige reale Ausgänge.
 
 Offline-Tests: `node --test tests/web/runner-map.test.cjs tests/web/runner-map-panel.test.cjs`
-und `python3 -B -m unittest tests.test_engineering tests.test_runner_preview tests.test_runner_preview_service`
+und `python3 -B -m unittest tests.services.test_engineering tests.projects.test_runner_preview tests.services.test_runner_preview_service`
 (Asset-Auslieferung und Prüfanfragen im Speicher ohne Listener).

@@ -4,7 +4,7 @@ from statistics import median
 from time import perf_counter_ns
 
 from runtime import Runtime
-from rust_scan import RustScan
+from sentinel.native.rust_scan import RustScan
 
 
 def scenario(count, backend, *, stations=None):

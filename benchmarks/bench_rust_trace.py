@@ -11,8 +11,8 @@ from threading import Event, Lock, Thread
 from time import perf_counter_ns, sleep
 
 from runtime import Runtime
-from rust_trace import RustTrace
-from trace_store import CAPACITY, TraceStore
+from sentinel.native.rust_trace import RustTrace
+from sentinel.monitoring.trace_store import CAPACITY, TraceStore
 
 
 def previous(store, address):

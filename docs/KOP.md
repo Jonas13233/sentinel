@@ -107,7 +107,7 @@ Auch in API-Anfragen werden doppelte JSON-Schlüssel abgewiesen. Bei `/api/valid
 
 Im Projektverzeichnis ausführen:
 
-- `python3 -B -m unittest -v tests.test_kop` – Auswertung, Dateiformat und 64-KiB-Grenze, API-Konflikte und Profilwechsel; mit temporären Dateien und HTTP-Handlern ohne Listener.
+- `python3 -B -m unittest -v tests.languages.test_kop` – Auswertung, Dateiformat und 64-KiB-Grenze, API-Konflikte und Profilwechsel; mit temporären Dateien und HTTP-Handlern ohne Listener.
 - `node --test tests/web/kop.test.cjs tests/web/engineering-ui.test.cjs` – KOP-Editor und Projektverwaltung mit simulierter Browser-API, ohne Server oder Geräte.
 
 Siehe auch [Simulator-API](../README.md#simulator-api) und [Abnahmetests](../README.md#abnahmetests) im README.

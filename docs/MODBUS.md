@@ -51,7 +51,7 @@ kann der Python-Codec schneller sein.
   Stationsfreigabe, nicht blockierende Kopie, Zeitbudget und Stoppprüfung
   vor dem Senden. Der Rust-Code hat weder Socket noch Zugriff auf die Runtime.
 - `rust/modbus_codec.rs` prüft das vollständige Telegramm. Nur eine zulässige
-  FC04-Anfrage fordert ein Abbild an. Erst dann ruft `rust_modbus.py`
+  FC04-Anfrage fordert ein Abbild an. Erst dann ruft `sentinel/native/rust_modbus.py`
   die Abbildfunktion einmal auf. Für die zweite Auswertung erhält Rust
   dieselbe Anfrage und maximal 125 Zeilen (Adresse, IW, QW als lokale
   16-Bit-Werte). Das gesamte Abbild muss gültig sein. Die Antwort entsteht
@@ -67,7 +67,7 @@ Im vertrauenswürdigen, separaten Arbeitsverzeichnis ohne laufenden Dienst:
 
 ```sh
 rustc -C codegen-units=1 --edition=2021 -D warnings -O --crate-type cdylib rust/scan_kernel.rs -o libsentinel_scan.so
-python3 -B -m unittest tests.test_modbus_read tests.test_modbus_service tests.test_rust_modbus
+python3 -B -m unittest tests.protocols.test_modbus_read tests.protocols.test_modbus_service tests.native.test_rust_modbus
 MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B -m benchmarks.bench_rust_modbus
 ```
 
@@ -111,9 +111,11 @@ oder laufender SPS-Zyklus. Wie oben sechs Blöcke mit je 2.048 Anfragen
 und wechselnder Reihenfolge der Codecs.
 
 Vergleich mit `0973421` auf derselben lokalen x86-64-CPU 3, Python
-3.14.10 und derselben Rust-Bibliothek. Für die alte Variante in einer
-separaten Kopie `modbus_read.py` und `server.py` aus diesem Stand
-verwenden, in `_exchange` den Import von `_word_callbacks` entfernen,
+3.14.10 und derselben Rust-Bibliothek. Für den historischen Vergleich zwei
+Kopien von `c4ad29e` verwenden. Damals lagen alle Module im Hauptverzeichnis:
+`bench_rust_modbus.py --stream` statt `-m benchmarks.bench_rust_modbus --stream`.
+Für die alte Variante `modbus_read.py` und `server.py` aus `0973421` einsetzen,
+in `_exchange` den Import von `_word_callbacks` entfernen,
 `snapshot = lambda: Simulator.modbus_snapshot(sim, allowed)` statt des
 Callback-Paars einsetzen und `current=current` beim Aufruf weglassen.
 Alle anderen Bedingungen und Eingaben gleich. Median in µs je Anfrage:
@@ -265,7 +267,7 @@ auch ihre Rahmen sind eigene Beispiele.
 Gezielte Modbus-Offline-Tests im Projektverzeichnis:
 
 ```sh
-python3 -B -m unittest tests.test_modbus_read tests.test_modbus_service
+python3 -B -m unittest tests.protocols.test_modbus_read tests.protocols.test_modbus_service
 ```
 
 Die Nachweise sind auf Speicherbytes und In-Memory-Doubles beschränkt.

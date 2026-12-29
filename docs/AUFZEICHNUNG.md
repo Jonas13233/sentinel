@@ -95,7 +95,7 @@ Für einen gezielten Einzel-Scan-Impuls und eine Fehlerlücke im Projektverzeich
 python3 -B - <<'PY'
 import json
 from runtime import Runtime
-from trace_store import TraceStore
+from sentinel.monitoring.trace_store import TraceStore
 
 origin = 8_500_000_123
 stamps = iter([0, 50_123_456, 60_001_999, 121_544_800, 121_545_001,
@@ -158,4 +158,4 @@ Das letzte Zahlentupel ist `1 512 2 513`: Nur Tick 1 wurde überschrieben. Tick 
 
 Für eine kontrollierte Browser-Prüfung bei bestätigter Station 5 das ausgegebene JSON als lokale Mock-Antwort auf den manuellen Trace-GET einsetzen. Tick 3 muss bei `I0` und `Q0` den Einzel-Scan-Impuls zeigen; zwischen 4 und 5 darf keine fortlaufende Stufe liegen. Bei Tick 6 müssen Zeit und Werte fehlen, bei 7 und 8 muss dieselbe Zeit einzeln anwählbar sein. Danach dieselbe Ansicht mit HTTP-Fehler, falscher Antwortadresse oder einer Antwort nach Fristablauf prüfen: Die bestehende Aufnahme bleibt erhalten. Einen offenen Abruf vor einem Stations- oder bestätigten Projektwechsel starten und erst danach beantworten: Die alte Antwort darf nicht mehr erscheinen. Anschließend einen Abruf mit neuer `project_id` für dieselbe Station liefern: Nur die neue Aufnahme darf sichtbar sein.
 
-Für die serverseitigen Fälle enthält [`tests/test_trace.py`](../tests/test_trace.py) Offline-Regressionen, unter anderem für 125 Stationen und exakten Ringüberlauf, strikt adressierte GETs sowie erfolgreichen inhaltsgleichen und fehlgeschlagenen Projektersatz. Referenzfolge und Browser-Prüfschritte sind Sollverhalten, kein Testprotokoll.
+Für die serverseitigen Fälle enthält [`tests/monitoring/test_trace.py`](../tests/monitoring/test_trace.py) Offline-Regressionen, unter anderem für 125 Stationen und exakten Ringüberlauf, strikt adressierte GETs sowie erfolgreichen inhaltsgleichen und fehlgeschlagenen Projektersatz. Referenzfolge und Browser-Prüfschritte sind Sollverhalten, kein Testprotokoll.

@@ -66,7 +66,7 @@ Kanonisierung wie die STOP-Konsole. Eine zweite Rust-Auswertung des
 Profils oder ein eigener Hintergrundschreiber würde weder die Bindung an
 das aktuelle Tupel noch die Prozessgrenze atomar machen. Kein zusätzlicher
 Adapterzugriff, keine Änderung an Scan oder ABI und kein Geschwindigkeitsanspruch.
-`tests/test_shadow_status.py` prüft auch den Fall eines nativ ausgeführten
+`tests/monitoring/test_shadow_status.py` prüft auch den Fall eines nativ ausgeführten
 Mischpakets bei lokal gebautem Kern.
 
 Beim [Engineering-Vergleich](PROFIBUS.md#passiver-standvergleich-in-der-engineering-api)
@@ -79,13 +79,13 @@ ohne den letzten HTTP-Übergabepunkt kontrollieren zu können. Keine
 Änderung am Scanpfad oder an der Rust-ABI.
 
 Die [direkte Kopplung](PROFIBUS.md#lokale-standansicht-direkt-mit-dem-dienst-koppeln)
-in `shadow_engineering.py` startet den vorhandenen Python-HTTP-Handler in
+in `sentinel/profibus/shadow_engineering.py` startet den vorhandenen Python-HTTP-Handler in
 einem getrennten Prozess. Deskriptorübergabe, Bestätigung und Aufräumen
 gehören zur Lebensdauer des Python-Vordergrunddienstes. Kein zweiter
 Terminal- oder Pipe-Leser und kein Kindprozessaufruf im Scan. Ein neuer
 Rust-Prozessmanager würde eine zusätzliche Übergabe von Deskriptoren
 und Startfreigaben benötigen, ohne eine atomare Freigabe zu schaffen.
-`tests/test_shadow_engineering.py` prüft die Kopplung auch mit nativem
+`tests/services/test_shadow_engineering.py` prüft die Kopplung auch mit nativem
 Mischprofil-Scan. Keine Leistungsaussage oder neue ABI.
 
 Die Leseansicht nutzt nur die HTTP-Basis und den bestehenden
@@ -105,7 +105,7 @@ Profilcompiler, keine Prozesswerte oder Scanarbeit im Browser.
 
 Die [Sperre des Mischprofillaufs](PROFIBUS.md#wiederanlaufsperre-für-mischprofile)
 bleibt auch während der Abschlussausgabe gesetzt. Erst nach Adapterschluss
-prüft `console_output.py` Schreibmenge und Pufferleerung der lokalen
+prüft `sentinel/services/console_output.py` Schreibmenge und Pufferleerung der lokalen
 Python-Ausgabe. Dieselbe Prüfung nutzen Projektkonsole und Versionierung.
 Eine zweite Ausgabeschicht in Rust könnte den Zustand dieser Textpuffer
 nicht selbst bestätigen. Kein zusätzlicher Aufruf im Zyklus.
@@ -156,7 +156,7 @@ Interoperabilität mit dem echten SDK ist damit nicht nachgewiesen.
 Getestet unter Linux mit rustc 1.100.1 (Edition 2021) und lokalem Linker, ohne Cargo-Download.
 
     rustc --edition=2021 -D warnings -O --crate-type cdylib rust/scan_kernel.rs -o libsentinel_scan.so
-    python3 -B -m unittest -v tests.test_rust_scan tests.test_rust_flow tests.test_rust_sfc tests.test_rust_pou tests.test_rust_blocks tests.test_rust_pou_blocks tests.test_rust_analog
+    python3 -B -m unittest -v tests.native.test_rust_scan tests.native.test_rust_flow tests.native.test_rust_sfc tests.native.test_rust_pou tests.native.test_rust_blocks tests.native.test_rust_pou_blocks tests.native.test_rust_analog
     python3 -B -m benchmarks.bench_rust_scan
 
 Die Tests verwenden simulierte HTTP-Handler ohne Listener. Ohne Bibliothek
@@ -186,7 +186,7 @@ die STOP-Generation der aktuellen Runtime noch ausstehende Bestätigungen
 oder bereits vorbereitete HTTP- und Protokollantworten. Keine neue FFI,
 keine Änderung an `Runtime.scan()`, keine Beschleunigung beansprucht.
 
-`tests/test_simulator_watch.py` verzögert unter anderem die Rückkehr aus dem
+`tests/services/test_simulator_watch.py` verzögert unter anderem die Rückkehr aus dem
 echten nativen BOOL-Kern. Der HTTP-Abruf bleibt nach dem überlangen
 Tick gesperrt, das Sollwort ist null und der Ring enthält eine Lücke.
 Ein blockierender nativer Aufruf lässt sich so nicht abbrechen.
@@ -214,7 +214,7 @@ Die folgende Messung zur Sperre verwendet ihn nicht.
 
 Nach dem lokalen Bau wie oben, auf einem verfügbaren Kern (hier CPU 3):
 
-    python3 -B -m unittest -v tests.test_state_poll
+    python3 -B -m unittest -v tests.monitoring.test_state_poll
     taskset -c 3 python3 -B -m benchmarks.bench_state_poll
 
 Lokales x86-64-Beispiel, µs pro Abfrage. Die Quelle bezeichnet den **zuvor**
@@ -344,7 +344,7 @@ Nach lokalem Bau:
 
 ```sh
 python3 -B profile_map.py --kop --rust-scan examples/kontaktplan.json examples/kontaktplan.kanaele.json
-python3 -B -m unittest tests.test_kop_profile
+python3 -B -m unittest tests.projects.test_kop_profile
 taskset -c 3 python3 -B -m benchmarks.bench_kop_profile
 ```
 
@@ -414,7 +414,7 @@ Eingangsbytes sowie je ein Bit aus Bericht und Nachrechnung. Die
 Nullvorgabe bleibt von allen drei Werten unabhängig. Diese Auswahl
 und Berichtsbildung über höchstens 256 Runden bleiben in Python,
 außerhalb von `Runtime.scan()`. Eine zusätzliche ABI würde bereits
-vorliegende Wörter erneut übertragen. `tests.test_replay_feedback` vergleicht
+vorliegende Wörter erneut übertragen. `tests.monitoring.test_replay_feedback` vergleicht
 für große KOP-/FUP-Pakete je 256 Runden mit Python- und Rust-Kernen
 und prüft den Abbruch ohne Wiederholung. Keine Änderung der Scanzeit
 behauptet.
@@ -422,7 +422,7 @@ behauptet.
 Nach dem lokalen Bau:
 
 ```sh
-python3 -B -m unittest tests.test_graph_replay tests.test_profile_replay tests.test_graph_package
+python3 -B -m unittest tests.projects.test_graph_replay tests.projects.test_profile_replay tests.projects.test_graph_package
 taskset -c 3 python3 -B -m benchmarks.bench_graph_replay
 taskset -c 3 python3 -B -m benchmarks.bench_kop_profile
 taskset -c 3 python3 -B -m benchmarks.bench_kop_profile --fup
@@ -470,7 +470,7 @@ Betrieb ersetzen:
 
 ```sh
 rustc -C codegen-units=1 --edition=2021 -D warnings -O rust/revision_send.rs -o sentinel-v2-send
-python3 -B -m unittest tests.test_profile_transfer
+python3 -B -m unittest tests.projects.test_profile_transfer
 taskset -c 3 python3 -B -m benchmarks.bench_profile_transfer
 ```
 
@@ -518,7 +518,12 @@ Blöcken je 16 Übernahmen pro Weg, Reihenfolge ABBA dreimal:
 | 524 288 | 2,637 | 5,766 |
 
 Zusätzlich die Dateien `project_versions.py` und `profile_console.py`
-aus `aac786d` als direkte Referenz, sonst dieselben Eingaben und Bedingungen,
+aus `aac786d` als direkte Referenz in einer Kopie von `33d0221` verwenden.
+Für diese historischen Vergleiche lagen Python-Module und Messprogramme
+noch im Hauptverzeichnis: dort z. B. `python3 -B bench_profile_transfer.py`
+statt `python3 -B -m benchmarks.bench_profile_transfer` verwenden. Alte
+Dateien nicht mit den heutigen Paketimporten mischen.
+Sonst dieselben Eingaben und Bedingungen,
 sechs Reihenfolgen der drei Varianten mit je 16 Übernahmen. Median
 Vorgänger direkt / aktuell direkt / aktuell Rust-Kanal in ms:
 1,221 / 1,097 / 3,247 und 2,987 / 2,885 / 6,670.
@@ -553,7 +558,7 @@ Prüfungen im privaten Prozess, keine elektrische Rückmeldung.
 Nach dem Bau von Sender und Scanbibliothek:
 
 ```sh
-python3 -B -m unittest tests.test_graph_transfer tests.test_profile_transfer
+python3 -B -m unittest tests.projects.test_graph_transfer tests.projects.test_profile_transfer
 taskset -c 3 python3 -B -m benchmarks.bench_profile_transfer --grafik
 ```
 
@@ -581,7 +586,8 @@ die zusätzliche Kernwahl langsamer.
 Separater Vergleich der **direkten Dateiübernahme** vor und nach den
 zusätzlichen Abbild- und STOP-Prüfungen. Gleiche Quelldaten, CPU, Blockgrößen
 und Messgrenzen. Vorgänger mit `runtime.py`, `dp_profile.py`,
-`profile_console.py` und `profile_map.py` aus `33d0221`. Revisionsbytes,
+`profile_console.py` und `profile_map.py` aus `33d0221` in einer Kopie
+von `f56090c` (damals alle im Hauptverzeichnis). Revisionsbytes,
 Berichte und Exportprüfsummen waren identisch.
 
 | Revision | Python vorher → jetzt ms | Auto vorher → jetzt ms |
@@ -649,8 +655,8 @@ Die HTTP-Prüfung benötigt keine eigene native Schnittstelle.
 Aufwand der zusätzlichen Prüfung, lokal Linux x86-64, CPU 3, Python 3.14.10.
 Verglichen wurden die unveränderten Module aus `f56090c` und die neue
 Fassung mit denselben vorbereiteten HTTP-Anfragen. Pro Messung:
-`tests.test_engineering.MemoryHandler` mit frischem `GuardedServer` aus
-`tests.test_runner_preview_service`, einschließlich JSON, Kompilierung, aller
+`tests.services.test_engineering.MemoryHandler` mit frischem `GuardedServer` aus
+`tests.services.test_runner_preview_service`, einschließlich JSON, Kompilierung, aller
 Scans mit Datenübergabe, STOP, Auslesen und Vergleich des Antwortkörpers.
 16 Aufwärmanfragen vor je 128 gemessenen Anfragen pro Route, ABBA dreimal,
 Median von sechs Blockmitteln je Fassung. Beispielprofil
@@ -687,7 +693,7 @@ kein zweiter Übersetzer oder weiterer Rust-Aufruf.
 
 Die [Grafikpakete](PROFIBUS.md#grafikpaket-in-der-stop-konsole)
 verwenden bei Vorschlag, Übernahme und RAM-Nachprüfung dieselbe Wahl
-der Prüfkerne. `profile_console.py` hält die drei unveränderlichen
+der Prüfkerne. `sentinel/projects/profile_console.py` hält die drei unveränderlichen
 Dateiinhalte zusammen mit Sprache, Bericht und Exportprüfsumme.
 Die Kernwahl kommt aus dem Konsolenprozess, nie aus dem Paket. Die
 Prüfung vor einer Probe oder der Auswahl für einen getrennten Startdialog
@@ -734,7 +740,7 @@ Dateilesung, SHA-256, Neuübersetzung, Nullbild und Einmalcode gehören zur
 STOP-Konsole, nicht in den zyklischen Pfad. Eine zweite Rust-ABI würde
 die Containerprüfung duplizieren. Für die spätere Probe und den separat
 bestätigten Nullversuch bleibt `--rust-scan` unabhängig davon verfügbar.
-`tests.test_profile_revision.RevisionService` prüft auch den nativen Kern und
+`tests.projects.test_profile_revision.RevisionService` prüft auch den nativen Kern und
 die native Eingangsdekodierung am Speicherbus. Keine Änderung der Scanzeit
 behauptet.
 
@@ -745,7 +751,7 @@ beim Paketordner. Die Wahl von `--rust-scan` bleibt beim Angebot, bei der
 Bestätigung und für die Prüfung der RAM-Kopie erhalten. Die bestehenden
 Rust-Kerne übernehmen bei geeigneter Größe Grafik und ST, die unabhängige
 Solltabelle bleibt in Python. Kein neues Dateiformat und keine weitere ABI.
-`tests.test_graph_revision` prüft unter anderem den letzten Maskenvergleich und
+`tests.projects.test_graph_revision` prüft unter anderem den letzten Maskenvergleich und
 einen nativen Fehler ohne Wiederholung mit Python.
 
 ## FUP und Mischprofil vergleichen
@@ -773,7 +779,7 @@ DP-Eingangsbytes. Keine neue ABI, keine Änderung der Schwellen. Nach
 
 ```sh
 python3 -B profile_map.py --fup --rust-scan examples/funktionsplan.json examples/funktionsplan.kanaele.json
-python3 -B -m unittest tests.test_fup_profile tests.test_dp_profile tests.test_kop_profile
+python3 -B -m unittest tests.projects.test_fup_profile tests.profibus.test_dp_profile tests.projects.test_kop_profile
 taskset -c 3 python3 -B -m benchmarks.bench_kop_profile --fup
 ```
 
@@ -847,12 +853,13 @@ FUP, SFC, den getrennten HMI-Dienst oder den Prüfstand. Das kleine
 Der neue Einstiegspunkt `sentinel_kop_json_v1` ist **nur bei ausdrücklicher
 Auswahl** Pflicht. Fehlt er, bricht der Simulator vor dem Listenerstart ab.
 Auch hier gilt: Nur selbst gebaute, vertrauenswürdige Bibliothek am festen
-Pfad neben `rust_scan.py` verwenden. Der Lader prüft weder Herkunft noch
+Pfad `libsentinel_scan.so` im Hauptverzeichnis verwenden. Der Lader in
+`sentinel/native/rust_scan.py` prüft weder Herkunft noch
 Dateibesitzer oder Symlinkziele. Bibliothek und Verzeichnis vor fremden
 Schreibzugriffen schützen. Die Antwortprüfung ersetzt dieses Vertrauen nicht.
 
 - `runtime.py` liefert aus der bereits aufgenommenen Probe den zugehörigen
-  Plan und die unveränderten Kontaktwerte. `rust_kop_flow.py` übergibt zwei
+  Plan und die unveränderten Kontaktwerte. `sentinel/native/rust_kop_flow.py` übergibt zwei
   private Bytefolgen: die Anzahlen der Netzwerke, Abschnitte, Zweige und
   Kontakte in Planreihenfolge (maximal 1297 Bytes) sowie pro Kontakt Rohwert
   und Durchgang, pro Abschnitt den Sammelpunkt (maximal 2304 Bytes, 0/1).
@@ -879,7 +886,7 @@ Schreibzugriffen schützen. Die Antwortprüfung ersetzt dieses Vertrauen nicht.
 
 Offline nach dem Bau, ohne Listener:
 
-    python3 -B -m unittest -v tests.test_rust_kop_flow tests.test_state_poll tests.test_rust_flow
+    python3 -B -m unittest -v tests.native.test_rust_kop_flow tests.monitoring.test_state_poll tests.native.test_rust_flow
     taskset -c 3 python3 -B -m benchmarks.bench_rust_kop_flow
 
 Lokales Beispiel x86-64, µs pro **vollständigem Statuszweig** inklusive
@@ -925,8 +932,8 @@ Listenerstart. Ohne sie wird dieses Symbol nicht benötigt. Der Ring
 und seine Buchungsprüfung bleiben bei der Runtime in Python: Es gibt
 weder einen zweiten Recorder noch einen nativen Schreibvorgang pro Tick.
 
-`trace_store.py` hält unter dem Simulator-Lock die unveränderlichen
-Einträge fest. Erst danach packt `rust_trace.py` genau eine Station:
+`sentinel/monitoring/trace_store.py` hält unter dem Simulator-Lock die unveränderlichen
+Einträge fest. Erst danach packt `sentinel/native/rust_trace.py` genau eine Station:
 32 ASCII-Bytes Projekt-ID, Adresse und Warnflag (je 1 Byte), Zahl der
 verworfenen Ticks (u64), danach bis zu 512 Zeilen zu 29 Bytes. Zahlen
 im Little-Endian-Format: Sequenz, µs und STOP-Generation (je u64),
@@ -941,7 +948,7 @@ Das ist keine Absicherung gegen eine manipulierte Bibliothek.
 
 Nach dem oben beschriebenen Neubau mit `-O -C codegen-units=1`:
 
-    python3 -B -m unittest tests.test_trace tests.test_rust_trace
+    python3 -B -m unittest tests.monitoring.test_trace tests.native.test_rust_trace
     taskset -c 3 python3 -B -m benchmarks.bench_rust_trace
 
 Lokale µs, Linux x86-64, Python 3.14.10 und rustc 1.100.1. Die Referenz
@@ -997,7 +1004,7 @@ möglich; bei ausdrücklicher Auswahl scheitert das Laden vor dem Start.
   Nutzdaten zum angeforderten DP-Dienst passen, wird weiterhin separat
   geprüft.
 - `dp_diagnosis.MixedDiagnosticLink` gibt dem bestehenden Decoder eine
-  Arbeitskopie. `rust_fdl.py` vergleicht die nach Rust-Feldgrenzen
+  Arbeitskopie. `sentinel/native/rust_fdl.py` vergleicht die nach Rust-Feldgrenzen
   aufgeteilten Empfangsbytes und die Steuerfelder mit der unveränderlichen
   Decoderkopie. Nur diese geprüfte Kopie geht weiter. Der Python-Transport
   prüft danach ausstehenden Empfang, STOP und Fristen am jeweiligen
@@ -1012,7 +1019,7 @@ Quelltextvergleich, kein Test mit installiertem Treiber.
 Nach dem Bau ohne Netz oder Geräte:
 
 ```sh
-python3 -B -m unittest -v tests.test_rust_fdl tests.test_dp_identify tests.test_dp_shadow tests.test_wire_stop
+python3 -B -m unittest -v tests.native.test_rust_fdl tests.profibus.test_dp_identify tests.profibus.test_dp_shadow tests.services.test_wire_stop
 taskset -c 3 python3 -B -m benchmarks.bench_rust_fdl
 ```
 
@@ -1058,7 +1065,7 @@ Ein angehaltener Prüfer kann STOP und das Schließen verzögern.
 Nach dem Bau, rein lokal:
 
 ```sh
-python3 -B -m unittest -v tests.test_fdl_prefix tests.test_rust_fdl tests.test_dp_identify tests.test_dp_shadow tests.test_wire_stop
+python3 -B -m unittest -v tests.profibus.test_fdl_prefix tests.native.test_rust_fdl tests.profibus.test_dp_identify tests.profibus.test_dp_shadow tests.services.test_wire_stop
 taskset -c 3 python3 -B -m benchmarks.bench_rust_fdl
 taskset -c 3 python3 -B -m benchmarks.bench_rust_fdl --fragments
 ```
@@ -1122,7 +1129,7 @@ Quelltextreferenz pyprofibus 1.13: [Status und Vorgaben](https://github.com/mbue
 und [ACK-Objekt](https://github.com/mbuesch/pyprofibus/blob/pyprofibus-1.13/pyprofibus/fdl.py#L461-L466).
 Kein Test mit installiertem Treiber.
 
-Nach lokalem Bau: `python3 -B -m unittest tests.test_fdl_setup tests.test_fdl_zero tests.test_fdl_diag_request`
+Nach lokalem Bau: `python3 -B -m unittest tests.profibus.test_fdl_setup tests.profibus.test_fdl_zero tests.profibus.test_fdl_diag_request`
 und `taskset -c 3 python3 -B -m benchmarks.bench_rust_fdl`. Linux x86-64, Python
 3.14.10, rustc 1.100.1, `-O -C codegen-units=1`. Median aus acht
 rotierenden Blöcken à 128 Läufen, zweite Hälfte umgekehrt. Vollständiger
@@ -1178,7 +1185,7 @@ Quelltextreferenz pyprofibus 1.13: [Dienstnummern](https://github.com/mbuesch/py
 [Serialisierung](https://github.com/mbuesch/pyprofibus/blob/pyprofibus-1.13/pyprofibus/fdl.py#L293-L328).
 
 Messstand `65a3051` vor der Einrichtungsprüfung. Nach lokalem Bau:
-`python3 -B -m unittest tests.test_fdl_diag_request tests.test_fdl_zero`
+`python3 -B -m unittest tests.profibus.test_fdl_diag_request tests.profibus.test_fdl_zero`
 und `taskset -c 3 python3 -B -m benchmarks.bench_rust_fdl`. Linux x86-64, Python
 3.14.10, rustc 1.100.1, `-O -C codegen-units=1`. Median aus acht
 rotierenden Blöcken zu je 128 vollständigen Speicherläufen, zweite Hälfte
@@ -1232,7 +1239,7 @@ Formatreferenz pyprofibus 1.13: [Auswahl des Rahmens](https://github.com/mbuesch
 [Serialisierung](https://github.com/mbuesch/pyprofibus/blob/pyprofibus-1.13/pyprofibus/fdl.py#L293-L328).
 Quelltextvergleich, keine Treiber- oder Geräteabnahme.
 
-Nach lokalem Bau: `python3 -B -m unittest tests.test_fdl_zero tests.test_rust_fdl`
+Nach lokalem Bau: `python3 -B -m unittest tests.profibus.test_fdl_zero tests.native.test_rust_fdl`
 und `taskset -c 3 python3 -B -m benchmarks.bench_rust_fdl`. Messstand `bc26468` vor
 der Prüfung der Diagnoseanforderungen. Wie bei den FDL-Antworten
 je acht Blöcke à 128 vollständige Speicherläufe, jetzt mit SD1/SD2 für
@@ -1278,11 +1285,11 @@ vor dem Start abgelehnt.
 Nach dem lokalen Bau:
 
 ```sh
-python3 -B -m unittest tests.test_fdl_plan tests.test_fdl_zero
+python3 -B -m unittest tests.profibus.test_fdl_plan tests.profibus.test_fdl_zero
 taskset -c 3 python3 -B -m benchmarks.bench_rust_fdl --dx-plan
 ```
 
-`tests/test_fdl_plan.py` vergleicht 126 × 125 verschiedene Master-/Stationspaare,
+`tests/profibus/test_fdl_plan.py` vergleicht 126 × 125 verschiedene Master-/Stationspaare,
 zwei Breiten und drei FC, also **94 500 Rahmen**, mit dem bisherigen
 Speicher-Codec und beiden Prüfern. Dazu kommen unter anderem eine trotz
 korrekter FCS gesetzte Ausgangsanforderung, vertauschte Varianten an
@@ -1364,7 +1371,7 @@ an Scan oder Buskommunikation.
 Offline nach dem Bau:
 
 ```sh
-python3 -B -m unittest -v tests.test_dp_recording tests.test_dp_identify tests.test_dp_diagnosis tests.test_rust_fdl
+python3 -B -m unittest -v tests.profibus.test_dp_recording tests.profibus.test_dp_identify tests.profibus.test_dp_diagnosis tests.native.test_rust_fdl
 node --test tests/web/dp-diagnosis.test.cjs
 node --test --test-name-pattern='SHA-256:' tests/web/dp-diagnosis-panel.test.cjs
 MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B -m benchmarks.bench_dp_recording
@@ -1400,7 +1407,7 @@ Geräte. Ohne diese Option bleibt die bisherige Bibliothek nutzbar.
 Nach dem Bau ohne Netzwerk oder Geräte prüfen:
 
 ```sh
-python3 -B -m unittest -v tests.test_dp_diagnosis tests.test_dp_identify tests.test_dp_shadow
+python3 -B -m unittest -v tests.profibus.test_dp_diagnosis tests.profibus.test_dp_identify tests.profibus.test_dp_shadow
 python3 -B dp_identify.py examples/mischprofil.shadow.json \
   --replay examples/mischprofil.typabgleich.txt --rust-diagnosis
 ```
@@ -1451,7 +1458,7 @@ Auch Nullausgänge erfordern vorher eine gesonderte Freigabe am isolierten
 Prüfstand. Die folgenden Tests und Messungen verwenden dagegen kein Gerät:
 
 ```sh
-python3 -B -m unittest tests.test_rust_runner tests.test_runner_shadow tests.test_rust_scan
+python3 -B -m unittest tests.native.test_rust_runner tests.profibus.test_runner_shadow tests.native.test_rust_scan
 taskset -c 3 python3 -B -m benchmarks.bench_rust_runner
 ```
 
@@ -1464,7 +1471,7 @@ Im Unterschied zum Mischprofil liegt beim Scan schon ein Wörterbuch vor.
 Es für einen zweiten Decoder wieder in Bytes zu packen ist nicht erforderlich.
 
 Auch bei nativer Berechnung prüft die Python-CLI nach Adapterschluss
-über `console_output.py` die vollständige Ausgabe von Abschlussmeldung,
+über `sentinel/services/console_output.py` die vollständige Ausgabe von Abschlussmeldung,
 Kernwahl und Messreihe. Die [Wiederanlaufsperre](PROFIBUS.md#wiederanlaufsperre-des-festen-runners)
 umfasst diesen Schritt. Die Prüfung betrifft die lokalen Python-Ausgabepuffer,
 nicht den Scan oder die Datenübergabe an Rust.
@@ -1527,7 +1534,7 @@ wurden auf derselben CPU mit den Szenarien und dem Speicherbus aus
 Reihenfolge verglichen, einschließlich Nullphase, ohne Statusdatei.
 
 Die [Wiederanlaufsperre](PROFIBUS.md#wiederanlaufsperre-des-festen-runners)
-liegt außerhalb des gemessenen Laufs. `restart_lock.py` nutzt für beide
+liegt außerhalb des gemessenen Laufs. `sentinel/services/restart_lock.py` nutzt für beide
 DP-CLIs dieselben lokalen Dateisystemoperationen mit getrennten Pfaden.
 Die Entscheidung zum Aufheben gehört zum Python-Prozess, der Adapter,
 Fehlerstatus und Abschlussausgabe verwaltet. Eine zweite Zustandsführung
@@ -1624,7 +1631,7 @@ einen neuen Lauf eine neue Profilprüfung nötig.
 Nach dem Bauen in einer separaten Arbeitskopie ohne laufende Dienste:
 
 ```sh
-python3 -B -m unittest tests.test_rust_dp tests.test_dp_profile tests.test_dp_shadow tests.test_profile_console
+python3 -B -m unittest tests.native.test_rust_dp tests.profibus.test_dp_profile tests.profibus.test_dp_shadow tests.projects.test_profile_console
 MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B -m benchmarks.bench_rust_dp
 ```
 
@@ -1672,7 +1679,7 @@ oder Bedienoberfläche; kein Beleg für Pi-, Bus- oder Echtzeitleistung.
   Die Berechnung folgt den Leitungen, die Anzeige der gespeicherten
   Blockreihenfolge. Die Anzeige liest keine neuen Eingänge.
 - Eigene BOOL-Funktionen und Funktionsbausteine (auch eingebettete Bibliotheken)
-  übersetzt `rust_pou.py` aus den bereits geprüften Anweisungen. Jede Funktion
+  übersetzt `sentinel/native/rust_pou.py` aus den bereits geprüften Anweisungen. Jede Funktion
   beginnt mit ihren Initialwerten. Jede FB-Instanz hat eigenen Speicher.
   Für Hauptmerker, Instanzen und temporäre Funktionsaufrufe zusammen gibt
   es maximal 1024 BOOL-Zellen im nativen Aufrufplan. Ab
@@ -1779,7 +1786,7 @@ Speicherfehler oder einen nativen Prozessabsturz schützt die Prüfung nicht.
 Nach dem [lokalen Bau](#bauen-und-prüfen) ohne Server oder Geräte prüfen:
 
 ```sh
-python3 -B -m unittest -v tests.test_rust_scan tests.test_rust_dp tests.test_rust_runner
+python3 -B -m unittest -v tests.native.test_rust_scan tests.native.test_rust_dp tests.native.test_rust_runner
 ```
 
 `test_overflow_after_successful_ffi_discards_even_retain` setzt im
@@ -1831,7 +1838,7 @@ Zum Nachmessen in jeder Kopie aus dem Projektverzeichnis:
 MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B - <<'PY'
 import benchmarks.bench_rust_scan as b
 from benchmarks.bench_rust_sfc import compare
-from rust_scan import RustScan
+from sentinel.native.rust_scan import RustScan
 rust = RustScan(force=True)
 for n in (1, 16, 256):
     b.scenario(n, rust)
@@ -1861,7 +1868,7 @@ Kernwahl überhaupt Rust auswählt. Der Aufruf und die ABI von
    der Adressen oder die Reihenfolge der Eingangsdaten. Nullbild und
    gegebenenfalls DP-Prüfmuster werden weiterhin mit Python verglichen.
 2. In RUN erhält der Auswerter eine private Eingangskopie.
-   `rust_scan.py` kopiert nach erfolgreichem Rust-Aufruf den typisierten
+   `sentinel/native/rust_scan.py` kopiert nach erfolgreichem Rust-Aufruf den typisierten
    Ausgangspuffer als unveränderliche Bytes. Die Runtime akzeptiert
    genau vier Bytes je Station. `struct.unpack` mit `=…I` liest **alle**
    Wörter als vorzeichenlose 32-Bit-Zahlen in nativer Bytefolge.
@@ -1884,11 +1891,11 @@ wenn ein älterer Adapter ohne `compile_profile` einen Wortplan liefert.
 **Offline prüfen** nach dem [lokalen Bau](#bauen-und-prüfen):
 
 ```sh
-python3 -B -m unittest tests.test_word_scan tests.test_rust_scan tests.test_scan_core tests.test_rust_runner tests.test_rust_dp
+python3 -B -m unittest tests.native.test_word_scan tests.native.test_rust_scan tests.core.test_scan_core tests.native.test_rust_runner tests.native.test_rust_dp
 MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B -m benchmarks.bench_word_scan
 ```
 
-`tests/test_word_scan.py` prüft unter anderem die Grenze 7/8, alle 125 Stationen
+`tests/native/test_word_scan.py` prüft unter anderem die Grenze 7/8, alle 125 Stationen
 in umgekehrter Adressreihenfolge, fehlerhafte Länge und Typen, 65536
 an jeder von acht Positionen, Fehler nach erfolgreichem Bibliotheksaufruf,
 STOP mit sofortigem RUN und den festen Null-Runner am Speicherbus.
@@ -1898,11 +1905,13 @@ Alle 256 Runden STOP und wieder RUN. Rückgabewörter und Stationsbilder
 einschließlich STOP waren bytegleich.
 
 **Lokale Kosten.** A = `18fe213`, B = mit geordneter Übergabe.
-Je eine isolierte Kopie mit demselben `benchmarks/bench_word_scan.py` und derselben
-lokal gebauten Bibliothek (`-O -C codegen-units=1`); nur `runtime.py`
-und `rust_scan.py` in A durch den Stand aus `18fe213` ersetzen.
-Linux x86-64, Python 3.14.10, rustc 1.100.1, CPU 3. Messbefehl oben
-in der Reihenfolge A, B, B, A in getrennten Prozessen ausführen.
+Zwei isolierte Kopien von `6464ca9` mit demselben `bench_word_scan.py`
+und derselben lokal gebauten Bibliothek (`-O -C codegen-units=1`); nur
+`runtime.py` und `rust_scan.py` in A durch den Stand aus `18fe213` ersetzen.
+Damals lagen die Module im Hauptverzeichnis. Beim Messbefehl oben deshalb
+`bench_word_scan.py` statt `-m benchmarks.bench_word_scan` verwenden.
+Linux x86-64, Python 3.14.10, rustc 1.100.1, CPU 3. Reihenfolge A, B, B, A,
+jeweils in getrennten Prozessen.
 
 Je Fall 256 Kontrollbilder, danach zehn Blöcke mit abwechselnder
 Reihenfolge Python/Rust und jeweils `max(512, 65536 // Zuweisungen)`
@@ -2050,7 +2059,7 @@ und höchstens zwei Übergänge auf **demselben** Eingang. Zwei Pegel genügen
 also für alle Fälle, auch wenn die Kette 32 Schritte und 64 Übergänge hat.
 Der geprüfte Plan enthält bereits die aufgelösten Kanaladressen.
 
-Mit `--rust-scan` ruft `rust_sfc.py` in STOP für jeden Schritt
+Mit `--rust-scan` ruft `sentinel/native/rust_sfc.py` in STOP für jeden Schritt
 `sentinel_sfc_step_v1` einmal mit niedrigem und einmal mit hohem Pegel
 auf (ohne Übergang zweimal mit 0). Rust prüft die Operanden, wertet die
 Aktion und die Übergänge aus und liefert Q-Adresse, Q-Maske und Folge-ID.
@@ -2101,8 +2110,8 @@ V5-Pläne bereits in STOP sämtliche möglichen Ausgangsbilder prüfen.
    ersetzt das Ergebnis nicht durch eine Python-Ausgabe.
 
 Zur Kontrolle nach dem lokalen Bau:
-`python3 -B -m unittest -v tests.test_rust_sfc tests.test_rust_scan tests.test_sfc`.
-Insbesondere prüft `tests/test_rust_sfc.py` Veränderungen am Kandidaten nach
+`python3 -B -m unittest -v tests.native.test_rust_sfc tests.native.test_rust_scan tests.languages.test_sfc`.
+Insbesondere prüft `tests/native/test_rust_sfc.py` Veränderungen am Kandidaten nach
 dem Binden, STOP beim Kopieren der letzten Zeile, falsche Ziele, Planwechsel,
 STOP/RUN vor der Übernahme sowie alle 65 536 Eingangswörter und alle
 64 Zweige eines 32-Schritt-Rings.

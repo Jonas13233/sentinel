@@ -7,9 +7,9 @@ from statistics import median
 from tempfile import TemporaryDirectory
 from time import perf_counter_ns
 
-import profile_console as console
+from sentinel.projects import profile_console as console
 from profile_transfer import receive
-from tests.test_package_versions import PackageVersions, encode, seal, sha
+from tests.projects.test_package_versions import PackageVersions, encode, seal, sha
 
 
 def example():
@@ -61,7 +61,7 @@ def measure(path, raw, lang="v2", backend=None, repeats=16):
 
 def graphics():
     from project_versions import graph_revision
-    from tests.test_graph_package import CASES
+    from tests.projects.test_graph_package import CASES
 
     for lang, graph, preview, _ in CASES:
         for large in (False, True):
@@ -83,7 +83,7 @@ if __name__ == "__main__":
     with TemporaryDirectory() as folder:
         source = Path(folder) / "0001.sentinel-rev"
         if args.grafik:
-            from rust_scan import RustScan
+            from sentinel.native.rust_scan import RustScan
             native = RustScan()
             for lang, large, data in graphics():
                 for backend in (None, native):

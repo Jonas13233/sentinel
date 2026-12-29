@@ -6,11 +6,11 @@ from unittest.mock import patch
 
 from dp_profile import ProfileScan
 import dp_shadow
-import live_wire
-from rust_fdl import RustFDL
-from rust_scan import RustScan
-from tests.test_dp_profile import encode
-from tests.test_rust_fdl import FrameBus
+from sentinel.profibus import live_wire
+from sentinel.native.rust_fdl import RustFDL
+from sentinel.native.rust_scan import RustScan
+from tests.profibus.test_dp_profile import encode
+from tests.native.test_rust_fdl import FrameBus
 
 
 class FragmentBus(FrameBus):
@@ -56,7 +56,7 @@ def sample(check, backend, zero=None, diag=None, setup=None, *, bus_type=FrameBu
 
 
 def compare(bus_type=FrameBus):
-    from rust_fdl import RustDiagRequest, RustSetup, RustZeroDX
+    from sentinel.native.rust_fdl import RustDiagRequest, RustSetup, RustZeroDX
 
     check = RustFDL()
     zero = RustZeroDX()
@@ -90,8 +90,8 @@ def compare(bus_type=FrameBus):
 
 def compare_plan():
     """Mediane kompletter Läufe, einschließlich der einmaligen Vorbereitung."""
-    from rust_fdl import RustDXPlan, RustZeroDX
-    from tests.test_fdl_plan import ByteBus
+    from sentinel.native.rust_fdl import RustDXPlan, RustZeroDX
+    from tests.profibus.test_fdl_plan import ByteBus
 
     encoder = RustDXPlan()
     verifier = RustZeroDX()

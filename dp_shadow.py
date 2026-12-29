@@ -10,15 +10,15 @@ from time import monotonic_ns
 from types import MappingProxyType
 from typing import NamedTuple
 
-from dp_diagnosis import MixedDiagnosticLink, RustDiagnosis, UNBOUND, WATCHDOG, matches_sd2
-from console_output import write_line
+from sentinel.profibus.dp_diagnosis import MixedDiagnosticLink, RustDiagnosis, UNBOUND, WATCHDOG, matches_sd2
+from sentinel.services.console_output import write_line
 from dp_profile import Layout, MAX_BYTES, ProfileScan, check
-from live_wire import _pinned_port, _REPLY, _Stop, WireError
+from sentinel.profibus.live_wire import _pinned_port, _REPLY, _Stop, WireError
 from project_versions import read_regular_file
-from runner_shadow import ShadowTrace
+from sentinel.profibus.runner_shadow import ShadowTrace
 from runtime import ScanError
-from shadow_events import ShadowEvents, reason
-import shadow_lock
+from sentinel.profibus.shadow_events import ShadowEvents, reason
+from sentinel.profibus import shadow_lock
 
 
 _SYNC_NS = 4_000_000_000
@@ -521,7 +521,7 @@ def _run(port, scan, rounds, *, events=None, service=False, diagnosis=None, fdl=
             for sig in signals:
                 previous[sig] = signal.signal(sig, stop)
             if service:
-                from shadow_service import supervise
+                from sentinel.profibus.shadow_service import supervise
                 publisher = None
                 if engineering is not None:
                     publisher = engineering.publisher(events.service_binding, rounds)
@@ -609,22 +609,22 @@ def main(argv=None):
     try:
         fdl = None
         if args.rust_fdl:
-            from rust_fdl import RustFDL
+            from sentinel.native.rust_fdl import RustFDL
             fdl = RustFDL()
             output("Rust-FDL-Prüfung geladen.")
         diag_request = None
         if args.rust_diag_request:
-            from rust_fdl import RustDiagRequest
+            from sentinel.native.rust_fdl import RustDiagRequest
             diag_request = RustDiagRequest()
             output("Rust-Prüfung der Diagnoseanforderungen geladen.")
         setup = None
         if args.rust_setup:
-            from rust_fdl import RustSetup
+            from sentinel.native.rust_fdl import RustSetup
             setup = RustSetup()
             output("Rust-Prüfung für Set_Prm und Chk_Cfg geladen.")
         zero = None
         if args.rust_zero_dx:
-            from rust_fdl import RustZeroDX
+            from sentinel.native.rust_fdl import RustZeroDX
             zero = RustZeroDX()
             output("Rust-Prüfung der Nullanforderungen geladen.")
         diagnosis = RustDiagnosis() if args.rust_diagnosis else None
@@ -632,14 +632,14 @@ def main(argv=None):
             output("Rust-Gegenprüfung der Standarddiagnose gewählt.")
         backend = None
         if args.rust_scan:
-            from rust_scan import RustScan
+            from sentinel.native.rust_scan import RustScan
             backend = RustScan()
         terminal = None
         if args.service:
-            from shadow_service import Terminal
+            from sentinel.profibus.shadow_service import Terminal
             terminal = Terminal()
         if args.console:
-            from profile_console import select_profile
+            from sentinel.projects.profile_console import select_profile
             reader = terminal if args.service else sys.stdin
             job = select_profile(reader, sys.stdout, allow_shadow=active, rust_backend=backend)
             if job is None:
@@ -656,7 +656,7 @@ def main(argv=None):
             output("Eingangsdekodierung: " + ("Rust" if scan.native_inputs else "Python"))
         dx_plan = None
         if args.rust_dx_plan:
-            from rust_fdl import RustDXPlan
+            from sentinel.native.rust_fdl import RustDXPlan
             dx_plan = _prepare_dx(scan.plan, RustDXPlan(), zero)
             output(f"Rust-DX-Plan · {len(dx_plan)} Nullanforderungen vorbereitet und geprüft.")
         if not active:
@@ -686,7 +686,7 @@ def main(argv=None):
                 output(f"Standkanal FD {status_fd} · nur Zwischenstände und Prüfsummen, keine E/A.")
                 key += f" STAND-FD-{status_fd}"
             if args.local_engineering:
-                from shadow_engineering import LocalEngineering
+                from sentinel.profibus.shadow_engineering import LocalEngineering
                 engineering = LocalEngineering()
                 try:
                     web_port, source_hash, plan_hash = engineering.start(args.local_engineering[0])

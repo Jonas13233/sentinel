@@ -5,9 +5,9 @@ from time import perf_counter_ns
 
 from benchmarks.bench_rust_scan import flow_graph
 from benchmarks.bench_state_poll import Poll, prepare
-from project_store import _encode_project
-from rust_kop_flow import RustKopFlow
-from rust_scan import RustScan
+from sentinel.projects.project_store import _encode_project
+from sentinel.native.rust_kop_flow import RustKopFlow
+from sentinel.native.rust_scan import RustScan
 
 
 def parallel():

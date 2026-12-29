@@ -6,13 +6,13 @@ from statistics import median
 from time import perf_counter_ns
 from unittest.mock import patch
 
-from alarm_store import AlarmStore
+from sentinel.monitoring.alarm_store import AlarmStore
 from benchmarks.bench_state_poll import Poll, TimedLock
-from event_store import EventStore
+from sentinel.monitoring.event_store import EventStore
 from hmi_service import HMIHandler
-from live_access import Principal
+from sentinel.services.live_access import Principal
 from runtime import Runtime
-from tests.test_hmi_service import station
+from tests.services.test_hmi_service import station
 
 
 class OperatorPoll(HMIHandler, Poll):

@@ -6,8 +6,8 @@ from statistics import median
 from time import perf_counter_ns
 
 import profile_map as pm
-from rust_scan import RustScan
-from tests.test_kop_profile import CHANNELS, PROJECT, boundary, wide
+from sentinel.native.rust_scan import RustScan
+from tests.projects.test_kop_profile import CHANNELS, PROJECT, boundary, wide
 
 
 def images(job):
@@ -80,7 +80,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     print("Python / automatische Kernwahl / Rust erzwungen")
     if args.fup:
-        from tests import test_fup_profile as fp
+        from tests.projects import test_fup_profile as fp
         compare("Funktionsplan", (fp.PROJECT.read_bytes(), fp.CHANNELS.read_bytes()), fup=True)
         compare("12 Eingänge", fp.network(12), fup=True)
         compare("256 ST-Schritte", fp.network(1, repeat=7, invert=1), fup=True)

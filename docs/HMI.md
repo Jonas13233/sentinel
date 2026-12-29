@@ -55,7 +55,7 @@ Das Diagramm sammelt pro BOOL-Signal höchstens 64 frische erfolgreiche Beobacht
 Eine UTF-8-JSON-Datei enthält genau ein Bild (`format: "sentinel-hmi"`, `version: 1` oder `2`), den gebundenen Projektinhalt (`addresses`, `program`, `symbols`) und `items`. Der erste Eingangstaster (`type: "input"`, `point` exakt ein I-Symbol) hebt die Bildversion beim Übernehmen auf 2. Sie bleibt auch nach dem Löschen erhalten. V1-Bilder ohne solche Änderungen bleiben V1; `button` behält in beiden Versionen `point: null`. Die Datei enthält weder Verlauf noch Live-Werte oder Rechte. Es gelten zwei unabhängige Größenlimits:
 
 - Die HMI-Rohdatei darf höchstens 1.048.576 Bytes (1 MiB) umfassen, einschließlich ihres JSON-Layouts.
-- Das eingebettete Projekt darf in der tatsächlichen V2-Speicherform des Servers höchstens 65.536 Bytes (64 KiB) umfassen. Gemessen wird das Projekt-JSON mit `version: 2`, zwei Leerzeichen Einrückung, regulärer UTF-8-Kodierung (`ensure_ascii=False`) und genau einem abschließenden LF. Nur für diese Messung werden CRLF und einzelne CR im ST-Text zu LF normalisiert. Das Originalprojekt bleibt für die Bindung unverändert. Die Größenprüfung kompiliert oder startet kein ST. Maßgeblich sind [Projektfelder](../project_store.py#L142-L148), [Normalisierung](../project_store.py#L174-L179) und [V2-Kodierung](../project_store.py#L208-L222).
+- Das eingebettete Projekt darf in der tatsächlichen V2-Speicherform des Servers höchstens 65.536 Bytes (64 KiB) umfassen. Gemessen wird das Projekt-JSON mit `version: 2`, zwei Leerzeichen Einrückung, regulärer UTF-8-Kodierung (`ensure_ascii=False`) und genau einem abschließenden LF. Nur für diese Messung werden CRLF und einzelne CR im ST-Text zu LF normalisiert. Das Originalprojekt bleibt für die Bindung unverändert. Die Größenprüfung kompiliert oder startet kein ST. Maßgeblich sind [Projektfelder](../sentinel/projects/project_store.py#L142-L148), [Normalisierung](../sentinel/projects/project_store.py#L174-L179) und [V2-Kodierung](../sentinel/projects/project_store.py#L208-L222).
 
 Das Raster hat vier Spalten und acht Zeilen (im JSON `x` 0–3, `y` 0–7), höchstens eine Kachel je Feld, eindeutige IDs 1–65.535 und Beschriftungen mit 1–48 Unicode-Codepunkten ohne Rand-Leerraum oder Steuerzeichen. Ein Signalbezug muss exakt zum gespeicherten Symbolnamen passen; dasselbe Signal kann mehrfach angezeigt werden. Wo eine Ganzzahl gefordert ist, zählt der mathematisch exakte Wert der JSON-Zahl: `1.0` und `10e-1` sind als `1` zulässig, `1.00000000000000001` nicht. Unbekannte Felder, doppelte Schlüssel (auch mit unterschiedlichen Escapes), ungültiges UTF-8 und zu tiefe Strukturen werden abgewiesen. Der Import ist unabhängig von Busplan und Gerätekatalog.
 
@@ -63,7 +63,7 @@ Im Projektverzeichnis, ohne Server oder Geräte:
 
 ```sh
 node --test tests/web/hmi-model.test.cjs tests/web/hmi-panel.test.cjs tests/web/engineering-ui.test.cjs tests/web/io-map-panel.test.cjs
-python3 -B -m unittest tests.test_engineering
+python3 -B -m unittest tests.services.test_engineering
 ```
 
 Die Node-Tests prüfen Dateimodell und Beispielbindung, die HMI-Oberfläche mit simulierter Browser-API, den gemeinsamen ST-Snapshot (GET-Frische, Abbildgrenzen und Entwertung) sowie die Kompatibilität der virtuellen E/A-Zuordnung. Die Python-Tests rufen u. a. die HTTP-Handler im Speicher auf: Der Simulator liefert die HMI-Assets aus, der Live-/Hardware-Handler nicht. Dabei wird kein Listener gestartet. Die Bedienproben oben sind separat im Simulator nachzustellen.

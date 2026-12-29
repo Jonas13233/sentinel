@@ -154,7 +154,7 @@ Zwei unmittelbar aufeinanderfolgende RUN-Einträge, STOP-Einträge oder
 Wiederkehrmeldungen sind keine gültigen Wechsel. Sie sperren die betroffene
 Historie (503). Mehrere Scanfehler hintereinander sind möglich. Eine reine
 Störung der JSON-Ausgabe liefert ebenfalls 503, beschädigt den Ring aber nicht.
-Nachweise: `python3 -B -m unittest tests.test_events tests.test_ring_poll` und
+Nachweise: `python3 -B -m unittest tests.monitoring.test_events tests.monitoring.test_ring_poll` und
 [lokale Messung](RUST.md#ereignis--und-alarmringe).
 
 ## Beispiel: Wiederkehr nach einem Scanfehler

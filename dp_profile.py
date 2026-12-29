@@ -6,7 +6,7 @@ import sys
 from threading import RLock
 from typing import NamedTuple
 
-from project_store import parse_project_json
+from sentinel.projects.project_store import parse_project_json
 from runtime import ScanError, _profile_runtime
 
 

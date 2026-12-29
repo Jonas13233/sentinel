@@ -7,8 +7,8 @@ import sys
 from typing import NamedTuple
 
 import dp_profile as profile
-from console_output import check_output, write_line
-from project_store import MAX_FILE_BYTES, canonical_json, decode_project, parse_project_json, project_of
+from sentinel.services.console_output import check_output, write_line
+from sentinel.projects.project_store import MAX_FILE_BYTES, canonical_json, decode_project, parse_project_json, project_of
 from project_versions import _export_new, graph_revision, read_regular_file
 from runner_preview import _bindings, _check_types, _fields, _list, _name, _translate
 from runtime import Runtime, ScanError, _MAX_EXPRESSION_STEPS
@@ -541,7 +541,7 @@ def main(argv=None):
     try:
         backend = None
         if args.rust_scan:
-            from rust_scan import RustScan
+            from sentinel.native.rust_scan import RustScan
             backend = RustScan()
         source = read_regular_file(args.projekt, MAX_FILE_BYTES)
         mapping = read_regular_file(args.kanaele, profile.MAX_BYTES)

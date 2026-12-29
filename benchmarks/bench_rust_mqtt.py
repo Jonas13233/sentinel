@@ -5,9 +5,9 @@ from threading import Event, Lock
 from time import perf_counter_ns
 from types import SimpleNamespace
 
-from mqtt_publish import telemetry_packet
+from sentinel.protocols.mqtt_publish import telemetry_packet
 from runtime import Runtime
-from rust_mqtt import RustMqtt
+from sentinel.native.rust_mqtt import RustMqtt
 from server import _word_callbacks
 
 

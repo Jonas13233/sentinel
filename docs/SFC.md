@@ -169,7 +169,7 @@ falschem Aufruf (2) oder unterbrochener Ausgabe alle Teilzeilen verwerfen.
 
 Optional `--rust-scan` mit [lokal gebauter Rust-Bibliothek](RUST.md#sfc-kanalprobe)
 ergänzen. Es wird eine geprüfte Schritttabelle verlangt, kein Ersatzlauf.
-Prüfungen: `python3 -B -m unittest tests.test_sfc_profile` (native Fälle benötigen
+Prüfungen: `python3 -B -m unittest tests.projects.test_sfc_profile` (native Fälle benötigen
 die Bibliothek). Die Probe prüft nur die eingegebene Folge, nicht alle
 möglichen Zustandsfolgen. Sie erstellt kein installierbares Mischprofil.
 
@@ -224,7 +224,7 @@ Probe mit Exit 1. Für die isolierte Abweichungssuche `profile_replay.py`
 verwenden. Bei Syntaxfehler Exit 2. Nur vollständige Ausgabe mit Exit 0
 verwenden, Teilberichte verwerfen.
 
-Offline-Tests: `python3 -B -m unittest tests.test_sfc_replay tests.test_sfc_profile tests.test_profile_replay tests.test_round_checksum`.
+Offline-Tests: `python3 -B -m unittest tests.projects.test_sfc_replay tests.projects.test_sfc_profile tests.projects.test_profile_replay tests.monitoring.test_round_checksum`.
 
 ## Zeitdiagramm der SFC-Probe
 
@@ -296,7 +296,7 @@ Runde `[ausgeführte ID, folgende ID, [neue Q-Wörter in Planreihenfolge]]`,
 `null` für Stationen ohne Q. Zeit und IW kommen nur aus dem eingebetteten
 Verlauf. Das ist kein installierbares Projekt oder ST-Ziel.
 
-Offline-Tests: `python3 -B -m unittest tests.test_sfc_replay.Diagram tests.test_engineering`
+Offline-Tests: `python3 -B -m unittest tests.projects.test_sfc_replay.Diagram tests.services.test_engineering`
 und `node --test --test-name-pattern='SFC-Diagramm:' tests/web/engineering-ui.test.cjs`.
 
 ## Scan, Laufzustand und Fristen
@@ -362,10 +362,10 @@ und bindet die [geprüften Schrittbilder](RUST.md#geprüfte-schrittbilder-wieder
 an genau diesen Plan. RUN übernimmt eine Kopie des Bilds für den gerade
 ausgeführten Schritt. Bei einem Projektwechsel erlischt die Bindung.
 Zum Vergleich nach dem lokalen Bau ohne Dienst oder Gerät ausführen:
-`python3 -B -m unittest -v tests.test_rust_sfc`. Ohne Bibliothek werden diese
+`python3 -B -m unittest -v tests.native.test_rust_sfc`. Ohne Bibliothek werden diese
 Tests übersprungen. Das Beispiel `examples/schrittkette.json` und die
 Bedienung bleiben gleich. Die beiden ersten Scans mit S5.IW = 3, 2
 ergeben S5.QW = 0, 1 (Linksweg); nach STOP und RUN mit 2, 2 ergeben
 sie 0, 2 (Rechtsweg). In beiden Fällen ist Ende danach der Folgeschritt.
 
-Offline-Prüfroutine im Projektverzeichnis: `python3 -B -m unittest -v tests.test_sfc` (Signalfolge, Formatgrenzen, Profilwechsel und Epochenkonflikte mit HTTP-Handlern ohne Listener oder Geräte). `node --test tests/web/engineering-ui.test.cjs tests/web/sfc.test.cjs` prüft zusätzlich die Anzeige mit vorgegebenen Zustandsantworten und kontrollierten Fristen. Die manuelle Simulatorprobe steht unter [Signalfolge](#signalfolge-beide-zweige-warten-reset-und-stop).
+Offline-Prüfroutine im Projektverzeichnis: `python3 -B -m unittest -v tests.languages.test_sfc` (Signalfolge, Formatgrenzen, Profilwechsel und Epochenkonflikte mit HTTP-Handlern ohne Listener oder Geräte). `node --test tests/web/engineering-ui.test.cjs tests/web/sfc.test.cjs` prüft zusätzlich die Anzeige mit vorgegebenen Zustandsantworten und kontrollierten Fristen. Die manuelle Simulatorprobe steht unter [Signalfolge](#signalfolge-beide-zweige-warten-reset-und-stop).

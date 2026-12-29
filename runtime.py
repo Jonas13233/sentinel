@@ -11,16 +11,16 @@ from time import monotonic_ns, perf_counter
 from types import MappingProxyType
 from typing import NamedTuple
 
-from fup import (compile_graph as compile_fup, graph_state as fup_state,
-                 observation_state as fup_observation, scan_plan as scan_fup)
-from kop import (GraphError, compile_graph as compile_kop, graph_state as kop_state,
-                 observation_state as kop_observation, scan_plan as scan_kop)
-from sfc import StepTable, compile_graph as compile_sfc, graph_state as sfc_state, scan_plan as scan_sfc
-from st_analog import SCALE_PINS, SCALE_U16, ScaleState, scale_u16
-from st_blocks import PINS, BlockState, advance
-from st_pid import PIDState, advance as advance_pid
-from st_pou import (MAX_DEFINITIONS, MAX_FRAME_SLOTS, Budget, Definition, FrameRef,
-                    FunctionCall)
+from sentinel.languages.fup import (compile_graph as compile_fup, graph_state as fup_state,
+                                    observation_state as fup_observation, scan_plan as scan_fup)
+from sentinel.languages.kop import (GraphError, compile_graph as compile_kop, graph_state as kop_state,
+                                    observation_state as kop_observation, scan_plan as scan_kop)
+from sentinel.languages.sfc import StepTable, compile_graph as compile_sfc, graph_state as sfc_state, scan_plan as scan_sfc
+from sentinel.languages.st_analog import SCALE_PINS, SCALE_U16, ScaleState, scale_u16
+from sentinel.languages.st_blocks import PINS, BlockState, advance
+from sentinel.languages.st_pid import PIDState, advance as advance_pid
+from sentinel.languages.st_pou import (MAX_DEFINITIONS, MAX_FRAME_SLOTS, Budget, Definition, FrameRef,
+                                       FunctionCall)
 
 
 _ADDRESSES = (5, 6)

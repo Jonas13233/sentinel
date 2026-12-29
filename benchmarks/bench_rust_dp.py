@@ -6,7 +6,7 @@ from time import perf_counter_ns
 from types import SimpleNamespace
 
 from dp_profile import ProfileScan
-from rust_scan import RustScan
+from sentinel.native.rust_scan import RustScan
 
 
 def scenario(count, assignments):

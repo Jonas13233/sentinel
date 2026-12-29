@@ -18,7 +18,7 @@ Einen für den Prozess lesbaren privaten Schlüssel ohne interaktive Abfrage
 verwenden. Schlüssel, Zertifikate und Benutzerzuordnungen nicht veröffentlichen.
 Keine Zugangsdaten in HMI- oder Projektdateien.
 
-Die Zuordnung verwendet das Format von [live_access.py](../live_access.py):
+Die Zuordnung verwendet das Format von [sentinel/services/live_access.py](../sentinel/services/live_access.py):
 UTF-8-JSON mit `version: 1` und `users` (1–64 Einträge mit `name`, `role`
 und `sha256` des DER-Clientzertifikats, 64 kleine Hexzeichen). Nur eine
 reguläre, nicht gruppen- oder allgemein beschreibbare Datei bis 64 KiB.
@@ -203,7 +203,7 @@ Quittierantworten melden nur die jeweilige Änderung, keinen Betriebsmodus.
 Prüfung und Übertragung sind nicht atomar. Ein bereits begonnenes Schreiben
 kann noch den vorherigen Stand übermitteln. Jeder POST wird separat geprüft.
 
-Speichertest: `python3 -B -m unittest tests.test_ring_poll tests.test_hmi_service`.
+Speichertest: `python3 -B -m unittest tests.monitoring.test_ring_poll tests.services.test_hmi_service`.
 
 ## Optionale BOOL-Rezepte über die HMI-API
 
@@ -328,7 +328,7 @@ Protokoll darüber, welche Person quittiert hat.
 ## Offline prüfen
 
 ```sh
-python3 -B -m unittest tests.test_hmi_service tests.test_live_access tests.test_engineering tests.test_retain_service tests.test_alarm_store tests.test_alarms tests.test_recipes
+python3 -B -m unittest tests.services.test_hmi_service tests.services.test_live_access tests.services.test_engineering tests.projects.test_retain_service tests.monitoring.test_alarm_store tests.monitoring.test_alarms tests.services.test_recipes
 node --test --test-concurrency=1 tests/web/hmi-model.test.cjs tests/web/hmi-panel.test.cjs tests/web/hmi-operator.test.cjs tests/web/alarms.test.cjs tests/web/recipe*.test.cjs
 ```
 

@@ -20,11 +20,11 @@ from tempfile import NamedTemporaryFile
 from time import monotonic, sleep, time
 from typing import NamedTuple
 
-from console_output import check_output, write_line
-from live_wire import _pinned_port
-from project_store import build_runtime, canonical_json
-from restart_lock import restart_lock
-from runner_shadow import ScanTiming, ShadowTrace
+from sentinel.services.console_output import check_output, write_line
+from sentinel.profibus.live_wire import _pinned_port
+from sentinel.projects.project_store import build_runtime, canonical_json
+from sentinel.services.restart_lock import restart_lock
+from sentinel.profibus.runner_shadow import ScanTiming, ShadowTrace
 
 
 MASTER = 2
@@ -830,7 +830,7 @@ def main(argv=None):
                 save = paths.enter_context(_status_destination(status_path, args.project, status_parent))
                 publish = _status_writer(save, runtime, expected)
             if args.rust_scan:
-                from rust_scan import RustScan
+                from sentinel.native.rust_scan import RustScan
                 native = runtime.enable_rust_scan(RustScan(), verify_dp_words=True)
                 selection = "Rust" if native else "Python (unterhalb der Rust-Schwelle)"
             if opening_stop():

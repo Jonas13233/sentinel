@@ -18,8 +18,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, NamedTuple, Optional
 
-from console_output import check_output, write_line
-from project_store import MAX_FILE_BYTES, decode_project, project_of
+from sentinel.services.console_output import check_output, write_line
+from sentinel.projects.project_store import MAX_FILE_BYTES, decode_project, project_of
 
 _MAX_REVISIONS = 256
 _MAX_CONTAINER = 512 * 1024

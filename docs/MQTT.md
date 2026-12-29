@@ -22,7 +22,7 @@ weder Port noch Stationsfreigabe. Fehlt in der [lokal gebauten Bibliothek](RUST.
 `sentinel_mqtt_publish_v1`, endet dieser Start vor dem HTTP-Bind.
 `--rust-scan` und `--rust-modbus` sind davon unabhängig.
 
-`rust_mqtt.py` prüft die Stationsfreigabe und übergibt höchstens 125
+`sentinel/native/rust_mqtt.py` prüft die Stationsfreigabe und übergibt höchstens 125
 Tripel aus Adresse, IW und Soll-QW. `rust/station_image.rs` prüft das gesamte
 Abbild einschließlich ungültiger und doppelter Adressen. `rust/mqtt_codec.rs`
 erzeugt das vollständige PUBLISH-Paket einschließlich sortiertem JSON,
@@ -39,7 +39,7 @@ In einer separaten vertrauenswürdigen Arbeitskopie ohne laufende Dienste:
 
 ```sh
 rustc -C codegen-units=1 --edition=2021 -D warnings -O --crate-type cdylib rust/scan_kernel.rs -o libsentinel_scan.so
-python3 -B -m unittest tests.test_mqtt_publish tests.test_mqtt_service tests.test_rust_mqtt
+python3 -B -m unittest tests.protocols.test_mqtt_publish tests.protocols.test_mqtt_service tests.native.test_rust_mqtt
 MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B -m benchmarks.bench_rust_mqtt
 ```
 
@@ -115,7 +115,7 @@ Quelle: [OASIS Standard, MQTT Version 3.1.1, 29. Oktober 2014](https://docs.oasi
 Gezielte Offline-Prüfung im Projektverzeichnis, mit Testdoubles statt echten Sockets, ohne Broker, Listener oder Geräte:
 
 ```sh
-python3 -B -m unittest tests.test_mqtt_publish tests.test_mqtt_service
+python3 -B -m unittest tests.protocols.test_mqtt_publish tests.protocols.test_mqtt_service
 ```
 
 Diese Prüfung belegt keine TCP- oder Broker-Interoperabilität und keine Hardwarefunktion.

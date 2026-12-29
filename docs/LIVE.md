@@ -1,6 +1,6 @@
 # Hardware-Bedienseite (Prüfstand)
 
-Der HTTP-Simulator auf Port 8080 und die TLS-Bedienseite auf 8443 sind getrennte Dienste. Nur der Live-Dienst greift auf den konfigurierten seriellen Adapter zu. Der Dienststart aktiviert keinen Schaltauftrag, ist aber nicht buszugriffsfrei: Auch ohne `--client-ca` und `--users` führt der laufende Dienst wie bisher periodisch den internen PROFIBUS-Diagnosescan `Wire.discover()` aus. Dabei parametriert er keine Stationen, schreibt keine Ausgänge und startet kein Programm. Nach dem Scan folgt eine Pause von 30 Sekunden. Die Status-API gibt die zuletzt bestätigten PROFIBUS-Adressen und Typkennungen nur berechtigten Benutzern aus; sie liefert keine elektrische Rückmeldung für alle Kanäle. Keine Adressvergabe und keine Erkennung von doppelt belegten Adressen garantiert. Der Live-Dienst verwendet fest Masteradresse 0 (`_MASTER` in [`live_wire.py`](../live_wire.py)); sie muss für diesen Master frei sein. Die lokale DP-CLI hat ein anderes Profil mit Masteradresse 2.
+Der HTTP-Simulator auf Port 8080 und die TLS-Bedienseite auf 8443 sind getrennte Dienste. Nur der Live-Dienst greift auf den konfigurierten seriellen Adapter zu. Der Dienststart aktiviert keinen Schaltauftrag, ist aber nicht buszugriffsfrei: Auch ohne `--client-ca` und `--users` führt der laufende Dienst wie bisher periodisch den internen PROFIBUS-Diagnosescan `Wire.discover()` aus. Dabei parametriert er keine Stationen, schreibt keine Ausgänge und startet kein Programm. Nach dem Scan folgt eine Pause von 30 Sekunden. Die Status-API gibt die zuletzt bestätigten PROFIBUS-Adressen und Typkennungen nur berechtigten Benutzern aus; sie liefert keine elektrische Rückmeldung für alle Kanäle. Keine Adressvergabe und keine Erkennung von doppelt belegten Adressen garantiert. Der Live-Dienst verwendet fest Masteradresse 0 (`_MASTER` in [`sentinel/profibus/live_wire.py`](../sentinel/profibus/live_wire.py)); sie muss für diesen Master frei sein. Die lokale DP-CLI hat ein anderes Profil mit Masteradresse 2.
 
 ## Bedienung
 
@@ -365,7 +365,7 @@ Lauf. Er verlangt mindestens drei gültige S3-Antworten mit S3.I0 und S3.I1
 auf null über mindestens 300 ms ab der ersten solchen Antwort. Zwischen
 Abtastungen bleibt der Kontaktzustand unbekannt.
 
-Offline prüfen: `python3 -B -m unittest tests.test_wire_stop tests.test_bench_scan`
+Offline prüfen: `python3 -B -m unittest tests.services.test_wire_stop tests.services.test_bench_scan`
 verwendet Speichertransport und kontrollierte Uhren. Kein Nachweis der
 physischen Kontaktstellung, Busisolation oder Gerätezeiten.
 
@@ -572,35 +572,35 @@ vermessen; daraus folgt keine Aussage über identische tatsächliche Takte.
 Im Projektverzeichnis, ohne Browser, Listener, Netzwerk oder Geräte:
 
 ```sh
-python3 -B -m unittest -v tests.test_install tests.test_bench_scan tests.test_wire_stop tests.test_bench_interlocks tests.test_live_access
+python3 -B -m unittest -v tests.services.test_install tests.services.test_bench_scan tests.services.test_wire_stop tests.services.test_bench_interlocks tests.services.test_live_access
 node --test tests/web/test_live_panel.cjs
 ```
 
-`tests.test_install` deckt V1-Validierung, vier Vorschauwerte, RAM-Stand und Ticket,
+`tests.services.test_install` deckt V1-Validierung, vier Vorschauwerte, RAM-Stand und Ticket,
 STOP-Konflikte und den separaten Start mit In-Memory-Handlern ab. `tests/web/test_live_panel.cjs`
 prüft unter anderem Rollen, Vorschau, Übernahme und Start im simulierten Browser.
 Dafür weder einen echten Dienst starten noch TLS, Schlüssel, Loopback oder Geräte
 verwenden.
 
-`tests.test_bench_scan` führt Diagnose, Start mit Ticket und Bestätigung, Ruhelage,
+`tests.services.test_bench_scan` führt Diagnose, Start mit Ticket und Bestätigung, Ruhelage,
 zyklische `Runtime.scan()`-Aufrufe und STOP bzw. Fehler bis zur Nullphase mit
 kontrollierter Uhr und Transportdouble aus. Abgedeckt sind auch fehlende
 Watchdog-Bestätigung, verlorener und ausbleibender Kontakt, verspätete
 Zyklen, kombinierte Abschlussfehler und eine neue Dienstinstanz mit
 derselben Sperrdatei. Nach dem Neustart müssen ein gesetzter Hilfskontakt
 oder Schalter den Reset verhindern. Erst nach geprüfter Ruhelage, neuer
-Übernahme und gesondertem Start wird wieder gerechnet. `tests.test_wire_stop` prüft separat die
+Übernahme und gesondertem Start wird wieder gerechnet. `tests.services.test_wire_stop` prüft separat die
 Grenze am simulierten Schreibaufruf: STOP in der Berechnung oder Serialisierung,
 Fristablauf vor dem Senden und STOP in einem bereits begonnenen Schreibaufruf.
-`tests/test_bench_interlocks.py` prüft mit Testdoubles unter anderem STOP und das
+`tests/services/test_bench_interlocks.py` prüft mit Testdoubles unter anderem STOP und das
 Schließen des Dienstes während des Resets sowie die Schaltsperre beim Neustart.
-`tests/test_live_access.py` prüft die Live-Zugriffsregeln mit In-Memory-Handlern,
+`tests/services/test_live_access.py` prüft die Live-Zugriffsregeln mit In-Memory-Handlern,
 ohne echten HTTPS-Listener oder TLS-Verbindung.
 Die Prüfungen liefern weder Messwerte vom Bus noch eine Freigabe für echte Bedienung.
 
 ### Socketfreie Statusprüfungen
 
-- `python3 -B -m unittest tests.test_program_status` prüft mit Fake-Uhr und In-Memory-Handler
+- `python3 -B -m unittest tests.monitoring.test_program_status` prüft mit Fake-Uhr und In-Memory-Handler
   u. a. Abrundung und Begrenzung von `wait_ms`, seine Position im JSON, `0` beim
   direkten GET und bei ausbleibendem Warten, das Aufwecken bei Stopp und Laufende
   sowie die Entwertung nach einem Teilwarte-Timeout ohne Wecksignal.

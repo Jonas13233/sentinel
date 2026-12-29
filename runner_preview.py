@@ -4,8 +4,8 @@ import json
 import sys
 
 import dp_runner as dp
-from bench_transfer import render_expression
-from project_store import build_runtime, parse_project_json, validate_project
+from sentinel.projects.bench_transfer import render_expression
+from sentinel.projects.project_store import build_runtime, parse_project_json, validate_project
 from runtime import _evaluate
 
 

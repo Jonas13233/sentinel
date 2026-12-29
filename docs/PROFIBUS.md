@@ -55,7 +55,7 @@ Herstellerunterlagen, einer GSD oder einer Geräteerkennung:
 Die Bitbereiche bezeichnen das Datenabbild, nicht physische Klemmen. Die
 Sollausgänge sind keine Messwerte. Das Profil ist nicht mit dem getrennten
 Live-Prüfstand gleichzusetzen: Dort sind [Master `0` und Stationen `2`
-(`0x0017`) und `3` (`0x0015`)](../live_wire.py#L13-L15) festgelegt. Eine
+(`0x0017`) und `3` (`0x0015`)](../sentinel/profibus/live_wire.py#L13-L15) festgelegt. Eine
 Übereinstimmung einzelner Werte ist kein Nachweis der Eignung oder Freigabe.
 
 Der Simulator kann diese Quellwerte als [separaten Offline-Busentwurf V2](BUSPLAN.md#festes-runner-profil-als-eigenen-plan-anlegen)
@@ -129,7 +129,7 @@ Bei einem Abbruch kann die Antwort ganz ausbleiben. Es gibt keinen
 automatischen Ersatzscan. Auch ein bestätigter STOP betrifft nur den
 jeweiligen Prüfkern, weder die laufende Simulation noch physische Stationen.
 
-Offline-Test ohne Listener: `python3 -B -m unittest tests.test_runner_preview_service`.
+Offline-Test ohne Listener: `python3 -B -m unittest tests.services.test_runner_preview_service`.
 
 ### Kanalbelegung im ST prüfen
 
@@ -216,7 +216,7 @@ Bei `S7:0100` wird die ganze Runde abgelehnt, nicht mit Nullen ergänzt.
 | 23 (`0x0017`) | `21 11` | 2 Byte, I0–I15 | 2 Byte, Q0–Q15 | `00 00` |
 | 21 (`0x0015`) | `00 13` | 4 Byte, I0–I31 | keine | leer, **nicht** `00 00` |
 
-Grundlage sind die Formate in [live_wire.py](../live_wire.py), dort
+Grundlage sind die Formate in [sentinel/profibus/live_wire.py](../sentinel/profibus/live_wire.py), dort
 `_IDS`, `_CFG` und `Wire._io`. Der feste Live-Pfad verwendet nur das erste
 Antwortbyte. Die Offline-Prüfung dekodiert alle Bytes (Little Endian).
 Weder die Identnummer noch der Anschluss wird aus der Adresse abgeleitet.
@@ -1122,7 +1122,7 @@ Ohne den optionalen Vordergrunddienst gibt es während des Versuchs
 keine Befehlseingabe, Abbruch über Ctrl+C.
 Das erfolgreiche Ergebnis nennt ID und Dateihash. Die ID ist kein
 Berechtigungsnachweis. Nur ein vertrauenswürdiger lokaler Bediener;
-kein Netzwerkzugang. `tests/test_profile_console.py` prüft Dateitausch,
+kein Netzwerkzugang. `tests/projects/test_profile_console.py` prüft Dateitausch,
 veraltete IDs, Dialogabbruch und Nullanforderungen am Speichertransport.
 
 ### KOP und FUP mit dem RAM-Ziel vergleichen
@@ -1321,7 +1321,7 @@ nicht die im Paket enthaltenen Quellen. `paket-pruefen`,
 `project_versions.py --mischpaket` bleiben ausschließlich für V2. Keine der Prüfsummen
 authentifiziert Absender oder Bediener.
 
-Offline-Prüfung: `python3 -B -m unittest tests.test_graph_package tests.test_graph_comparison tests.test_profile_package tests.test_shadow_service`.
+Offline-Prüfung: `python3 -B -m unittest tests.projects.test_graph_package tests.projects.test_graph_comparison tests.projects.test_profile_package tests.profibus.test_shadow_service`.
 Für die optionalen nativen Fälle vorher die [Bibliothek bauen](RUST.md).
 
 ### Scanprüfung vor der RAM-Übernahme
@@ -1350,7 +1350,7 @@ Es gibt keinen automatischen Ersatzscan. Diese Prüfung bestätigt weder
 physische Ausgänge noch einen laufenden Busbetrieb.
 
 Offline-Nachweis nach lokalem [Rust-Bau](RUST.md):
-`python3 -B -m unittest tests.test_graph_package tests.test_profile_package tests.test_scan_core tests.test_dp_profile tests.test_runner_preview_service`.
+`python3 -B -m unittest tests.projects.test_graph_package tests.projects.test_profile_package tests.core.test_scan_core tests.profibus.test_dp_profile tests.services.test_runner_preview_service`.
 
 ### Grafikrevision aus Projekt und Kanaldatei erzeugen
 
@@ -1416,7 +1416,7 @@ prüfen. Die Datei kann schon vorhanden sein. Nicht blind wiederholen.
 Zum Weiterschreiben eines Archivs dient weiterhin
 [`project_versions.py`](PROJEKTVERSIONEN.md#kop--und-fup-pakete-gemeinsam-sichern).
 
-Offline prüfen: `python3 -B -m unittest tests.test_graph_export tests.test_graph_revision tests.test_graph_versions`.
+Offline prüfen: `python3 -B -m unittest tests.projects.test_graph_export tests.projects.test_graph_revision tests.projects.test_graph_versions`.
 
 ### Eine Grafikrevision über den Projektkanal empfangen
 
@@ -1471,7 +1471,7 @@ der Übernahmebestätigung nimmt die Konsole den RAM-Wechsel zurück und
 beendet die Sitzung. Auch ein bereits sichtbarer Teil der Antwort ist
 dann zu verwerfen. Ein Sitzungsende verwirft den gesamten flüchtigen Stand.
 
-Offline-Prüfung: `python3 -B -m unittest tests.test_graph_transfer tests.test_profile_transfer`
+Offline-Prüfung: `python3 -B -m unittest tests.projects.test_graph_transfer tests.projects.test_profile_transfer`
 nach dem Senderbau, für alle nativen Fälle zusätzlich die Scanbibliothek bauen.
 
 ### Eine Grafikrevision direkt in STOP übernehmen
@@ -1526,7 +1526,7 @@ ursprünglicher Name `0001.sentinel-rev` bis `0256.sentinel-rev`, höchstens
 RAM-Wechsel sind nicht atomar. Prüfsummen bestätigen keine Herkunft.
 Keine automatische Übertragung, kein Start, keine Gerätefreigabe.
 
-Offline-Prüfung: `python3 -B -m unittest tests.test_graph_revision tests.test_graph_package tests.test_graph_versions tests.test_profile_revision`.
+Offline-Prüfung: `python3 -B -m unittest tests.projects.test_graph_revision tests.projects.test_graph_package tests.projects.test_graph_versions tests.projects.test_profile_revision`.
 Für die optionalen nativen Fälle vorher die [Bibliothek bauen](RUST.md).
 
 ### Grafikpaket im Engineering vergleichen
@@ -1574,7 +1574,7 @@ Keine Serveranfrage für diesen Vergleich, keine Übernahme oder
 Startfreigabe. Die Kopie kann veraltet sein oder von Dritten erstellt
 werden. Sie belegt weder Herkunft noch aktuellen RAM- oder Anlagenzustand.
 
-Offline-Prüfung: `python3 -B -m unittest tests.test_graph_package` und
+Offline-Prüfung: `python3 -B -m unittest tests.projects.test_graph_package` und
 `node --test --test-name-pattern=Grafikpaket tests/web/engineering-ui.test.cjs`.
 
 ### V2-Paket in der STOP-Konsole
@@ -1645,7 +1645,7 @@ ist kein Paketvergleich möglich. Weder Prüfsumme noch RAM-ID authentifizieren
 einen Bediener oder erteilen eine Freigabe. Die Grenzen des getrennten
 Nullversuchs bleiben unverändert.
 
-Offline-Nachweis: `python3 -B -m unittest tests.test_profile_package tests.test_shadow_service`
+Offline-Nachweis: `python3 -B -m unittest tests.projects.test_profile_package tests.profibus.test_shadow_service`
 mit Testordnern und künstlichem Transport. Der native Vergleich der
 32 Symbolpaare benötigt die [lokal gebaute Bibliothek](RUST.md); kleine
 Programme können trotz `--rust-scan` den Python-Kern verwenden. Übersetzung,
@@ -1714,7 +1714,7 @@ sie bearbeitet während des einmaligen Empfangs keine weiteren Befehle.
 Kein RUN, kein `nulllauf`, kein Anschluss an eine aktive Sitzung.
 
 Offline-Prüfung nach dem Senderbau:
-`python3 -B -m unittest tests.test_profile_transfer`.
+`python3 -B -m unittest tests.projects.test_profile_transfer`.
 
 ### Eine V2-Paketrevision direkt in STOP übernehmen
 
@@ -1775,7 +1775,7 @@ bearbeiten: Letzte Lesung und RAM-Wechsel sind nicht atomar. Prüfsummen
 belegen weder Herkunft noch Aktualität. Keine Netzwerkübertragung, kein
 automatischer Start, kein Gerätezugriff.
 
-Offline-Prüfung: `python3 -B -m unittest tests.test_profile_revision tests.test_package_versions tests.test_profile_package tests.test_shadow_service`
+Offline-Prüfung: `python3 -B -m unittest tests.projects.test_profile_revision tests.projects.test_package_versions tests.projects.test_profile_package tests.profibus.test_shadow_service`
 (nativer Speicherbusfall mit [lokalem Rust-Bau](RUST.md)).
 
 ### V2-Paket im Browser vergleichen
@@ -1825,7 +1825,7 @@ LF oder CRLF ist zulässig. Die Kopie kann veraltet sein. Vor einer Entscheidung
 die RAM-ID erneut mit der Konsole abgleichen. Keine Startfreigabe und kein
 Nachweis für Buszustand oder Verdrahtung.
 
-Offline-Tests: `python3 -B -m unittest tests.test_profile_package` und
+Offline-Tests: `python3 -B -m unittest tests.projects.test_profile_package` und
 `node --test --test-name-pattern=V2-Paket tests/web/dp-profile.test.cjs`.
 
 ### Entwurf vor dem Start mit dem RAM-Stand vergleichen
@@ -1972,7 +1972,7 @@ und vertrauenswürdig sein. Der Beispielplan ist kein realer Gerätebefund.
    Keine automatische Wiederholung. Kurzquittungen tragen keine Adresse,
    DX-Antworten keine Transaktions-ID. Verzögerte Duplikate, reale Watchdog-
    Wirkung, Leitungszeiten und tatsächliche Gerätekompatibilität sind nicht
-   belegt. `tests/test_dp_shadow.py` nutzt ausschließlich künstliche Frames und
+   belegt. `tests/profibus/test_dp_shadow.py` nutzt ausschließlich künstliche Frames und
    Speichertransport, keinen realen Codec oder Bus.
 
 ### Kern-STOP vor Bericht und Entsperrung
@@ -2006,7 +2006,7 @@ Wenn der Fehler erst beim oder nach dem Schreiben auffällt, kann der
 Bericht schon sichtbar sein. **Bericht verwerfen und vor Ort prüfen.**
 Prüfung, Ausgabe und Entfernen der Sperre sind keine atomare Operation.
 
-Offline prüfen: `python3 -B -m unittest tests.test_shadow_stop`. Im Beispiel
+Offline prüfen: `python3 -B -m unittest tests.profibus.test_shadow_stop`. Im Beispiel
 mit einer Rechenrunde hält der Kern vor STOP die Sollwerte 32768 und 1.
 Bei allen sechs anschließenden Stationsanfragen stehen die Sollwörter
 auf 0. Die Anfragen enthalten wie vorher nur Nullausgänge. Ein absichtlich
@@ -2062,7 +2062,7 @@ Sperrordner. Sie schützt nicht vor anderen Programmen, Rechnern,
 getrennten Dateisystemen oder manuellen Änderungen. Kein Ersatz für
 Masterexklusivität, Gerätewatchdog oder unabhängige Abschaltung.
 Für die Ausgabe ein beschreibbares, blockierendes Terminal benutzen.
-`console_output.py` prüft bei ungepuffertem Python (`-u`) die Anzahl
+`sentinel/services/console_output.py` prüft bei ungepuffertem Python (`-u`) die Anzahl
 geschriebener Bytes, sonst die Zeichenanzahl und jeweils `flush()`.
 Das bestätigt weder die Anzeige noch das Lesen durch einen Menschen.
 Bei einem Ausgabefehler liefert `main()` normalerweise 1. Entscheidend
@@ -2071,7 +2071,7 @@ zu schreiben versuchen und stattdessen z. B. Exitcode 120 liefern.
 Während der Berichtsausgabe gelten wieder die vor dem Versuch gesetzten
 Signalhandler. Prozessabbruch kann jede weitere Ausgabe verhindern.
 
-Offline prüfen: `python3 -B -m unittest tests.test_shadow_lock tests.test_shadow_service`.
+Offline prüfen: `python3 -B -m unittest tests.profibus.test_shadow_lock tests.profibus.test_shadow_service`.
 Die Tests verwenden temporäre Ordner, Kindprozessabbruch, Terminaldoppel
 und Speicherbus. Kein Nachweis für Stromausfall oder das Dateisystem des Pi.
 
@@ -2160,10 +2160,10 @@ begonnene Systemaufrufe können verzögern. STOP unterbindet keine
 Abschluss-Nullrunden. Weder Prozessverlust noch ein unbedienbares Terminal
 ersetzen eine unabhängige Abschaltung. Kein Hintergrundbetrieb, kein
 automatischer Wiederanlauf und keine neue Fernsteuerung oder Rollenprüfung.
-`tests/test_shadow_service.py` verwendet Testterminals, eine lokale anonyme Pipe
+`tests/profibus/test_shadow_service.py` verwendet Testterminals, eine lokale anonyme Pipe
 und Speichertransport – kein reales Terminal, Gerät oder PROFIBUS-Netz.
 
-Offline-Nachweis: `python3 -B -m unittest tests.test_shadow_service.ServiceInput`.
+Offline-Nachweis: `python3 -B -m unittest tests.profibus.test_shadow_service.ServiceInput`.
 Bei einer anonymen Pipe mit nachgebildeten Terminalmerkmalen konnte der
 frühere Textleser ein direkt nach der Bestätigung folgendes `stop`
 vorab lesen. Der Dienst sah es nicht und meldete nach 18 Nulltransfers
@@ -2209,7 +2209,7 @@ neue Frist hinzu. Hängen der Prozess, die Bedienung oder die Ausgabe,
 können Erkennung, Warnung oder Abschluss ausbleiben. Bei Unklarheit
 unabhängig abschalten und vor Ort prüfen.
 
-Offline-Nachweis: `python3 -B -m unittest tests.test_shadow_watch tests.test_shadow_service`.
+Offline-Nachweis: `python3 -B -m unittest tests.profibus.test_shadow_watch tests.profibus.test_shadow_service`.
 Bei einem Halt vor dem zehnten Datenaustausch fordert der Dienst schon
 vor der Rückkehr des Arbeiters STOP an. Nach der Rückkehr folgen im
 eindeutigen Dreistationen-Test nur noch die sechs Abschlussanforderungen
@@ -2239,8 +2239,8 @@ import os, select, subprocess, sys
 from pathlib import Path
 from time import monotonic_ns
 from dp_profile import ProfileScan
-from project_store import canonical_json
-from shadow_service import Progress
+from sentinel.projects.project_store import canonical_json
+from sentinel.profibus.shadow_service import Progress
 from shadow_status import Publisher
 
 path = Path("examples/mischprofil.shadow.json")
@@ -2273,7 +2273,7 @@ Erwartet: `1/4`, `2/4` und `3/4 Scans · Datei gleich · Plan und ST gleich`,
 zuletzt `Standkanal beendet · kein aktueller Stand bestätigt.` Der
 Leser muss rechtzeitig laufen: verpasst er das 300-ms-Fenster, ist eine
 fehlende Ausgabe richtig. Weitere Offline-Prüfungen:
-`python3 -B -m unittest -v tests.test_shadow_status tests.test_shadow_service`.
+`python3 -B -m unittest -v tests.monitoring.test_shadow_status tests.profibus.test_shadow_service`.
 Der optionale native Paketfall benötigt die [lokale Bibliothek](RUST.md#bauen-und-prüfen).
 
 **Anschluss für eine separat freigegebene Versuchsumgebung:**
@@ -2427,7 +2427,7 @@ bleibt bestehen. Bei ungeklärtem Prozessende vor Ort prüfen.
 **Ohne Netzwerk und Bus prüfen:**
 
 ```sh
-python3 -B -m unittest -v tests.test_shadow_engineering tests.test_shadow_status_api tests.test_shadow_status tests.test_shadow_service
+python3 -B -m unittest -v tests.services.test_shadow_engineering tests.monitoring.test_shadow_status_api tests.monitoring.test_shadow_status tests.profibus.test_shadow_service
 node --test --test-name-pattern='Standansicht:' tests/web/dp-profile.test.cjs
 ```
 
@@ -2514,10 +2514,10 @@ des getrennten Dienstes. Dessen Abschluss und Sperre separat prüfen.
 **Offline prüfen** ohne Listener oder Geräte:
 
 ```sh
-python3 -B -m unittest -v tests.test_shadow_status_api tests.test_shadow_status tests.test_shadow_service
+python3 -B -m unittest -v tests.monitoring.test_shadow_status_api tests.monitoring.test_shadow_status tests.profibus.test_shadow_service
 ```
 
-`tests/test_shadow_status_api.py` verwendet anonyme Pipes, Speicherbus und
+`tests/monitoring/test_shadow_status_api.py` verwendet anonyme Pipes, Speicherbus und
 HTTP-Handler mit Bytepuffern. Der optionale native Paketfall benötigt
 die lokal gebaute Bibliothek. Kein Nachweis einer realen HTTP-Verbindung.
 
@@ -2620,7 +2620,7 @@ Messreihe verwerfen. Vor Ort unabhängig abschalten und prüfen.
 Das Protokoll liegt nur für diesen Aufruf im RAM (maximal 16 Einträge,
 Überlauf wird angezeigt). Keine Hintergrunddatei, kein Online-Status,
 keine Garantie einer Ausgabe bei Prozessabbruch oder Terminalverlust.
-`tests/test_dp_shadow.py` und `tests/test_profile_console.py` prüfen unter anderem
+`tests/profibus/test_dp_shadow.py` und `tests/projects/test_profile_console.py` prüfen unter anderem
 Doppelfehler, Teilbereitschaft und eine rückwärts springende Wanduhr.
 
 ### Entwurf mit abgeschlossenem Lauf vergleichen
@@ -2702,7 +2702,7 @@ Flush fehlschlägt, kann eine rechnerisch passende Zeile sichtbar sein.
 Bei Fehler nach Entfernen des Sperreintrags kann die Sperre bereits
 fehlen. Vor Ort prüfen, nicht automatisch erneut starten.
 
-Tests ohne Bus: `python3 -B -m unittest tests.test_round_checksum tests.test_profile_replay tests.test_graph_replay`.
+Tests ohne Bus: `python3 -B -m unittest tests.monitoring.test_round_checksum tests.projects.test_profile_replay tests.projects.test_graph_replay`.
 
 ## Signalverlauf im Mischprofil
 
@@ -2890,7 +2890,7 @@ aller Stationen. Eine 1 ist ein Prüfhinweis, keine Fehlerursache. Durchgehend
 Live-Überwachung, keine Schaltfreigabe und kein Ersatz für die
 Rückmeldeüberwachung des Prüfstands.
 
-Offline-Tests: `python3 -B -m unittest tests.test_replay_feedback tests.test_profile_replay tests.test_graph_replay tests.test_round_checksum`.
+Offline-Tests: `python3 -B -m unittest tests.monitoring.test_replay_feedback tests.projects.test_profile_replay tests.projects.test_graph_replay tests.monitoring.test_round_checksum`.
 
 ### Signalfolgen eines Grafikpakets nachrechnen
 
@@ -3082,7 +3082,7 @@ direkte Treiberaufrufe werden nicht gesperrt. Live- und Mischprofil haben
 eigene Schutzpfade. Die Sperre ersetzt weder Masterexklusivität noch
 Gerätewatchdog oder unabhängige Abschaltung.
 
-Offline: `python3 -B -m unittest -v tests.test_runner_restart tests.test_runner_shutdown tests.test_shadow_lock`.
+Offline: `python3 -B -m unittest -v tests.profibus.test_runner_restart tests.profibus.test_runner_shutdown tests.profibus.test_shadow_lock`.
 Temporäre Ordner, Kindprozesse, kontrollierte Zeit und Speicherbus;
 kein Nachweis für Stromausfall, die Pi-Installation oder elektrische Wirkung.
 
@@ -3122,7 +3122,7 @@ richtigen Adapter, die Verdrahtung oder die Erlaubnis zum Schalten.
   vorausgesetzt. Keine Absicherung gegen Änderungen vor der Auflösung
   oder Garantie für die physische Geräteidentität.
 
-Offline-Nachweis: `python3 -B -m unittest tests.test_runner_target` mit
+Offline-Nachweis: `python3 -B -m unittest tests.profibus.test_runner_target` mit
 temporären Dateien, kontrollierter Uhr und Speicherbus. Für den
 optionalen Rust-Test den [Scankern](RUST.md) vorher lokal bauen.
 
@@ -3301,7 +3301,7 @@ steht dort „Noch kein Startabstand.“ statt eines erfundenen Nullwerts.
   neuen Antwort). Beide Extremwerte müssen zur Spanne und zur Anzahl
   passen. Widersprüche verwerfen die Meldung, nicht nur den Mittelwert.
 
-Offline nachprüfen: `python3 -B -m unittest tests.test_hardware_report tests.test_runner_shadow`
+Offline nachprüfen: `python3 -B -m unittest tests.profibus.test_hardware_report tests.profibus.test_runner_shadow`
 und `node --test --test-name-pattern=DP-Meldung tests/web/engineering-ui.test.cjs`.
 Die Tests brauchen weder einen Adapter noch einen laufenden Server.
 
@@ -3374,7 +3374,7 @@ belegt nicht, dass die Datei unverändert ist.
    kann die letzte Meldung fehlen oder noch der vorherige Stand sichtbar
    sein. Bei unklarem Ausgang unabhängig abschalten und vor Ort prüfen.
 
-Offline-Nachweis: `python3 -B -m unittest -v tests.test_runner_shutdown`.
+Offline-Nachweis: `python3 -B -m unittest -v tests.profibus.test_runner_shutdown`.
 Die Tests verwenden eine kontrollierte Uhr, Speichertransport und temporäre
 Statusdateien. Der Vergleich mit dem nativen Prüfbetrieb benötigt die
 [lokal gebaute Bibliothek](RUST.md#bauen-und-prüfen).
@@ -3389,13 +3389,13 @@ Scanfehler. Sie starten nicht die CLI und brauchen keine Zusatzpakete:
 
 ```sh
 python3 -B -m unittest -v \
-  tests.test_dp_runner.RunnerTest.test_scan_waits_for_a_complete_new_round_and_uses_latest_repeats \
-  tests.test_dp_runner.RunnerTest.test_scan_finishing_at_or_after_run_deadline_sends_no_more_live_frames \
-  tests.test_dp_runner.RunnerTest.test_scan_exception_after_active_output_goes_straight_to_null
+  tests.profibus.test_dp_runner.RunnerTest.test_scan_waits_for_a_complete_new_round_and_uses_latest_repeats \
+  tests.profibus.test_dp_runner.RunnerTest.test_scan_finishing_at_or_after_run_deadline_sends_no_more_live_frames \
+  tests.profibus.test_dp_runner.RunnerTest.test_scan_exception_after_active_output_goes_straight_to_null
 ```
 
 Mit bereits installiertem pyprofibus 1.13 und pySerial prüft
-`python3 -B -m unittest -v tests.test_dp_integration` zusätzlich DPM1 mit zwei
+`python3 -B -m unittest -v tests.profibus.test_dp_integration` zusätzlich DPM1 mit zwei
 virtuellen ET 200L auf einer emulierten seriellen Leitung. Ohne die
 Bibliotheken wird dieser Test übersprungen; er belegt keinen physischen Bus.
 

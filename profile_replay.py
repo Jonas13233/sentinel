@@ -6,9 +6,9 @@ import re
 import sys
 from typing import NamedTuple, Optional
 
-from console_output import check_output, write_line
+from sentinel.services.console_output import check_output, write_line
 from dp_profile import MAX_BYTES, Plan, ProfileScan
-from project_store import parse_project_json
+from sentinel.projects.project_store import parse_project_json
 from project_versions import read_regular_file
 from runner_service import canonical_json
 from runtime import ScanError
@@ -413,11 +413,11 @@ def main(argv=None):
     try:
         history = read_regular_file(args.verlauf, MAX_BYTES)
         if args.language:
-            from profile_console import _graph_directory, _read_package
+            from sentinel.projects.profile_console import _graph_directory, _read_package
             files = _read_package(_graph_directory(args.profil), args.language)
             backend = None
             if args.rust_scan:
-                from rust_scan import RustScan
+                from sentinel.native.rust_scan import RustScan
                 backend = RustScan()
             result, signals = replay_graph(args.language, files, history, rust_backend=backend,
                                            require_checksum=args.runden_pruefsumme, feedback=feedback)

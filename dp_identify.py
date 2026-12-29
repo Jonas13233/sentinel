@@ -9,11 +9,11 @@ import signal
 import sys
 from typing import NamedTuple
 
-from console_output import check_output, write_line
-from dp_diagnosis import MixedDiagnosticLink, RustDiagnosis, standard
+from sentinel.services.console_output import check_output, write_line
+from sentinel.profibus.dp_diagnosis import MixedDiagnosticLink, RustDiagnosis, standard
 from dp_profile import MAX_BYTES, ProfileScan
-from live_wire import _pinned_port, _Stop, WireError
-from project_store import parse_project_json
+from sentinel.profibus.live_wire import _pinned_port, _Stop, WireError
+from sentinel.projects.project_store import parse_project_json
 from project_versions import read_regular_file
 from runner_service import canonical_json
 
@@ -213,12 +213,12 @@ def main(argv=None):
         raw = read_regular_file(args.profile, MAX_BYTES)
         fdl = None
         if args.rust_fdl and args.dpdiag is None:
-            from rust_fdl import RustFDL
+            from sentinel.native.rust_fdl import RustFDL
             fdl = RustFDL()
             print("Rust-FDL-Prüfung geladen.")
         diag_request = None
         if args.rust_diag_request:
-            from rust_fdl import RustDiagRequest
+            from sentinel.native.rust_fdl import RustDiagRequest
             diag_request = RustDiagRequest()
             emit("Rust-Prüfung der Diagnoseanforderungen geladen.")
         check = RustDiagnosis() if args.rust_diagnosis else None
@@ -246,7 +246,7 @@ def main(argv=None):
             parser.error("Die aktive Diagnose benötigt eine lokale Terminalbestätigung.")
         recording = None
         if args.dpdiag is not None:
-            from dp_recording import Recording
+            from sentinel.profibus.dp_recording import Recording
             recording = Recording(args.dpdiag[0])
             emit(f"Aufzeichnung mit Rust-FDL und Blockprüfung: {str(recording.path)!r}")
             emit("Export auch bei Timeout oder Typabweichung. Nicht unterstützte Diagnoseblöcke oder")

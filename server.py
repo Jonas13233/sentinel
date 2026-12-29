@@ -16,22 +16,22 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from uuid import uuid4
 
-from alarm_store import AlarmStore, CAPACITY as ALARM_CAPACITY
-from bench_transfer import inspect_project, prepare_transfer
+from sentinel.monitoring.alarm_store import AlarmStore, CAPACITY as ALARM_CAPACITY
+from sentinel.projects.bench_transfer import inspect_project, prepare_transfer
 from dp_profile import channel_usage, check_request as check_profile
-from event_store import EventStore
-from hardware_report import read_hardware_report
-from modbus_read import ModbusReader, reply as modbus_reply, report_to_stderr
-from mqtt_publish import MqttPublisher, telemetry_packet
-from opcua_read import OpcUaReader
+from sentinel.monitoring.event_store import EventStore
+from sentinel.profibus.hardware_report import read_hardware_report
+from sentinel.protocols.modbus_read import ModbusReader, reply as modbus_reply, report_to_stderr
+from sentinel.protocols.mqtt_publish import MqttPublisher, telemetry_packet
+from sentinel.protocols.opcua_read import OpcUaReader
 from profile_map import preview_request as preview_profile_map, probe_request as probe_profile_map
-from project_store import (build_runtime, load_project, parse_project_json, project_of,
-                           save_project, validate_project)
-from retain_store import RetainError, restore_checkpoint, save_checkpoint
+from sentinel.projects.project_store import (build_runtime, load_project, parse_project_json, project_of,
+                                             save_project, validate_project)
+from sentinel.projects.retain_store import RetainError, restore_checkpoint, save_checkpoint
 from runner_preview import preview as preview_runner
 from runtime import ValidationError
-from st_library import preview_library
-from trace_store import TraceStore
+from sentinel.languages.st_library import preview_library
+from sentinel.monitoring.trace_store import TraceStore
 
 
 ROOT = Path(__file__).parent / "web"
@@ -1671,7 +1671,7 @@ def main(argv=None):
     codec = modbus_reply
     if args.rust_modbus:
         try:
-            from rust_modbus import RustModbus
+            from sentinel.native.rust_modbus import RustModbus
             codec = RustModbus()
         except (ImportError, ValueError) as exc:
             parser.exit(1, f"SENTINEL Simulator: Modbus-Codec nicht geladen: {exc}\n")
@@ -1679,7 +1679,7 @@ def main(argv=None):
     mqtt_encode = telemetry_packet
     if args.rust_mqtt:
         try:
-            from rust_mqtt import RustMqtt
+            from sentinel.native.rust_mqtt import RustMqtt
             mqtt_encode = RustMqtt()
         except (ImportError, ValueError) as exc:
             parser.exit(1, f"SENTINEL Simulator: MQTT-Codec nicht geladen: {exc}\n")
@@ -1687,7 +1687,7 @@ def main(argv=None):
     trace_encoder = None
     if args.rust_trace:
         try:
-            from rust_trace import RustTrace
+            from sentinel.native.rust_trace import RustTrace
             trace_encoder = RustTrace()
         except (ImportError, ValueError) as exc:
             parser.exit(1, f"SENTINEL Simulator: Trace-Codec nicht geladen: {exc}\n")
@@ -1695,7 +1695,7 @@ def main(argv=None):
     kop_encoder = None
     if args.rust_kop_flow:
         try:
-            from rust_kop_flow import RustKopFlow
+            from sentinel.native.rust_kop_flow import RustKopFlow
             kop_encoder = RustKopFlow()
         except (ImportError, ValueError) as exc:
             parser.exit(1, f"SENTINEL Simulator: KOP-Encoder nicht geladen: {exc}\n")
@@ -1703,7 +1703,7 @@ def main(argv=None):
     rust_backend = None
     if args.rust_scan:
         try:
-            from rust_scan import RustScan
+            from sentinel.native.rust_scan import RustScan
             rust_backend = RustScan()
         except (ImportError, ValueError) as exc:
             parser.exit(1, f"SENTINEL Simulator: Rust-Kern nicht geladen: {exc}\n")

@@ -6,10 +6,10 @@ from time import perf_counter_ns
 from types import SimpleNamespace
 from unittest import TestCase
 
-from opcua_read import OpcUaReader
+from sentinel.protocols.opcua_read import OpcUaReader
 from runtime import Runtime
 from server import _opcua_callbacks
-from tests.test_opcua_read import PORT, UA, Scenario, good, run_immediately
+from tests.protocols.test_opcua_read import PORT, UA, Scenario, good, run_immediately
 
 
 def measure(size):

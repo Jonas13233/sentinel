@@ -81,12 +81,12 @@ Loopback ist keine Benutzeranmeldung oder Rollenprüfung: Andere lokale Prozesse
 
 ## Offline-Prüfung und SDK-Quellen
 
-Gezielt ausführen: `python3 -B -m unittest tests.test_opcua_read tests.test_opcua_service`. Die Tests prüfen Knoten, Status-/Snapshot-Verhalten und Simulator-Einbindung mit In-Memory-Doubles, ohne echtes SDK, Sockets, Listener oder Eventloop. Die SDK-Doubles prüfen nur die Aufrufregeln des Adapters. Sie weisen weder eine tatsächliche Verweigerung von Client-Schreibzugriffen noch die Normalisierung auf eine OPC-UA-`Null`-Variante bei schlechtem Status durch das echte SDK noch den Betrieb oder das Herunterfahren eines echten Listeners nach. Das ersetzt keine Interoperabilitätsprüfung. Der vollständige Projekt-Testlauf ist dafür kein Ersatz als Offline-Prüfung: Er kann echte lokale Listener starten.
+Gezielt ausführen: `python3 -B -m unittest tests.protocols.test_opcua_read tests.protocols.test_opcua_service`. Die Tests prüfen Knoten, Status-/Snapshot-Verhalten und Simulator-Einbindung mit In-Memory-Doubles, ohne echtes SDK, Sockets, Listener oder Eventloop. Die SDK-Doubles prüfen nur die Aufrufregeln des Adapters. Sie weisen weder eine tatsächliche Verweigerung von Client-Schreibzugriffen noch die Normalisierung auf eine OPC-UA-`Null`-Variante bei schlechtem Status durch das echte SDK noch den Betrieb oder das Herunterfahren eines echten Listeners nach. Das ersetzt keine Interoperabilitätsprüfung. Der vollständige Projekt-Testlauf ist dafür kein Ersatz als Offline-Prüfung: Er kann echte lokale Listener starten.
 
-Zusatzprüfung ohne SDK: `tests/test_opcua_service.py` unterbricht einen
+Zusatzprüfung ohne SDK: `tests/protocols/test_opcua_service.py` unterbricht einen
 Schreibaufruf an jeder der vier Positionen von zwei Stationen. Es prüft
 STOP, STOP/RUN, Fehler-STOP, Projektwechsel, eine normale Eingangsänderung
-und das Beenden des Adapters. `tests/test_opcua_read.py` prüft unter anderem die
+und das Beenden des Adapters. `tests/protocols/test_opcua_read.py` prüft unter anderem die
 letzte Übergabe bei 250 Knoten und einen Fehler beim Ungültigsetzen.
 
 ### Aufwand der Einzelprüfungen
@@ -100,9 +100,11 @@ Schreibaufrufe einschließlich der Prüfungen im Doppel. Keine Wartezeit,
 kein Serverstart, kein SPS-Scan und kein Transport im Messfenster.
 Anzahl und Endwerte werden je Block außerhalb des Zeitfensters geprüft.
 
-Vergleich in zwei separaten Kopien, einmal mit `server.py` und
-`opcua_read.py` aus `c4ad29e`, einmal mit der neuen Fassung, sonst
-gleiche Dateien. Lokale Mediane in µs, Python 3.14.10, x86-64, CPU 3:
+Historischer Vergleich in zwei separaten Kopien von `dfe1d25`, einmal mit
+`server.py` und `opcua_read.py` aus `c4ad29e`, sonst gleiche Dateien.
+Damals lagen alle Module im Hauptverzeichnis: `bench_opcua_read.py`
+statt `-m benchmarks.bench_opcua_read` verwenden.
+Lokale Mediane in µs, Python 3.14.10, x86-64, CPU 3:
 
 | Stationen | Knoten | Vorher | Mit Einzelprüfungen |
 |---:|---:|---:|---:|

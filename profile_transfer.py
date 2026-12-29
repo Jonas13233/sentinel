@@ -11,8 +11,8 @@ import subprocess
 import sys
 from time import monotonic_ns
 
-from console_output import check_output, write_line
-from profile_console import select_profile
+from sentinel.services.console_output import check_output, write_line
+from sentinel.projects.profile_console import select_profile
 from project_versions import PackageRevision, _MAX_CONTAINER, _directory, open_regular_file
 
 
@@ -112,7 +112,7 @@ def main(argv=None):
         check_output(sys.stdout)
         backend = None
         if args.rust_scan:
-            from rust_scan import RustScan
+            from sentinel.native.rust_scan import RustScan
             try:
                 backend = RustScan()
             except ValueError as exc:

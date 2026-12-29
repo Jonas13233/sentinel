@@ -97,7 +97,7 @@ der Eingangstaster **Startsignal** vorhanden sein. Das Zurückholen setzt
 keine Eingänge, startet kein RUN und stellt weder Zertifikate, Konten,
 Freigaben noch Betriebswerte wieder her.
 
-Offline-Tests: `python3 -B -m unittest tests.test_operator_versions`.
+Offline-Tests: `python3 -B -m unittest tests.projects.test_operator_versions`.
 
 ## Eigenes Archiv für Mischprofile
 
@@ -203,7 +203,7 @@ RAM-IDs, Freigaben oder Sperren, kein Scan, keine Installation und kein
 Start. Zum Abgleich mit einem bereits übernommenen Paket in der STOP-Konsole
 `paket-vergleichen ORDNER` mit dem vollständigen Pfad zum Ordner `alt` verwenden.
 
-Offline-Tests: `python3 -B -m unittest tests.test_package_versions`.
+Offline-Tests: `python3 -B -m unittest tests.projects.test_package_versions`.
 
 ## KOP- und FUP-Pakete gemeinsam sichern
 
@@ -278,7 +278,7 @@ etwa mit dem vollständigen Pfad zu `archiv/0001.sentinel-rev`.
 Beide Wege prüfen alle Eingangsbilder. Erst `uebernehmen CODE`
 würde den RAM-Stand ersetzen.
 
-Offline-Tests: `python3 -B -m unittest tests.test_graph_versions`.
+Offline-Tests: `python3 -B -m unittest tests.projects.test_graph_versions`.
 
 ## Befehle und Grenzen
 

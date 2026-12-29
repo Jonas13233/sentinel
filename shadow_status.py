@@ -13,11 +13,11 @@ from threading import Lock
 from time import monotonic_ns
 from typing import NamedTuple
 
-from console_output import check_output, write_line
+from sentinel.services.console_output import check_output, write_line
 from dp_profile import MAX_BYTES, ProfileScan
-from project_store import canonical_json
+from sentinel.projects.project_store import canonical_json
 from project_versions import read_regular_file
-from shadow_service import _FRESH_NS
+from sentinel.profibus.shadow_service import _FRESH_NS
 
 
 _ID = r"([0-9a-f]{16}) ([0-9a-f]{32}) ([0-9a-f]{64}) ([0-9a-f]{64})"

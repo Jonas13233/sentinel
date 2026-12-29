@@ -52,7 +52,7 @@ weil ihr Abruf ein einmaliges Quittierangebot enthalten kann.
 Im Projektverzeichnis ausführen:
 
 ```sh
-python3 -B -m unittest tests.test_alarm_store tests.test_alarms
+python3 -B -m unittest tests.monitoring.test_alarm_store tests.monitoring.test_alarms
 node --test tests/web/alarms.test.cjs
 ```
 
