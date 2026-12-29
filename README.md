@@ -2,16 +2,34 @@
 
 SENTINEL soll einen Raspberry Pi 4 zur programmierbaren Steuerung für dezentrale Siemens-ET-200L-Stationen machen. Der Pi führt die Steuerlogik aus; die Stationen liefern digitale Eingänge und schalten Ausgänge über PROFIBUS-DP. Eine separate Siemens-CPU ist dafür nicht vorgesehen.
 
+## Wegweiser durch das Repository
+
+| Ordner | Inhalt |
+| --- | --- |
+| [docs/](docs/) | Handbücher zu Programmierung, Bedienung und PROFIBUS |
+| [examples/](examples/) | Beispielprojekte, Buspläne, Kanaldateien und Aufzeichnungen |
+| [libraries/](libraries/) | Wiederverwendbare ST-Bausteine |
+| [web/](web/) | Deutsche Engineering-Oberfläche und HMI |
+| [rust/](rust/) | Nativer Scankern, Protokollcode und lokaler Projektsender |
+| [tests/](tests/) · [tests/web/](tests/web/) | Python-Tests und Browsermodelle mit Node.js |
+| [benchmarks/](benchmarks/) | Vergleichsmessungen für Laufzeit und Datenübertragung |
+| [deploy/](deploy/) | Dienstvorlagen für den Raspberry Pi |
+
+Die Python-Anwendung bleibt im Hauptverzeichnis. Einstiegspunkte sind
+[server.py](server.py) für den Simulator, [runtime.py](runtime.py) für
+den gemeinsamen Kern und [dp_runner.py](dp_runner.py) für den getrennten
+DP-Betrieb. Alle Befehle in den Handbüchern gelten ab dem Hauptverzeichnis.
+
 ## Geplanter Aufbau
 
 - **Browser:** Projektbaum, ST-Arbeitsblatt, grafischer Kontaktplan, Funktionsplan oder Schrittkette, Symboltabelle, Entwurfsdiagnose und Stationsstatus für den Simulator.
 - **Laufzeit auf dem Pi:** Eingänge einlesen, Steuerprogramm ausführen, Ausgänge übertragen. Der Zyklus soll unabhängig vom Browser laufen.
 - **Mehrere Stationen:** Jede Station erhält eine eindeutige Busadresse. Im Simulator benennen BOOL-Symbole ein Ein- oder Ausgangsbit einer Station.
 - **Diagnose:** RUN/STOP, Zykluszeit und Busstatus je Station anzeigen. Ein befohlener Ausgangswert ist keine physische Rückmeldung eines Aktors.
-  Die [Hardwarediagnose](PROFIBUS.md#lokale-runner-meldung-lesen) liest nur
+  Die [Hardwarediagnose](docs/PROFIBUS.md#lokale-runner-meldung-lesen) liest nur
   die letzte lokale DP-Runner-Meldung. Sie zeigt auch Minimum, Mittelwert und
   Maximum der Scan-Startabstände des bisherigen Laufs, sofern gemeldet.
-  Nach der V1-Vorschau lässt sich das [gemeldete Runner-Ziel vergleichen](KANALZUORDNUNG.md#v1-ziel-mit-der-dp-meldung-vergleichen).
+  Nach der V1-Vorschau lässt sich das [gemeldete Runner-Ziel vergleichen](docs/KANALZUORDNUNG.md#v1-ziel-mit-der-dp-meldung-vergleichen).
   Das startet keinen Bus und bestätigt keine Programmausführung.
   Fehlende oder veraltete Daten bedeuten
   **nicht bestätigt**, nicht „Ausgänge AUS“.
@@ -25,25 +43,25 @@ Im Projektverzeichnis starten:
 
     python3 server.py
 
-Für größere BOOL-, KOP-, FUP-, Analog- und PID-Programme gibt es einen [optionalen Rust-Scankern](RUST.md).
-Bei SFC berechnet er in STOP eine [geprüfte Schritttabelle](RUST.md#sfc-schritttabelle).
+Für größere BOOL-, KOP-, FUP-, Analog- und PID-Programme gibt es einen [optionalen Rust-Scankern](docs/RUST.md).
+Bei SFC berechnet er in STOP eine [geprüfte Schritttabelle](docs/RUST.md#sfc-schritttabelle).
 Er wird lokal gebaut und nur mit `--rust-scan` geladen. Kleine Programme
 bleiben bei Python. Die Auswahl ändert weder den Simulatortakt noch den Bus.
 Bei zustandslosem BOOL-ST ab acht einheitlichen Stationen kann der gewählte
-Rust-Kern [geordnete Ausgangswörter](RUST.md#geordnete-bool-ausgangswörter)
+Rust-Kern [geordnete Ausgangswörter](docs/RUST.md#geordnete-bool-ausgangswörter)
 übergeben. Die Runtime prüft jedes Wort vor der Übernahme.
 Unabhängig davon kann `--rust-trace` den
-[JSON-Abruf der Signalaufzeichnung](AUFZEICHNUNG.md#aufbereitung-und-stop)
+[JSON-Abruf der Signalaufzeichnung](docs/AUFZEICHNUNG.md#aufbereitung-und-stop)
 beschleunigen. Der Ring bleibt auch ohne diese Option aktiv.
 Für wiederholte Statusabfragen großer Kontaktpläne gibt es außerdem
-[`--rust-kop-flow`](RUST.md#kop-stromfluss-als-json). Das betrifft nur
+[`--rust-kop-flow`](docs/RUST.md#kop-stromfluss-als-json). Das betrifft nur
 die Anzeige ab 128 Kontakten, nicht die Ausführung oder die Ausgänge.
 
 Für eine getrennte, rollenbeschränkte Bedienung eines festen V2-Projekts
-gibt es den [lokalen HMI-Simulator](HMI-DIENST.md). Er hat eine eigene
+gibt es den [lokalen HMI-Simulator](docs/HMI-DIENST.md). Er hat eine eigene
 HTTPS-Schnittstelle, startet nicht mit `server.py` und schaltet keine
 Hardware. Die Rechte dieses Dienstes schützen nicht den normalen
-Engineering-Server. Bei [unbestätigtem RUN oder STOP](HMI-DIENST.md#veraltete-antworten-und-unbestätigte-aufträge)
+Engineering-Server. Bei [unbestätigtem RUN oder STOP](docs/HMI-DIENST.md#veraltete-antworten-und-unbestätigte-aufträge)
 den aktuellen Zustand erneut prüfen, nicht automatisch wiederholen.
 
 Der vollständige Testlauf (`python3 -m unittest -v`) startet echte lokale
@@ -102,13 +120,13 @@ Keine Auswirkung auf Live oder PROFIBUS-DP.
 Offline prüfen, ohne Listener oder Bus:
 
 ```sh
-python3 -B -m unittest test_simulator_watch test_trace test_events test_hmi_service
+python3 -B -m unittest tests.test_simulator_watch tests.test_trace tests.test_events tests.test_hmi_service
 ```
 
 Beispiel mit kontrollierter Uhr: S5.I0 → S5.Q0, vor dem Ausfall IW/QW
 1/1, ab der Grenze keine aktuelle Freigabe, nach der Rückkehr STOP 1/0.
 Erst ein neuer RUN-Auftrag und ein erfolgreicher Tick ergeben wieder 1/1.
-Der native Test erfordert den [lokalen Rust-Bau](RUST.md#bauen-und-prüfen).
+Der native Test erfordert den [lokalen Rust-Bau](docs/RUST.md#bauen-und-prüfen).
 
 ## Simulator lokal über Modbus TCP auslesen
 
@@ -117,14 +135,14 @@ für den lokalen Simulator auf `127.0.0.1` mit einem ausdrücklich gewählten
 Port und einzelnen Stationsfreigaben einschalten. **FC04** liest gehaltene
 Eingangswörter (`IW`) und Sollausgangswörter (`QW`), keine physische Rückmeldung;
 Schreibfunktionen, Live, PROFIBUS-DP und Hardware werden nicht unterstützt.
-Siehe [Startoptionen, Registerbelegung, Klartextgrenzen und Offline-Testvektoren](MODBUS.md).
-Optional verarbeitet ein [lokal gebauter Rust-Codec](MODBUS.md#optionaler-rust-codec)
+Siehe [Startoptionen, Registerbelegung, Klartextgrenzen und Offline-Testvektoren](docs/MODBUS.md).
+Optional verarbeitet ein [lokal gebauter Rust-Codec](docs/MODBUS.md#optionaler-rust-codec)
 die Telegramme. `--rust-modbus` ersetzt keine Port- oder Stationsfreigabe.
-Erkennt der Adapter [vor der FC04-Datenantwort](MODBUS.md#letzte-prüfung-vor-der-fc04-datenantwort)
+Erkennt der Adapter [vor der FC04-Datenantwort](docs/MODBUS.md#letzte-prüfung-vor-der-fc04-datenantwort)
 einen STOP oder Projektwechsel seit dem Abbild, verwirft er die Antwort
 und schließt die Verbindung. Bereits begonnene Ausgaben sind nicht widerrufbar.
 Für die Modbus-Offline-Prüfung gezielt
-`python3 -B -m unittest test_modbus_read test_modbus_service test_rust_modbus` ausführen.
+`python3 -B -m unittest tests.test_modbus_read tests.test_modbus_service tests.test_rust_modbus` ausführen.
 Die manuelle Verbindung wurde nicht erprobt; echte TCP-Interoperabilität ist
 nicht nachgewiesen.
 
@@ -136,11 +154,11 @@ und mindestens einer ausdrücklichen Freigabe `--mqtt-station ADRESSE`.
 Er sendet nur simulierte Eingangs- und Sollausgangswörter an einen separat
 vertrauenswürdig konfigurierten rein lokalen Testbroker ohne Bridges.
 Klartext, keine Steuerung, keine Zustellgarantie und keine Live-, DP- oder
-Hardwarefreigabe. Siehe [Startoptionen, Datenformat und Protokollbelege](MQTT.md).
+Hardwarefreigabe. Siehe [Startoptionen, Datenformat und Protokollbelege](docs/MQTT.md).
 Mit `--rust-mqtt` kann der freigegebene Adapter das
-[PUBLISH-Paket in Rust bilden](MQTT.md#optionaler-rust-encoder).
+[PUBLISH-Paket in Rust bilden](docs/MQTT.md#optionaler-rust-encoder).
 Offline-Prüfung ohne echte Sockets:
-`python3 -B -m unittest test_mqtt_publish test_mqtt_service test_rust_mqtt`.
+`python3 -B -m unittest tests.test_mqtt_publish tests.test_mqtt_service tests.test_rust_mqtt`.
 
 ## Simulator-Stationswörter lokal über OPC UA lesen
 
@@ -152,11 +170,11 @@ bei Python ab 3.9 und Standardbibliothek. Das anonyme, unverschlüsselte
 Loopback-Leselabor bietet je freigegebener Station ein simuliertes
 Eingangswort (`IW`) und Sollausgangswort (`QW`), keine physische Rückmeldung
 und keinen Zugriff auf Live, PROFIBUS-DP oder Hardware.
-Bei [STOP oder Projektwechsel während der Ausgabe](OPCUA.md#stop-während-einer-aktualisierung)
+Bei [STOP oder Projektwechsel während der Ausgabe](docs/OPCUA.md#stop-während-einer-aktualisierung)
 verwirft der Adapter die überholte Runde. Bereits laufende SDK-Aufrufe
-lassen sich nicht zurücknehmen. Siehe [Startoptionen, Knoten und Bedienfolge](OPCUA.md).
+lassen sich nicht zurücknehmen. Siehe [Startoptionen, Knoten und Bedienfolge](docs/OPCUA.md).
 Die gezielte Offline-Prüfung mit In-Memory-Doubles lautet
-`python3 -B -m unittest test_opcua_read test_opcua_service`. Echte
+`python3 -B -m unittest tests.test_opcua_read tests.test_opcua_service`. Echte
 SDK-Ausführung und Interoperabilität sind nicht nachgewiesen.
 
 ## Simulatorprojekte offline versionieren
@@ -165,18 +183,18 @@ Mit `project_versions.py` lokale Stände gültiger Simulatorprojekte (V1–V5)
 speichern, auflisten, prüfen und eine ausdrücklich gewählte Revision bytegleich
 in einen neuen Ordner wiederherstellen. Kein Server, kein RUN, kein Zugriff auf
 Master 2 oder PROFIBUS-DP. Archive und wiederhergestellte Projektdateien sind
-Klartext: nicht hochladen. Siehe [Befehle, Offline-Beispiel und Grenzen](PROJEKTVERSIONEN.md).
+Klartext: nicht hochladen. Siehe [Befehle, Offline-Beispiel und Grenzen](docs/PROJEKTVERSIONEN.md).
 ET-200L-Mischprofile lassen sich mit `--mischprofil` in einem
-[eigenen Archiv](PROJEKTVERSIONEN.md#eigenes-archiv-für-mischprofile)
+[eigenen Archiv](docs/PROJEKTVERSIONEN.md#eigenes-archiv-für-mischprofile)
 versionieren und bytegleich zurückholen. Keine automatische Übernahme.
-Für [V2-Projekt, Kanaldatei und übersetztes Mischprofil als Einheit](PROJEKTVERSIONEN.md#v2-mischpaket-gemeinsam-sichern)
+Für [V2-Projekt, Kanaldatei und übersetztes Mischprofil als Einheit](docs/PROJEKTVERSIONEN.md#v2-mischpaket-gemeinsam-sichern)
 `--mischpaket` statt `--mischprofil` verwenden. Das Ziel muss der bytegleiche
 Export sein. Die Wiederherstellung legt einen neuen Ordner an.
-Für [KOP V3 und FUP V4 mit Kanaldatei und ST-Export](PROJEKTVERSIONEN.md#kop--und-fup-pakete-gemeinsam-sichern)
+Für [KOP V3 und FUP V4 mit Kanaldatei und ST-Export](docs/PROJEKTVERSIONEN.md#kop--und-fup-pakete-gemeinsam-sichern)
 gibt es getrennte Archive mit `--kop-paket` und `--fup-paket`. Die statische
 Prüfung startet keinen Scan und ersetzt nicht den Signalbildvergleich.
 Mit `--bedienprojekt` lassen sich [ST-Projekt, HMI-Bild und Rezepte gemeinsam
-sichern und wiederherstellen](PROJEKTVERSIONEN.md#bedienprojekt-mit-hmi-bild-und-rezepten).
+sichern und wiederherstellen](docs/PROJEKTVERSIONEN.md#bedienprojekt-mit-hmi-bild-und-rezepten).
 Diese Option prüft die Projektbindung mit den lokalen Browsermodellen
 und benötigt zusätzlich Node.js ab 22.
 
@@ -212,7 +230,7 @@ Eingangswort `1024` ergibt nach dem nächsten bestätigten Scan den Skalenwert
 `STD.SCALE_U16` arbeitet ganzzahlig; hier bedeutet `60` beispielsweise
 `0,60 %`. Nur für das erweiterte ST-Simulatorprofil, keine Messhardware,
 physische Rückmeldung oder DP-/Live-/Prüfstandsfreigabe. Siehe
-[Bitfolge, Syntaxgrenzen und Offline-Referenzprobe](ANALOGWERTE.md).
+[Bitfolge, Syntaxgrenzen und Offline-Referenzprobe](docs/ANALOGWERTE.md).
 
 ## Ganzzahligen PID-Regler im ST-Simulator ausprobieren
 
@@ -223,7 +241,7 @@ Station 5 nur `I12` einschalten (`S5.IW = 4096`). `S9.I0` auf 0 stellen,
 Werte** warten. Erst dann `S9.I0` einschalten und halten: `S6.QW` zeigt das
 simulierte Stellwort, `S9.Q0` bis `Q2` melden `VALID`, `LIMIT` und `FAULT`.
 Nach STOP oder einer Reglerstörung genügt ein gehaltenes `EN = TRUE` nicht
-für den Wiederanlauf. Siehe [Bedienprobe und zeitgenaue Offline-Referenzfolge](PID.md).
+für den Wiederanlauf. Siehe [Bedienprobe und zeitgenaue Offline-Referenzfolge](docs/PID.md).
 Nur für das erweiterte ST-Simulatorprofil; keine Anlagenfreigabe und kein
 Einsatz in DP, Live-Betrieb oder am Prüfstand.
 
@@ -260,8 +278,8 @@ Referenz mit genau 100 ms zwischen Scans (nicht durch Klicktempo erzeugen):
 | 6 | 1000 | 2 | 0 | 0 |
 | 7 | 1000 | 1 | 4000 | 1 |
 
-Nach dem [lokalen Rust-Bau](RUST.md) prüft
-`python3 -B -m unittest -v -k test_pou_example test_rust_analog`
+Nach dem [lokalen Rust-Bau](docs/RUST.md) prüft
+`python3 -B -m unittest -v -k test_pou_example tests.test_rust_analog`
 diese Folge mit beiden Kernen. Ohne die Bibliothek wird der Test übersprungen.
 
 ## Simulator-Signalaufzeichnung ausprobieren
@@ -276,7 +294,7 @@ keine physische Rückmeldung. Die Zyklusstatistik vor dem Diagramm folgt dem
 gewählten Zeitfenster und zeigt Minimum, Mittel und Maximum der gemessenen
 RUN-Startabstände (Zeitstempel mit µs-Auflösung), getrennt von der Live-Statistik.
 Die Zahl der Abstände über 100 ms ist rein informativ, kein Watchdog und keine
-harte Frist. Siehe [Bedienung, API und reproduzierbare Referenzfolgen](AUFZEICHNUNG.md).
+harte Frist. Siehe [Bedienung, API und reproduzierbare Referenzfolgen](docs/AUFZEICHNUNG.md).
 
 ## Simulator-Fehlerhistorie ansehen
 
@@ -287,7 +305,7 @@ Wiederkehrereignisse insgesamt im RAM, auch ohne geöffneten Browser. Die
 Ereignisnummer bestimmt die Reihenfolge; in der Liste steht das neueste
 Ereignis zuerst. Der Abruf schaltet nichts. Ein neuer RUN-Befehl ist noch
 keine Wiederkehr: Erst ein erfolgreicher RUN-Zyklus nach einem Fehler zählt.
-Siehe [Bedienung, API und Offline-Referenzfolge](FEHLERHISTORIE.md).
+Siehe [Bedienung, API und Offline-Referenzfolge](docs/FEHLERHISTORIE.md).
 
 ## Lokale Simulator-Alarme anzeigen
 
@@ -295,7 +313,7 @@ Standardmäßig aus: Beim Start mit `--bind 127.0.0.1 --local-alarms` zeigt
 **Alarme** Scanfehler des installierten Simulatorstands im bestehenden Statuspoll.
 Quittieren markiert nur das gewählte Vorkommnis als bearbeitet; es behebt die
 Störung nicht und startet nichts. Nicht für LAN, Live oder Hardware.
-Siehe [Bedienung, Grenzen und Offline-Nachweis](ALARME.md).
+Siehe [Bedienung, Grenzen und Offline-Nachweis](docs/ALARME.md).
 
 ## Kontaktplan (KOP) ausprobieren
 
@@ -310,8 +328,8 @@ aus dem strukturierten Graphen ausgewertet, ohne ST-Parallelquelle. Für den
 Nachbau **Neuer Kontaktplan** wählen und Kontakte aus der **Kontaktpalette** auf
 **+** ziehen oder Kontaktart und **+** nacheinander anklicken. V1 und V2 bleiben
 ST-Projekte; KOP läuft nur im Simulator, nicht auf dem Prüfstand oder in der
-DP-CLI. Siehe [KOP: Nachbau, Signalfolge, Austauschformat und Fehlergrenzen](KOP.md).
-Separat lässt sich ein [Kontaktplan als Mischprofil prüfen](PROFIBUS.md#kontaktplan-als-mischprofil-prüfen):
+DP-CLI. Siehe [KOP: Nachbau, Signalfolge, Austauschformat und Fehlergrenzen](docs/KOP.md).
+Separat lässt sich ein [Kontaktplan als Mischprofil prüfen](docs/PROFIBUS.md#kontaktplan-als-mischprofil-prüfen):
 Mit einer expliziten Kanaldatei vergleicht `profile_map.py --kop` alle
 Eingangsbilder von bis zu zwölf Eingängen mit einem eigenen ST-Ziel.
 Kein automatischer Export und keine Gerätefreigabe.
@@ -332,9 +350,9 @@ oder ausgeführt werden. Auch ansonsten gültige Symbolzeilen mit Bezug auf
 entfernte Stationen bleiben im lokalen V4-JSON-Entwurf unverändert erhalten.
 Solche verwaisten Referenzen machen den Entwurf ungültig; er lässt sich
 weder speichern noch in RUN ausführen. FUP läuft nur im Simulator. Siehe [FUP: grafischer Nachbau,
-Wahrheitstabelle, Diagnose und API](FUP.md).
+Wahrheitstabelle, Diagnose und API](docs/FUP.md).
 
-Separat lässt sich ein [Funktionsplan als Mischprofil prüfen](PROFIBUS.md#funktionsplan-als-mischprofil-prüfen):
+Separat lässt sich ein [Funktionsplan als Mischprofil prüfen](docs/PROFIBUS.md#funktionsplan-als-mischprofil-prüfen):
 `python3 -B profile_map.py --fup examples/funktionsplan.json examples/funktionsplan.kanaele.json`
 vergleicht alle acht Bilder des Beispiels mit einem ausdrücklich zugeordneten
 ST-Ziel. Kein Start, keine Übernahme und kein Buszugriff.
@@ -347,7 +365,7 @@ bestätigten Scan warten: Der Plan zeichnet nicht aus den aktuellen Eingängen
 nach. **Kein aktueller Stromfluss** bedeutet, dass keine frische Probe vorliegt,
 nicht dass alle Signale `FALSE` sind. Die Anzeige ist weder eine physische
 Rückmeldung noch ein vollständiges Recording. Siehe [Bedienung, Referenzfolgen
-und GET-Frist](STROMFLUSS.md).
+und GET-Frist](docs/STROMFLUSS.md).
 
 ## Schrittkette (SFC) ausprobieren
 
@@ -364,8 +382,8 @@ V5 führt nur den Graphen aus, höchstens einen Übergang pro Scan. Der Editor
 unterscheidet den für die Ausgänge **ausgewerteten** Schritt vom Schritt für
 den **Folgezyklus**; die Browseranzeige kann Übergangsscans überspringen.
 SFC läuft nur im Simulator. Siehe [SFC: grafischer Nachbau, Signalfolge,
-Diagnose und API](SFC.md). Mit `sfc_profile.py` lässt sich dieselbe Kette
-[offline mit Mischprofilkanälen erproben](SFC.md#sfc-mit-mischprofilkanälen-erproben):
+Diagnose und API](docs/SFC.md). Mit `sfc_profile.py` lässt sich dieselbe Kette
+[offline mit Mischprofilkanälen erproben](docs/SFC.md#sfc-mit-mischprofilkanälen-erproben):
 pro Eingangsbild ausgeführter Schritt, Folgeschritt und berechnete Zielwörter.
 Keine ST-Übersetzung oder Busfreigabe.
 
@@ -387,7 +405,7 @@ trotzdem übernommen und alle Sollausgänge bleiben null. Erst bei Erfolg werden
 die neuen Abbilder und die berechneten Zustände (etwa der SFC-Folgeschritt
 oder der PID-Folgezustand) übernommen; der Rückgabewert ist eine separate
 Kopie des Ausgangsabbilds. Beim optionalen Rust-Kern prüft die Runtime
-[das vollständige Ausgangsabbild](RUST.md#ausgangsabbild-vor-der-übernahme-prüfen)
+[das vollständige Ausgangsabbild](docs/RUST.md#ausgangsabbild-vor-der-übernahme-prüfen)
 nach der Auswertung und vor der Übernahme. Für die feste SFC-Tabelle
 prüft sie jedes Schrittbild bereits in STOP und verwendet in RUN nur
 Kopien der geprüften Bilder. Ein ungültiges dynamisches Ergebnis verwirft
@@ -446,7 +464,7 @@ Station anklicken. Die **Eingänge** sind die aktuellen Vorgaben, die
 **Sollausgänge** die zuletzt übernommenen Simulatorwerte. Nach dem Klick
 kann das IW bereits geändert sein, während das QW noch zum vorigen Scan
 gehört. Für zusammengehörige Scanwerte die
-[Signalaufzeichnung](AUFZEICHNUNG.md) verwenden. Der Monitor zeigt weder
+[Signalaufzeichnung](docs/AUFZEICHNUNG.md) verwenden. Der Monitor zeigt weder
 einen garantierten Scanfortschritt noch eine physische Rückmeldung.
 
 Stationsbits, Wörter und die Werte gespeicherter Zuordnungen in der
@@ -503,12 +521,12 @@ Abruf, der Lampenverlauf sammelt die letzten bis zu 64 GET-Beobachtungen.
 **Verläufe leeren** leert nur den lokalen HMI-Verlauf, nicht die Signalaufzeichnung.
 
 Im Engineering-Simulator bleiben **Eingangstaster** gesperrt. Für **EIN/AUS**
-mit eigenen Rollen gibt es die [separate HMI-Bedienseite](HMI-DIENST.md#bedienseite-im-browser)
+mit eigenen Rollen gibt es die [separate HMI-Bedienseite](docs/HMI-DIENST.md#bedienseite-im-browser)
 und [ein zweites Beispielbild](examples/symbolik.bedienung.hmi.json).
 Auch dort wird nur simuliert. Das Bild ist eine getrennte lokale Datei.
 **Neues Bild** bindet ein leeres Raster an den aktuellen symbolischen ST-Entwurf;
 bei abweichendem oder nicht bestätigtem Projekt gibt es keine Livewerte. Siehe
-[HMI-Bild: Nachbau, Prüfschritte, Grenzen und Tests](HMI.md).
+[HMI-Bild: Nachbau, Prüfschritte, Grenzen und Tests](docs/HMI.md).
 
 ## Simulator-Rezepte ausprobieren
 
@@ -519,8 +537,8 @@ wählen, **Übernahme vorprüfen** und danach **Im Simulator übernehmen** ankli
 ändert nur simulierte Eingangsbits; das Programm verarbeitet sie erst nach
 separatem RUN. Standardmäßig bleibt es beim lokalen Bearbeiten, Importieren
 und Exportieren. Die Option ist unabhängig von `--local-alarms` und gilt nicht
-für LAN, Live oder Hardware. Siehe [Beispiel, Bedienung und API-Grenzen](REZEPTE.md).
-Auf der [getrennten HMI-Bedienseite](HMI-DIENST.md#rezepte-auf-der-bedienseite)
+für LAN, Live oder Hardware. Siehe [Beispiel, Bedienung und API-Grenzen](docs/REZEPTE.md).
+Auf der [getrennten HMI-Bedienseite](docs/HMI-DIENST.md#rezepte-auf-der-bedienseite)
 erfordert die Übernahme eine eigene Freischaltung am HMI-Dienst und die
 Rolle **Bedienung** oder **Leitung**.
 
@@ -539,7 +557,7 @@ noch Simulatormodus und weist keiner Station automatisch ein Gerät zu.
 Erst **Station planen** an einem übernommenen Katalogeintrag startet die
 bewusste Auswahl für den getrennten Offline-Busentwurf. Unterstützt wird
 nur ein begrenzter Teil klassischer PROFIBUS-DP-Slave-GSD, kein GSDML.
-Siehe [GSD: Bedienung, Parsergrenzen und Offline-Tests](GSD.md).
+Siehe [GSD: Bedienung, Parsergrenzen und Offline-Tests](docs/GSD.md).
 
 ## PROFIBUS-Busentwurf ausprobieren
 
@@ -567,9 +585,9 @@ Das Laden ändert den Katalog nicht. Die Busplanung nutzt keine API, keinen
 Bus, keine Geräte und kein Livesystem, ändert kein ST- oder Simulatorprojekt
 und führt keinen Transfer aus. Die Strukturprüfung ist keine Freigabe.
 Der Offline-Busentwurf ist keine Eingabedatei für die [DP-CLI mit festem
-ET-200L-Profil](PROFIBUS.md#festes-profil-der-dp-cli) und konfiguriert den
-[separaten Live-Prüfstand](LIVE.md) nicht.
-Siehe [Busentwurf: Lernstation, Runner-Profil, Fehlerfälle und JSON](BUSPLAN.md).
+ET-200L-Profil](docs/PROFIBUS.md#festes-profil-der-dp-cli) und konfiguriert den
+[separaten Live-Prüfstand](docs/LIVE.md) nicht.
+Siehe [Busentwurf: Lernstation, Runner-Profil, Fehlerfälle und JSON](docs/BUSPLAN.md).
 
 ## PROFIBUS-DP-Diagnoseaufzeichnung offline auswerten
 
@@ -584,7 +602,7 @@ auswertbare Antwort bei `300 ms`.
 
 Alternativ **ET 200L · Mischprofil → Beispiel laden** und die Datei
 [`examples/mischprofil.dpdiag`](examples/mischprofil.dpdiag) über
-**Mit Mischprofil auswerten** öffnen. [Der Sollvergleich](DIAGNOSE.md#alternative-mischprofil-als-soll)
+**Mit Mischprofil auswerten** öffnen. [Der Sollvergleich](docs/DIAGNOSE.md#alternative-mischprofil-als-soll)
 zeigt u. a. für S7 eine rohe Kanaldiagnose, Timeout und Rückkehr. Keine
 automatische Modul- oder E/A-Zuordnung.
 
@@ -595,175 +613,175 @@ wird nicht angewendet, erweiterte Diagnose- und Kanalreferenzen bleiben roh. Sie
 speichert oder sendet keine Daten und ändert weder Busentwurf, Katalog, ST
 noch Live-Konfiguration. Kein Scan, kein FDL- oder Buszugriff; alle Aussagen
 beziehen sich nur auf die Aufzeichnung, nicht auf den physischen Zustand.
-Siehe [Diagnoseaufzeichnung: Bedienung, Dateiformat und Diagnoseauslegung](DIAGNOSE.md).
+Siehe [Diagnoseaufzeichnung: Bedienung, Dateiformat und Diagnoseauslegung](docs/DIAGNOSE.md).
 
 ## ET 200L · Kanalzuordnung
 
 **Unterschiedliche Stationstypen?** Unter **ET 200L · Mischprofil** im
 Projektbaum kann man Masteradresse, Stationen mit 16 DI/16 DO oder 32 DI,
 direkten ST-Text und eine vollständige Eingangsfolge für einen Scan angeben.
-Die [Kanalbelegung](PROFIBUS.md#kanalbelegung-im-st-prüfen) zeigt pro Station,
+Die [Kanalbelegung](docs/PROFIBUS.md#kanalbelegung-im-st-prüfen) zeigt pro Station,
 welche Bits der ST-Entwurf liest, beschreibt oder ungenutzt lässt.
-Über die [grafische Kanalwahl](PROFIBUS.md#direkte-ea-verbindung-entwerfen)
+Über die [grafische Kanalwahl](docs/PROFIBUS.md#direkte-ea-verbindung-entwerfen)
 kann man z. B. S7.I31 mit S6.Q15 verbinden, die vorgeschlagene ST-Zeile
 am Simulatorserver prüfen und sie anschließend im Entwurf ergänzen.
-[Beispiel im Browser](PROFIBUS.md#mischprofil-im-browser) oder
-[lokale Prüfung per CLI](PROFIBUS.md#mischprofil-ohne-bus-prüfen).
+[Beispiel im Browser](docs/PROFIBUS.md#mischprofil-im-browser) oder
+[lokale Prüfung per CLI](docs/PROFIBUS.md#mischprofil-ohne-bus-prüfen).
 Keine Busöffnung und keine Änderung am folgenden Festplan.
 
 Unter **ST-, KOP-, FUP- und SFC-Symbole auf Mischprofilkanäle legen** mit
-[**KOP V3 öffnen**](PROFIBUS.md#kontaktplan-als-mischprofil-prüfen) oder
-[**FUP V4 öffnen**](PROFIBUS.md#funktionsplan-als-mischprofil-prüfen)
+[**KOP V3 öffnen**](docs/PROFIBUS.md#kontaktplan-als-mischprofil-prüfen) oder
+[**FUP V4 öffnen**](docs/PROFIBUS.md#funktionsplan-als-mischprofil-prüfen)
 die verwendeten Ein- und Ausgänge einer Datei lokal zuordnen. Bei FUP
 sind auch die angeschlossenen Pins und erreichbaren Ausgänge sichtbar.
 Nach der Bitwahl die Kanaldatei herunterladen und mit dem Originalprojekt
 über `profile_map.py --kop` bzw. `--fup` prüfen. Keine Übernahme oder Gerätefreigabe.
 
-Mit [**SFC V5 öffnen**](SFC.md#kanaldatei-im-browser-erstellen) zeigt die
+Mit [**SFC V5 öffnen**](docs/SFC.md#kanaldatei-im-browser-erstellen) zeigt die
 Zuordnung die Schrittaktionen und Übergänge mit ihrem Eingangspegel.
 Die Schrittkette bleibt ein V5-Projekt. Die Eingangsfolge lässt sich
 mit `sfc_profile.py` offline prüfen, ohne ST-Export oder Transfer.
-Auch die [historischen Eingänge einer V2-Verlaufskopie](SFC.md#historische-eingänge-mit-einer-schrittkette-erproben)
+Auch die [historischen Eingänge einer V2-Verlaufskopie](docs/SFC.md#historische-eingänge-mit-einer-schrittkette-erproben)
 sind nach erfolgreicher ST-Nachrechnung für eine separate SFC-Probe nutzbar.
-Das [lokale Zeitdiagramm](SFC.md#zeitdiagramm-der-sfc-probe) zeigt Eingang,
+Das [lokale Zeitdiagramm](docs/SFC.md#zeitdiagramm-der-sfc-probe) zeigt Eingang,
 ausgeführten Schritt, ST-Bericht und neue SFC-Rechnung für dieselbe Runde.
 
 Für symbolisches ST im selben Bereich **V2-Projekt öffnen** wählen.
-Die [Schrittfolge zum Beispiel](PROFIBUS.md#v2-symbole-im-mischprofil-zuordnen)
+Die [Schrittfolge zum Beispiel](docs/PROFIBUS.md#v2-symbole-im-mischprofil-zuordnen)
 zeigt die Bitwahl für Start und Lampe, das Speichern der Kanaldatei und
 die separate Prüfung von Zieltext und Nullbild. Danach lässt sich per
-[Signalprobe](PROFIBUS.md#signalbild-von-quelle-und-ziel-vergleichen)
+[Signalprobe](docs/PROFIBUS.md#signalbild-von-quelle-und-ziel-vergleichen)
 z. B. Start ein- und ausschalten und die Berechnung von Lampe in Quelle und
 Ziel vergleichen. Das ist keine Bedienung der Stationen. Weder der laufende
 Simulator noch das direkte ST im Mischprofil werden dadurch ersetzt.
-Die [Prüfergebnisse](PROFIBUS.md#wann-ist-eine-vorschau-bestätigt) erscheinen
+Die [Prüfergebnisse](docs/PROFIBUS.md#wann-ist-eine-vorschau-bestätigt) erscheinen
 erst nach bestätigter Scanübernahme und STOP der privaten Prüfkerne.
 Nach der Vorprüfung kann der Browser [alle drei Dateien als V2-Paket
-herunterladen](PROFIBUS.md#v2-paket-im-engineering-herunterladen).
+herunterladen](docs/PROFIBUS.md#v2-paket-im-engineering-herunterladen).
 Die STOP-Konsole liest die einzelne Revision erst auf ausdrücklichen
 Auftrag und prüft das Ziel vor der RAM-Übernahme erneut.
 
 `python3 -B dp_identify.py examples/mischprofil.shadow.json` zeigt nur die
-erwarteten Typen. Der getrennte [aktive Typabgleich](PROFIBUS.md#stationstypen-mit-dem-mischprofil-vergleichen)
+erwarteten Typen. Der getrennte [aktive Typabgleich](docs/PROFIBUS.md#stationstypen-mit-dem-mischprofil-vergleichen)
 mit Portoption sendet Diagnoseanfragen und erfordert eine eigene Freigabe.
-Im Editor lassen sich [kopierte Stationsbefunde](PROFIBUS.md#stationsbefund-vor-der-übernahme-im-editor-prüfen)
+Im Editor lassen sich [kopierte Stationsbefunde](docs/PROFIBUS.md#stationsbefund-vor-der-übernahme-im-editor-prüfen)
 lokal mit dem Entwurf vergleichen. Das synthetische Beispiel zeigt eine
 falsche Bauart, einen Timeout und einen Statusfehler trotz passender Typnummer.
-Ohne Browser lässt sich [dieselbe Zeile am Terminal prüfen](PROFIBUS.md#gespeicherten-typabgleich-am-terminal-prüfen):
+Ohne Browser lässt sich [dieselbe Zeile am Terminal prüfen](docs/PROFIBUS.md#gespeicherten-typabgleich-am-terminal-prüfen):
 `python3 -B dp_identify.py examples/mischprofil.shadow.json --replay examples/mischprofil.typabgleich.txt`
 (offline, erwarteter Exitcode 1). Die Standardbytes lassen sich mit
-`--rust-diagnosis` gegenprüfen. Die separate [FDL-Gegenprüfung](PROFIBUS.md#fdl-antworten-im-mischprofil-gegenprüfen)
+`--rust-diagnosis` gegenprüfen. Die separate [FDL-Gegenprüfung](docs/PROFIBUS.md#fdl-antworten-im-mischprofil-gegenprüfen)
 mit `--rust-fdl` prüft bereits beim Empfang die Länge der Teilantworten
 und anschließend den vollständigen Rahmen. Eine kopierte Ergebniszeile
 reicht dafür nicht. Nach einem Update die Rust-Bibliothek neu bauen.
-Typabgleich und Mischprofil prüfen [ausgehende Diagnoseanforderungen](PROFIBUS.md#diagnoseanforderungen-vor-dem-schreiben-prüfen)
+Typabgleich und Mischprofil prüfen [ausgehende Diagnoseanforderungen](docs/PROFIBUS.md#diagnoseanforderungen-vor-dem-schreiben-prüfen)
 immer vor der Treiberübergabe, mit `--rust-diag-request` zusätzlich in Rust.
 
-Die beiden Diagnoserunden lassen sich [mit `--dpdiag ORDNER` aufzeichnen](PROFIBUS.md#beide-diagnoserunden-aufzeichnen)
-(Rust erforderlich). Zum [Ausprobieren ohne Bus](DIAGNOSE.md#aufzeichnung-aus-dem-typabgleich)
+Die beiden Diagnoserunden lassen sich [mit `--dpdiag ORDNER` aufzeichnen](docs/PROFIBUS.md#beide-diagnoserunden-aufzeichnen)
+(Rust erforderlich). Zum [Ausprobieren ohne Bus](docs/DIAGNOSE.md#aufzeichnung-aus-dem-typabgleich)
 das Mischprofil-Beispiel laden, `examples/typabgleich.dpdiag` wählen und
-optional die [SHA-256 aus der Speicherbestätigung](DIAGNOSE.md#dateiprüfsumme-vergleichen)
+optional die [SHA-256 aus der Speicherbestätigung](docs/DIAGNOSE.md#dateiprüfsumme-vergleichen)
 einfügen. Dann **Mit Mischprofil auswerten** wählen. Erweiterte
 Diagnosen bleiben Rohreferenzen.
 
 `python3 -B dp_shadow.py examples/mischprofil.shadow.json` zeigt offline
 den Plan, den Datei-Hash und das Rechenergebnis für Eingänge null.
-Im Mischprofil werden die [serialisierten Nullanforderungen](PROFIBUS.md#nullanforderungen-im-mischprofil-prüfen)
+Im Mischprofil werden die [serialisierten Nullanforderungen](docs/PROFIBUS.md#nullanforderungen-im-mischprofil-prüfen)
 vor der Treiberübergabe immer geprüft. `--rust-zero-dx` ergänzt eine
 unabhängige Prüfung derselben Bytes und erteilt keine Ausgangsfreigabe.
-Mit [`--rust-dx-plan`](PROFIBUS.md#nulltelegramme-vor-dem-start-vorbereiten)
+Mit [`--rust-dx-plan`](docs/PROFIBUS.md#nulltelegramme-vor-dem-start-vorbereiten)
 kann Rust alle Nulltelegramme bereits im STOP vorbereiten. Ohne Port
 lässt sich der Plan ohne Buszugriff prüfen.
-Auch [Parametrierung und Konfiguration](PROFIBUS.md#parametrierung-und-konfiguration-vor-dem-schreiben-prüfen)
+Auch [Parametrierung und Konfiguration](docs/PROFIBUS.md#parametrierung-und-konfiguration-vor-dem-schreiben-prüfen)
 werden vor der Übergabe geprüft, mit `--rust-setup` zusätzlich in Rust.
 Eine Kurzquittung muss als einzelnes Byte `E5` empfangen worden sein.
 
-Mit [Symbolprojekt und Kanaldatei](PROFIBUS.md#symbolisches-st-als-mischprofil-exportieren)
+Mit [Symbolprojekt und Kanaldatei](docs/PROFIBUS.md#symbolisches-st-als-mischprofil-exportieren)
 lässt sich ein neues Mischprofil offline erzeugen. Das Beispiel übersetzt
 `Lampe := Start;` mit ausdrücklicher Zuordnung zu `S6.Q15 := S7.I31;`.
 Mit `python3 -B dp_shadow.py --console` lässt sich ein
-[Mischprofil im RAM](PROFIBUS.md#mischprofil-in-den-ram-übernehmen)
+[Mischprofil im RAM](docs/PROFIBUS.md#mischprofil-in-den-ram-übernehmen)
 prüfen, ausdrücklich übernehmen, vergleichen und mit manuellen Eingängen
 testen. Der Stand gilt nur für die Sitzung und startet keinen Buszugriff.
 Mit `kop-vergleichen ID examples` oder `fup-vergleichen ID examples`
-[die Grafik neu übersetzen und mit dem RAM-Ziel vergleichen](PROFIBUS.md#kop-und-fup-mit-dem-ram-ziel-vergleichen).
+[die Grafik neu übersetzen und mit dem RAM-Ziel vergleichen](docs/PROFIBUS.md#kop-und-fup-mit-dem-ram-ziel-vergleichen).
 Die Signalbilder prüfen die neue Übersetzung. Ob das RAM-Ziel passt, steht
 separat unter **Profilbytes** und **Plan und ST**. Mit der anschließenden
 Zeile `SENTINEL-GRAFIKZIEL` lässt sich [die Kopie im Engineering den
-geöffneten Dateien zuordnen](PROFIBUS.md#grafikziel-im-engineering-vergleichen).
+geöffneten Dateien zuordnen](docs/PROFIBUS.md#grafikziel-im-engineering-vergleichen).
 Keine Live-Abfrage.
 
-Für die [gemeinsame RAM-Übernahme von Grafik, Kanaldatei und ST-Export](PROFIBUS.md#grafikpaket-in-der-stop-konsole)
+Für die [gemeinsame RAM-Übernahme von Grafik, Kanaldatei und ST-Export](docs/PROFIBUS.md#grafikpaket-in-der-stop-konsole)
 `kop-paket-pruefen ORDNER` oder `fup-paket-pruefen ORDNER` verwenden.
 Erst nach Prüfung `uebernehmen CODE`, dann `stand` und
 `kop-paket-vergleichen ORDNER` bzw. `fup-paket-vergleichen ORDNER`.
 Für die Übergabe als **eine Datei** kann `profile_map.py` mit `--kop`
-oder `--fup` und [`--paket-export ORDNER PRÜFSUMME`](PROFIBUS.md#grafikrevision-aus-projekt-und-kanaldatei-erzeugen)
+oder `--fup` und [`--paket-export ORDNER PRÜFSUMME`](docs/PROFIBUS.md#grafikrevision-aus-projekt-und-kanaldatei-erzeugen)
 direkt nach dem vollständigen Signalbildvergleich eine `0001.sentinel-rev`
-erzeugen. Diese oder eine [einzelne Grafikrevision aus dem Archiv](PROFIBUS.md#eine-grafikrevision-direkt-in-stop-übernehmen)
+erzeugen. Diese oder eine [einzelne Grafikrevision aus dem Archiv](docs/PROFIBUS.md#eine-grafikrevision-direkt-in-stop-übernehmen)
 mit `kop-revision-pruefen PFAD` bzw. `fup-revision-pruefen PFAD`
 vollständig prüfen. Nach Bestätigung und `stand` folgt
 `kop-revision-vergleichen ID PFAD` bzw. `fup-revision-vergleichen ID PFAD`.
 Mit der Zeile `SENTINEL-GRAFIKPAKET` aus `stand` lassen sich
-[alle drei Dateien im Engineering mit der RAM-Kopie vergleichen](PROFIBUS.md#grafikpaket-im-engineering-vergleichen).
+[alle drei Dateien im Engineering mit der RAM-Kopie vergleichen](docs/PROFIBUS.md#grafikpaket-im-engineering-vergleichen).
 Die Kopie ist keine Live-Abfrage und bestätigt keine Herkunft.
 Keine automatische Übertragung oder Aktivierung.
 
 Für eine gemeinsame Übernahme von V2-Projekt, Kanaldatei und exportiertem
-Zielprofil [ein Paket prüfen](PROFIBUS.md#v2-paket-in-der-stop-konsole):
+Zielprofil [ein Paket prüfen](docs/PROFIBUS.md#v2-paket-in-der-stop-konsole):
 `paket-pruefen ORDNER`, nach Abgleich `uebernehmen CODE`, dann
 `paket-vergleichen ORDNER`. Ein einzelnes Zielprofil enthält keine Quellen.
-Für eine [vollständige V2-Revision](PROFIBUS.md#eine-v2-paketrevision-direkt-in-stop-übernehmen)
+Für eine [vollständige V2-Revision](docs/PROFIBUS.md#eine-v2-paketrevision-direkt-in-stop-übernehmen)
 genügt die lokale `NNNN.sentinel-rev`: `v2-revision-pruefen PFAD`,
 nach Abgleich `uebernehmen CODE`, `stand`, dann
 `v2-revision-vergleichen ID PFAD`. Kein Entpacken oder automatischer Start.
-Für die [lokale Übergabe über einen separaten Rust-Sender](PROFIBUS.md#eine-v2-revision-über-einen-eigenen-projektkanal-empfangen)
+Für die [lokale Übergabe über einen separaten Rust-Sender](docs/PROFIBUS.md#eine-v2-revision-über-einen-eigenen-projektkanal-empfangen)
 gibt es `python3 -B profile_transfer.py` mit `v2-empfangen SHA256 PFAD`.
-Über denselben Sender lassen sich [KOP- und FUP-Revisionen](PROFIBUS.md#eine-grafikrevision-über-den-projektkanal-empfangen)
+Über denselben Sender lassen sich [KOP- und FUP-Revisionen](docs/PROFIBUS.md#eine-grafikrevision-über-den-projektkanal-empfangen)
 mit `kop-empfangen SHA256 PFAD` bzw. `fup-empfangen SHA256 PFAD`
 prüfen und nach Einzelbestätigung übernehmen.
-Die [Scanprüfung vor der RAM-Übernahme](PROFIBUS.md#scanprüfung-vor-der-ram-übernahme)
+Die [Scanprüfung vor der RAM-Übernahme](docs/PROFIBUS.md#scanprüfung-vor-der-ram-übernahme)
 erkennt ausgelassene und zusätzliche Scans auch bei unveränderten Wörtern.
 Diese STOP-Konsole kann keinen Buslauf starten.
-Die [32-Bit-Probe](PROFIBUS.md#32-eingänge-offline-nachrechnen) zeigt die
+Die [32-Bit-Probe](docs/PROFIBUS.md#32-eingänge-offline-nachrechnen) zeigt die
 Bytefolge und die berechneten Wörter mit und ohne Rust-Dekodierung.
 Nur bei einem V2-Paket liefert `stand` die Zeile `SENTINEL-MISCHPAKET`.
 Nach der Übersetzungsvorschau lassen sich damit [Projekt, Kanaldatei und
-Ziel getrennt vergleichen](PROFIBUS.md#v2-paket-im-browser-vergleichen).
+Ziel getrennt vergleichen](docs/PROFIBUS.md#v2-paket-im-browser-vergleichen).
 Die letzte Zeile `SENTINEL-MISCHSTAND` ist weiterhin für den
-[Vergleich des Zielprofils](PROFIBUS.md#entwurf-vor-dem-start-mit-dem-ram-stand-vergleichen).
+[Vergleich des Zielprofils](docs/PROFIBUS.md#entwurf-vor-dem-start-mit-dem-ram-stand-vergleichen).
 Beides sind lokale Vergleiche mit Kopien, keine Abfrage eines laufenden Geräts.
-Der getrennte [Mischprofil-Prüflauf](PROFIBUS.md#begrenzter-mischprofil-prüflauf)
+Der getrennte [Mischprofil-Prüflauf](docs/PROFIBUS.md#begrenzter-mischprofil-prüflauf)
 ist mit Port- und Rundenoption **aktiver Busbetrieb**: Parametrierung,
 Watchdog und Nullanforderungen, kein Schalten nach Rechenergebnis.
 Aktive Aufrufe benötigen die gemeinsame
-[Wiederanlaufsperre](PROFIBUS.md#wiederanlaufsperre-für-mischprofile).
+[Wiederanlaufsperre](docs/PROFIBUS.md#wiederanlaufsperre-für-mischprofile).
 Bei ungeklärtem Busabschluss, fehlender Bestätigung von
-[Kern-STOP und Nullabbild](PROFIBUS.md#kern-stop-vor-bericht-und-entsperrung)
+[Kern-STOP und Nullabbild](docs/PROFIBUS.md#kern-stop-vor-bericht-und-entsperrung)
 oder unvollständiger Berichtsausgabe bleibt eine gesetzte Sperre
 bestehen. Erst nach Aufheben der Sperre folgt die
 Vergleichszeile. Fehlt sie oder endet der Prozess mit Fehler, den Bericht
 nicht verwenden und vor Ort prüfen: Die Sperre kann bereits aufgehoben sein.
-Optional bleibt die lokale Konsole als [begrenzter Vordergrunddienst](PROFIBUS.md#begrenzter-vordergrunddienst-für-mischprofile)
+Optional bleibt die lokale Konsole als [begrenzter Vordergrunddienst](docs/PROFIBUS.md#begrenzter-vordergrunddienst-für-mischprofile)
 während genau eines bestätigten Nullversuchs für `stand` und `stop` bedienbar.
 Im Dienst ein eigenes Linux-Terminal im normalen Zeilenmodus verwenden.
 Jeden Befehl einzeln mit Enter abschließen. Schon vor der Arbeiterfreigabe
 prüft der Dienst auf ausstehende Eingaben.
 `stand` zeigt die Hashes des übernommenen Profils und bei frischer
 Momentaufnahme ab dem zweiten Scan die bisherigen Scan-Startabstände.
-Die [Dienstaufsicht](PROFIBUS.md#wenn-der-busarbeiter-nicht-zurückkehrt)
+Die [Dienstaufsicht](docs/PROFIBUS.md#wenn-der-busarbeiter-nicht-zurückkehrt)
 prüft laufende Zeitfenster auch ohne Bedienbefehl. Sie kann bei einer
 Überschreitung STOP anfordern und warnen, aber keinen blockierten
 Treiber unterbrechen. Die Startsperre bleibt bei einem Abbruch bestehen.
 Nur mit Testdoubles geprüft, keine Inbetriebnahmefreigabe.
-Optional vergleicht ein [lokaler Standkanal](PROFIBUS.md#lokaler-standkanal-ohne-prozesswerte)
+Optional vergleicht ein [lokaler Standkanal](docs/PROFIBUS.md#lokaler-standkanal-ohne-prozesswerte)
 Zwischenstände ohne manuelles Kopieren mit einer Offline-Datei.
 Keine Prozesswerte oder Befehle; das Beispiel läuft ohne Geräte.
-Alternativ kann die [lokale Engineering-API](PROFIBUS.md#passiver-standvergleich-in-der-engineering-api)
+Alternativ kann die [lokale Engineering-API](docs/PROFIBUS.md#passiver-standvergleich-in-der-engineering-api)
 als einziger Leser eine fest gewählte Datei mit dem Dienst vergleichen.
 Nur mit ausdrücklicher Freischaltung, kein automatischer Start.
 Für einen separat freigegebenen Aufbau kann der Vordergrunddienst mit
-[`--local-engineering PROFIL`](PROFIBUS.md#lokale-standansicht-direkt-mit-dem-dienst-koppeln)
+[`--local-engineering PROFIL`](docs/PROFIBUS.md#lokale-standansicht-direkt-mit-dem-dienst-koppeln)
 die Pipe und eine kurzlebige lokale HTTP-Leseansicht selbst einrichten.
 Keine Dienstbefehle im Browser. Das Terminal behält die Startbestätigung
 und den Abbruch; die normale Engineering-Instanz ist nicht beteiligt.
@@ -771,34 +789,34 @@ Die eigene Seite **Standvergleich** zeigt unter **Profil öffnen → ST-Text
 und Prüfsummen** die gewählte Kopie ohne Simulator oder Betriebsanzeige.
 **Stand abfragen** sendet nur die Prüfsumme von Plan und ST.
 
-Im [Mischprofil-Editor](PROFIBUS.md#dienststand-im-mischprofil-editor-abfragen)
+Im [Mischprofil-Editor](docs/PROFIBUS.md#dienststand-im-mischprofil-editor-abfragen)
 unter **Dienststand · Nur lesen** mit **Stand abfragen** für bis zu
 15 Sekunden vergleichen. **Abfrage beenden** schließt nur die Anzeige.
 Plan und ST beziehen sich auf den Entwurf, die Dateibytes auf die beim
 Serverstart geladene Referenz. Kein Nachweis für RUN, STOP oder AUS.
-Eine [kopierte Momentaufnahme des Dienstes](PROFIBUS.md#kopierten-dienststand-lokal-vergleichen)
+Eine [kopierte Momentaufnahme des Dienstes](docs/PROFIBUS.md#kopierten-dienststand-lokal-vergleichen)
 lässt sich lokal mit dem Entwurf vergleichen, auch mit einem Beispiel ohne Bus.
 Die letzte Zeile eines erfolgreichen Prüflaufs lässt sich im Mischprofil-Editor
-[lokal mit dem Entwurf vergleichen](PROFIBUS.md#entwurf-mit-abgeschlossenem-lauf-vergleichen).
-Mit den zugehörigen Runden ab #1 zeigt die [lokale Nachschau](PROFIBUS.md#signalverlauf-im-mischprofil)
+[lokal mit dem Entwurf vergleichen](docs/PROFIBUS.md#entwurf-mit-abgeschlossenem-lauf-vergleichen).
+Mit den zugehörigen Runden ab #1 zeigt die [lokale Nachschau](docs/PROFIBUS.md#signalverlauf-im-mischprofil)
 zwei Signalspuren und die Startabstände. Zum Ausprobieren ohne Bus gibt
 es einen [synthetischen Verlauf](examples/mischprofil.verlauf.txt).
-Die optionale [Rundenprüfsumme V2](PROFIBUS.md#rundenprüfsumme-für-vollständige-kopien)
+Die optionale [Rundenprüfsumme V2](docs/PROFIBUS.md#rundenprüfsumme-für-vollständige-kopien)
 erkennt versehentlich vermischte Kopien vor Anzeige und Nachrechnung.
 [Beispiel mit Prüfsumme](examples/mischprofil.verlauf-v2.txt) · kein
 Echtheits- oder Abschlussnachweis.
 Mit `profile_replay.py` lassen sich alle Ausgangswörter
-[lokal nachrechnen](PROFIBUS.md#historische-rechenwerte-lokal-nachrechnen).
-Für einen V2-Verlauf vergleicht [`--rueckmeldung S5.Q15 S7.I30`](PROFIBUS.md#rückmeldeeingang-mit-der-nullvorgabe-vergleichen)
+[lokal nachrechnen](docs/PROFIBUS.md#historische-rechenwerte-lokal-nachrechnen).
+Für einen V2-Verlauf vergleicht [`--rueckmeldung S5.Q15 S7.I30`](docs/PROFIBUS.md#rückmeldeeingang-mit-der-nullvorgabe-vergleichen)
 den ausdrücklich gewählten Eingang mit der Nullvorgabe. Im
 [Beispiel](examples/mischprofil.rueckmeldung.txt) stimmen alle Rechenwerte,
 aber der Eingang ist zweimal aktiv. Das ist kein Nachweis eines Busbefehls.
 Für vollständige KOP- und FUP-Pakete zeigt die
-[Nachrechnung mit Quellsymbolen](PROFIBUS.md#signalfolgen-eines-grafikpakets-nachrechnen)
+[Nachrechnung mit Quellsymbolen](docs/PROFIBUS.md#signalfolgen-eines-grafikpakets-nachrechnen)
 die Eingangsfolge je Symbol und stellt Grafik, ST und Bericht gegenüber.
-Im Engineering zeigt das [Zeitdiagramm mit Quellsymbolen](PROFIBUS.md#historische-signalspuren-mit-quellsymbolen)
+Im Engineering zeigt das [Zeitdiagramm mit Quellsymbolen](docs/PROFIBUS.md#historische-signalspuren-mit-quellsymbolen)
 die eingefügten Werte zu den gewählten Kanälen, ohne sie nachzurechnen.
-Im [V2-Zeitdiagramm](PROFIBUS.md#rückmeldung-im-zeitdiagramm)
+Im [V2-Zeitdiagramm](docs/PROFIBUS.md#rückmeldung-im-zeitdiagramm)
 lassen sich Rückmeldeeingang, Rechenbit und Nullvorgabe getrennt anzeigen.
 **Nächste Abweichung** springt zur nächsten Runde mit aktivem Eingang.
 Das ist kein Online-Status oder Nachweis der physischen Ausgänge.
@@ -811,28 +829,28 @@ Busadresse 9** die Kacheln `S9.I3` und `S9.Q5` nacheinander auswählen und
 `Start` bzw. `Lampe` ausdrücklich zuordnen. Alternativ die
 [Zuordnungsdatei](examples/et200l-runner.map.json) auswählen, Vorschau prüfen
 und übernehmen. Weder das laufende Programm noch die E/A ändern sich.
-Die Datei enthält den Quelltext. [Bedienung, Dateiformat und Sperren](KANALZUORDNUNG.md).
+Die Datei enthält den Quelltext. [Bedienung, Dateiformat und Sperren](docs/KANALZUORDNUNG.md).
 
 **Am Simulatorserver prüfen** sendet nach gesonderter Bestätigung den
 gesamten Entwurf inkl. Quelltext zum Simulator dieser Seite. Nur mit einem
-dafür freigegebenen Server verwenden. Die [Zielvorschau](KANALZUORDNUNG.md#aktuellen-entwurf-am-simulatorserver-prüfen)
+dafür freigegebenen Server verwenden. Die [Zielvorschau](docs/KANALZUORDNUNG.md#aktuellen-entwurf-am-simulatorserver-prüfen)
 prüft auch die Sollausgänge bei Eingängen 0, installiert oder startet aber nichts.
 
 **Zieltext ohne Bus prüfen:** `python3 -B runner_preview.py < examples/et200l-runner.map.json`
 zeigt für den eingebetteten Stand `S9.Q5 := S9.I3;` und die Mehrstationssperre.
-Das ist ein [Prüfbericht](KANALZUORDNUNG.md#zieltext-offline-prüfen), kein
+Das ist ein [Prüfbericht](docs/KANALZUORDNUNG.md#zieltext-offline-prüfen), kein
 installiertes Projekt und kein Startbefehl.
 
 **Lokaler RAM-Stand:** `python3 -B runner_service.py` öffnet eine separate
-[Projektkonsole in STOP](KANALZUORDNUNG.md#lokalen-ram-stand-vergleichen).
+[Projektkonsole in STOP](docs/KANALZUORDNUNG.md#lokalen-ram-stand-vergleichen).
 Sie übernimmt die gespeicherte Zuordnung erst nach erneuter Prüfung und
 Einmalbestätigung. Originaldatei und übersetztes Runner-Ziel lassen sich
 getrennt vergleichen. Mit `exportieren STAND ORDNER` lässt sich das erneut
-geprüfte [V1-Ziel als neue Datei ablegen](KANALZUORDNUNG.md#v1-datei-aus-dem-ram-exportieren).
+geprüfte [V1-Ziel als neue Datei ablegen](docs/KANALZUORDNUNG.md#v1-datei-aus-dem-ram-exportieren).
 Den Export mit `dp_runner.py DATEI --check-target --expected-target-sha256 HASH`
-[offline prüfen](KANALZUORDNUNG.md#exportiertes-ziel-offline-prüfen).
+[offline prüfen](docs/KANALZUORDNUNG.md#exportiertes-ziel-offline-prüfen).
 Der Sollwert kommt aus der STOP-Konsole. Kein Bus, keine Gerätefreigabe.
-Ein separat freigegebener Buslauf kann [denselben Sollwert vor dem Öffnen prüfen](PROFIBUS.md#v1-ziel-vor-dem-start-prüfen).
+Ein separat freigegebener Buslauf kann [denselben Sollwert vor dem Öffnen prüfen](docs/PROFIBUS.md#v1-ziel-vor-dem-start-prüfen).
 
 ## Virtuelle E/A-Zuordnung (Lernstation)
 
@@ -853,7 +871,7 @@ der Zuordnungseditor benötigt bei vorhandenen gültigen Entwürfen keine Signal
 Der lokale Download enthält **den vollständigen Bus- und ST-Entwurf samt Quelltext
 und Symbolen**, auch bei Teilständen. Eine Zuordnung ist keine Freigabe und
 ersetzt weder **ST prüfen** noch die serverseitige Prüfung beim Speichern.
-Siehe [E/A-Zuordnung: Bedienung, Profil, Dateiformat und Prüfungen](EA-ZUORDNUNG.md).
+Siehe [E/A-Zuordnung: Bedienung, Profil, Dateiformat und Prüfungen](docs/EA-ZUORDNUNG.md).
 
 ## Offline-Prüfstandsentwurf ausprobieren
 
@@ -883,7 +901,7 @@ weder das gespeicherte Projekt noch den Simulatorzustand. Die Bestätigung
 schaltet nur den Download frei: weder Freigabe noch Inbetriebnahme,
 Online-Transfer oder Vergleich mit einem laufenden Programm. Das Laden des
 Downloads in den Live-Editor würde nur den lokalen ST-Entwurf ändern. Die getrennte
-[Übernahme in den Dienst-RAM](LIVE.md#dienststand-im-ram) ist nicht Teil dieses
+[Übernahme in den Dienst-RAM](docs/LIVE.md#dienststand-im-ram) ist nicht Teil dieses
 Offline-Ablaufs. Für diese Prüfung die Hardwareseite nicht öffnen.
 
 ## Lokale BOOL-Daten und Standard-Funktionsbausteine
@@ -899,8 +917,8 @@ ST-Fehler. `VAR RETAIN` erlaubt nur `BOOL` und flache BOOL-Strukturen, die
 jeweils als Ganze markiert sind, keine Timer, Zähler oder anderen FBs.
 Ohne `VAR` und ohne eigene Definitionen gilt die bisherige Sprache. Das
 ST-Projektformat bleibt V1 ohne bzw. V2 mit E/A-Symbolen. V3 ist dem
-[Kontaktplan](KOP.md), V4 dem [Funktionsplan](FUP.md) und V5 der
-[Schrittkette](SFC.md) vorbehalten.
+[Kontaktplan](docs/KOP.md), V4 dem [Funktionsplan](docs/FUP.md) und V5 der
+[Schrittkette](docs/SFC.md) vorbehalten.
 
 ```st
 VAR
@@ -944,8 +962,8 @@ S5.Q0 := DB1.Lampe;
   Aufruf liest man an `.Q` den bisherigen Wert, danach den neu berechneten.
   Mehrfaches Lesen führt den FB nicht erneut aus. Auch lokale Zuweisungen
   wirken für alle folgenden Anweisungen sofort. Für die qualifizierten
-  Bausteine gelten eigene Regeln: [`STD.SCALE_U16`](ANALOGWERTE.md) und
-  [`STD.PID_U16`](PID.md). Ihre Ausgänge dürfen in ST erst nach dem Aufruf
+  Bausteine gelten eigene Regeln: [`STD.SCALE_U16`](docs/ANALOGWERTE.md) und
+  [`STD.PID_U16`](docs/PID.md). Ihre Ausgänge dürfen in ST erst nach dem Aufruf
   gelesen werden.
 
 | Typ | Aufrufbeispiel (Instanz zuvor deklarieren) | Verhalten pro Scan |
@@ -1032,10 +1050,10 @@ aktive Auswertung. Das gilt auch bei STOP nach einem Scanfehler.
 Lokale Prüfbefehle im Projektverzeichnis:
 
 ```sh
-python3 -m unittest test_st_program
-python3 -m unittest test_st_blocks
-python3 -m unittest test_flow
-node --test engineering-ui.test.cjs
+python3 -m unittest tests.test_st_program
+python3 -m unittest tests.test_st_blocks
+python3 -m unittest tests.test_flow
+node --test tests/web/engineering-ui.test.cjs
 ```
 
 ### Beispiel: Einschaltverzögerung und Aufwärtszähler
@@ -1160,8 +1178,8 @@ vorgegeben, nicht am Raspberry Pi gemessen:
 | S5.QW | 0 | 1 | 1 | 7 | 3 | 0 |
 
 Nach STOP sind Ausgänge, Merker und Timer zurückgesetzt. Den Ablauf mit
-dem [lokal gebauten Rust-Kern](RUST.md) und der Python-Referenz ohne
-Listener nachprüfen: `python3 -B -m unittest -v test_rust_pou_blocks.TimedPouTests.test_example_with_exact_timer_boundary_and_stop`.
+dem [lokal gebauten Rust-Kern](docs/RUST.md) und der Python-Referenz ohne
+Listener nachprüfen: `python3 -B -m unittest -v tests.test_rust_pou_blocks.TimedPouTests.test_example_with_exact_timer_boundary_and_stop`.
 Ohne Bibliothek wird der Test übersprungen.
 
 ### Beispiel: Zwei unabhängige Merker
@@ -1270,8 +1288,8 @@ des Kontaktplans (`a53a1ce`). Sie enthalten ihren Baustein bereits.
    Bausteinspeicher. Den Ablauf mit der anderen Projektversion wiederholen.
 
 Automatisierter Vergleich ohne Listener oder Bus:
-`python3 -B -m unittest -k pinned_st test_st_library`. Der zweite Test
-verwendet den [lokal gebauten Rust-Kern](RUST.md) und erzwingt ihn
+`python3 -B -m unittest -k pinned_st tests.test_st_library`. Der zweite Test
+verwendet den [lokal gebauten Rust-Kern](docs/RUST.md) und erzwingt ihn
 für die kleinen ST-Beispiele nur zum Vergleich. Ohne Bibliothek
 wird dieser Zusatztest übersprungen.
 
@@ -1359,8 +1377,8 @@ wird dieser Zusatztest übersprungen.
   Projekt zurückkehren.
 
 **Offline-Testroutine:** Im Projektverzeichnis
-`python3 -B -m unittest -v test_st_library` (inklusive HTTP-Handler mit
-Speicherstreams, ohne Listener) und `node --test engineering-ui.test.cjs`
+`python3 -B -m unittest -v tests.test_st_library` (inklusive HTTP-Handler mit
+Speicherstreams, ohne Listener) und `node --test tests/web/engineering-ui.test.cjs`
 (mit simulierter Browser-API) ausführen. Für die manuelle Probe oben nur
 Loopback und frische, separate Testprojektpfade verwenden; der Rückweg ist
 STOP, Simulator beenden und die eigens angelegten Testdateien entfernen.
@@ -1379,8 +1397,8 @@ mit leeren E/A-Abbildern. Ein Browser-Reload stoppt den Zyklus nicht.
 ST-Projekte ohne Symbole bleiben unverändert in Version 1 (`version`,
 `addresses`, `program`). ST-Projekte mit Symbolen verwenden `version: 2` und
 zusätzlich `symbols`, z. B. `[{"name":"Start","address":5,"port":"I","bit":0}]`.
-`port` ist `I` oder `Q`, `bit` liegt zwischen 0 und 15. [V3](KOP.md) ist
-nur KOP, [V4](FUP.md) nur FUP und [V5](SFC.md) nur SFC. Alle Grafikformate benötigen
+`port` ist `I` oder `Q`, `bit` liegt zwischen 0 und 15. [V3](docs/KOP.md) ist
+nur KOP, [V4](docs/FUP.md) nur FUP und [V5](docs/SFC.md) nur SFC. Alle Grafikformate benötigen
 `graph`, `symbols` (auch leer) und ein leeres `program`. Die Projektdateigrenze
 bleibt 64 KiB. V3–V5 werden beim Speichern und Export kompakt ohne Schluss-LF
 geschrieben; doppelte JSON-Schlüssel sind unzulässig. **Entwurf als JSON exportieren** exportiert den
@@ -1478,7 +1496,7 @@ Die Legacy-Route `/api/program` ist für Grafikprojekte gesperrt.
   Die Probe gehört zum letzten erfolgreich übernommenen RUN-Scan. Sie ist
   weder Projektfeld noch Teil von `expected`. Nur ein frischer GET bestätigt
   die Browseranzeige; die Frist ist `GET-Start + 1500 ms − age_ms`.
-  Siehe [Format und Zeitbasis](STROMFLUSS.md#zustands-api-und-zeitbasis).
+  Siehe [Format und Zeitbasis](docs/STROMFLUSS.md#zustands-api-und-zeitbasis).
 - `POST /api/project` speichert ST in STOP mit
   `{addresses, program, symbols, expected: {addresses, program, symbols}}`
   bei bisherigem ST-Stand. `expected` ist der erwartete bisherige Projektstand
@@ -1623,7 +1641,7 @@ Erst ein separater Start mit erneut bestätigtem Prüfstand, serverseitig
 bestätigtem Startrecht, aktuellem Ticket, frischer passender Diagnose und
 freiem, ungesperrtem Dienst darf exakt den installierten Stand nutzen. Alte
 Bedienclients ohne `installed_id` können nicht mehr starten; der Request-Text
-ist nur ein Vergleichswert, kein Ersatzprogramm. Siehe [Ablauf und API](LIVE.md#dienststand-im-ram).
+ist nur ein Vergleichswert, kein Ersatzprogramm. Siehe [Ablauf und API](docs/LIVE.md#dienststand-im-ram).
 Der Dienststart aktiviert keinen Schaltauftrag,
 ist aber nicht buszugriffsfrei: Der bisherige interne Diagnosescan
 `Wire.discover()` läuft auch ohne `--client-ca` und `--users` an und wiederholt
@@ -1636,7 +1654,7 @@ Ungültige Ein- oder Ausgangsabbilder ergeben keinen Programmbefehl, und
 ungültige S3-Antworten bestätigen auch außerhalb des Zyklus keine Ruhelage.
 STOP wird vor der Auswertung und bis unmittelbar vor dem seriellen Schreiben
 geprüft, auch bei zyklischen Nullbefehlen. Der lesende
-[Soll/Ist-Vergleich](LIVE.md#sollist-vergleich-am-prüfstand) stellt den bei der
+[Soll/Ist-Vergleich](docs/LIVE.md#sollist-vergleich-am-prüfstand) stellt den bei der
 S3-Abtastung gültigen S2.Q0-Befehl dem gelesenen S3.I1-Hilfskontakt gegenüber.
 Der erst danach busquittierte S2.Q0-Befehl und das Warten auf einen stabil offenen
 Kontakt stehen separat. Die Anzeige gilt nur für einen frisch bestätigten
@@ -1652,8 +1670,8 @@ lokalen Client-CA verifiziertes, gültiges TLS-Clientzertifikat einem
 lokalen Benutzer zuordnen und dessen Rechte prüfen. Die Live-Seite zeigt die
 bestätigte Rolle getrennt von der Prüfstandsbereitschaft. Für Simulator und
 lokale DP-CLI ändert sich nichts; letztere unterliegt den lokalen
-Betriebssystemberechtigungen. Siehe [Entscheidungsmatrix](LIVE.md#zugriffsrechte-der-live-seite)
-und [lokale Benutzerverwaltung](LIVE.md#dienstbetrieb-und-lokale-benutzerverwaltung).
+Betriebssystemberechtigungen. Siehe [Entscheidungsmatrix](docs/LIVE.md#zugriffsrechte-der-live-seite)
+und [lokale Benutzerverwaltung](docs/LIVE.md#dienstbetrieb-und-lokale-benutzerverwaltung).
 
 **STOP** bleibt auf einer erreichbaren HTTPS-Verbindung ohne Benutzerrecht,
 Clientzertifikat, Status oder Ticket verfügbar; die bestehenden HTTP-Prüfungen
@@ -1671,106 +1689,106 @@ Inbetriebnahme. Für die Beispiele hier den Hardware-Prüfstand nicht öffnen.
 
 ## Abnahmetests
 
-- `python3 -B -m unittest -v test_install` und `node --test test_live_panel.cjs`:
+- `python3 -B -m unittest -v tests.test_install` und `node --test tests/web/test_live_panel.cjs`:
   Offline-Prüfungen für V1-Vorschau, flüchtige Übernahme, getrennten Start,
   Status- und Ticketwechsel. Nur In-Memory-Handler und simulierte Browser-API,
   kein echter Dienst, TLS-, Schlüssel-, Loopback- oder Gerätezugriff.
-- `python3 -B -m unittest -v test_bench_scan test_wire_stop`: Offline-Prüfweg
+- `python3 -B -m unittest -v tests.test_bench_scan tests.test_wire_stop`: Offline-Prüfweg
   für Freigabe, echten Scan-Kern, STOP, Fehler und Nullphase mit kontrollierter
   Uhr und Transportdoubles. Prüft auch die Abbruch- und Fristgrenze vor dem
   simulierten seriellen Schreiben. Kein Browser, Netzwerk oder Gerätezugriff,
   keine Freigabe für echte Bedienung.
-- `python3 -B -m unittest -v test_live_access`: Live-Zugriffsregeln mit
+- `python3 -B -m unittest -v tests.test_live_access`: Live-Zugriffsregeln mit
   In-Memory-Handlern, ohne echten HTTPS-Listener, Netzwerk oder Geräte.
-- `python3 -B -m unittest -v test_scan_core.ScanTest test_dp_runner`: prüft
+- `python3 -B -m unittest -v tests.test_scan_core.ScanTest tests.test_dp_runner`: prüft
   Scanabbilder, STOP und Zeitfehler sowie DP-Runden, Fristen und den Nullpfad
   mit Testbussen, ohne HTTP-Server, echte Geräte oder Netzwerk. Der optionale
-  DPM1-Fall in `test_dp_runner` wird ohne pyprofibus/pySerial übersprungen.
-- `python3 -B -m unittest test_runner_restart test_shadow_lock`: prüft
-  [Wiederanlaufsperre und Betriebsvoraussetzungen](PROFIBUS.md#wiederanlaufsperre-des-festen-runners)
+  DPM1-Fall in `tests.test_dp_runner` wird ohne pyprofibus/pySerial übersprungen.
+- `python3 -B -m unittest tests.test_runner_restart tests.test_shadow_lock`: prüft
+  [Wiederanlaufsperre und Betriebsvoraussetzungen](docs/PROFIBUS.md#wiederanlaufsperre-des-festen-runners)
   mit temporären Verzeichnissen, Kindprozessen und Ausgabefehlern. Die feste
   DP-CLI benötigt eine beschreibbare, blockierende Standardausgabe und für
   jeden Buslauf den geschützten Ordner `/var/lib/sentinel-dp-runner`.
-- `python3 -B -m unittest test_runner_shutdown`: prüft den
-  [Abschluss des festen Runners](PROFIBUS.md#abschluss-des-festen-runners)
+- `python3 -B -m unittest tests.test_runner_shutdown`: prüft den
+  [Abschluss des festen Runners](docs/PROFIBUS.md#abschluss-des-festen-runners)
   mit STOP vor der Nullphase, verspäteten Schreibversuchen und Antworten,
   Uhr-, Transport- und Schließfehlern ohne Gerätezugriff.
-- `python3 -B -m unittest test_runner_shadow test_rust_runner`: prüft am Bus-Doppel den
-  [Prüfbetrieb mit Nullausgängen](PROFIBUS.md#prüfbetrieb-mit-nullausgängen).
-  Der [optionale Rust-Kern](RUST.md#fester-dp-runner-mit-nullausgängen)
+- `python3 -B -m unittest tests.test_runner_shadow tests.test_rust_runner`: prüft am Bus-Doppel den
+  [Prüfbetrieb mit Nullausgängen](docs/PROFIBUS.md#prüfbetrieb-mit-nullausgängen).
+  Der [optionale Rust-Kern](docs/RUST.md#fester-dp-runner-mit-nullausgängen)
   ist beim festen DP-Runner nur zusammen mit `--shadow` zulässig.
   Der echte CLI-Schalter `--shadow` startet dagegen aktive Buskommunikation.
-- `python3 -B -m unittest test_dp_profile test_rust_dp`: Offline-Mischprofil, Masterkonflikte,
+- `python3 -B -m unittest tests.test_dp_profile tests.test_rust_dp`: Offline-Mischprofil, Masterkonflikte,
   Signalfolge und alle 32 Eingangsbits ohne Bus oder Adapter.
-- `python3 -B -m unittest test_profile_replay test_graph_replay`: lokale Nachrechnung,
+- `python3 -B -m unittest tests.test_profile_replay tests.test_graph_replay`: lokale Nachrechnung,
   Grafikpaketbindung, Zeitgrenzen, Wortbreiten, Abweichungen und Abbruch ohne Bus.
-- `python3 -B -m unittest test_graph_comparison test_profile_package test_profile_console test_shadow_service`:
+- `python3 -B -m unittest tests.test_graph_comparison tests.test_profile_package tests.test_profile_console tests.test_shadow_service`:
   Übernahme und Vergleich im RAM, erneute Übersetzung, alte Stände, getrennte
   Bestätigung und STOP mit Testdateien und Speichertransport.
-- `node --test dp-profile.test.cjs` und `python3 -B -m unittest test_runner_preview_service`:
+- `node --test tests/web/dp-profile.test.cjs` und `python3 -B -m unittest tests.test_runner_preview_service`:
   Mischprofil-Editor, statische Kanalbelegung, grafische Kanalwahl, Einzelbitprobe, doppelte Schreiber,
   getrennte Beispielrunde und Nullbild, V2-Kanaldatei, Übersetzung und veraltete Antworten; DOM und Speicher-HTTP.
-- `python3 -B -m unittest test_dp_diagnosis test_dp_identify test_wire_stop`: Typabgleich,
+- `python3 -B -m unittest tests.test_dp_diagnosis tests.test_dp_identify tests.test_wire_stop`: Typabgleich,
   Ablehnungen und STOP an der Schreibgrenze mit Speichertransport.
 - `python3 -m unittest -v`: vollständiger Testlauf mit echten lokalen
   HTTP-Listenern auf Loopback, keine reine Offline-Prüfung. Prüft Parser,
   E/A-Zyklen, STOP, Projektdateien, Konfliktbehandlung und Runner-Fehlerpfade.
   Mit pyprofibus 1.13 und pySerial im Interpreter zusätzlich DPM1 mit zwei
   virtuellen ET 200L auf einer rein emulierten seriellen Leitung (keine echten Geräte).
-- `python3 -B -m unittest -v test_events`: Simulator-Fehlerhistorie mit
+- `python3 -B -m unittest -v tests.test_events`: Simulator-Fehlerhistorie mit
   kontrollierten Uhren und HTTP-Handler im Speicher, ohne Socket, Geräte oder
-  Projektdatei. Referenzfolge und erwartete Ereignisse: [FEHLERHISTORIE.md](FEHLERHISTORIE.md#beispiel-wiederkehr-nach-einem-scanfehler).
-- `python3 -B -m unittest test_engineering`: Symbolik, Projektformate,
+  Projektdatei. Referenzfolge und erwartete Ereignisse: [docs/FEHLERHISTORIE.md](docs/FEHLERHISTORIE.md#beispiel-wiederkehr-nach-einem-scanfehler).
+- `python3 -B -m unittest tests.test_engineering`: Symbolik, Projektformate,
   Validierungs-API und HMI-Assetgrenzen (Simulator liefert die Assets aus,
   Live-/Hardware-Handler nicht; Handler-Aufrufe im Speicher ohne Listener).
-- `python3 -B -m unittest -v test_kop`: V3-Auswertung, Projektdatei, Grenzen,
+- `python3 -B -m unittest -v tests.test_kop`: V3-Auswertung, Projektdatei, Grenzen,
   Konfliktprüfung und Profilwechsel (temporäre Dateien und HTTP-Handler ohne
-  Listener oder Geräte). Manuelle Bedienprobe: [KOP-Signalfolge](KOP.md#referenzsignalfolge).
-- `python3 -B -m unittest -v test_fup`: Offline-Prüfroutine für V4-Scan und
+  Listener oder Geräte). Manuelle Bedienprobe: [KOP-Signalfolge](docs/KOP.md#referenzsignalfolge).
+- `python3 -B -m unittest -v tests.test_fup`: Offline-Prüfroutine für V4-Scan und
   STOP, Projektdatei und Grenzen, API und Profilwechsel (HTTP-Handler ohne
-  Listener oder Geräte). Manuelle Bedienprobe: [FUP-Wahrheitstabelle](FUP.md#wahrheitstabelle).
-- `python3 -B -m unittest -v test_sfc`: V5-Scanfolge, STOP-Reset, Formatgrenzen,
+  Listener oder Geräte). Manuelle Bedienprobe: [FUP-Wahrheitstabelle](docs/FUP.md#wahrheitstabelle).
+- `python3 -B -m unittest -v tests.test_sfc`: V5-Scanfolge, STOP-Reset, Formatgrenzen,
   Profilwechsel und Epochenkonflikte (HTTP-Handler ohne Listener oder Geräte).
-  Manuelle Bedienprobe: [SFC-Signalfolge](SFC.md#signalfolge-beide-zweige-warten-reset-und-stop).
-- `node --test logic-builder.test.cjs`: grafischer Assistent.
-- `node --test kop.test.cjs engineering-ui.test.cjs`: KOP-Editor, Projektverwaltung
+  Manuelle Bedienprobe: [SFC-Signalfolge](docs/SFC.md#signalfolge-beide-zweige-warten-reset-und-stop).
+- `node --test tests/web/logic-builder.test.cjs`: grafischer Assistent.
+- `node --test tests/web/kop.test.cjs tests/web/engineering-ui.test.cjs`: KOP-Editor, Projektverwaltung
   und Bedienabläufe mit simulierter Browser-API, ohne Server oder Geräte.
-- `node --test gsd.test.cjs gsd-panel.test.cjs`: lokaler GSD-Parser und
+- `node --test tests/web/gsd.test.cjs tests/web/gsd-panel.test.cjs`: lokaler GSD-Parser und
   Sitzungskatalog (Node.js, ohne Server oder Geräte).
-- `node --test bus-plan.test.cjs`: Modell und Dateiformat des Offline-Busentwurfs
-  (Node.js, ohne Server oder Geräte). Bedienfolge und Fehlerfälle: [BUSPLAN.md](BUSPLAN.md).
-- `node --test dp-diagnosis.test.cjs`: Offline-Dateiformat, Soll-Ist-Abgleich,
+- `node --test tests/web/bus-plan.test.cjs`: Modell und Dateiformat des Offline-Busentwurfs
+  (Node.js, ohne Server oder Geräte). Bedienfolge und Fehlerfälle: [docs/BUSPLAN.md](docs/BUSPLAN.md).
+- `node --test tests/web/dp-diagnosis.test.cjs`: Offline-Dateiformat, Soll-Ist-Abgleich,
   Diagnoseblöcke und Verlauf mit synthetischen Daten, ohne Server oder Geräte.
-- `node --test runner-map.test.cjs runner-map-panel.test.cjs`: ET-200L-Kanäle,
+- `node --test tests/web/runner-map.test.cjs tests/web/runner-map-panel.test.cjs`: ET-200L-Kanäle,
   explizite Verbindungen, Standvergleich, Import und Wiederherstellung.
-- `python3 -B -m unittest test_runner_preview test_runner_preview_service`:
+- `python3 -B -m unittest tests.test_runner_preview tests.test_runner_preview_service`:
   Offline-Übersetzung, Gegenprüfung im Runner-Decoder, Eingangsfolgen,
   CLI- und Fehlerfälle sowie Simulator-Prüfanfragen über Speicherstreams.
-- `python3 -B -m unittest test_runner_service test_runner_export`: bestätigter
+- `python3 -B -m unittest tests.test_runner_service tests.test_runner_export`: bestätigter
   RAM-Stand, Ablehnungen, Vergleich, Neustart, V1-Export und Speicherbus.
-- `node --test io-map.test.cjs`: Modell, Kanalprofil und Dateiformat der
+- `node --test tests/web/io-map.test.cjs`: Modell, Kanalprofil und Dateiformat der
   virtuellen E/A-Zuordnung, ohne Server oder Geräte. Bedien- und Fehlerprüfungen:
-  [EA-ZUORDNUNG.md](EA-ZUORDNUNG.md).
-- `node --test hmi-model.test.cjs hmi-panel.test.cjs engineering-ui.test.cjs io-map-panel.test.cjs`:
+  [docs/EA-ZUORDNUNG.md](docs/EA-ZUORDNUNG.md).
+- `node --test tests/web/hmi-model.test.cjs tests/web/hmi-panel.test.cjs tests/web/engineering-ui.test.cjs tests/web/io-map-panel.test.cjs`:
   HMI-Dateimodell, Beispielbindung, HMI-Oberfläche, ST-Snapshot und virtuelle
-  E/A-Zuordnung ohne Server oder Geräte. Manuelle Bedienproben: [HMI.md](HMI.md).
+  E/A-Zuordnung ohne Server oder Geräte. Manuelle Bedienproben: [docs/HMI.md](docs/HMI.md).
 - Prüfstandsentwurf: Browser-Ablauf oben im Simulator auf Loopback prüfen;
-  für Regressionen `python3 -B -m unittest -v test_engineering test_st_program`
-  und `node --test engineering-ui.test.cjs test_live_panel.cjs`.
-- Remanenz: `python3 -B -m unittest -v test_st_program test_retain_store test_retain_service`
+  für Regressionen `python3 -B -m unittest -v tests.test_engineering tests.test_st_program`
+  und `node --test tests/web/engineering-ui.test.cjs tests/web/test_live_panel.cjs`.
+- Remanenz: `python3 -B -m unittest -v tests.test_st_program tests.test_retain_store tests.test_retain_service`
   prüft unabhängig vom Browser den Scan- und STOP-Zustand, Checkpoint-Dateien
   und die Start-/Ende-Abfolge mit simuliertem Listener und Signalbehandlung
   ohne Netzwerk oder Geräte. Der Browser-Ablauf oben ist ein separater
   manueller Wiederanlaufnachweis am Simulator: alter Merkzustand trotz leerer
   Eingänge und null Sollausgängen in STOP, danach Ausgang 1 erst in RUN.
-- Eigene BOOL-Bausteine: `python3 -B -m unittest -v test_st_pou` prüft
+- Eigene BOOL-Bausteine: `python3 -B -m unittest -v tests.test_st_pou` prüft
   Instanzzustand, STOP-Reset, Diagnosen, transitive Grenzen und die Sperren
   mit Offline-Tests ohne Geräte. Den Importentwurf und die Signalfolge im
   Simulator wie oben beschrieben prüfen.
-- `node --test st-editor.test.cjs`: ST-Editor.
-- PID-Regler: `python3 -B -m unittest test_pid_math test_pid` sowie
-  `node --test st-editor.test.cjs engineering-ui.test.cjs` für Editor und
-  Beobachtung. Siehe [Offline-Referenzfolge mit kontrollierter Uhr](PID.md#offline-referenzprobe-mit-kontrollierter-uhr).
-- Optional `node browser-smoke.cjs` mit installiertem jsdom 26 im Node-Modulpfad:
+- `node --test tests/web/st-editor.test.cjs`: ST-Editor.
+- PID-Regler: `python3 -B -m unittest tests.test_pid_math tests.test_pid` sowie
+  `node --test tests/web/st-editor.test.cjs tests/web/engineering-ui.test.cjs` für Editor und
+  Beobachtung. Siehe [Offline-Referenzfolge mit kontrollierter Uhr](docs/PID.md#offline-referenzprobe-mit-kontrollierter-uhr).
+- Optional `node tests/web/browser-smoke.cjs` mit installiertem jsdom 26 im Node-Modulpfad:
   headless DOM-Test gegen einen temporären Loopback-Server, ohne Schreibzugriff
   auf das laufende Webprojekt.
