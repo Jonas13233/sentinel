@@ -226,10 +226,8 @@ def _run(path, raw, core, bound, language, reader, writer, backend, checkpoint):
               check_source=check_file, checkpoint=checkpoint)
 
 
-def run_bound(core, bound, language, digest, reader, writer, backend, period, count,
-              *, check_source, checkpoint=None):
-    """Ein autorisierter Einzellauf aus einer Datei oder einem bestätigten RAM-Stand."""
-    check_source()
+def bind_scan(core, bound, language, digest, backend, *, retain=False):
+    """Erst nach Prüfung und Bestätigung des Aufrufers den Scankern auswählen."""
     if not bound(core, reset=True) or core.native_scan_bound or core.confirms_start(core.addresses) is not True:
         raise ValueError(f"{language}-Projekt vor Kernwahl geändert.")
     if backend is not None:
@@ -238,7 +236,14 @@ def run_bound(core, bound, language, digest, reader, writer, backend, period, co
             raise ValueError("Rust-SFC-Tabelle nicht verfügbar. Kein Ersatzlauf.")
     if not bound(core, reset=True):
         raise ValueError(f"{language}-Projekt während der Kernwahl geändert.")
-    scan = _ProjectScan(core, digest, language, retain=bool(checkpoint))
+    return _ProjectScan(core, digest, language, retain=retain)
+
+
+def run_bound(core, bound, language, digest, reader, writer, backend, period, count,
+              *, check_source, checkpoint=None):
+    """Ein autorisierter Einzellauf aus einer Datei oder einem bestätigten RAM-Stand."""
+    check_source()
+    scan = bind_scan(core, bound, language, digest, backend, retain=bool(checkpoint))
 
     def first():
         check_source()

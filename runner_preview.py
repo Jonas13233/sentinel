@@ -105,6 +105,11 @@ def _translate(instructions, mapped, names):
         writers.add(output)
         used.add(output)
         used.update((item[0], "I", item[1]) for item in steps if isinstance(item, tuple))
+    _check_usage(used, mapped, names)
+    return _render(instructions, mapped)
+
+
+def _check_usage(used, mapped, names):
     missing = used - mapped.keys()
     if missing:
         source = min(missing)
@@ -115,6 +120,8 @@ def _translate(instructions, mapped, names):
     if unused:
         raise ValueError(f"Bindung für {names[min(unused)]} wird im Programm nicht verwendet.")
 
+
+def _render(instructions, mapped):
     inputs = {(a, m): target for (a, port, m), target in mapped.items() if port == "I"}
     operands = {key: _name(target) for key, target in inputs.items()}
     substitutions = {key: (a, mask) for key, (a, _, mask) in inputs.items()}

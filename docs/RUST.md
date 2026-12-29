@@ -682,6 +682,47 @@ Bei einem Merker blieb Auto bei Python, erzwungenes Rust war langsamer.
 Bei 64 Merkern wählte Auto Rust; mit 128 Scans war die ganze Sitzung
 rund 41 % kürzer. Keine Aussage über Pi, SD-Karten, Bus oder Echtzeit.
 
+### Gemischtes EA-Abbild am ST-Original
+
+[Bedienweg](../README.md#v2-st-direkt-am-gemischten-ea-abbild-prüfen).
+`mapped_cycle.py` bindet das Original mit `st_cycle.bind_scan()`.
+Die normale native ST-Auswahl bleibt bestehen. Python prüft die
+kompilierten E/A-Zugriffe in STOP (`Runtime.st_bool_channels()`).
+Der Adapter ordnet getrennt davon die Stationsbits zu und prüft
+Projektion, Übernahme und Nullbild. Die Zuordnung läuft hier noch in
+Python: Sie nutzt die bereits geprüften Kanalgrenzen und bildet eine
+unabhängige Kontrolle für einen späteren nativen Adapter. Der zusätzliche
+Aufwand im Vergleich zum direkten ST-Lauf wird separat ausgewiesen.
+
+```sh
+MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B -m benchmarks.bench_mapped_cycle
+```
+
+Ein oder 16 TON mit PT 40 ms, 20-ms-Raster. Abwechselnd 0x5555 und
+0xAAAA auf die benutzten Bits begrenzt, jeweils drei Scans gehalten,
+dann ein Nullbild. Gemischt: S7.I16 bis I31 auf die ST-Bits ab S5.I0,
+Ausgänge ab S5.Q0 in umgekehrter Bitfolge ab S6.Q15. Direkter und
+gemischter Lauf erhalten dieselben wirksamen Eingänge und Startzeiten.
+Die Sollwörter werden unabhängig geprüft. Wie beim [ST-Speicherlauf](#direkter-st-speicherlauf)
+Einzelaufruf von `Runtime.scan()` mit Datenübergabe und separat gesamte
+Sitzung ab Dateiladen einschließlich Prüfung, E/A-Übergabe, Ausführung,
+STOP und Textbericht, ohne echte Wartezeit. Sechs wechselnde Blöcke,
+acht Wiederholungen bei vier Scans und drei bei 128. Median der
+Blockmittel in µs (x86-64), jeweils **Python / Auto / erzwungenes Rust**.
+
+| TON | Scans | Scan | Direkte Sitzung | Gemischte Sitzung |
+|---:|---:|---:|---:|---:|
+| 1 | 4 | 5,35 / 5,41 / 7,21 | 304,50 / 329,76 / 341,52 | 454,15 / 481,82 / 494,99 |
+| 1 | 128 | 2,86 / 2,94 / 4,05 | 3474,78 / 3486,52 / 3802,68 | 5975,63 / 5996,58 / 6303,40 |
+| 16 | 4 | 24,57 / 8,26 / 8,47 | 673,51 / 682,46 / 686,71 | 1000,93 / 1003,05 / 1007,06 |
+| 16 | 128 | 22,29 / 4,39 / 4,32 | 7228,70 / 4394,48 / 4303,70 | 11587,72 / 8799,46 / 8760,80 |
+
+Jede gemischte Sitzung dauerte länger als ihr direkter Vergleich.
+Auto blieb bei einem TON in Python, erzwungenes Rust war langsamer.
+Bei 16 TON nutzte Auto Rust. Der kurze Gesamtlauf war etwas langsamer,
+bei 128 Scans verkürzte sich die gemischte Sitzung gegenüber Python um
+rund 24 %. Keine Messung am Pi, am Bus oder unter Echtzeitbedingungen.
+
 ### Direkter Grafikspeicherlauf
 
 Für [KOP, FUP und SFC](../README.md#kop-fup-und-sfc-ohne-browser-ausführen)

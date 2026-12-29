@@ -1,0 +1,18 @@
+{
+  "format": "sentinel-profile-map",
+  "version": 1,
+  "project_sha256": "dbdfc040c53eeb162337361cd11bf512585a2f72e814737d559a401f3c3e0d13",
+  "master": 0,
+  "stations": [
+    {"address": 5, "ident": 23},
+    {"address": 6, "ident": 23},
+    {"address": 7, "ident": 21}
+  ],
+  "links": [
+    {"symbol": "Start", "address": 7, "port": "I", "bit": 31},
+    {"symbol": "Zaehlimpuls", "address": 5, "port": "I", "bit": 0},
+    {"symbol": "Reset", "address": 6, "port": "I", "bit": 15},
+    {"symbol": "ZeitFertig", "address": 6, "port": "Q", "bit": 15},
+    {"symbol": "ZaehlerFertig", "address": 5, "port": "Q", "bit": 3}
+  ]
+}

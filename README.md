@@ -719,6 +719,76 @@ Optional wählt `--rust-scan` den Auswertungskern wie im direkten Dateilauf;
 der Sender selbst ist immer erforderlich.
 [Prüfungen und Messungen](docs/RUST.md#projektkanal-für-originalprojekte).
 
+## V2-ST direkt am gemischten E/A-Abbild prüfen
+
+[mapped_cycle.py](mapped_cycle.py) führt das **unveränderte** V2-ST-Projekt
+im Speicher aus. Die [Kanaldatei](examples/zeitzaehler.kanaele.json)
+bestimmt ausdrücklich, wie die gemischten Stationsbilder an die
+Programmbits angeschlossen werden. Keine Übersetzung nach Ziel-ST, keine
+Übertragung, kein Buszugriff. Alle genannten Stationen sind hier simuliert.
+
+### Beispiel mit TON und CTU
+
+1. Beide Originaldateien vor dem Start prüfen:
+
+   ```sh
+   sha256sum examples/zeitzaehler.json examples/zeitzaehler.kanaele.json
+   python3 -B mapped_cycle.py examples/zeitzaehler.json examples/zeitzaehler.kanaele.json
+   ```
+
+2. In STOP beide Prüfsummen, Master, Stationsreihenfolge, E/A-Breiten
+   und alle Verbindungen vergleichen. In [zeitzaehler.json](examples/zeitzaehler.json)
+   sind Start, Zählimpuls und Reset S5.I0 bis S5.I2. Im gemischten Bild
+   liegen sie dagegen auf **S7.I31**, **S5.I0** und **S6.I15**.
+   `ZeitFertig` geht auf S6.Q15, `ZaehlerFertig` auf S5.Q3.
+   Die Platzhalter durch die zugehörigen SHA-256-Werte ersetzen:
+
+   ```text
+   ea-start PROJEKT_SHA256 KANAL_SHA256 400 4
+   ```
+
+3. Nach **Speicher bereit** die folgende Zeile senden und bis zum Ende
+   keine weitere Eingabe machen:
+
+   ```text
+   bild S5:0000 S6:0000 S7:00000080
+   ```
+
+   Niederwertiges Byte zuerst: das letzte `80` setzt S7.I31.
+   Der TON hat eine Sekunde Einschaltzeit. Bei Startabständen nahe
+   400 ms ergeben sich für S6 die Sollwörter **0 → 0 → 0 → 32768**.
+   S5 bleibt 0. S7 hat vier Eingangsbytes und keine Ausgänge.
+   Maßgeblich sind die tatsächlichen Scanstarts, nicht die Bildnummer.
+
+4. Zählerprobe mit kontrollierter Uhr:
+   `python3 -B -m unittest tests.projects.test_mapped_cycle`.
+   Bei 250 ms, Start=1 und der Impulsfolge 1, 0, 1, 0, 1, 0, 1
+   wird erst beim fünften Bild S5.Q3 aktiv. Reset im siebten Bild
+   löscht den Zähler trotz steigender Flanke. S5 ergibt 0, 0, 0, 0, 8, 8, 0;
+   S6 ergibt 0, 0, 0, 0, 32768, 32768, 32768.
+
+### Regeln für die direkte Zuordnung
+
+- Je Datei maximal 64 KiB. `sentinel-profile-map` Version 1 bindet
+  die Originalbytes über `project_sha256`. Auch nach einer reinen
+  Formatänderung ist die Zuordnung erneut zu prüfen. Beide Dateien
+  werden bei der Startbestätigung und vor dem ersten Scan nachgelesen.
+  Danach zählt der geladene Stand. Keine atomare Dateisperre.
+- Jedem verwendeten BOOL-Eingang und -Ausgang muss ein Symbol und genau
+  eine passende Verbindung zugeordnet sein, auch bei direkter Bitadresse
+  im ST-Text. Keine ungenutzten Verbindungen, doppelten Ziele oder mehrfach
+  geschriebenen Ausgänge. Unbenutzte Symbole dürfen im Projekt bleiben.
+  Die Prüfung erfasst auch Funktionsargumente und FB-Pins.
+- 1 bis 32 Stationen: Ident 23 mit 2/2 oder Ident 21 mit 4/0 Bytes.
+  Pro Bild alle Stationsbytes angeben. Unverbundene Eingangsbits erreichen
+  das Programm nicht; unverbundene Sollbits bleiben 0. Nicht für RETAIN,
+  Ganzwort-E/A, Analogbausteine, Grafikprojekte oder die Aktivierung von
+  Ausgängen. Der Abschlussbericht zeigt die **gemischten** Wörter.
+- `stop` beendet vorzeitig. Es gelten die [Takt- und STOP-Regeln](#grenzen-des-st-speicherlaufs)
+  mit den hier genannten Stationsbreiten. Nur die vollständige Abschlusszeile
+  und Exit 0 zusammen bestätigen den Kern-STOP. [Rust-Vergleich](docs/RUST.md#gemischtes-ea-abbild-am-st-original)
+  mit optionalem `--rust-scan`.
+
 ## Eingänge im E/A-Monitor umschalten
 
 Unter **E/A-Monitor → Stationsstatus** einen Eingang der simulierten

@@ -1653,6 +1653,38 @@ class Runtime:
                 and type(state.et) is int and state.et == et and type(state.cv) is int and state.cv == 0
                 and type(state._start_ns) is type(start_ns) and state._start_ns == start_ns)
 
+    def st_bool_channels(self):
+        """Tatsächliche BOOL-Kanäle des kompilierten ST-Hauptprogramms in STOP."""
+        if self.mode != "STOP" or self._graph is not None or self._profile_widths is not None:
+            raise ValueError("ST-Projekt in STOP erforderlich.")
+        used = set()
+
+        def reads(steps):
+            # Funktionsargumente stehen vor dem Aufruf im Postfixprogramm.
+            # In den Definitionen selbst ist direkter E/A-Zugriff verboten.
+            used.update((s[0], "I", s[1]) for s in steps if type(s) is tuple)
+
+        for instruction in self._instructions:
+            if isinstance(instruction, _BlockCall):
+                if instruction.kind in _QUALIFIED_PINS:
+                    raise ValueError("Analog- und Wortbausteine benötigen eine eigene Zuordnung.")
+                for _, value in instruction.pins:
+                    if type(value) is tuple:
+                        reads(value)
+            elif isinstance(instruction, _WordAssignment):
+                raise ValueError("Keine Ganzwortzuweisung in der BOOL-Zuordnung.")
+            else:
+                address, mask, steps = instruction
+                reads(steps)
+                if mask is not None:
+                    key = address, "Q", mask
+                    if key in used:
+                        raise ValueError(f"S{address}.Q{mask.bit_length() - 1} wird mehrfach beschrieben.")
+                    used.add(key)
+        if not any(port == "Q" for _, port, _ in used):
+            raise ValueError("Mindestens eine Ausgangszuweisung ist erforderlich.")
+        return frozenset(used)
+
     def stateless_assignments(self):
         """Unveränderliche BOOL-Zuweisungen für den Offline-Übersetzungsvergleich."""
         if self.uses_locals:
