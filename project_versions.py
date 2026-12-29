@@ -127,8 +127,8 @@ class ExportUnconfirmed(ValueError):
     """Der Exportname könnte bereits sichtbar sein. Nicht erneut schreiben."""
 
 
-def _export_new(directory, name, raw, *, require_empty=False, before_link=None):
-    """Geprüftes DP-Ziel in einem privaten Ordner ohne Ersetzen veröffentlichen."""
+def _export_new(directory, name, raw, *, require_empty=False, before_link=None, expected_dir=None):
+    """Geprüften Inhalt in einem privaten Ordner ohne Ersetzen veröffentlichen."""
     if not name or Path(name).name != name or name == "..":
         raise ValueError("Ein einfacher Exportdateiname ist erforderlich.")
     if not hasattr(os, "O_TMPFILE") or os.link not in os.supports_follow_symlinks:
@@ -136,6 +136,8 @@ def _export_new(directory, name, raw, *, require_empty=False, before_link=None):
 
     def check_directory(dest):
         current = os.stat(directory, follow_symlinks=False)
+        if expected_dir is not None and not os.path.samestat(current, os.fstat(expected_dir)):
+            raise ValueError("Zielordner seit dem Start ausgetauscht.")
         if (not os.path.samestat(current, os.fstat(dest)) or current.st_uid != os.geteuid()
                 or stat.S_IMODE(current.st_mode) != 0o700):
             raise ValueError("Eigener privater Zielordner mit Modus 0700 erforderlich.")

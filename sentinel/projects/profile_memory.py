@@ -305,15 +305,16 @@ def run_scans(scan, reader, writer, *, period, count, current, prepare, channels
     if period is not None:
         reason = "Anzahl erreicht" if len(samples) == count else "Bediener-STOP"
         report = f"Zyklischer Speicherlauf · Solltakt {period // 1_000_000} ms · {reason}\n" + report
-    if scan.stopped_at_zero(0, inputs=last, scans=len(samples)) is not True:
-        raise ScanError("Abschlussbild des Speicherlaufs nicht bestätigt.")
-    deadline.now()
-    current()
-    if after_stop is not None and samples:
-        receipt = after_stop()
+
+    def confirm_stop(message="Abschlussbild des Speicherlaufs nicht bestätigt."):
         if scan.stopped_at_zero(0, inputs=last, scans=len(samples)) is not True:
-            raise ScanError("Abschlussbild nach Speicherung nicht bestätigt.")
+            raise ScanError(message)
         deadline.now()
         current()
+
+    confirm_stop()
+    if after_stop is not None and samples:
+        receipt = after_stop(samples, confirm_stop)
+        confirm_stop("Abschlussbild nach Speicherung nicht bestätigt.")
         report = receipt + "\n" + report
     write_line(writer, report)

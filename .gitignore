@@ -9,6 +9,7 @@ data/
 *.retain.lock/
 *.sentinel-rev
 *.sfcprobe
+*.taktspur
 # Diagnoseexporte enthalten möglicherweise Betriebsdaten.
 typabgleich.dpdiag
 !/examples/typabgleich.dpdiag

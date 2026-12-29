@@ -742,6 +742,16 @@ bindet das geladene Programm, die gewählte Auswertung und die Startwerte
 an die gewählte Speicherart. Kein neuer nativer ABI-Einstieg.
 [Bedienung](../README.md#st-projekt-zyklisch-ohne-browser-ausführen).
 
+Die optionale [Taktspur](../README.md#taktspur-nach-stop-speichern) nutzt
+dieselben bestätigten Wörter und Zeitstempel wie der Bericht. Sie ändert
+weder `Runtime.scan()` noch die native Kernwahl oder Fensterprüfung.
+Die JSON-Ausgabe liegt in [cycle_trace.py](../sentinel/monitoring/cycle_trace.py):
+Erst nach STOP übergibt der Python-Sitzungsprozess die bereits vorhandenen
+Bilder an den privaten Dateiexport. So bleiben Projektprüfung, Zeitgrenze
+und die Veröffentlichung ohne Ersetzen bei einem Verantwortlichen. Keine
+zweite Zeitbasis und keine zusätzliche FFI pro Scan. Speicherung und
+Rücklesen kosten Zeit und sind in den folgenden Messwerten nicht enthalten.
+
 ```sh
 MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B -m benchmarks.bench_st_cycle
 ```

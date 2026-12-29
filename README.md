@@ -543,6 +543,50 @@ die tatsächlichen monotonen Scanstarts, nicht die Nummer des Scans.
   Die Bereitschaftsmeldung nennt den gewählten Kern. [Vergleichsmessung](docs/RUST.md#direkter-st-speicherlauf).
   Offline-Prüfung: `python3 -B -m unittest tests.projects.test_st_cycle tests.projects.test_profile_memory`.
 
+### Taktspur nach STOP speichern
+
+Nur beim direkten Aufruf von `st_cycle.py` mit ST V1/V2 oder
+[`--grafik` für KOP, FUP oder SFC](#kop-fup-und-sfc-ohne-browser-ausführen),
+**ohne RETAIN**. Ohne `--taktspur` entsteht keine Spurdatei.
+
+```sh
+ordner=$(mktemp -d) || exit 1
+sha256sum examples/zeitfreigabe.json
+python3 -B st_cycle.py examples/zeitfreigabe.json --taktspur "$ordner"
+```
+
+1. Wie [oben](#beispiel-mit-speicher-fb-ton-und-positiver-flanke) SHA-256
+   prüfen und mit `takt-start SHA256 100 4` bestätigen. Nach **Speicher bereit**
+   einmal `bild S5:0100` eingeben. Erwartet: vier Bilder mit QW **1, 7, 3, 3**,
+   danach getrennt STOP mit QW **0**. Bei Bediener-`stop` zählen nur die bis
+   dahin abgeschlossenen Scans. Ohne ersten Scan keine Datei.
+2. Nur bei Exit 0, vollständiger STOP-Meldung und **Taktspur gespeichert**
+   die Spur verwenden. `sha256sum "$ordner/speicher.taktspur"` mit der
+   gemeldeten **Spur**-SHA-256 vergleichen. Die Projekt-SHA-256 steht separat
+   in der Datei. Beide Werte belegen weder Herkunft noch Hardwareaktivität.
+3. Für einen weiteren Lauf einen neuen privaten Ordner verwenden. Bei
+   erneutem Start im selben Ordner bleibt die vorhandene Spur unverändert.
+   Bei einem späten Fehler, etwa beim Synchronisieren des Ordners oder
+   Schreiben des Berichts, kann die Datei bereits vorliegen. Ziel prüfen;
+   nicht als bestätigten Lauf werten.
+
+Die Datei enthält **private Prozessdaten**. Nicht hochladen. Erforderlich:
+eigener Ordner mit Modus 0700, kein symbolischer Link am Endpunkt, Linux
+mit `O_TMPFILE`, procfs und Hardlinks. Erst nach Kern-STOP schreibt SENTINEL
+die Datei (0600). Vor der Veröffentlichung prüft es Projektbytes, STOP-Bild
+und Zeitgrenze erneut. Keine Dateiausgabe während RUN, kein automatischer
+Neustart. Die 60-s-Grenze gilt auch beim Speichern.
+
+**Datenformat** `sentinel-memory-trace` V1 (UTF-8-JSON, keine Projektdatei):
+`language`, `project_sha256`, `addresses`, Sollabstand `period_ns` und geplante
+Anzahl `planned`. In `samples` stehen die Wörter `iw` und `qw` in genau dieser
+Stationsreihenfolge, bei SFC zusätzlich die Schritt-IDs `executed` und
+`following`. `start_ns` ist der an `Runtime.scan()` übergebene monotone
+Zeitstempel relativ zum ersten Bild, nicht die Sollzeit oder eine Messung
+des Funktionsaufrufs. `stop_qw` enthält die bestätigten Nullwörter ohne
+zusätzlichen Messpunkt. Die Sollwerte sind keine physischen Rückmeldungen.
+Offline prüfen: `python3 -B -m unittest tests.projects.test_cycle_trace`.
+
 ### Scanfenster von Originalprojekten
 
 Mit `--rust-takt` prüft Rust zusätzlich, ob Start und Bestätigung jedes
