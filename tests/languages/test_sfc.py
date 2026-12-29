@@ -525,7 +525,8 @@ class SFCHandlerTest(SFCAssertions):
 
     def test_validation_is_read_only_even_in_run_and_has_no_version_or_new_api(self):
         base = example()
-        with patch("sentinel.projects.project_store.Runtime", side_effect=lambda *, addresses: Runtime(addresses, clock_ns=lambda: 0)):
+        build = Runtime.from_graph
+        with patch.object(Runtime, "from_graph", side_effect=lambda **kw: build(**kw, clock_ns=lambda: 0)):
             token = self.epoch(self.request("/api/project", {**base, "expected": V1}))
         for mode in ("STOP", "RUN"):
             with self.subTest(mode=mode):

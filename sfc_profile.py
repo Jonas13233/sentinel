@@ -76,11 +76,14 @@ class _Probe:
     def __init__(self, source, mapping, rust_backend):
         doc, self.plan = _bound_mapping(source, mapping, "SFC")
         try:
+            original = parse_project_json(source.decode("utf-8"), graph_diagnostics=True)
+            if type(original) is not dict or original.get("version") != 5:
+                raise ValueError("SFC-Projekt Version 5 erforderlich.")
             self.core = decode_project(source)
             self.generation = self.core.stop_generation
             compiled = self.core.sfc_plan()
             project = project_of(self.core)
-            if parse_project_json(source.decode("utf-8")) != {"version": 5, **project}:
+            if original != {"version": 5, **project}:
                 raise ValueError("SFC-Projekt weicht nach dem Laden ab.")
         except (UnicodeError, RecursionError) as exc:
             raise ValueError("Ungültiges UTF-8-SFC-Projekt.") from exc
@@ -190,6 +193,15 @@ class _Probe:
         if self.core.stop_generation != self.generation + 1:
             raise ScanError("Zusätzlicher STOP während der SFC-Probe.")
         return tuple(samples)
+
+
+def validate_pair(source, mapping):
+    """Statische Archivprüfung mit derselben Kanal- und Graphprüfung wie die Probe."""
+    job = _Probe(source, mapping, None)
+    if (job.core.mode != "STOP" or job.core.stop_generation != 0
+            or job.core.sfc_position() != (job.initial, None)
+            or job.core.confirms_words(scans=0) is not True):
+        raise ValueError("SFC-Anfangszustand im STOP nicht bestätigt.")
 
 
 def probe(source, mapping, images, *, rust_backend=None):

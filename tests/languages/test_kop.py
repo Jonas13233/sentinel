@@ -409,7 +409,8 @@ class KOPHandlerTest(KOPAssertions):
         inputs = self.request("/api/input", {"address": 5, "bit": 0, "value": True})
         self.assertEqual(self.assert_run_epoch(inputs), initial_epoch)
         # Der spätere Vergleich des gesamten RUN-Stands enthält auch das Probenalter.
-        with patch("sentinel.projects.project_store.Runtime", side_effect=lambda *, addresses: Runtime(addresses, clock_ns=lambda: 0)):
+        build = Runtime.from_graph
+        with patch.object(Runtime, "from_graph", side_effect=lambda **kw: build(**kw, clock_ns=lambda: 0)):
             state = self.request("/api/project", {**project, "expected": V1})
         epoch = self.assert_run_epoch(state)
         self.assertNotEqual(epoch, initial_epoch)

@@ -215,8 +215,15 @@ class OperatorVersionsTests(unittest.TestCase):
             rename(*args)
             raise OSError
 
+        same_entry = versions._same_entry
+
+        def uncertain(parent, name, identity):
+            if name == self.out.name and self.out.exists():
+                raise OSError
+            return same_entry(parent, name, identity)
+
         with patch("project_versions._rename_new", side_effect=interrupted), \
-                patch("project_versions._same_entry", side_effect=[False, OSError()]):
+                patch("project_versions._same_entry", side_effect=uncertain):
             self.assertIn("Ziel", self.cli("restore", self.archive, 1, self.out, status=1))
         self.restored(ORIGINALS)
 

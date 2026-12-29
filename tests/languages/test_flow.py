@@ -357,7 +357,8 @@ class FlowTest(unittest.TestCase):
             self.request(server, "/api/project", {**replacement, "expected": previous,
                                                   "observation": live["observation"]}, status=400)
             original = server.runtime
-            with patch("sentinel.projects.project_store.Runtime", side_effect=lambda *, addresses: Runtime(addresses, clock_ns=clock)):
+            build = Runtime.from_graph
+            with patch.object(Runtime, "from_graph", side_effect=lambda **kw: build(**kw, clock_ns=clock)):
                 replaced = self.request(server, "/api/project", {**replacement, "expected": previous})
             self.assertIsNot(server.runtime, original)
             self.assertEqual(replaced["mode"], "STOP")

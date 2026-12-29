@@ -200,6 +200,9 @@ Export sein. Die Wiederherstellung legt einen neuen Ordner an.
 Für [KOP V3 und FUP V4 mit Kanaldatei und ST-Export](docs/PROJEKTVERSIONEN.md#kop--und-fup-pakete-gemeinsam-sichern)
 gibt es getrennte Archive mit `--kop-paket` und `--fup-paket`. Die statische
 Prüfung startet keinen Scan und ersetzt nicht den Signalbildvergleich.
+Für [SFC V5 mit E/A-Zuordnung](docs/PROJEKTVERSIONEN.md#sfc-und-kanaldatei-gemeinsam-sichern)
+sichert `--sfc-paar` die Schrittkette und die Kanaldatei gemeinsam.
+Kein ST-Export, keine Übertragung, kein Wiederanlauf.
 Mit `--bedienprojekt` lassen sich [ST-Projekt, HMI-Bild und Rezepte gemeinsam
 sichern und wiederherstellen](docs/PROJEKTVERSIONEN.md#bedienprojekt-mit-hmi-bild-und-rezepten).
 Diese Option prüft die Projektbindung mit den lokalen Browsermodellen

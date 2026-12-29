@@ -45,6 +45,17 @@ class ProjectFiles(unittest.TestCase):
                     self.assertIn(message, str(direct.exception))
                     self.assertEqual(str(loaded.exception), str(direct.exception))
 
+    def test_graph_loading_does_not_compile_demo_st(self):
+        examples = Path(__file__).resolve().parents[2] / "examples"
+        with patch.object(Runtime, "set_program", side_effect=AssertionError):
+            for name in ("kontaktplan", "funktionsplan", "schrittkette"):
+                raw = (examples / (name + ".json")).read_bytes()
+                runtime = decode_project(raw)
+                self.assertEqual((runtime.mode, runtime.stop_generation), ("STOP", 0))
+                self.assertTrue(runtime.confirms_words(scans=0))
+                self.assertEqual({"version": json.loads(raw)["version"], **project_of(runtime)}, json.loads(raw))
+        self.assertEqual(Runtime([5]).program_text, "S5.Q0 := S5.I0;")
+
     def test_load_falls_back_to_demo_only_without_existing_path(self):
         demo = project_of(Runtime())
         with tempfile.TemporaryDirectory() as tmp:

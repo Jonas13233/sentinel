@@ -1151,6 +1151,15 @@ class Runtime:
         first = self._addresses[0]
         self.set_program(f"S{first}.Q0 := S{first}.I0;")
 
+    @classmethod
+    def from_graph(cls, *, addresses, graph, symbols, clock_ns=monotonic_ns):
+        """Grafik direkt im STOP laden, ohne vorher ein ST-Demoprogramm zu erzeugen."""
+        core = cls.__new__(cls)
+        core._addresses = _validate_addresses(addresses)
+        core._init_state(clock_ns)
+        core.set_graph(graph, symbols=symbols)
+        return core
+
     def _init_state(self, clock_ns):
         self._mode_change = RLock()
         self._mode = "STOP"

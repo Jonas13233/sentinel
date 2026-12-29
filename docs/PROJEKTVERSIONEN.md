@@ -280,12 +280,81 @@ würde den RAM-Stand ersetzen.
 
 Offline-Tests: `python3 -B -m unittest tests.projects.test_graph_versions`.
 
+## SFC und Kanaldatei gemeinsam sichern
+
+Mit `--sfc-paar` gehören **Schrittkette und E/A-Zuordnung** zu derselben
+Revision. Die Option liest aus dem gewählten Quellordner nur
+`schrittkette.json` (V5) und `schrittkette.kanaele.json`
+(`sentinel-profile-map` V1), je höchstens 64 KiB UTF-8. Die Kanaldatei
+enthält den Stationsplan und muss auf die exakten Projektbytes verweisen.
+Die Originale während des Sicherns nicht verändern: Sie werden
+nacheinander gelesen. Weitere Dateien wie ST-Exporte, Verläufe oder
+`.sfcprobe` werden weder gelesen noch wiederhergestellt.
+
+Für ein eigenes Paar zuerst die [Kanaldatei im Browser erstellen](SFC.md#kanaldatei-im-browser-erstellen).
+Beide Dateien unter den genannten Namen ablegen, dabei nicht neu formatieren.
+Für das mitgelieferte Beispiel im Projektverzeichnis ausführen:
+
+```sh
+(
+    set -eu
+    arbeit=$(mktemp -d /tmp/sentinel-sfc.XXXXXXXX)
+    printf 'Arbeitsordner: %s\n' "$arbeit"
+    archiv="$arbeit/revisionen"
+    alt="$arbeit/stand-0001"
+    python3 -B project_versions.py --sfc-paar save "$archiv" examples --label "Beide Zweige"
+    python3 -B project_versions.py --sfc-paar list "$archiv"
+    python3 -B project_versions.py --sfc-paar check "$archiv" 1
+    python3 -B project_versions.py --sfc-paar restore "$archiv" 1 "$alt"
+    cmp examples/schrittkette.json "$alt/schrittkette.json"
+    cmp examples/schrittkette.kanaele.json "$alt/schrittkette.kanaele.json"
+    python3 -B sfc_profile.py "$alt/schrittkette.json" "$alt/schrittkette.kanaele.json" \
+      --bild S5:0000 S6:0000 S7:00000080 \
+      --bild S5:0000 S6:0000 S7:00000000 \
+      --bild S5:0100 S6:0000 S7:00000000 \
+      --bild S5:0000 S6:0000 S7:00000100 \
+      --bild S5:0000 S6:0000 S7:00000000 \
+      --bild S5:0100 S6:0000 S7:00000000 \
+      --bild S5:0000 S6:0000 S7:00000000
+)
+```
+
+`check` zeigt den gemeinsamen SHA-256 und beide Datei-Prüfsummen.
+Beim Beispiel beginnt der gemeinsame Wert mit `0c3e2030ffe7`. Beide
+`cmp` bleiben bei Erfolg still. Erst der **separate letzte Befehl** führt
+die [Signalfolge mit beiden Zweigen](SFC.md#sfc-mit-mischprofilkanälen-erproben)
+auf einem privaten Kern aus. S6 Soll-QW: `0, 32768, 32768, 0, 0, 1, 0`.
+Bild 7 hält Schritt 4; der anschließende STOP setzt auf Schritt 1 zurück.
+
+Das eigene Archivformat `sentinel-sfc-pair-revision` V1 nutzt die
+[gemeinsamen Grenzen](#befehle-und-grenzen). `save` prüft die Quelle und
+die ganze bisherige Reihe, `list` die ganze Reihe. `check` und `restore`
+prüfen ausschließlich die gewählte Revision: Ein anderer beschädigter
+Eintrag verhindert die Rettung eines intakten Paares nicht. Bei einem
+ungültigen Paar entsteht kein Restore-Ziel. Ein bestehender Zielordner
+wird nie ersetzt.
+
+Die statische Prüfung umfasst V5-Graph, Aktionen, Übergänge, Zuordnung
+und den unbenutzten Anfangszustand in STOP. Sie führt keine Signalfolge
+aus und bestätigt keine Verdrahtung. Das Paar hat **kein ST-Ziel** und
+ist keine übernehmbare Revision für die Mischprofilkonsole. Es gibt
+weder eine Installation noch einen Buszugriff. Für eine Schrittkette
+ohne Kanaldatei weiter den Standardmodus für Einzelprojekte verwenden.
+
+Offline-Tests: `python3 -B -m unittest tests.projects.test_sfc_versions`
+(der native Vergleich benötigt die lokal gebaute Bibliothek).
+
 ## Befehle und Grenzen
 
 Die folgenden Einzeldateigrenzen gelten für den Standardmodus und
-`--mischprofil`. Bei `--bedienprojekt`, `--mischpaket`, `--kop-paket` und
-`--fup-paket` gelten stattdessen
-der Quellordner, die drei Dateien und die Containergrenze des jeweiligen Modus.
+`--mischprofil`. Bei `--bedienprojekt`, `--mischpaket`, `--kop-paket`,
+`--fup-paket` und `--sfc-paar` gelten stattdessen der Quellordner, die
+zwei bzw. drei Dateien und die Containergrenze des jeweiligen Modus.
+Vor der Veröffentlichung eines solchen Restore-Ordners werden die
+Dateien zurückgelesen, die Dateiliste und die Ordneridentität geprüft.
+Bei unerwarteten Einträgen bricht die Veröffentlichung ab. Fremde
+Einträge werden nicht aufgeräumt. Die Prüfung ersetzt keinen stabilen
+Verzeichnisbaum; sie ist nicht atomar mit der Umbenennung.
 
 - `save ARCHIV QUELLE --label "Anlauf"` liest eine vorhandene reguläre UTF-8-JSON-Datei (bis 64 KiB, ohne BOM), keinen symbolischen Link und keine Quelle im Archiv. Es gibt keinen Demo-Fallback. Labels werden getrimmt und müssen danach 1–80 Unicode-Zeichen lang sein; Steuerzeichen und Zeilenumbrüche sind nicht erlaubt. Fehlt das Archiv, wird nur dessen letzter Ordner privat angelegt, nicht der Elternpfad. Die Dateien heißen `0001.sentinel-rev` bis `0256.sentinel-rev`. Nur ein lückenloses, gültiges Archiv wird fortgeschrieben. Konkurrierende Schreibvorgänge können mit Konflikt abbrechen; vorhandene Revisionen werden nie ersetzt. Es gibt keinen Löschbefehl.
 - `list ARCHIV` prüft das ganze dedizierte Archiv. `list` und `save` melden eine ungültige oder fehlende Revision mit Nummer und akzeptieren keine Fremdeinträge. Ein temporärer Eintrag kann auf einen laufenden oder unterbrochenen Schreibvorgang hinweisen. Die CLI liest keine Fremdeinträge und räumt sie nicht auf.

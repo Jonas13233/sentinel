@@ -175,12 +175,12 @@ def build_runtime(project):
         raise ValidationError("Ungültige Stationsliste oder Programm.", "addresses")
     if not isinstance(project["program"], str):
         raise ValidationError("Ungültige Stationsliste oder Programm.", "program")
-    runtime = Runtime(addresses=tuple(project["addresses"]))
+    addresses = tuple(project["addresses"])
     if has_graph:
-        runtime.set_graph(project["graph"], symbols=project["symbols"])
-    else:
-        text = project["program"].replace("\r\n", "\n").replace("\r", "\n")
-        runtime.set_program(text, symbols=project.get("symbols", []))
+        return Runtime.from_graph(addresses=addresses, graph=project["graph"], symbols=project["symbols"])
+    runtime = Runtime(addresses=addresses)
+    text = project["program"].replace("\r\n", "\n").replace("\r", "\n")
+    runtime.set_program(text, symbols=project.get("symbols", []))
     return runtime
 
 

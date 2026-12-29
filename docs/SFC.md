@@ -112,6 +112,12 @@ Die Offline-Probe liest das **unveränderte V5-Projekt** und eine separate
 einen eigenen Simulatorkern. Weder der offene Editor noch ein laufender
 Simulator werden benutzt. Keine Übertragung, keine ST-Ableitung, kein Buszugriff.
 
+**Gemeinsame Revision:** Mit [`project_versions.py --sfc-paar`](PROJEKTVERSIONEN.md#sfc-und-kanaldatei-gemeinsam-sichern)
+beide Originaldateien zusammen sichern und in einen neuen Ordner
+zurückholen. Für die Probe anschließend beide Pfade aus demselben
+wiederhergestellten Ordner verwenden. Ein Schrittstand oder eine frühere
+Signalfolge wird nicht wieder aufgenommen.
+
 Im Projektverzeichnis ausführen:
 
 ```sh

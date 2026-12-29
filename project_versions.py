@@ -405,6 +405,26 @@ _KOP_PACKAGE = _graph_kind("KOP")
 _FUP_PACKAGE = _graph_kind("FUP")
 
 
+_SFC_PROJECT = "schrittkette.json"
+_SFC_CHANNELS = "schrittkette.kanaele.json"
+
+
+def _sfc_version(raw):
+    from sfc_profile import validate_pair
+
+    files = json.loads(raw)
+    try:
+        validate_pair(files[_SFC_PROJECT].encode(), files[_SFC_CHANNELS].encode())
+    except (ValueError, RecursionError, OverflowError):
+        # Keine frei gewählten Schritt- oder Symbolnamen im Terminal.
+        raise _Error("SFC V5 oder Kanalzuordnung ungültig. Originaldateien und Projektbindung prüfen.") from None
+    return "SFC V5 mit Kanaldatei"
+
+
+_SFC_PAIR = _Kind("sentinel-sfc-pair-revision", "SFC-Paar", _sfc_version,
+                  files={_SFC_PROJECT: MAX_FILE_BYTES, _SFC_CHANNELS: 65536})
+
+
 def _canonical(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
@@ -693,11 +713,19 @@ def _restore_bundle(parent, name, source, result, kind):
                     _publish(directory, parent, filename, files[filename].encode("utf-8"), _Publication())
                 except _Published:
                     raise _Error(f"Vorbereitung des {kind.filename}s nicht bestätigt.") from None
-            # Erst nach dem letzten Schreibvorgang alle drei Dateien gegen
+            # Erst nach dem letzten Schreibvorgang alle Dateien gegen
             # die geprüften Originaltexte halten. Noch ist kein Ziel sichtbar.
             for filename, limit in kind.files.items():
                 if read_regular_file(filename, limit, directory=directory) != files[filename].encode("utf-8"):
                     raise _Error(f"{filename}: Rücklesung weicht von der Revision ab.")
+            with os.scandir(directory) as entries:
+                pending = set(kind.files)
+                for entry in entries:
+                    if entry.name not in pending:
+                        raise _Error("Unerwarteter Eintrag im vorbereiteten Restore-Ordner.")
+                    pending.remove(entry.name)
+            if pending or not _same_entry(parent, temporary, identity):
+                raise _Error("Vorbereiteter Restore-Ordner nicht mehr vollständig oder ausgetauscht.")
             result.uncertain = True
             try:
                 _rename_new(parent, temporary, name)
@@ -767,6 +795,8 @@ def main(argv=None):
                       help="Separates Archiv für KOP V3, Kanaldatei und bytegleiches Mischprofil")
     mode.add_argument("--fup-paket", action="store_true",
                       help="Separates Archiv für FUP V4, Kanaldatei und bytegleiches Mischprofil")
+    mode.add_argument("--sfc-paar", action="store_true",
+                      help="Separates Archiv für schrittkette.json (V5) und schrittkette.kanaele.json ohne ST-Export")
     mode.add_argument("--bedienprojekt", action="store_true",
                       help="Separates Archiv für einen Ordner mit projekt.json, bild.hmi.json und werte.recipes.json")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -796,6 +826,8 @@ def main(argv=None):
         kind = _KOP_PACKAGE
     elif args.fup_paket:
         kind = _FUP_PACKAGE
+    elif args.sfc_paar:
+        kind = _SFC_PAIR
     result = _Publication()
     try:
         _output_stream()
@@ -817,7 +849,7 @@ def main(argv=None):
                             message = f"Revision {args.number:04d}: Container, Prüfsummen und {label} gültig."
                             if kind.files:
                                 message += f"\n{kind.filename} SHA-256: " + record["sha256"]
-                                if kind in (_PACKAGE, _KOP_PACKAGE, _FUP_PACKAGE):
+                                if kind in (_PACKAGE, _KOP_PACKAGE, _FUP_PACKAGE, _SFC_PAIR):
                                     for name in kind.files:
                                         message += f"\n{name} SHA-256: " + _sha(record["source"][name].encode())
                             elif kind is _MIXED:

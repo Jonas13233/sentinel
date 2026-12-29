@@ -2119,6 +2119,16 @@ PROFIBUS-Zykluszeiten oder Echtzeit.
 
 ## SFC-Kanalprobe
 
+Das [SFC-Paararchiv](PROJEKTVERSIONEN.md#sfc-und-kanaldatei-gemeinsam-sichern)
+verwendet den statischen Teil derselben Kanalprüfung, ohne Scan oder
+native Tabellenbindung. V3–V5 werden über `Runtime.from_graph` direkt im
+STOP aufgebaut, ohne ein temporäres ST-Programm zu kompilieren. Der
+Versionscontainer, die Bytebindung über `hashlib` und die gemeinsame
+Veröffentlichung der Dateien bleiben beim Python-Archivcode. Eine
+zweite Implementierung in Rust müsste den Projekt- und Graphprüfer
+duplizieren und könnte nicht die tatsächliche Python-Übernahme prüfen.
+Keine Änderung an `Runtime.scan()` oder der Rust-Schnittstelle.
+
 Die [grafische Kanalwahl](SFC.md#kanaldatei-im-browser-erstellen) nutzt den
 bestehenden SFC-Projektleser und dessen aufgelöste Referenzen. JavaScript
 übernimmt Dateiauswahl, DOM, WebCrypto und Download. Der Browser ordnet
