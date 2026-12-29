@@ -319,6 +319,17 @@ class RevisionRun(unittest.TestCase):
         edited = bind([changed, second], revision.rsplit(" ", 1)[0], run.rsplit(" ", 1)[0])
         self.assertIn("1 abweichend", self.replay(edited, 3))
 
+    def test_wrong_commit_time_prevents_revision_replay(self):
+        self.prepare()
+        data = self.complete()
+        calculate = ProfileScan.evaluate
+
+        def delayed(scan, replies, *, now_ns, **kwargs):
+            return calculate(scan, replies, now_ns=now_ns + 1, **kwargs)
+
+        with patch.object(ProfileScan, "evaluate", delayed):
+            self.assertIn("Revisionslauf: Prozessabbild nicht bestätigt.", self.replay(data, 1))
+
     def test_stop_or_last_input_damage_in_replay(self):
         self.prepare()
         data = self.complete()

@@ -7,7 +7,7 @@ import sys
 from typing import NamedTuple, Optional
 
 from sentinel.services.console_output import check_output, write_line
-from dp_profile import MAX_BYTES, Plan, ProfileScan
+from dp_profile import MAX_BYTES, Plan, ProfileScan, stop_private
 from sentinel.projects.project_store import parse_project_json
 from project_versions import read_regular_file
 from runner_service import canonical_json
@@ -240,7 +240,7 @@ def checked_inputs(raw, history):
     return _replay(raw, history, require_checksum=True, feedback=None, capture=True)
 
 
-def _checked_scan(scan, *, confirm_image=False):
+def _checked_scan(scan, context):
     from profile_map import _same_words
 
     generation = scan.stop_generation
@@ -250,16 +250,18 @@ def _checked_scan(scan, *, confirm_image=False):
         nonlocal number
         # Den Bericht nicht an einen veränderlichen Eingabepuffer binden.
         expected = {a: int.from_bytes(data, "little") for a, data in replies.items()}
-        actual, result = scan.evaluate(replies.copy(), now_ns=now_ns, with_inputs=True)
+        sample = scan.evaluate(replies.copy(), now_ns=now_ns, with_inputs=True)
+        if type(sample) is not tuple or len(sample) != 2:
+            raise ScanError(f"{context}: Unvollständige Rechenrunde.")
+        actual, result = sample
         if (scan.mode != "RUN" or scan.stop_generation != generation
                 or not _same_words(actual, expected)):
             raise ScanError("Eingangsübernahme bei der ST-Nachrechnung nicht bestätigt.")
         if type(result) is not dict or any(type(a) is not int or type(q) is not int for a, q in result.items()):
             raise ScanError("Ungültige Ausgangswörter bei der ST-Nachrechnung.")
-        if confirm_image:
-            number += 1
-            if scan.confirms_image(expected, result, scans=number) is not True:
-                raise ScanError("Revisionslauf: Prozessabbild nicht bestätigt.")
+        number += 1
+        if scan.confirms_round(expected, result, scans=number, now_ns=now_ns) is not True:
+            raise ScanError(f"{context}: Prozessabbild nicht bestätigt.")
         return result
 
     return calculate
@@ -283,22 +285,17 @@ def _replay(raw, history, *, require_checksum, feedback, capture, revision=None)
                                       or canonical_json(scan.document()) != target):
             raise ValueError("Für die Bildfolge ist die Originaldatei des ST-Mischprofils erforderlich.")
         samples = _samples(lines, scan.plan)
-        calculate = (_checked_scan(scan, confirm_image=revision is not None)
-                     if capture or revision else scan.evaluate)
+        context = "Revisionslauf" if revision else "ST-Nachrechnung"
+        calculate = _checked_scan(scan, context) if capture or revision else scan.evaluate
         result = _compare(raw, receipt, samples, calculate, _channels(scan, feedback))
     finally:
-        try:
-            scan.stop()
-        except KeyboardInterrupt:
-            # Auch bei Abbruch im STOP selbst nur das Rücksetzen nachholen.
-            scan.stop()
-            raise
-    if scan.mode != "STOP" or (capture and not scan.stopped_at_zero(generation)):
+        stop_private(scan.stop)
+    if scan.mode != "STOP":
         raise ScanError("STOP nach ST-Nachrechnung nicht bestätigt.")
-    if revision:
+    if capture or revision:
         inputs = {a: int.from_bytes(data, "little") for a, data in samples[-1][1].items()}
         if scan.stopped_at_zero(generation, inputs=inputs, scans=len(samples)) is not True:
-            raise ScanError("Revisionslauf: STOP nicht bestätigt.")
+            raise ScanError(f"{context}: STOP nicht bestätigt.")
     if not capture:
         return result
     if result.differences:

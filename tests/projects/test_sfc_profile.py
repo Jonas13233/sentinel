@@ -205,6 +205,106 @@ class Probe(unittest.TestCase):
         with patch.object(adapter, "_resolve", wrong), self.assertRaisesRegex(ValueError, "Kanaldatei"):
             adapter.probe(SOURCE, CHANNELS, SEQUENCE)
 
+    def test_manual_decoder_cannot_move_the_reference_before_run(self):
+        from dp_profile import Plan
+        original = Plan.words
+        data = image(1)
+
+        def changed(plan, raw):
+            raw[7] = bytes(4)
+            return original(plan, raw)
+
+        with (patch.object(Plan, "words", changed), patch.object(Runtime, "set_mode", side_effect=AssertionError),
+              self.assertRaisesRegex(ValueError, "Eingangsfolge")):
+            adapter.probe(SOURCE, CHANNELS, [data])
+        self.assertEqual(data, image(1))
+
+    def test_padding_cannot_hide_missing_s7_bytes(self):
+        from dp_profile import Plan
+        original = Plan.words
+
+        def pad(plan, raw):
+            raw[7] = raw[7].ljust(4, b"\0")
+            return original(plan, raw)
+
+        row = ["--bild", "S5:0000", "S6:0000", "S7:00000000"]
+        with patch.object(Plan, "words", pad):
+            self.assertEqual(self.cli(*row)[0], 0)
+            with patch.object(Runtime, "set_mode", side_effect=AssertionError):
+                code, out, err = self.cli(*row, *row[:-1], "S7:0000")
+            self.assertEqual((code, out), (1, ""))
+            self.assertIn("S7: genau 4 Eingangsbytes", err)
+
+    def _stationary_step(self, backend):
+        # Gleicher Schritt, gleiche Wörter und sogar derselbe Zeitstempel.
+        # Der dritte Scan ist nur am Übernahmezähler zu unterscheiden.
+        for fault in ("ok", "skip", "double", "time", "bool_time", "late", "iw", "tick", "bool_step", "bool_stop"):
+            job = adapter._Probe(SOURCE, CHANNELS, backend)
+            core = job.core
+            scan, mode = core.scan, core.set_mode
+            calls = []
+
+            def calculate(words, *, now_ns):
+                calls.append(now_ns)
+                if len(calls) == 3:
+                    if fault == "skip":
+                        return core._outputs.copy()
+                    if fault == "double":
+                        scan(words, now_ns=now_ns)
+                    if fault == "time":
+                        now_ns += 1
+                result = scan(words, now_ns=now_ns)
+                if len(calls) == 3 and fault == "bool_time":
+                    core._last_scan_ns = False
+                return result
+
+            def switch(command, **kwargs):
+                if command == "STOP" and fault == "late":
+                    scan({5: 1}, now_ns=0)
+                mode(command, **kwargs)
+                if command == "STOP":
+                    if fault == "iw":
+                        core._inputs[5] = 0
+                    if fault == "tick":
+                        scan({5: 1}, now_ns=0)
+                    if fault == "bool_step":
+                        core._sfc_cursor = (True, None)
+                    if fault == "bool_stop":
+                        core._stop_generation = True
+
+            with (self.subTest(fault=fault), patch.object(core, "scan", calculate),
+                  patch.object(core, "set_mode", switch)):
+                images = [image(1)] * 3
+                if fault == "ok":
+                    rows = job.run(images, starts=(0, 0, 0))
+                    self.assertEqual(rows[1], rows[2])
+                    self.assertEqual(calls, [0, 0, 0])
+                    self.assertTrue(core.confirms_words(inputs={5: 1}, scans=3))
+                else:
+                    with self.assertRaises(ScanError):
+                        job.run(images, starts=(0, 0, 0))
+                self.assertEqual(core.mode, "STOP")
+                self.assertEqual(core.station_words()[0][2], 0)
+
+    def test_stationary_step_needs_exact_commit_and_stop(self):
+        self._stationary_step(None)
+
+    @unittest.skipUnless(LIBRARY.is_file(), "Rust-Bibliothek lokal bauen")
+    def test_native_stationary_step_needs_exact_commit_and_stop(self):
+        self._stationary_step(RustScan())
+
+    def test_truthy_instead_of_true_cannot_confirm_scan_or_stop(self):
+        row = ["--bild", "S5:0000", "S6:0000", "S7:00000080"]
+        confirms = Runtime.confirms_words
+        for mode in ("RUN", "STOP"):
+            def wrong(core, **kwargs):
+                return 1 if core.mode == mode else confirms(core, **kwargs)
+
+            with patch.object(Runtime, "confirms_words", wrong):
+                code, out, err = self.cli(*row)
+            self.assertEqual((code, out), (1, ""))
+            self.assertIn("nicht bestätigt", err)
+
     def test_invalid_last_scan_never_returns_partial_result(self):
         for fault in ("stop", "changed", "input", "extra", "wrong_action", "bool", "missing", "abort"):
             job = adapter._Probe(SOURCE, CHANNELS, None)

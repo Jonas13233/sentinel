@@ -6,7 +6,7 @@ import sys
 from typing import NamedTuple
 
 from sentinel.services.console_output import check_output, write_line
-from dp_profile import MAX_BYTES, _inputs
+from dp_profile import MAX_BYTES, _inputs, stop_private
 from profile_map import _bound_mapping, _digest, _resolve, _same_words
 from sentinel.projects.project_store import MAX_FILE_BYTES, decode_project, parse_project_json, project_of
 from project_versions import _export_new, read_regular_file
@@ -114,8 +114,14 @@ class _Probe:
                                              and self.core.sfc_table_bound):
             raise ValueError("Rust-SFC-Tabelle nicht verfügbar. Kein Ersatzlauf.")
 
+    def _at_initial(self):
+        position = self.core.sfc_position()
+        return (type(position) is tuple and position == (self.initial, None)
+                and type(position[0]) is int)
+
     def _running(self):
-        if self.core.mode != "RUN" or self.core.stop_generation != self.generation:
+        generation = self.core.stop_generation
+        if self.core.mode != "RUN" or type(generation) is not int or generation != self.generation:
             raise ScanError("STOP während der SFC-Probe.")
 
     def _scan(self, words, active, index, now_ns):
@@ -139,11 +145,14 @@ class _Probe:
 
         outputs = self.core.scan(inputs.copy(), now_ns=now_ns)
         self._running()
-        position = self.core.sfc_position()
-        if position != (following, active) or any(type(v) is not int for v in position):
-            raise ScanError(f"Bild {index + 1}: SFC-Schrittfolge nicht bestätigt.")
-        if outputs is None or not self.core.confirms_words(inputs=inputs, outputs=outputs):
+        if (outputs is None or self.core.confirms_words(
+                inputs=inputs, outputs=outputs, scans=index + 1) is not True
+                or self.core.confirms_run_at(now_ns) is not True):
             raise ScanError(f"Bild {index + 1}: SFC-Prozessabbild nicht bestätigt.")
+        position = self.core.sfc_position()
+        if (type(position) is not tuple or position != (following, active)
+                or any(type(v) is not int for v in position)):
+            raise ScanError(f"Bild {index + 1}: SFC-Schrittfolge nicht bestätigt.")
         # Vor dem Weglassen unbenutzter Bits auch das gesamte Quell-Q prüfen.
         calculated = self.zeros.copy()
         remaining = outputs.copy()
@@ -153,44 +162,53 @@ class _Probe:
                 remaining[src] ^= mask
         if any(remaining.values()) or calculated != expected:
             raise ScanError(f"Bild {index + 1}: SFC-Ausgangsaktion nicht bestätigt.")
-        return Sample(active, following, tuple((a, words[a], calculated.get(a)) for a in self.plan.addresses))
+        stations = tuple((a, words[a], calculated.get(a)) for a in self.plan.addresses)
+        return Sample(active, following, stations), inputs
+
+    def _snapshot(self, image):
+        # Auch eine mit Nullbytes aufgefüllte Antwort kann denselben Zahlenwert
+        # haben. Adresse und Breite vor dem Vergleich am Original prüfen.
+        if (type(image) is not dict or len(image) != len(self.plan.stations)
+                or any(type(a) is not int for a in image)):
+            raise ValueError("Eine eindeutige Eingangsantwort pro Station erforderlich.")
+        words = {}
+        for address, layout in self.plan.stations:
+            data = image.get(address)
+            if type(data) is not bytes or len(data) != layout.input_bytes:
+                raise ValueError(f"S{address}: genau {layout.input_bytes} Eingangsbytes erwartet.")
+            words[address] = int.from_bytes(data, "little")
+        if not _same_words(self.plan.words(image.copy()), words):
+            raise ValueError("Eingangsfolge nicht vollständig übernommen.")
+        return words
 
     def run(self, images, *, starts=None):
         if type(images) not in (tuple, list) or not 1 <= len(images) <= 256:
             raise ValueError("1 bis 256 vollständige Eingangsbilder erforderlich.")
-        # Alle Bilder vor RUN in eigene Wörter übernehmen. Keine implizite Nullrunde.
+        snapshots = [self._snapshot(image) for image in images]
         if starts is None:
-            snapshots = [self.plan.words(image) for image in images]
             starts = range(len(images))
-        else:
-            # Separater Puffer für den Decoder: den historischen Bezug
-            # auch dann nicht verschieben, wenn der Decoder sein Abbild ändert.
-            snapshots = [self.plan.words(image.copy()) for image in images]
-            if len(starts) != len(images) or any(
-                    not _same_words(words, {a: int.from_bytes(data, "little") for a, data in image.items()})
-                    for words, image in zip(snapshots, images)):
-                raise ValueError("Historische Eingangsfolge nicht vollständig übernommen.")
+        elif len(starts) != len(images):
+            raise ValueError("Historische Eingangsfolge nicht vollständig übernommen.")
         active = self.initial
         samples = []
+        # Erst nach der ganzen Folge auch Zähler und letztes IW beim STOP
+        # verlangen. Bei Abbruch soll der ursprüngliche Fehler sichtbar bleiben.
+        expected = {}
         try:
             self.core.set_mode("RUN", expected_stop_generation=self.generation)
             for index, words in enumerate(snapshots):
-                sample = self._scan(words, active, index, starts[index])
+                sample, inputs = self._scan(words, active, index, starts[index])
                 samples.append(sample)
                 active = sample.following
             self._running()
+            expected = dict(inputs=inputs, scans=len(snapshots))
         finally:
-            try:
-                self.core.set_mode("STOP")
-            except KeyboardInterrupt:
-                # Ein einzelnes Ctrl+C kann auch das Rücksetzen selbst
-                # unterbrechen. Nur den STOP nachholen, niemals einen Scan.
-                self.core.set_mode("STOP")
-                raise
-            if (self.core.mode != "STOP" or self.core.sfc_position() != (self.initial, None)
-                    or not self.core.confirms_words()):
+            stop_private(self.core.set_mode, "STOP")
+            if (self.core.confirms_words(**expected) is not True or self.core.mode != "STOP"
+                    or not self._at_initial()):
                 raise ScanError("STOP nach SFC-Probe nicht bestätigt.")
-        if self.core.stop_generation != self.generation + 1:
+        generation = self.core.stop_generation
+        if type(generation) is not int or generation != self.generation + 1:
             raise ScanError("Zusätzlicher STOP während der SFC-Probe.")
         return tuple(samples)
 
@@ -199,7 +217,7 @@ def validate_pair(source, mapping):
     """Statische Archivprüfung mit derselben Kanal- und Graphprüfung wie die Probe."""
     job = _Probe(source, mapping, None)
     if (job.core.mode != "STOP" or job.core.stop_generation != 0
-            or job.core.sfc_position() != (job.initial, None)
+            or not job._at_initial()
             or job.core.confirms_words(scans=0) is not True):
         raise ValueError("SFC-Anfangszustand im STOP nicht bestätigt.")
 

@@ -2214,6 +2214,41 @@ Aktionen und Übergängen und zeichnet die Stichproben als SVG. Keine zweite
 Zustandsmaschine, kein weiterer Rust-ABI-Aufruf, kein Server-Upload.
 Die obigen Messungen enthalten weder Diagrammdatei noch Browserdarstellung.
 
+### Ein Scan je Bild bei der SFC-Probe
+
+Ein unveränderter Schritt ist kein Beleg für einen weiteren Scan.
+`Runtime.confirms_words(scans=…)` vergleicht den Übernahmezähler und die
+gehaltenen E/A-Wörter, `Runtime.confirms_run_at()` die Zeit und den
+ununterbrochenen ersten RUN. Bei der [SFC-Probe](SFC.md#sfc-mit-mischprofilkanälen-erproben)
+prüft Python außerdem die ursprünglichen Bytes samt Stationsbreiten
+gegen die Dekodierung. Die [ST-Vorphase](SFC.md#historische-eingänge-mit-einer-schrittkette-erproben)
+und die ST-Nachrechnung einer Paketrevision nutzen dafür
+`ProfileScan.confirms_round()`. Die Kontrolle nach STOP umfasst zuletzt
+übernommene Eingänge, Nullausgänge und Scananzahl. Diese Zustände gehören
+dem Python-Kern, nicht der beim Laden erzeugten Rust-Schritttabelle.
+Kein zusätzlicher FFI-Aufruf, keine Änderung der Schrittauswertung.
+
+Vergleich mit `3a8647a` in zwei getrennten Kopien mit derselben optimierten
+Bibliothek und unverändertem Benchmark. Jeweils im Projektverzeichnis:
+`MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B -m benchmarks.bench_sfc_profile --verlauf`.
+Plattform, Reihenfolge und Blockgrößen wie oben. Gesamtzeit pro Folge in
+µs, einschließlich Datenübergabe, vollständiger `Runtime.scan()`-Aufrufe,
+Prüfung und STOP, beim Verlauf auch ST-Nachrechnung und Bericht im RAM.
+
+| Folge | Python vorher → nachher | Rust-Tabelle vorher → nachher |
+| --- | ---: | ---: |
+| Manuell, 7 Bilder | 252,97 → 262,51 | 296,58 → 301,17 |
+| Manuell, 256 Bilder | 2 382,72 → 2 608,50 | 2 349,05 → 2 583,97 |
+| Manuell, 32 Schritte, 256 Bilder | 28 493,23 → 27 395,80 | 28 676,92 → 27 311,80 |
+| Verlauf, 7 Bilder | 555,82 → 556,90 | 613,16 → 598,71 |
+| Verlauf, 256 Bilder | 5 463,02 → 7 036,49 | 5 512,10 → 7 016,23 |
+
+Die längere Verlaufsprobe benötigte rund 1,5 ms mehr pro **Folge**.
+Beim großen manuellen Fall waren beide Messwerte niedriger. Einzelne
+Differenzen belegen keine Beschleunigung durch die Prüfungen. Die
+Rust-Tabelle war bei sieben Bildern insgesamt langsamer als Python.
+Keine Aussage zu Pi, Bus oder Echtzeit.
+
 ## SFC-Schritttabelle
 
 Im [SFC-Simulatorprofil V5](SFC.md) hat ein Schritt höchstens eine Aktion

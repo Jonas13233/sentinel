@@ -1626,6 +1626,13 @@ class Runtime:
         return tuple((address, self._inputs[address], self._outputs[address])
                      for address in self._addresses)
 
+    def confirms_run_at(self, now_ns):
+        """Übernahmezeit im ersten RUN eines privaten Prüfkerns, keine Altersmessung."""
+        stamp = self._last_scan_ns
+        generation = self.stop_generation
+        return (type(stamp) is int and type(now_ns) is int and stamp == now_ns
+                and self.mode == "RUN" and type(generation) is int and generation == 0)
+
     def confirms_words(self, *, inputs=None, outputs=None, scans=None):
         """Ohne IW-Vorgabe nur Form, ohne Q-Vorgabe überall 0.
 

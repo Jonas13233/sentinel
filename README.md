@@ -395,7 +395,8 @@ SFC läuft nur im Simulator. Siehe [SFC: grafischer Nachbau, Signalfolge,
 Diagnose und API](docs/SFC.md). Mit `sfc_profile.py` lässt sich dieselbe Kette
 [offline mit Mischprofilkanälen erproben](docs/SFC.md#sfc-mit-mischprofilkanälen-erproben):
 pro Eingangsbild ausgeführter Schritt, Folgeschritt und berechnete Zielwörter.
-Keine ST-Übersetzung oder Busfreigabe.
+Auch bei unverändertem Schritt prüft die Probe genau eine Scanübernahme
+je Bild und das letzte Eingangsabbild beim STOP. Keine ST-Übersetzung oder Busfreigabe.
 
 ## Scan-Kern offline ausprobieren
 

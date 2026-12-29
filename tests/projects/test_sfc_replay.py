@@ -231,6 +231,26 @@ class Historical(unittest.TestCase):
         with patch.object(sfc._Probe, "run", wrap):
             self.assertIn("Eingangsfolge", self.cli(code=1))
 
+    def test_incomplete_or_unconfirmed_st_round_blocks_sfc(self):
+        for fault in ("short", "held", "truthy"):
+            scan = ProfileScan(RAW)
+            calculate = scan.evaluate
+
+            def changed(replies, **kwargs):
+                sample = calculate(replies, **kwargs)
+                if fault == "short":
+                    return sample[:1]
+                if fault == "held":
+                    scan._core._outputs[7] = 1  # Reine E-Station, im Bericht ohne Q.
+                return sample
+
+            if fault == "truthy":
+                scan.confirms_round = lambda *a, **kw: 1
+            with (self.subTest(fault=fault), patch.object(replay, "ProfileScan", return_value=scan),
+                  patch.object(scan, "evaluate", changed), patch.object(sfc, "_Probe", side_effect=AssertionError)):
+                self.assertIn("ST-Nachrechnung", self.cli(code=1))
+            self.assertEqual(scan.mode, "STOP")
+
     def test_no_boolean_st_output_even_if_equal_to_reported_integer(self):
         evaluate = ProfileScan.evaluate
 
@@ -404,6 +424,43 @@ class Diagram(unittest.TestCase):
             with patch.object(Runtime, "confirms_words", missing):
                 self.assertIn("STOP nach SFC-Probe", self.cli(code=1))
         self.assertFalse(self.path.exists())
+
+    def test_no_report_or_diagram_for_wrong_count_time_or_final_image_in_either_phase(self):
+        scan, mode = Runtime.scan, Runtime.set_mode
+        for phase in ("ST", "SFC"):
+            for fault in ("double", "time", "iw", "tick"):
+                stopped = []
+
+                def selected(core):
+                    return (core.addresses == (5,)) == (phase == "SFC")
+
+                def calculate(core, words, *, now_ns):
+                    if selected(core) and now_ns == STARTS[-1]:
+                        if fault == "double":
+                            scan(core, words, now_ns=now_ns)
+                        if fault == "time":
+                            now_ns += 1
+                    return scan(core, words, now_ns=now_ns)
+
+                def switch(core, command, **kwargs):
+                    mode(core, command, **kwargs)
+                    if command == "STOP":
+                        stopped.append(core)
+                        if selected(core):
+                            if fault == "iw":
+                                core._inputs[5] ^= 1
+                            if fault == "tick":
+                                scan(core, core._inputs.copy(), now_ns=STARTS[-1])
+
+                with (self.subTest(phase=phase, fault=fault), patch.object(Runtime, "scan", calculate),
+                      patch.object(Runtime, "set_mode", switch), patch.object(sfc, "_export_new", side_effect=AssertionError)):
+                    out = StringIO()
+                    error = self.cli(code=1, out=out)
+                    self.assertIn("nicht bestätigt", error)
+                    self.assertEqual(out.getvalue(), "")
+                    self.assertFalse(self.path.exists())
+                    self.assertEqual(len(stopped), 1 if phase == "ST" else 2)
+                    self.assertTrue(all(core.mode == "STOP" and core.confirms_words() for core in stopped))
 
     def test_no_overwrite_and_failure_before_or_after_publication(self):
         self.directory.chmod(0o755)

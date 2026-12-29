@@ -154,6 +154,15 @@ mehrerer Schritte im selben Bild, keine Zeitmessung: Die Bildnummer gibt nur
 die Reihenfolge vor. Der Bericht bestätigt weder Verdrahtung noch eine reale
 Ausgangsstellung.
 
+**Warum auch ein unveränderter Schritt einen Scan braucht:** Drei Bilder
+mit `S5:0000 S6:0000 S7:00000080` ergeben `1 → 2`, `2 → 2`, `2 → 2`.
+Die letzten beiden Ergebnisse sind gleich. Deshalb prüft die Probe bei
+jedem Bild auch die Zahl der übernommenen RUN-Scans, den übergebenen
+Zeitwert (manuell: Index ab 0) und das gehaltene E/A-Abbild. Beim STOP
+müssen die Anzahl und das letzte **logische** Eingangswort je Station
+erhalten bleiben, hier S5.IW = 1. Ein zusätzlicher STOP-Takt ist in der
+privaten Probe unzulässig; im normalen Simulator bleibt er erlaubt.
+
 Für eigene Proben die Kanaldatei separat anlegen: `sentinel-profile-map` V1
 mit SHA-256 der **genauen Projektbytes**, Master, geordneter Stationsliste und
 `links` wie im Beispiel. Je Datei höchstens 64 KiB. Jedes verwendete Signal
@@ -214,6 +223,14 @@ python3 -B sfc_profile.py examples/schrittkette.json examples/schrittkette.kanae
    zugleich an; nur der Übergang 3 → 4 wird ausgeführt. Abschließend muss
    die Kette in STOP mit Schritt 1 und Nullausgängen stehen.
 
+Beide Phasen prüfen die Übernahme für jede Runde einzeln, auch bei
+gleichen Startzeiten und unveränderten Werten. Beim ST-Kern zählt das
+vollständige Stationsbild, bei SFC das über die Kanaldatei zugeordnete
+logische Bild. Jeder Kern muss beim STOP das letzte Eingangsbild halten
+und alle Ausgangswörter zurücksetzen. Ein fehlender oder zusätzlicher
+Scan, eine falsche Übernahmezeit oder ein nicht bestätigter STOP bricht
+die Probe mit Exit 1 vor der Berichtsausgabe und dem Diagrammexport ab.
+
 Für eigene Daten nur die exakten Profilbytes und die Zeilen von `#1` bis
 einschließlich `SENTINEL-MISCHLAUF 2 …` verwenden. **Vorher** erfolgreichen
 Abschlussbericht, Adapterschluss, Sperrfreigabe und Exit 0 des ursprünglichen
@@ -258,8 +275,9 @@ printf 'Datei: %s/schrittkette.sfcprobe\n' "$ziel"
 Die Datei enthält **den vollständigen ST-Originaltext und Prozessdaten**.
 Einen eigenen privaten Ordner (0700) außerhalb des Repositorys verwenden.
 Die Datei (0600) wird erst nach beiden STOP-Prüfungen und vollständiger
-Berichtsausgabe neu angelegt, nie ersetzt. Bei später Störung kann sie
-bereits vorliegen. Nur nach Exit 0 und mit der letzten Bestätigung
+Berichtsausgabe neu angelegt, nie ersetzt. Bei einem Exportfehler kann
+der Bericht also bereits sichtbar sein, bei später Störung auch die Datei.
+Nur nach Exit 0 und mit der letzten Bestätigung
 **Diagramm gespeichert** verwenden. Bei Fehler das Ziel prüfen, nicht
 automatisch wiederholen. Optionales `--rust-scan` ändert das Format nicht.
 
