@@ -538,6 +538,44 @@ und Bindung. Die Automatik entscheidet nach dem Programm, nicht nach
 der Rundenzahl. Die Abweichung zwischen zwei Python-Läufen bei einer
 direkten Zuweisung ist kein Beleg für eine Beschleunigung durch Rust.
 
+### Einzelbilder im Speicherlauf
+
+Der [einzeln getaktete Speicherlauf](PROFIBUS.md#speicherlauf-mit-einzelnen-eingaben-und-stop)
+verwendet denselben optionalen Rust-DP-Kern wie die Bildfolge oben.
+`sentinel/projects/profile_memory.py` hält Befehlsleser, Gesamtuhr und
+RAM-Stand beim Python-Prozess, der allein über RUN und STOP entscheidet.
+`checked_rounds()` kontrolliert die Übernahme einschließlich Scanzähler
+und Startzeit. Der Adapter prüft das letzte gehaltene Bild auch nach
+dem Warten und vor STOP. Die abschließende Kontrolle umfasst die
+letzten Eingänge, Nullausgänge, Anzahl der Übernahmen und STOP-Generation.
+Ein interner Scanfehler kann bereits eigene Rücksetzungen auslösen;
+diese sind kein regulärer Abschluss. Keine neue ABI.
+
+```sh
+MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B -m benchmarks.bench_profile_simulation --speicher
+```
+
+Wie [oben](#eingangsfolgen-am-installierten-ram-ziel), aber vom Aufruf
+von `profile_memory.run()` mit bereits übernommener ID bis zum vollständigen
+Bericht in `StringIO`. Kontrollierte Eingabe alle 40 ms, getrennte
+`bild`-Zeilen und `stop`, ohne tatsächliches Warten, Terminal oder
+Pipe. Separat verstrichene Zeit in µs je ganzem Lauf einschließlich aller
+`Runtime.scan()`-Aufrufe und Datenübergaben. Gleiche Wortmaskenprüfung,
+sechs Blöcke und gleiche Blockgrößen wie oben.
+
+| Zuweisungen | Bilder | Python | Automatik | Rust erzwungen |
+|---|---:|---:|---:|---:|
+| 1 direkt | 3 | 167,07 | 194,29 (Python) | 239,36 |
+| 1 direkt | 128 | 3642,44 | 3685,96 (Python) | 4456,85 |
+| 32 direkt | 3 | 330,23 | 554,61 (Rust) | 549,97 |
+| 32 direkt | 128 | 4794,46 | 4902,75 (Rust) | 4897,34 |
+| 32 verriegelt | 3 | 551,77 | 940,20 (Rust) | 933,94 |
+| 32 verriegelt | 128 | 7446,98 | 5396,80 (Rust) | 5396,84 |
+
+Nur beim langen Lauf mit 32 verriegelten Ausgängen war Rust hier schneller.
+Die zusätzliche Bindung lohnt nicht bei jeder Befehlsfolge. Keine Zeitangaben
+für Raspberry Pi oder reale Stationen.
+
 ### ST-Verläufe ohne Revisionsbindung
 
 `profile_replay.replay()` prüft auch ohne Revisionsbeleg jede übernommene

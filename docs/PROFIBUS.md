@@ -1290,6 +1290,75 @@ python3 -B -m unittest tests.projects.test_profile_simulation tests.projects.tes
   tests.profibus.test_dp_profile tests.projects.test_profile_replay tests.projects.test_profile_transfer
 ```
 
+### Speicherlauf mit einzelnen Eingaben und STOP
+
+Mit `python3 -B dp_shadow.py --speicher` öffnest du eine **eigene
+Offline-Konsole**. Die einzige Zusatzoption ist `--rust-scan`.
+Kein Port, kein Projektkanal und kein Start eines Busversuchs. Hier
+bestimmst du den Zeitpunkt jedes einzelnen Scans. Anders als bei
+[`simuliere`](#eingangsfolge-am-installierten-ziel-simulieren) müssen
+die Bilder nicht im Voraus feststehen oder zusammen in eine Zeile passen.
+
+1. `pruefen examples/mischprofil.shadow.json` eingeben, Ziel und
+   Vorschau prüfen, dann mit dem angezeigten `uebernehmen CODE` bestätigen.
+   Alternativ ist eine [geprüfte Paketrevision](#eine-v2-paketrevision-direkt-in-stop-übernehmen)
+   möglich. Das Ziel ist immer das übernommene Mischprofil-ST.
+2. Mit `stand` die RAM-ID und beide Prüfsummen abgleichen. Diese ID in
+   `speicher-start ID` einsetzen. Der Befehl verbraucht den einzigen
+   Startversuch der Sitzung. Falsche ID oder offene Übernahme: Abbruch.
+3. **Speicher bereit** abwarten. Dann jede folgende Zeile einzeln mit
+   Enter abschließen. Während des Laufs gibt es keine weitere Aufforderung:
+
+   ```text
+   bild S5:0000 S6:0000 S7:00000000
+   bild S5:0000 S6:0100 S7:01000080
+   bild S5:0000 S6:0000 S7:00000000
+   stop
+   ```
+
+4. Erst nach `stop` erscheint die Folge. Erwartet: S5 berechnet
+   **0 → 32768 → 0**, S6 **0 → 1 → 0**, S7 nur Eingänge.
+   Bei mindestens zwei Bildern zusätzlich Min/Mittel/Max der tatsächlichen
+   Scan-Startabstände **einschließlich Bedienzeit**. Ein gültiger Abschluss
+   erfordert die vollständige Ausgabe bis **Speicherlauf beendet ·
+   Kern-STOP · alle Sollwörter 0** und Exit 0. Das Programm endet, auch
+   wenn noch weitere Eingaben warten. Keine automatische Wiederaufnahme.
+
+Das erste vollständige Bild startet RUN auf dem privaten Kern. Jedes
+`bild` erfordert die vollständigen Eingangsbytes aller Stationen wie bei
+`simuliere` und löst genau einen Scan aus. Beim Warten wird kein Bild
+wiederholt. Zwischen den Scans bleibt nur der letzte private Zustand
+erhalten. `stop` ohne Bild ist zulässig und ergibt null Scans. Es werden
+höchstens 256 Bilder angenommen; danach ist **nur noch** `stop` erlaubt.
+Vor dem Start sind Projektprüfung, Übernahme und Vergleich möglich,
+aber keine Einzelproben oder `simuliere`. Mit `ende` verlässt du die
+Konsole ohne Lauf. Ein erfolgreicher Prozessabschluss allein belegt
+daher keinen ausgeführten Lauf.
+
+- Ab Beginn der Bereitschaftsmeldung gelten insgesamt **weniger als
+  60 Sekunden** einschließlich Ausgabe dieser Meldung, Eingabewartezeit,
+  Prüfungen, Scans, STOP und Aufbereitung des Abschlussberichts. Abgelaufene
+  Frist, ungültige Uhr, anderes Kommando, unvollständiges Bild, EOF statt
+  `stop`, Scanfehler oder Standwechsel: Abbruch ohne erfolgreichen Bericht.
+  Keine neue Frist durch weitere Eingaben. Nur die abschließende Ausgabe
+  selbst liegt außerhalb des Zeitfensters.
+- Linux, genau ein Leser, unverändertes Terminal im kanonischen Zeilenmodus
+  oder eigene lokale Pipe. UTF-8, pro Zeile höchstens 4095 Byte einschließlich
+  LF; im Lauf nur ASCII mit LF. Reihenfolge der Befehle zählt, keine
+  Vorrangwarteschlange. Im Terminal Enter drücken, nicht Strg+D als
+  Zeilenabschluss verwenden.
+- Die Prüfung setzt eine zuverlässige monotone Uhr, unveränderte Deskriptoren
+  und zurückkehrende Aufrufe voraus. Sie kann einen blockierenden Schreib-,
+  System- oder nativen Aufruf nicht abbrechen. Bei Ausgabefehlern können
+  Teile des Berichts sichtbar sein. Kein Echtzeitbetrieb, kein elektrischer
+  AUS-Nachweis, keine Gerätefreigabe. Keine Laufbelege oder Messwerte vom Bus.
+
+Offline mit lokal gebauter Bibliothek: `python3 -B -m unittest
+tests.projects.test_profile_memory tests.projects.test_profile_simulation
+tests.projects.test_profile_console tests.profibus.test_dp_shadow`.
+Die Prozessprüfung verwendet anonyme Pipes, die Terminalprüfung ein
+Testdoppel. [Messweg und Rust-Auswahl](RUST.md#einzelbilder-im-speicherlauf).
+
 ### KOP und FUP mit dem RAM-Ziel vergleichen
 
 Ist das installierte Mischprofil noch das Ziel des aktuellen Kontakt- oder

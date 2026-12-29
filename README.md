@@ -1691,7 +1691,9 @@ und [Funktionspläne](docs/PROFIBUS.md#funktionsplan-als-mischprofil-prüfen)
 nach manueller Kanalzuordnung in Ziel-ST übersetzen. Mit
 [`simuliere`](docs/PROFIBUS.md#eingangsfolge-am-installierten-ziel-simulieren)
 kannst du eine Folge künstlicher Eingangsbilder gegen das im RAM
-übernommene Ziel-ST prüfen, ohne den Bus zu öffnen.
+übernommene Ziel-ST prüfen, ohne den Bus zu öffnen. Im separaten
+[Speicherlauf](docs/PROFIBUS.md#speicherlauf-mit-einzelnen-eingaben-und-stop)
+gibst du jedes Bild einzeln ein und beendest die Sitzung mit `stop`.
 
 Der getrennte HTTPS-Dienst auf Port 8443 verarbeitet nur das feste
 V1-Prüfstandsprofil mit Master 0 und Stationen `[2, 3]`: eine boolesche

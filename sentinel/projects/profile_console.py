@@ -592,13 +592,20 @@ def _command(station, line, rust_backend=None, *, copies=None, receive=None):
     raise ValueError("Unbekannter Befehl oder fehlendes Argument.")
 
 
-def select_profile(reader, writer, *, allow_shadow=False, rust_backend=None, receive=None):
+def select_profile(reader, writer, *, allow_shadow=False, rust_backend=None, receive=None, memory=False):
     """Liefert höchstens einmal einen Stand für den getrennten Bestätigungsdialog."""
+    if memory and (allow_shadow or receive is not None):
+        raise ValueError("Speicherlauf nur in der getrennten Offline-Konsole.")
     station = ProfileStation()
     if reader is None or writer is None:
         raise OSError("Konsoleneingabe oder -ausgabe fehlt.")
     scope = "Nur RAM, keine automatische Übertragung." if receive is None else (
         "Übernahme nur in den RAM. Sicherung nur auf eigenen Befehl.")
+    probes = ("pruefen PFAD | uebernehmen CODE | vergleichen PFAD | stand | stop | ende" if memory else
+              "v2-probe ID SYMBOL … (auch @S5.I0 für zugeordneten Quelleingang) | v2-probe ID - (alle Eingänge 0)\n"
+              "kop-probe ID SYMBOL … | fup-probe ID SYMBOL … (auch @S5.I0 oder - wie bei v2-probe)\n"
+              "simuliere ID TAKT_MS BILD | BILD … (vollständige S…:HEX-Bilder, nur Speicher)\n"
+              "pruefen PFAD | uebernehmen CODE | vergleichen PFAD | stand | stop | probe ID S…:HEX … | ende")
     _write(writer, f"Mischprofil · STOP · {scope}\n"
            "paket-pruefen ORDNER | paket-vergleichen ORDNER\n"
            "revision-pruefen SPRACHE SHA256 PFAD · V2, KOP oder FUP · Sollwert der ganzen Datei\n"
@@ -607,17 +614,15 @@ def select_profile(reader, writer, *, allow_shadow=False, rust_backend=None, rec
            "fup-revision-pruefen PFAD | fup-revision-vergleichen ID PFAD\n"
            "kop-paket-pruefen ORDNER | kop-paket-vergleichen ORDNER\n"
            "fup-paket-pruefen ORDNER | fup-paket-vergleichen ORDNER\n"
-           "kop-vergleichen ID ORDNER | fup-vergleichen ID ORDNER\n"
-           "v2-probe ID SYMBOL … (auch @S5.I0 für zugeordneten Quelleingang) | v2-probe ID - (alle Eingänge 0)\n"
-           "kop-probe ID SYMBOL … | fup-probe ID SYMBOL … (auch @S5.I0 oder - wie bei v2-probe)\n"
-           "simuliere ID TAKT_MS BILD | BILD … (vollständige S…:HEX-Bilder, nur Speicher)\n"
-           "pruefen PFAD | uebernehmen CODE | vergleichen PFAD | stand | stop | probe ID S…:HEX … | ende")
+           "kop-vergleichen ID ORDNER | fup-vergleichen ID ORDNER\n" + probes)
     if receive is not None:
         if allow_shadow:
             raise ValueError("Projektkanal nur in der reinen STOP-Konsole erlaubt.")
         _write(writer, "v2-empfangen SHA256 PFAD · eigener lokaler Projektkanal · kein Start möglich.\n"
                "kop-empfangen SHA256 PFAD | fup-empfangen SHA256 PFAD · nur geprüfte Einzelrevisionen\n"
                "empfang-sichern ID SHA256 ORDNER · nur in einen leeren privaten Ordner")
+    if memory:
+        _write(writer, "speicher-start ID → ein Speicherlauf mit bild und stop, danach Sitzungsende.")
     if allow_shadow:
         _write(writer, "nulllauf ID → getrennter einmaliger Startdialog, danach Sitzungsende.")
     while True:
@@ -633,12 +638,20 @@ def select_profile(reader, writer, *, allow_shadow=False, rust_backend=None, rec
         line = line.removesuffix("\n").removesuffix("\r")
         if line == "ende":
             return None
+        if memory and line.partition(" ")[0] == "speicher-start":
+            # Auch ein abgelehnter Start beendet diese Sitzung. Keine
+            # Folgezeile als neuen Auftrag oder Übernahme auslegen.
+            from sentinel.projects.profile_memory import run
+            run(station, line.partition(" ")[2], reader, writer, rust_backend)
+            return None
         copies = []
         previous = station.installed
         writing = False
         try:
             if allow_shadow and line.startswith("nulllauf "):
                 return station.select(line.partition(" ")[2])
+            if memory and line.partition(" ")[0] in ("simuliere", "probe", "v2-probe", "kop-probe", "fup-probe"):
+                raise ValueError("Für Einzelproben und Bildfolgen --console verwenden.")
             message = _command(station, line, rust_backend, copies=copies, receive=receive)
             writing = True
             _write(writer, message)
