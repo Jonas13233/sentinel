@@ -7,6 +7,7 @@ mod fdl_reply;
 mod fdl_setup;
 mod fdl_zero;
 mod kop_codec;
+mod mapped_io;
 mod modbus_codec;
 mod mqtt_codec;
 mod scan_analog;

@@ -187,7 +187,7 @@ def run(station, identity, reader, writer, backend, *, cycle=None):
 
 
 def run_scans(scan, reader, writer, *, period, count, current, prepare, channels,
-              before_first=None, steps=None, after_stop=None):
+              before_first=None, steps=None, after_stop=None, guard_projection=False):
     """Ein privater Kern pro Lauf. Der Adapter prüft Ziel, Eingangsformat und Übernahmen."""
     plan = scan.plan
     timing = ScanTiming()
@@ -203,6 +203,14 @@ def run_scans(scan, reader, writer, *, period, count, current, prepare, channels
             stamp, inputs, outputs = samples[-1]
             if scan.confirms_round(inputs, outputs, scans=len(samples), now_ns=stamp) is not True:
                 raise ScanError("Letzte Speicherrunde nicht bestätigt.")
+
+    def check_projection():
+        # Nach einer eigenständigen Eingangsprojektion: kein Scan
+        # mit überholtem Kernbild oder nach verpasstem Takt.
+        now = deadline.now()
+        if due is not None and now >= due:
+            raise ScanError("Speichertakt bei der Eingangszuordnung überschritten.")
+        confirm()
 
     complete = False
     try:
@@ -242,7 +250,10 @@ def run_scans(scan, reader, writer, *, period, count, current, prepare, channels
                 if not due <= stamp < due + period:
                     raise ScanError("Speichertakt verpasst. Kein Nachholen.")
                 due += period
-            outputs = calculate(replies, now_ns=stamp)
+            if guard_projection:
+                outputs = calculate(replies, now_ns=stamp, check_projection=check_projection)
+            else:
+                outputs = calculate(replies, now_ns=stamp)
             last = inputs
             samples.append((stamp, inputs, outputs.copy()))
             timing.add(stamp)

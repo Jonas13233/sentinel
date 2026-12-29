@@ -1,6 +1,7 @@
 """Symbolisches V2-ST direkt am gemischten E/A-Abbild im Speicher. Kein Buszugriff."""
 
 import argparse
+from functools import partial
 from pathlib import Path
 import sys
 from typing import NamedTuple
@@ -82,6 +83,7 @@ class _MappedScan:
         self.outgoing = outgoing
         self._binding = original, plan, incoming, outgoing
         self._core = original.core
+        self._checked = None
         self.inputs = dict.fromkeys(plan.addresses, 0)
         self.outputs = dict.fromkeys(outgoing.addresses, 0)
         self.source_i = dict.fromkeys(incoming.addresses, 0)
@@ -108,7 +110,16 @@ class _MappedScan:
         header, _ = self.original.prepare()
         return header + " · gemischtes E/A-Abbild", self.calculate
 
-    def calculate(self, replies, *, now_ns):
+    def prepare_native(self):
+        from sentinel.native.rust_mapped import bind_routes
+
+        header, calculate = self.prepare()
+        native = bind_routes(self.plan, self.incoming, self.outgoing)
+        if type(native) is not tuple or len(native) != 2 or not all(map(callable, native)):
+            raise ScanError("Rust-E/A-Bindung unvollständig. Kein Ersatzlauf.")
+        return header + " · Zuordnung Rust", partial(calculate, native=native)
+
+    def calculate(self, replies, *, now_ns, check_projection, native=None):
         self.current()
         if self._ended:
             raise ScanError("E/A-Lauf bereits beendet.")
@@ -116,23 +127,34 @@ class _MappedScan:
         mixed = {a: int.from_bytes(replies[a], "little") for a in self.plan.addresses}
         if not _same_words(self.plan.words(replies.copy()), mixed):
             raise ScanError("Gemischtes Eingangsbild nicht bestätigt.")
-        source_i = self.incoming.project(mixed)
+        source_i = self.incoming.project(mixed) if native is None else native[0](replies)
         if not self.incoming.confirms(mixed, source_i):
             raise ScanError("Eingangszuordnung nicht bestätigt.")
         image = {a: value.to_bytes(2, "little") for a, value in source_i.items()}
+        check_projection()
         source_q = self.original.calculate(image, now_ns=now_ns)
-        outputs = self.outgoing.project(source_q)
+        outputs = self.outgoing.project(source_q) if native is None else native[1](source_q)
         if not self.outgoing.confirms(source_q, outputs, all_sources=True):
             raise ScanError("Ausgangszuordnung nicht bestätigt.")
         self.inputs, self.outputs = mixed, outputs
         self.source_i, self.source_q = source_i, source_q
+        # Beide Bitprüfungen sind abgeschlossen. Für spätere Bestätigungen
+        # die vier vollständigen Bilder getrennt vom Adapterzustand halten.
+        self._checked = (mixed.copy(), source_i.copy(), source_q.copy(), outputs.copy())
         return outputs.copy()
+
+    def _confirmed_mapping(self, inputs, outputs):
+        if self._checked is None:
+            return False
+        iw, source_i, source_q, qw = self._checked
+        return (inputs == iw and outputs == qw and tuple(self.source_i) == self.incoming.addresses
+                and _same_words(self.source_i, source_i)
+                and _same_words(self.source_q, source_q))
 
     def confirms_round(self, inputs, outputs, *, scans, now_ns):
         return (not self._ended and _same_words(inputs, self.inputs)
                 and _same_words(outputs, self.outputs) and tuple(outputs) == self.outgoing.addresses
-                and self.incoming.confirms(inputs, self.source_i)
-                and self.outgoing.confirms(self.source_q, outputs, all_sources=True)
+                and self._confirmed_mapping(inputs, outputs)
                 and self.original.confirms_round(self.source_i, self.source_q, scans=scans, now_ns=now_ns))
 
     def stop(self):
@@ -154,7 +176,7 @@ class _MappedScan:
                                              scans=scans))
 
 
-def session(path, channels, reader, writer, backend=None):
+def session(path, channels, reader, writer, backend=None, *, rust_io=False):
     def files():
         return read_regular_file(path, MAX_FILE_BYTES), read_regular_file(channels, MAX_FILE_BYTES)
 
@@ -188,7 +210,8 @@ def session(path, channels, reader, writer, backend=None):
     scan = _MappedScan(original, plan, incoming, outgoing)
     display = tuple((a, bool(layout.output_bytes)) for a, layout in plan.stations)
     run_scans(scan, reader, writer, period=period, count=count, current=scan.current,
-              prepare=scan.prepare, channels=display, before_first=check_files)
+              prepare=scan.prepare_native if rust_io else scan.prepare, channels=display,
+              before_first=check_files, guard_projection=True)
 
 
 def main(argv=None):
@@ -196,6 +219,7 @@ def main(argv=None):
     parser.add_argument("project", type=Path, metavar="PROJEKT")
     parser.add_argument("channels", type=Path, metavar="KANALDATEI")
     parser.add_argument("--rust-scan", action="store_true", help="Automatische Rust-Kernwahl für das ST-Original")
+    parser.add_argument("--rust-ea", action="store_true", help="Beide E/A-Zuordnungen zwingend in Rust")
     args = parser.parse_args(argv)
     try:
         reader = MemoryInput(sys.stdin)
@@ -203,7 +227,7 @@ def main(argv=None):
         if args.rust_scan:
             from sentinel.native.rust_scan import RustScan
             backend = RustScan()
-        session(args.project, args.channels, reader, sys.stdout, backend)
+        session(args.project, args.channels, reader, sys.stdout, backend, rust_io=args.rust_ea)
         return 0
     except (OSError, ValueError, RuntimeError, RecursionError, KeyboardInterrupt) as exc:
         reason = "Abbruch" if isinstance(exc, KeyboardInterrupt) else str(exc)

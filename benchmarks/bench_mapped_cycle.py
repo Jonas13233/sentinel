@@ -1,4 +1,4 @@
-"""V2-Original mit denselben TON-Eingängen: direkter und gemischter Speichertakt."""
+"""V2-Original: direkter Takt und gleichwertige gemischte E/A in Python und Rust."""
 
 from hashlib import sha256
 from io import StringIO
@@ -33,8 +33,28 @@ def project(size):
     return raw, json.dumps(mapping).encode()
 
 
+def dense_project():
+    """256 Zuordnungen, acht logische Stationen mit jeweils 16 Kopien."""
+    symbols, links, lines = [], [], []
+    addresses = list(range(3, 11))
+    for a in addresses:
+        for i in range(16):
+            name = f"Signal{a}_{i}"
+            for port, station, bit in (("I", a + 10, i + 16), ("Q", a + 20, 15 - i)):
+                symbols.append(dict(name=name + port, address=a, port=port, bit=i))
+                links.append(dict(symbol=name + port, address=station, port=port, bit=bit))
+            lines.append(f"{name}Q := {name}I;")
+    raw = json.dumps(dict(version=2, addresses=addresses, symbols=symbols, program="\n".join(lines))).encode()
+    stations = [dict(address=a + offset, ident=ident) for a in addresses for offset, ident in ((10, 21), (20, 23))]
+    mapping = dict(format="sentinel-profile-map", version=1, project_sha256=sha256(raw).hexdigest(),
+                   master=0, stations=stations, links=links)
+    return raw, json.dumps(mapping).encode()
+
+
 def measure(directory, size, count, engines):
-    source, channels = project(size)
+    dense = size == 128
+    source, channels = dense_project() if dense else project(size)
+    addresses = tuple(json.loads(source)["addresses"])
     path, links = directory / "timer.json", directory / "timer.kanaele.json"
     path.write_bytes(source)
     links.write_bytes(channels)
@@ -44,11 +64,24 @@ def measure(directory, size, count, engines):
     inputs, expected, mixed = [], [], []
     mask = (1 << size) - 1
     for i in range(count):
+        if dense:
+            row = {a: (i * 997 + a * 7939) & 65535 for a in addresses}
+            inputs.append(row)
+            expected.append(row)
+            direct, bus = ["bild"], ["bild"]
+            for a, v in row.items():
+                data = v.to_bytes(2, "little").hex()
+                direct.append(f"S{a}:{data}")
+                bus.extend((f"S{a+10}:0000{data}", f"S{a+20}:0000"))
+                mixed.append(int(f"{v:016b}"[::-1], 2))
+            commands[0].append(" ".join(direct) + "\n")
+            commands[1].append(" ".join(bus) + "\n")
+            continue
         high = (0x5555 if (i // 4) % 2 == 0 else 0xAAAA) & mask
         word = high if i % 4 < 3 else 0
         q = high if i % 4 == 2 else 0
         inputs.append({5: word})
-        expected.append(q)
+        expected.append({5: q})
         mixed.extend([0, int(f"{q:016b}"[::-1], 2)])
         data = word.to_bytes(2, "little").hex()
         commands[0].append(f"bild S5:{data}\n")
@@ -64,51 +97,57 @@ def measure(directory, size, count, engines):
         results = [core.scan(row, now_ns=t) for row, t in zip(inputs, starts)]
         elapsed = perf_counter_ns() - begin
         core.set_mode("STOP")
-        if (results != [{5: v} for v in expected]
-                or not core.confirms_stop((5,), 0, inputs=inputs[-1], scans=count)):
+        if results != expected or not core.confirms_stop(addresses, 0, inputs=inputs[-1], scans=count):
             raise ValueError("Scan oder STOP abweichend.")
         return elapsed / count
 
-    def whole(backend, mapped):
+    def whole(backend, mode):
+        mapped = mode != 0
         reader = _Reader(commands[mapped])
         out = StringIO()
         run = mapped_cycle.session if mapped else st_cycle.session
         files = (path, links) if mapped else (path,)
+        options = {"rust_io": mode == 2} if mapped else {}
         with patch.object(profile_memory, "monotonic_ns", reader.now):
             begin = perf_counter_ns()
-            run(*files, reader, out, backend)
+            run(*files, reader, out, backend, **options)
             elapsed = perf_counter_ns() - begin
         return elapsed, out.getvalue()
 
-    reports = [[whole(engine, m)[1] for engine in engines] for m in (False, True)]
-    for group, values in zip(reports, (expected, mixed)):
+    reports = [[whole(engine, m)[1] for engine in engines] for m in range(3)]
+    if any(" · Zuordnung Rust" not in r or r.replace(" · Zuordnung Rust", "") != p
+           for p, r in zip(reports[1], reports[2])):
+        raise ValueError("Rust-E/A weicht von Python ab.")
+    direct_values = [v for row in expected for v in row.values()]
+    for group, values in zip(reports, (direct_values, mixed, mixed)):
         if (len({r.replace("Kern Rust", "Kern Python") for r in group}) != 1
                 or "Kern Rust" not in group[2] or "Anzahl erreicht" not in group[0]
                 or list(map(int, re.findall(r"berechnet=(\d+)", group[0]))) != values):
             raise ValueError("Speicherlauf abweichend.")
     auto = "Rust" if "Kern Rust" in reports[1][1] else "Python"
     repeats = 8 if count == 4 else 3
-    series = [[[], [], []] for _ in range(3)]
-    for order in ((0, 1, 2), (1, 2, 0), (2, 0, 1), (2, 1, 0), (0, 2, 1), (1, 0, 2)):
+    series = [[[], [], []] for _ in range(4)]
+    orders = ((0, 1, 2), (1, 2, 0), (2, 0, 1), (2, 1, 0), (0, 2, 1), (1, 0, 2))
+    for block, order in enumerate(orders):
         for i in order:
-            totals = [0, 0, 0]
+            totals = [0, 0, 0, 0]
             for turn in range(repeats):
                 totals[0] += scans(engines[i])
-                for mode in (turn % 2, 1 - turn % 2):
+                for mode in orders[(block + turn) % len(orders)]:
                     elapsed, report = whole(engines[i], mode)
                     if report != reports[mode][i]:
                         raise ValueError("Bericht nicht reproduzierbar.")
                     totals[mode + 1] += elapsed
             for values, total in zip(series, totals):
                 values[i].append(total / repeats / 1000)
-    print(size, "TON,", count, "Scans, Auto", auto, "· Python / Auto / Rust in µs")
-    for title, values in zip(("Scan", "Direkt", "Gemischt"), series):
+    print(size, "BOOL," if dense else "TON,", count, "Scans, Auto", auto, "· Python / Auto / Rust in µs")
+    for title, values in zip(("Scan", "Direkt", "Gemischt", "Rust-E/A"), series):
         print(title, " / ".join(f"{median(row):.2f}" for row in values))
 
 
 if __name__ == "__main__":
     engines = (None, RustScan(), RustScan(force=True))
     with TemporaryDirectory() as folder:
-        for size in (1, 16):
+        for size in (1, 16, 128):
             for count in (4, 128):
                 measure(Path(folder), size, count, engines)

@@ -689,10 +689,9 @@ rund 41 % kürzer. Keine Aussage über Pi, SD-Karten, Bus oder Echtzeit.
 Die normale native ST-Auswahl bleibt bestehen. Python prüft die
 kompilierten E/A-Zugriffe in STOP (`Runtime.st_bool_channels()`).
 Der Adapter ordnet getrennt davon die Stationsbits zu und prüft
-Projektion, Übernahme und Nullbild. Die Zuordnung läuft hier noch in
-Python: Sie nutzt die bereits geprüften Kanalgrenzen und bildet eine
-unabhängige Kontrolle für einen späteren nativen Adapter. Der zusätzliche
-Aufwand im Vergleich zum direkten ST-Lauf wird separat ausgewiesen.
+Projektion, Übernahme und Nullbild. Die erste Messreihe (Stand `5fa091d`)
+verwendet Python für die Zuordnung. Der Vergleich mit `--rust-ea`
+folgt [im nächsten Abschnitt](#native-bitzuordnung-im-speichertakt).
 
 ```sh
 MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B -m benchmarks.bench_mapped_cycle
@@ -722,6 +721,69 @@ Auto blieb bei einem TON in Python, erzwungenes Rust war langsamer.
 Bei 16 TON nutzte Auto Rust. Der kurze Gesamtlauf war etwas langsamer,
 bei 128 Scans verkürzte sich die gemischte Sitzung gegenüber Python um
 rund 24 %. Keine Messung am Pi, am Bus oder unter Echtzeitbedingungen.
+
+### Native Bitzuordnung im Speichertakt
+
+[Bedienweg](../README.md#rust-für-die-zuordnung-wählen).
+`--rust-ea` fordert beide Richtungen von `sentinel_mapped_io_v1` an,
+unabhängig von `--rust-scan`. Die [Python-Anbindung](../sentinel/native/rust_mapped.py)
+bindet beim Vorbereiten des Laufs in STOP nur den lokalen Bibliothekspfad.
+Eine fehlende Funktion verhindert die Bereitschaft. Keine Auswahl aus
+Projektdaten und kein zweiter Versuch über Python.
+
+[Der Rust-Code](../rust/mapped_io.rs) verarbeitet pro Aufruf eine Richtung:
+0 für die vollständigen gemischten Eingangsbytes, 1 für die logischen
+Sollwörter, jeweils Little Endian. Der Plan enthält Richtung, logische
+und gemischte Stationszahl, die Eingangsbreiten der Mischstationen und
+je Verbindung vier Bytes (Quellindex, -bit, Zielindex, -bit). Auch
+Ausgangsindizes beziehen sich auf die **volle** Stationsliste. Nur bei
+der Rückgabe entfallen reine Eingangsstationen. Rust prüft Breiten,
+Richtung, Indizes, Doppelbelegung und unzugeordnete aktive ST-Ausgänge.
+Erst danach schreibt es alle Zielwörter in einen frischen Puffer. Null
+als Rückgabelänge bedeutet Fehler, nicht ein gültiges Nullbild. Die
+oberen 16 Bits jedes 32-Bit-Felds müssen nach dem Aufruf null sein.
+Die Vorbelegung mit Einsen macht auch ausgelassene Nullwörter sichtbar.
+
+Python kontrolliert weiterhin jedes abgebildete Bit und die freien
+Zielbits. Für **beide** Wege wird nach der Eingangsprojektion erneut
+die Frist und das letzte bestätigte Kernbild geprüft. Der Zeitstempel
+bleibt der Start der Runde. Die folgenden Kontrollen derselben Runde
+vergleichen alle vier Bilder mit separaten Kopien, statt dieselben
+Bitverbindungen erneut abzulaufen. Bei einem Fehler endet die Sitzung
+ohne Ergebnisbericht. Ein bereits laufender nativer Aufruf lässt sich
+damit nicht unterbrechen. Es gibt keinen Buszugriff.
+
+```sh
+python3 -B -m unittest tests.native.test_rust_mapped tests.projects.test_mapped_cycle
+MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B -m benchmarks.bench_mapped_cycle
+```
+
+Wie [oben](#gemischtes-ea-abbild-am-st-original), nun zusätzlich
+128 BOOL-Kopien mit 256 Verbindungen: acht logische Stationen S3–S10,
+je 16 Bits aus dem oberen Eingangswort von S13–S20 und bitgespiegelt
+auf S23–S30. Die drei Sitzungsarten wechseln in sechs Reihenfolgen.
+Alle Kernaufrufe einschließlich Datenübergabe und separat vollständige
+gemischte Sitzungen, Median der Blockmittel in µs (lokal Linux x86-64,
+Python 3.14.10, rustc 1.100.1, optimiert). Jede Dreiergruppe bezeichnet
+den **ST-Kern Python / Auto / erzwungenes Rust**, nicht die Zuordnung.
+
+| Programm | Scans | Runtime.scan | Sitzung mit Python-E/A | Sitzung mit Rust-E/A |
+|---|---:|---:|---:|---:|
+| 1 TON | 4 | 5,59 / 5,42 / 7,16 | 486,87 / 502,84 / 524,39 | 570,80 / 585,17 / 592,92 |
+| 1 TON | 128 | 2,93 / 2,97 / 4,02 | 6738,09 / 6802,75 / 7064,02 | 7719,54 / 7741,21 / 7887,48 |
+| 16 TON | 4 | 25,09 / 8,66 / 8,78 | 1009,73 / 1012,88 / 1011,59 | 1108,29 / 1099,29 / 1094,41 |
+| 16 TON | 128 | 26,12 / 5,27 / 5,24 | 13506,18 / 10411,67 / 10139,01 | 14526,77 / 11164,30 / 11039,47 |
+| 128 BOOL | 4 | 31,45 / 9,57 / 9,54 | 2871,15 / 2923,23 / 2948,68 | 2992,05 / 3031,72 / 3037,68 |
+| 128 BOOL | 128 | 28,93 / 6,86 / 6,81 | 27188,53 / 25082,15 / 24886,23 | 26741,93 / 24231,79 / 24302,67 |
+
+Nur die lange Folge mit 256 Verbindungen war mit Rust-E/A kürzer
+(Auto: rund 3,4 %). Die zwei zusätzlichen Bibliotheksaufrufe pro
+Runde lohnten sich in den übrigen Fällen nicht. Deshalb bleibt die
+Option explizit. Beim Vergleich mit dem separat gebauten Vorgänger
+`5fa091d` ändern sich auch die gemeinsamen Prüfungen: dessen Sitzungen
+mit Auto und Python-E/A lagen bei 128 Scans für 1 TON, 16 TON und
+128 BOOL bei 6178,01 / 8834,74 / 27636,45 µs. Dieser Vergleich ist
+kein isolierter Rust-Effekt und keine Vorhersage für Pi oder Bus.
 
 ### Direkter Grafikspeicherlauf
 

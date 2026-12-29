@@ -789,6 +789,27 @@ Programmbits angeschlossen werden. Keine Übersetzung nach Ziel-ST, keine
   und Exit 0 zusammen bestätigen den Kern-STOP. [Rust-Vergleich](docs/RUST.md#gemischtes-ea-abbild-am-st-original)
   mit optionalem `--rust-scan`.
 
+### Rust für die Zuordnung wählen
+
+Nach dem [lokalen Bau der Bibliothek](docs/RUST.md#bauen-und-prüfen):
+
+```sh
+python3 -B mapped_cycle.py --rust-ea examples/zeitzaehler.json examples/zeitzaehler.kanaele.json
+```
+
+Der Abgleich beider Dateien, `ea-start` und die Bilder bleiben gleich.
+Nach der Bestätigung muss **Zuordnung Rust** in der Bereitschaftszeile
+stehen. **Kern Python** ist dabei normal: `--rust-ea` wählt nur die
+Übersetzung der Eingangsbytes in Programmbits und der berechneten
+Ausgangsbits in Stationswörter. Mit zusätzlichem `--rust-scan` wählt
+SENTINEL auch den ST-Kern automatisch. Ohne `--rust-ea` bleibt die
+Zuordnung in Python.
+
+Fehlt die passende Bibliothek oder stimmt ein Ergebnis nicht, gibt es
+keinen Ersatzlauf. Nach einer Taktüberschreitung wird kein Bild nachgeholt.
+Die [Messwerte](docs/RUST.md#native-bitzuordnung-im-speichertakt) zeigen,
+warum Rust für kleine Kanalpläne nicht automatisch eingeschaltet wird.
+
 ## Eingänge im E/A-Monitor umschalten
 
 Unter **E/A-Monitor → Stationsstatus** einen Eingang der simulierten
