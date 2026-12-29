@@ -1288,6 +1288,53 @@ Das ist ein künstlicher Blockierfall, **keine normale STOP-Latenz**.
 Keine Messung von HTTP, Scans, Pi oder Bus; andere Lock-Nutzer, GIL und
 Betriebssystem können STOP weiterhin verzögern.
 
+## Startprüfung im Mischprofil
+
+Die [Startprüfung](PROFIBUS.md#startzustand-des-mischprofilkerns) gilt
+auch für native Scans. Der Python-Adapter kontrolliert den gehaltenen
+Kernzustand, die Zuordnung zum Link und den Abbruch vor dem Öffnen.
+Eine zweite Rust-Implementierung könnte diese Python-Objekte, die
+Wiederanlaufsperre und den Terminalzustand nicht selbst bestätigen.
+Keine neue ABI, keine Änderung an der zyklischen Berechnung.
+
+Lokale Messung gegen `255ce1e` in µs pro `_ShadowLink.run()`, ohne
+Rust-FDL. Alle vier Fälle waren langsamer. Die Startprüfungen laufen
+nicht pro Scan. Die Differenzen enthalten auch Messstreuung.
+
+| Rechenrunden | Python vorher → jetzt | Rust erzwungen vorher → jetzt |
+|---:|---:|---:|
+| 2 | 1219,65 → 1300,64 | 1221,95 → 1323,19 |
+| 64 | 9589,63 → 10082,13 | 10194,17 → 10305,44 |
+
+Je Stand in einer eigenen Kopie mit lokal optimierter Bibliothek
+(`rustc` 1.100.1, `-O -C codegen-units=1`), Linux x86-64, Python 3.14.10.
+Median von sieben Blockmitteln. Drei synthetische Stationen, ab dem
+bereits gebundenen Speicheradapter: Startprüfung im Link, Einrichtung,
+zwei Vorrunden, alle `Runtime.scan()` einschließlich Datenübergabe und
+Aufzeichnung, STOP und zwei Abschlussrunden. Ohne Dialog, Sperrdatei,
+Portöffnung und deren Vorprüfungen, Schließen und Bericht. Keine
+Aussage zur realen Startzeit, zum Pi, Bus oder zu Echtzeit.
+
+```sh
+MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B - <<'PY'
+from statistics import median
+from benchmarks.bench_rust_fdl import RustScan, sample
+back = RustScan(force=True)
+for n, repeats in ((2, 32), (64, 8)):
+    for core in (None, back):
+        expected = sample(None, None, rounds=n)[1]
+        blocks = []
+        for _ in range(7):
+            total = 0
+            for _ in range(repeats):
+                elapsed, result = sample(None, core, rounds=n)
+                assert result == expected
+                total += elapsed
+            blocks.append(total/repeats/1000)
+        print(n, "Rust" if core else "Python", round(median(blocks), 2), "us")
+PY
+```
+
 ## Bestätigte Rechenrunden im Mischprofil
 
 Die [Rundenprüfung](PROFIBUS.md#wie-eine-rechenrunde-bestätigt-wird)

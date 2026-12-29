@@ -2313,6 +2313,35 @@ und vertrauenswürdig sein. Der Beispielplan ist kein realer Gerätebefund.
    belegt. `tests/profibus/test_dp_shadow.py` nutzt ausschließlich künstliche Frames und
    Speichertransport, keinen realen Codec oder Bus.
 
+### Startzustand des Mischprofilkerns
+
+Vor der einmaligen Bestätigung prüft `dp_shadow.py` den **für den Versuch
+vorgesehenen Kern**, nicht nur die getrennte Vorschau. Er muss im STOP
+sein, ohne Scanfehler, frühere RUN- oder STOP-Scans, STOP-Wechsel, alte
+Scanzeit oder Beobachtung. Alle Eingangs- und Sollwörter müssen vollständig
+und null sein, auch das interne Ausgangswort einer reinen Eingangsstation.
+Ein Programm, das bei Nulleingängen EIN berechnen würde, ist davon zu
+unterscheiden: Vor dem ersten Scan ist noch kein Ergebnis übernommen.
+
+Im Dienst wird der Kern vor der Arbeiterfreigabe und im Arbeiter nach
+der letzten Terminalprüfung erneut geprüft. Auch nach der Vorbereitung
+einer Nebenrechnung, vor und nach dem Anlegen der Sperre, nach der
+Pfadauflösung und unmittelbar vor dem seriellen Öffnungsaufruf muss der
+Startzustand stimmen. Nach dem Öffnen folgen Kontrollen vor und nach
+der Busruhe, noch vor der ersten Diagnose. Keine zusätzliche Busanfrage.
+
+Bei `Kein frischer Prüflauf` den Versuch verwerfen, keinen Beleg erwarten
+und die Ursache vor Ort prüfen. Vor Anlegen der Sperre entsteht kein
+Eintrag; ein bereits angelegter bleibt bei Abbruch bestehen. Eine
+unterbrochene Vorbereitung gibt keinen neuen Start frei. Die Prüfungen
+sind nicht atomar mit dem Öffnen oder Lesen. Bereits begonnene
+Treiberaufrufe lassen sich damit nicht zurücknehmen. Das Nullabbild ist
+weder eine Messung der Eingänge noch eine physische AUS-Bestätigung.
+
+Offline prüfen: `python3 -B -m unittest tests.profibus.test_shadow_start`
+mit Speicherbus, temporären Sperrordnern und synthetischem Treiber.
+Für den nativen Fall zuvor die [Scanbibliothek](RUST.md) lokal bauen.
+
 ### Wie eine Rechenrunde bestätigt wird
 
 Die Prüfung läuft automatisch im begrenzten Nullversuch, auch im

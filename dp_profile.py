@@ -218,10 +218,12 @@ class ProfileScan:
 
     def ready_at_zero(self):
         """Unbenutzter Prüfkern im STOP, weder ein RUN- noch ein STOP-Abbild übernommen."""
+        if self._core.confirms_words(inputs=dict.fromkeys(self.plan.addresses, 0), scans=0) is not True:
+            return False
+        # Auch einen STOP während der Abbildprüfung berücksichtigen.
         generation = self.stop_generation
         return (self._ended is False and self.mode == "STOP" and type(generation) is int and generation == 0
-                and self._core.scan_error is None and self._core.addresses == self.plan.addresses
-                and self._core.confirms_words(inputs=dict.fromkeys(self.plan.addresses, 0), scans=0) is True)
+                and self._core.scan_error is None and self._core.addresses == self.plan.addresses)
 
     def confirms_round(self, inputs, outputs, *, scans, now_ns):
         """Gehaltenes Bild und Übernahmezeit des frischen Mischprofil-Laufs."""

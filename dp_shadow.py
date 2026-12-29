@@ -14,7 +14,7 @@ from typing import NamedTuple
 from sentinel.profibus.dp_diagnosis import (MixedDiagnosticLink, RustDiagnosis, UNBOUND, WATCHDOG,
                                              _DiagRequest, _Reply, matches_sd2)
 from sentinel.services.console_output import write_line
-from dp_profile import Layout, MAX_BYTES, ProfileScan, check
+from dp_profile import Layout, MAX_BYTES, ProfileScan, check, stop_private
 from sentinel.profibus.live_wire import _pinned_port, _REPLY, _Stop, WireError
 from project_versions import read_regular_file
 from sentinel.profibus.runner_shadow import ShadowTrace
@@ -273,6 +273,27 @@ def _confirm_stop(scan, generation=0, *, stop=False, trace=None):
     raise WireError("Kern-STOP und Nullabbild nicht bestätigt.")
 
 
+def _require_ready(scan, cancel=None, *, shutdown_pending=False):
+    if cancel is not None and cancel():
+        raise _Stop()
+    try:
+        ready = scan.ready_at_zero()
+    except Exception:
+        ready = False
+    if ready is True:
+        if cancel is not None and cancel():
+            raise _Stop()
+        return
+    # Den privaten Kern verwerfen, auch wenn der Reset noch gelingt.
+    message = "Kein frischer Prüflauf. Kern-STOP und Start-Nullabbild nicht bestätigt."
+    if not shutdown_pending:
+        try:
+            stop_private(scan.stop)
+        except Exception:
+            raise WireError(message + " Rücksetzen fehlgeschlagen.") from None
+    raise WireError(message)
+
+
 class _ShadowLink(MixedDiagnosticLink):
     """Eigener, einmaliger Buskontext. Die E/A-Methode nimmt keinen Sollwert an."""
 
@@ -287,8 +308,20 @@ class _ShadowLink(MixedDiagnosticLink):
         self._events = events
         self._progress = progress
         self._scan = scan
+        self._start_scan = scan
         self._stations = self._plan.stations
         self._used = False
+        self._cancel = None
+
+    def _check_start(self, *, shutdown_pending=False):
+        if self._scan is not self._start_scan or self._scan.plan is not self._plan:
+            raise WireError("Prüfkern oder Stationsplan bei der Startprüfung ersetzt.")
+        _require_ready(self._scan, self._cancel, shutdown_pending=shutdown_pending)
+
+    def _open_cancel(self):
+        # Aufruf durch den Transport direkt nach dem Auflösen von Serial.
+        self._check_start()
+        return False
 
     def _mark(self, phase, **details):
         if self._events is not None:
@@ -548,14 +581,14 @@ class _ShadowLink(MixedDiagnosticLink):
     def run(self, rounds, cancel, *, setup_plan=None, diag_plan=None):
         with self._exclusive():
             self._open()
-            generation = self._scan.stop_generation
-            if self._used or self._scan.mode != "STOP" or type(generation) is not int or generation != 0:
+            if self._used:
                 raise WireError("Kein frischer Prüflauf.")
+            self._check_start()
             if type(rounds) is not int or not 1 <= rounds <= 256 or len(self._stations) > 3:
                 raise WireError("Nur 1–256 Runden und höchstens drei Stationen.")
             self._used = True
             self._last = 0
-            self._generation = generation
+            self._generation = 0
             self._cancel = cancel
             self._ending = False
             self._budget(self._now() + _SYNC_NS)
@@ -571,7 +604,10 @@ class _ShadowLink(MixedDiagnosticLink):
                 if self._progress is not None:
                     self._progress.phase(phase)
                 self._guard()
+                # Das finally übernimmt hier bereits den STOP bei Abbruch.
+                self._check_start(shutdown_pending=True)
                 self._start(self._guard)
+                self._check_start(shutdown_pending=True)
                 for phase_fc in (0x6D, 0x5D):
                     for address, layout in self._stations:
                         self._verify(address, layout, ready=False, diag_plan=diag_plan, phase_fc=phase_fc)
@@ -673,19 +709,15 @@ def _run(port, scan, rounds, *, events=None, service=False, diagnosis=None, fdl=
     def exchange(cancel, progress=None):
         nonlocal active
         active = progress
-        if cancel():
-            raise _Stop()
+        _require_ready(scan, cancel)
         if companion is not None:
             companion.ready(scan, rounds)
-            if cancel():
-                raise _Stop()
+            _require_ready(scan, cancel)
         arm()
-        if cancel():
-            raise _Stop()
+        _require_ready(scan, cancel)
         # Die Nebenrechnung erst nach Schließen von Link und Port abschließen.
         with (companion if companion is not None else nullcontext()), _pinned_port(port) as pinned:
-            if cancel():
-                raise _Stop()
+            _require_ready(scan, cancel)
             link = _ShadowLink(pinned, scan, events, progress)
             link.diagnosis_check = diagnosis
             link.fdl_check = fdl
@@ -694,7 +726,7 @@ def _run(port, scan, rounds, *, events=None, service=False, diagnosis=None, fdl=
             link.dx_plan = dx_plan
             link.companion = companion
             link.setup_check = setup
-            link._open_cancel = cancel
+            link._cancel = cancel
             with link:
                 return link.run(rounds, cancel, setup_plan=setup_plan, diag_plan=diag_plan)
 
@@ -713,9 +745,13 @@ def _run(port, scan, rounds, *, events=None, service=False, diagnosis=None, fdl=
                     from shadow_status import Publisher
                     publisher = Publisher(status_fd, events.service_binding, rounds, revision=status_revision)
                 try:
-                    check_view = None if engineering is None else lambda: engineering.check_reader(publisher.fd)
+                    def before_release():
+                        if engineering is not None:
+                            engineering.check_reader(publisher.fd)
+                        _require_ready(scan)
+
                     trace = supervise(exchange, lambda: stopped, terminal, events.service_identity, rounds,
-                                      publisher=publisher, before_release=check_view)
+                                      publisher=publisher, before_release=before_release)
                 finally:
                     if publisher is not None:
                         publisher.close()
@@ -967,6 +1003,7 @@ def main(argv=None):
         if companion is not None:
             key += " " + companion.key
         key += " " + secrets.token_hex(8)
+        _require_ready(scan)
         confirmed = (terminal.confirm(key) if args.service
                      else input(f"Zum einmaligen Start exakt eingeben: {key}\n") == key)
         if confirmed is not True:
