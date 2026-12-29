@@ -520,6 +520,28 @@ taskset -c 3 python3 -B -m benchmarks.bench_profile_transfer
   Neuübersetzung und Abschlussprüfung wie bei der direkten Revision.
   Kein zweiter Parser, keine neue ABI, kein Einfluss auf `Runtime.scan()`.
 
+### Einzelrevision aus dem Empfang sichern
+
+[`empfang-sichern`](PROFIBUS.md#empfangene-einzelrevision-aus-dem-ram-sichern)
+benötigt keinen zweiten Transfer. Der Rust-Sender hat die unveränderten
+Bytes bereits geliefert und ist beendet. Nur bei Empfang mit bestätigtem
+Sollwert tragen `_PackageOffer` und danach `_PackageJob` den
+`received_sha256`. Dieser Wert gehört zum Übernahmevorgang, nicht zum
+Paketformat. `ProfileStation.select` bestätigt ID und Paket einschließlich
+der Signalprobe erneut. Die gewählte Kernbindung bleibt erhalten.
+
+Die Python-Konsole besitzt den RAM-Stand und verwendet die bestehende
+Dateiveröffentlichung `project_versions._export_new` samt Rückleseprüfung.
+Eine zusätzliche ABI würde diese einmalige Übergabe außerhalb des
+Scanpfads duplizieren. Für Einzelrevisionen mit `require_empty=True`
+sperrt der Helfer den geöffneten Zielordner per nichtblockierendem
+`flock` vor der Leerprüfung bis einschließlich Rücklesen und erneuter
+Inhaltskontrolle. Das gilt auch beim KOP-/FUP-Paketexport. Ein anderer
+solcher Export scheitert während der Sperre oder trifft auf einen
+belegten Ordner. Nicht kooperierende Schreiber bleiben möglich.
+Ein später Fehler bricht die Bestätigung ab; nichts wird zurückgelöscht.
+Keine Änderung an `Runtime.scan()`, am Sender oder am Bus.
+
 ### Kosten der lokalen Übernahme
 
 `benchmarks/bench_profile_transfer.py` misst je eine vollständige Prüfung und

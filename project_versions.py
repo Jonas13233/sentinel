@@ -161,6 +161,14 @@ def _export_new(directory, name, raw, *, require_empty=False, before_link=None):
                     before_link()
                 check_directory(dest)
                 if require_empty:
+                    # Parallele Einzelrevisionen (auch mit anderer Nummer) ausschließen.
+                    # Das Schließen des Ordner-FDs nach der Rückleseprüfung gibt frei.
+                    import fcntl
+
+                    try:
+                        fcntl.flock(dest, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except OSError as exc:
+                        raise ValueError("Zielordner für Einzelrevision nicht exklusiv sperrbar.") from exc
                     with os.scandir(dest) as entries:
                         if next(entries, None) is not None:
                             raise ValueError("Leerer Zielordner für die Einzelrevision erforderlich.")
@@ -181,6 +189,12 @@ def _export_new(directory, name, raw, *, require_empty=False, before_link=None):
                     or current.st_ctime_ns != linked.st_ctime_ns
                     or current.st_uid != os.geteuid() or stat.S_IMODE(current.st_mode) != 0o600):
                 raise ValueError("Exportziel geändert.")
+            if require_empty:
+                # Fremde Schreiber müssen die kooperative Sperre nicht beachten.
+                with os.scandir(dest) as entries:
+                    entry = next(entries, None)
+                    if entry is None or entry.name != name or next(entries, None) is not None:
+                        raise ValueError("Zielordner enthält nicht genau die Einzelrevision.")
             check_directory(dest)
     except (OSError, ValueError, KeyboardInterrupt) as exc:
         if uncertain:

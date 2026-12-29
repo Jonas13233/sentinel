@@ -1441,7 +1441,8 @@ Es gibt keinen Upload und keine automatische Übernahme.
    `uebernehmen CODE` oder erlauben einen Start.
 
 Nur Linux, eigener leerer Zielordner (0700), kurze druckbare Pfade,
-vertrauenswürdiges procfs und Dateisystem mit `O_TMPFILE` und Hardlinks.
+vertrauenswürdiges procfs und Dateisystem mit `O_TMPFILE`, Hardlinks und
+[`flock` auf Verzeichnissen](RUST.md#einzelrevision-aus-dem-empfang-sichern).
 Auch versteckte Einträge verhindern den Paketexport. Die neue Datei (0600)
 enthält die Originaltexte einschließlich Symbolen und Kommentaren.
 Keine parallelen Änderungen: Die letzten Prüfungen und das Anlegen des
@@ -1504,6 +1505,8 @@ Bestätigung unverändert verfügbar bleiben. Bei fehlgeschlagener Ausgabe
 der Übernahmebestätigung nimmt die Konsole den RAM-Wechsel zurück und
 beendet die Sitzung. Auch ein bereits sichtbarer Teil der Antwort ist
 dann zu verwerfen. Ein Sitzungsende verwirft den gesamten flüchtigen Stand.
+Für einen späteren Prozess lässt sich die [empfangene Einzelrevision
+vorher sichern](#empfangene-einzelrevision-aus-dem-ram-sichern).
 
 Offline-Prüfung: `python3 -B -m unittest tests.projects.test_graph_transfer tests.projects.test_profile_transfer`
 nach dem Senderbau, für alle nativen Fälle zusätzlich die Scanbibliothek bauen.
@@ -1808,6 +1811,69 @@ Kein RUN, kein `nulllauf`, kein Anschluss an eine aktive Sitzung.
 
 Offline-Prüfung nach dem Senderbau:
 `python3 -B -m unittest tests.projects.test_profile_transfer`.
+
+### Empfangene Einzelrevision aus dem RAM sichern
+
+`empfang-sichern` schreibt **nur auf ausdrücklichen Befehl** die
+übernommene Revisionsdatei in einen eigenen, leeren Ordner. Der Befehl
+funktioniert ausschließlich in `profile_transfer.py` nach
+[`v2-empfangen`](#eine-v2-revision-über-einen-eigenen-projektkanal-empfangen),
+[`kop-empfangen` oder `fup-empfangen`](#eine-grafikrevision-über-den-projektkanal-empfangen)
+und erfolgreichem `uebernehmen`. Eine direkte Dateiübernahme zählt
+selbst bei gleichen Bytes nicht als Empfang.
+
+1. Vor dem Empfang einen **neuen privaten Ordner** außerhalb des
+   Projektbaums und des Quellarchivs anlegen, zum Beispiel
+   `mkdir -m 700 -- "$HOME/sentinel-empfang-01"`. Nur bei Erfolg
+   fortfahren. In der Konsole den tatsächlichen Pfad verwenden, keine
+   Shellvariablen oder Anführungszeichen. Innere Leerzeichen sind erlaubt.
+2. Unter `python3 -B profile_transfer.py` einzeln eingeben. Beispiel V2,
+   Revision 0001. `SHA256` beide Male durch denselben am Ursprung
+   festgehaltenen SHA-256 der **ganzen Datei** ersetzen (64 Hexzeichen).
+
+   ```text
+   v2-empfangen SHA256 QUELLPFAD
+   uebernehmen CODE
+   stand
+   empfang-sichern ID SHA256 ZIELORDNER
+   v2-revision-vergleichen ID ZIELORDNER/0001.sentinel-rev
+   ende
+   ```
+
+3. Vor der Übernahme wie oben Vorschau und Original abgleichen. Nur den
+   gerade ausgegebenen Einmalcode und danach die RAM-ID aus `stand`
+   verwenden. Ein noch offenes Angebot wird beim Sicherungsversuch
+   verworfen, ohne Datei anzulegen. Auch eine alte ID, ein abweichender
+   Hash oder ein nicht leerer Ordner werden abgelehnt.
+4. Nach bestätigter Übernahme ist die Quelle für die Sicherung nicht mehr
+   nötig. Die Konsole prüft das RAM-Paket neu und erhält **alle Bytes**
+   samt Revisionsnummer (0001 bis 0256), Metadaten und Zeilenenden.
+   Für KOP bzw. FUP Befehlspräfix und Dateinummer anpassen. Die
+   Einzeldatei ist keine vollständige Archivreihe.
+5. Nur nach **Empfang gesichert**, passender RAM-ID, Paketart, Nummer,
+   Prüfsumme, fünfmal **gleich** beim Vergleich und ordentlichem
+   Prozessende (Exit 0) weiterverwenden. Exit 0 allein ist keine
+   Bestätigung einzelner Befehle. Bei Abbruch, unklarer Ausgabe oder
+   spätem Fehler kann die Datei bereits vorliegen. Ziel vor Ort prüfen,
+   nicht automatisch löschen oder wiederholen.
+6. Ein neuer Prozess startet ohne installierten Stand. Zum erneuten
+   Prüfen dort z. B. `stand`, `v2-revision-pruefen ZIELORDNER/0001.sentinel-rev`,
+   `stop`, `ende` verwenden. Der Vergleich mit dem ursprünglichen Sollwert
+   bleibt erforderlich. Keine automatische Übernahme, kein RUN, keine
+   Übertragung auf den Pi.
+
+Die Datei enthält auch Quelltexte und Kommentare. Privat halten, nicht
+hochladen. Nur auf einem vertrauenswürdigen lokalen Linux-Dateisystem
+mit procfs, `O_TMPFILE`, Hardlinks und `flock` auf Verzeichnissen arbeiten.
+Die Konsole prüft den eigenen Ordner (0700), veröffentlicht die Datei
+(0600) ohne Ersetzen und liest sie nach Datei- und Ordner-`fsync` zurück.
+Die [Ordnersperre](RUST.md#einzelrevision-aus-dem-empfang-sichern) gilt
+nur für mitwirkende Schreiber. Pfade stabil halten, keine parallelen
+Änderungen. Prüfung und Erfolgsausgabe sind nicht atomar. Kein Nachweis
+für Stromausfallsicherheit.
+
+Offline-Prüfung nach dem Senderbau:
+`python3 -B -m unittest tests.projects.test_received_revision tests.projects.test_profile_transfer tests.projects.test_graph_transfer tests.projects.test_graph_export`.
 
 ### Eine V2-Paketrevision direkt in STOP übernehmen
 

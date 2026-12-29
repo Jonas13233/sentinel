@@ -766,6 +766,9 @@ gibt es `python3 -B profile_transfer.py` mit `v2-empfangen SHA256 PFAD`.
 Über denselben Sender lassen sich [KOP- und FUP-Revisionen](docs/PROFIBUS.md#eine-grafikrevision-über-den-projektkanal-empfangen)
 mit `kop-empfangen SHA256 PFAD` bzw. `fup-empfangen SHA256 PFAD`
 prüfen und nach Einzelbestätigung übernehmen.
+Mit [`empfang-sichern ID SHA256 ORDNER`](docs/PROFIBUS.md#empfangene-einzelrevision-aus-dem-ram-sichern)
+kannst du die übernommene Revision aus dem RAM bytegleich sichern.
+Ein neuer Prozess startet weiterhin ohne Projekt.
 Die [Scanprüfung vor der RAM-Übernahme](docs/PROFIBUS.md#scanprüfung-vor-der-ram-übernahme)
 erkennt ausgelassene und zusätzliche Scans auch bei unveränderten Wörtern.
 Diese STOP-Konsole kann keinen Buslauf starten.

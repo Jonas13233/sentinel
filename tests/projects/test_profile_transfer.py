@@ -321,17 +321,31 @@ class Native(Fixture):
                 proc.stdin.write(f"uebernehmen {key}\n".encode())
                 proc.stdin.flush()
                 identity = read_until(rb"RAM-Stand ([a-f0-9]{32})\n")
-                commands = ["stand", f"uebernehmen {key}", "nulllauf "+identity]
+                path.unlink()
+                folder = path.parent / "Privates Ziel"
+                folder.mkdir(mode=0o700)
+                saved = folder / path.name
+                commands = ["stand", f"empfang-sichern {identity} {sha(raw)} {folder}",
+                            f"uebernehmen {key}", "nulllauf "+identity]
                 if lang == "v2":
-                    path.unlink()
                     commands.extend(f"v2-probe {identity} {name}" for name in ("-", "Start", "-"))
                 else:
-                    commands.insert(1, f"{lang}-revision-vergleichen {identity} {path}")
+                    commands.insert(2, f"{lang}-revision-vergleichen {identity} {saved}")
                 iw = "0000" if lang == "v2" else "0100"
                 commands.extend(f"probe {identity} S5:{iw} S6:0000 S7:000000{byte}" for byte in ("00", "80", "00"))
                 out, err = proc.communicate(("\n".join(commands)+"\nende\n").encode(), timeout=6)
                 self.assertEqual((proc.returncode, err), (0, b""))
                 report = out.decode()
+                self.assertIn("Empfang gesichert · keine automatische Übernahme.", report)
+                self.assertEqual(saved.read_bytes(), raw)
+                # Auch nach Ende des Empfängers separat lesbar; kein RAM-Autostart.
+                other = subprocess.run([sys.executable, "-B", "profile_transfer.py"],
+                                       input=f"stand\n{lang}-revision-pruefen {saved}\nstop\nende\n",
+                                       text=True, capture_output=True, timeout=6)
+                self.assertEqual((other.returncode, other.stderr), (0, ""))
+                self.assertIn("Revisionsdatei SHA-256: "+sha(raw), other.stdout)
+                self.assertEqual(other.stdout.count("STOP · Kein Mischprofil im RAM."), 2)
+                self.assertNotIn("STOP · RAM-Stand ", other.stdout)
                 prefix = "SENTINEL-MISCHPAKET 1 " if lang == "v2" else f"SENTINEL-GRAFIKPAKET 1 {lang.upper()} "
                 self.assertIn(prefix+identity, report)
                 if lang != "v2":

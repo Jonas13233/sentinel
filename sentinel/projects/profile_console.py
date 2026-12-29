@@ -10,7 +10,8 @@ from typing import Optional
 from dp_profile import MAX_BYTES, ProfileScan, check
 import profile_map
 from sentinel.projects.project_store import MAX_FILE_BYTES, parse_project_json
-from project_versions import PackageRevision, _directory, graph_package_files, read_regular_file
+from project_versions import (ExportUnconfirmed, PackageRevision, _directory, _export_new,
+                              graph_package_files, read_regular_file)
 from runner_service import Station, _write, canonical_json
 from runtime import ScanError
 
@@ -116,6 +117,7 @@ class _PackageOffer:
     path: Path
     package: _Package
     rust_backend: object
+    received_sha256: Optional[str] = None
 
 
 @dataclass(frozen=True, repr=False)
@@ -123,6 +125,7 @@ class _PackageJob:
     installation: str
     package: _Package
     rust_backend: object
+    received_sha256: Optional[str] = None
 
     # Wie bei der Einzeldatei sind source die tatsächlichen Profilbytes und
     # target das kanonische Dokument. Beim geprüften Export sind sie identisch.
@@ -177,12 +180,14 @@ class ProfileStation(Station):
         self._offer = _PackageOffer(secrets.token_hex(8), directory, package, rust_backend)
         return self._offer
 
-    def prepare_revision(self, path, language="V2", rust_backend=None, *, read=None):
+    def prepare_revision(self, path, language="V2", rust_backend=None, *, read=None, expected=None):
         self.stop()
         path = _revision_path(path)
         revision = PackageRevision.read(path) if read is None else read(path)
+        if expected is not None and (read is None or expected != sha256(revision.raw).hexdigest()):
+            raise ValueError("Soll-SHA-256 des Projektempfangs nicht bestätigt.")
         package = _Package.from_revision(revision, language, rust_backend)
-        self._offer = _PackageOffer(secrets.token_hex(8), path, package, rust_backend)
+        self._offer = _PackageOffer(secrets.token_hex(8), path, package, rust_backend, expected)
         return self._offer
 
     def _recheck(self, offer):
@@ -195,7 +200,7 @@ class ProfileStation(Station):
             package = _Package.checked(*_read_package(offer.path, language), language, offer.rust_backend)
         if package != offer.package:
             raise ValueError("Paket oder Prüfergebnis geändert. Erneut prüfen.")
-        job = _PackageJob(secrets.token_hex(16), package, offer.rust_backend)
+        job = _PackageJob(secrets.token_hex(16), package, offer.rust_backend, offer.received_sha256)
         if package.revision is not None:
             _confirm_revision(offer.path, package.revision)
         return job
@@ -394,10 +399,48 @@ def _compare_revision(station, arg, language, rust_backend):
             f"{details}\n{_revision_comparison(job, package)}")
 
 
+def _save_received(station, arg):
+    identity, _, rest = arg.partition(" ")
+    digest, _, destination = rest.partition(" ")
+    job = station.select(identity)  # Verwirft offene Angebote; prüft das RAM-Paket neu.
+    if not isinstance(job, _PackageJob) or job.received_sha256 is None or job.package.revision is None:
+        raise ValueError("Übernommene Einzelrevision aus dem Projektkanal erforderlich.")
+    package = job.package
+    revision = package.revision
+    expected = job.received_sha256
+    if not digest.isascii() or digest.lower() != expected or sha256(revision.raw).hexdigest() != expected:
+        raise ValueError("SHA-256 stimmt nicht mit dem bestätigten Empfang überein.")
+    name = f"{revision.number:04d}.sentinel-rev"
+    directory = Path(destination).absolute()
+    compare = f"{package.language.lower()}-revision-vergleichen {identity} {directory / name}\n"
+    if (not destination or destination != destination.strip() or not str(directory).isprintable()
+            or len(compare.encode("utf-8")) > 4096):
+        raise ValueError("Kurzen, druckbaren Zielordner ohne äußere Leerzeichen angeben.")
+
+    def current():
+        if (station.installed is not job or job.installation != identity or job.package is not package
+                or package.revision is not revision or job.received_sha256 != expected):
+            raise ValueError("RAM-Stand während der Sicherung geändert.")
+
+    message = (f"STOP · RAM-Stand {identity} · {package.language} · {name}\n"
+               f"Revisionsdatei SHA-256: {expected}\nEmpfang gesichert · keine automatische Übernahme.")
+    try:
+        _export_new(directory, name, revision.raw, require_empty=True, before_link=current)
+    except OSError as exc:
+        raise ValueError("Sicherung fehlgeschlagen. Privaten Zielordner prüfen.") from exc
+    try:
+        current()
+    except ValueError as exc:
+        raise ExportUnconfirmed("RAM-Stand nach Veröffentlichung nicht bestätigt.") from exc
+    return message
+
+
 def _command(station, line, rust_backend=None, *, copies=None, receive=None):
     command, _, arg = line.partition(" ")
     if command == "uebernehmen":
         return _status(station.install(arg))
+    if command == "empfang-sichern" and receive is not None:
+        return _save_received(station, arg)
     if command == "v2-probe":
         identity, _, signals = arg.partition(" ")
         job = station.select(identity, require_v2=True)
@@ -424,7 +467,8 @@ def _command(station, line, rust_backend=None, *, copies=None, receive=None):
     transfer = _TRANSFER_COMMANDS.get(command) if receive is not None else None
     if transfer:
         digest, _, path = arg.partition(" ")
-        offer = station.prepare_revision(path, transfer, rust_backend, read=lambda file: receive(file, digest))
+        offer = station.prepare_revision(path, transfer, rust_backend, read=lambda file: receive(file, digest),
+                                         expected=digest.lower())
     elif revision:
         offer = station.prepare_revision(arg, revision, rust_backend)
     elif language and arg:
@@ -486,7 +530,9 @@ def select_profile(reader, writer, *, allow_shadow=False, rust_backend=None, rec
     station = ProfileStation()
     if reader is None or writer is None:
         raise OSError("Konsoleneingabe oder -ausgabe fehlt.")
-    _write(writer, "Mischprofil · STOP · Nur RAM, keine automatische Übertragung.\n"
+    scope = "Nur RAM, keine automatische Übertragung." if receive is None else (
+        "Übernahme nur in den RAM. Sicherung nur auf eigenen Befehl.")
+    _write(writer, f"Mischprofil · STOP · {scope}\n"
            "paket-pruefen ORDNER | paket-vergleichen ORDNER\n"
            "v2-revision-pruefen PFAD | v2-revision-vergleichen ID PFAD\n"
            "kop-revision-pruefen PFAD | kop-revision-vergleichen ID PFAD\n"
@@ -500,7 +546,8 @@ def select_profile(reader, writer, *, allow_shadow=False, rust_backend=None, rec
         if allow_shadow:
             raise ValueError("Projektkanal nur in der reinen STOP-Konsole erlaubt.")
         _write(writer, "v2-empfangen SHA256 PFAD · eigener lokaler Projektkanal · kein Start möglich.\n"
-               "kop-empfangen SHA256 PFAD | fup-empfangen SHA256 PFAD · nur geprüfte Einzelrevisionen")
+               "kop-empfangen SHA256 PFAD | fup-empfangen SHA256 PFAD · nur geprüfte Einzelrevisionen\n"
+               "empfang-sichern ID SHA256 ORDNER · nur in einen leeren privaten Ordner")
     if allow_shadow:
         _write(writer, "nulllauf ID → getrennter einmaliger Startdialog, danach Sitzungsende.")
     while True:
@@ -530,6 +577,9 @@ def select_profile(reader, writer, *, allow_shadow=False, rust_backend=None, rec
             if line.startswith("uebernehmen "):
                 station._installed = previous
             station.stop()
+            if receive is not None and line.startswith("empfang-sichern ") and (
+                    writing or isinstance(exc, (ExportUnconfirmed, KeyboardInterrupt))):
+                raise RuntimeError("Sicherung nicht bestätigt. Datei kann bereits vorliegen. Ziel prüfen.") from exc
             if writing:
                 raise
             if isinstance(exc, OSError):
