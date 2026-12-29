@@ -178,6 +178,10 @@
 .simulator #pm-review, .simulator #pm-kop { padding: .6rem; color: #162f47; background: #eef5fb; }
 .simulator #pm-kop { margin-block: .6rem; border-left: .25rem solid #31718b; }
 .simulator #pm-kop pre { margin: 0; user-select: all; }
+.simulator #pm-pair { margin-block: .8rem; padding: .7rem; color: #162f47; background: #eef5fb; }
+.simulator #pm-pair-status { margin-bottom: 0; }
+.simulator #pm-pair-status[data-error="true"] { color: #7d2235; background: #fff3f4; padding: .45rem; }
+.simulator #pm-pair-result { margin-bottom: 0; padding: .5rem; background: white; }
 .simulator #pm-links > div:has(small) {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;

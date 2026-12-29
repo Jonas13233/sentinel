@@ -1598,6 +1598,130 @@ async function mappingFixture() {
   return {...f, field, pick};
 }
 
+const originalST = fs.readFileSync(__dirname + "/../../examples/zeitzaehler.json", "utf8");
+const originalMap = fs.readFileSync(__dirname + "/../../examples/zeitzaehler.kanaele.json", "utf8");
+function originalAnswer() {
+  return {project_sha256:mapHash(originalST), mapping_sha256:mapHash(originalMap), master:0,
+    stations:[[5,2,2],[6,2,2],[7,4,0]],
+    inputs:[["S7.I31","S5.I0"],["S5.I0","S5.I1"],["S6.I15","S5.I2"]],
+    outputs:[["S5.Q0","S6.Q15"],["S5.Q1","S5.Q3"]]};
+}
+
+async function pairFixture() {
+  const f = await mappingFixture();
+  await f.pick("source", originalST);
+  await f.pick("file", originalMap);
+  assert.equal(f.field("pair").hidden, false);
+  assert.equal(f.field("links").children.length, 5, f.field("status").textContent);
+  return f;
+}
+
+test("Originalpaar: TON und CTU nur nach Rückfrage, kein Ziel-ST oder Nullbild", async () => {
+  const {field, win, dialogs, calls, draft, files} = await pairFixture();
+  const old = draft.get();
+  win.yes = false;
+  field("pair-check").click();
+  assert.match(dialogs.at(-1), /Vollständiges V2-ST-Original.*Simulatorserver/);
+  assert.equal(calls.length, 0);
+  win.yes = true;
+  field("pair-check").click();
+  assert.equal(field("pair-check").disabled, true);
+  assert.equal(calls.length, 1);
+  const {url, options, answer} = calls[0];
+  assert.equal(url, "/api/profile-map-original");
+  assert.equal(options.method, "POST");
+  assert.equal(options.mode, "same-origin");
+  assert.equal(options.redirect, "error");
+  assert.deepEqual(JSON.parse(options.body), {source:originalST, mapping:originalMap});
+  answer(originalAnswer());
+  await flush();
+  const result = field("pair-result");
+  assert.equal(result.hidden, false, field("pair-status").textContent);
+  assert.match(result.textContent, /S7.I31 → Start \(S5.I0\)/);
+  assert.match(result.textContent, /ZeitFertig \(S5.Q0\) → S6.Q15/);
+  assert.ok(result.textContent.includes(mapHash(originalMap)));
+  assert.equal(field("review").hidden, true);
+  assert.equal(field("zero").textContent, "");
+  assert.equal(field("program").textContent, "");
+  assert.equal(field("past").hidden, true);
+  assert.deepEqual(draft.get(), old);
+  assert.deepEqual(files, []);
+  field("links").querySelector("button").click();
+  assert.equal(result.textContent, "");
+  assert.equal(result.hidden, true);
+  field("pair-check").click();
+  calls.at(-1).answer({error:"Zuordnung für Start fehlt."}, false);
+  await flush();
+  assert.match(field("pair-status").textContent, /Start fehlt/);
+  assert.equal(field("pair-check").disabled, false);
+});
+
+test("Originalpaar: kein Versand nach Lösen beim Fokuswechsel", async () => {
+  for (const prefix of ["pair-", ""]) {
+    const {field, calls} = await pairFixture();
+    field(prefix + "status").focus = () => field("links").querySelector("button").click();
+    field(prefix + "check").click();
+    assert.equal(field("links").children.length, 4);
+    assert.equal(calls.length, 0, prefix || "Übersetzung");
+    assert.equal(field("pair-result").hidden, true);
+  }
+});
+
+test("Originalpaar: falsche Hashes, Reihenfolge, Richtung oder Zusatzfelder ablehnen", async () => {
+  const {field, calls} = await pairFixture();
+  for (const change of [{master:1}, {project_sha256:mapHash(v2File)}, {mapping_sha256:mapHash(originalMap+" ")},
+      {stations:originalAnswer().stations.reverse()}, {inputs:originalAnswer().inputs.slice(1)},
+      {outputs:[["S6.Q15","S5.Q0"],["S5.Q1","S5.Q3"]]}, {target:"ST"}, {inputs:null}]) {
+    field("pair-check").click();
+    calls.at(-1).answer({...originalAnswer(), ...change});
+    await flush();
+    assert.equal(field("pair-status").dataset.error, "true");
+    assert.equal(field("pair-result").textContent, "");
+    assert.equal(field("pair-check").disabled, false);
+  }
+});
+
+test("Originalpaar: keine späte Freigabe nach Projekt-, Plan- oder Kanalwechsel", async () => {
+  for (const change of [f => f.pick("source", v2File), f => f.edit(f.rows()[0].addr, "8"),
+      f => f.field("links").querySelector("button").click(), f => f.pick("file", originalMap+" ")]) {
+    const f = await pairFixture();
+    f.field("pair-check").click();
+    let finish;
+    f.calls[0].answer(new Promise(resolve => { finish = resolve; }));
+    await flush();
+    await change(f);
+    finish(originalAnswer());
+    await flush();
+    assert.equal(f.field("pair-result").hidden, true);
+    assert.equal(f.field("pair-status").textContent, "");
+  }
+});
+
+test("Originalpaar: späte Hashprüfung überschreibt weder neuen Fehler noch Übersetzung", async () => {
+  const {field, win, calls, pick} = await pairFixture();
+  const digest = win.crypto.subtle.digest;
+  let finish;
+  win.crypto.subtle.digest = (...args) => new Promise(resolve => { finish = () => resolve(digest(...args)); });
+  field("pair-check").click();
+  calls[0].answer(originalAnswer());
+  await flush();
+  win.crypto.subtle.digest = digest;
+  await pick("source", v2File);
+  await pick("file", channelFile);
+  field("check").click();
+  calls[1].answer(previewReply(channelFile));
+  await flush();
+  assert.equal(field("review").hidden, false, field("status").textContent);
+  field("pair-check").click();
+  calls[2].fail(Error("abgebrochen"));
+  await flush();
+  finish();
+  await flush();
+  assert.match(field("pair-status").textContent, /abgebrochen/);
+  assert.equal(field("pair-result").hidden, true);
+  assert.equal(field("review").hidden, false);
+});
+
 test("V2-Kanalplan bleibt nach abgelehntem und fehlerhaftem Profilimport verfügbar", async () => {
   const f = await mappingFixture();
   await f.pick("file", channelFile);

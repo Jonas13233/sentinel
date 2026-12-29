@@ -85,6 +85,33 @@
     });
   }
 
+  function signalPath(link, logical) {
+    const symbol = link.symbol + " (" + logical + ")";
+    return link.port === "I" ? channel(link) + " → " + symbol : symbol + " → " + channel(link);
+  }
+
+  async function verifyOriginal(reply, src, text, plan, subtle) {
+    const data = model.fields.record(reply,
+      ["project_sha256", "mapping_sha256", "master", "stations", "inputs", "outputs"], "Paarprüfung");
+    const stations = plan.stations.map(({address, ident}) => ident === 21 ? [address,4,0] : [address,2,2]);
+    const inputs = [], outputs = [], lines = [];
+    for (const link of mapping(bytes(text), src, plan)) {
+      const logical = channel(src.symbols.find(s => s.name === link.symbol));
+      const mixed = channel(link);
+      if (link.port === "I") inputs.push([mixed, logical]);
+      else outputs.push([logical, mixed]);
+      lines.push(signalPath(link, logical));
+    }
+    const mapHash = await hash(text, subtle);
+    if (!outputs.length || data.project_sha256 !== src.digest || data.mapping_sha256 !== mapHash ||
+        data.master !== plan.master || JSON.stringify(data.stations) !== JSON.stringify(stations) ||
+        JSON.stringify(data.inputs) !== JSON.stringify(inputs) || JSON.stringify(data.outputs) !== JSON.stringify(outputs))
+      throw Error("Prüfantwort passt nicht zum ST-Original und seinen Kanälen.");
+    return ["Projekt SHA-256 " + src.digest, "Kanaldatei SHA-256 " + mapHash,
+      "Master " + plan.master + " · Bytes E/A: " + stations.map(([a,i,q]) => "S" + a + ":" + i + "/" + q).join(" "),
+      ...lines].join("\n");
+  }
+
   async function verify(reply, src, text, plan, subtle) {
     const {target, review, at_zero: zero, zero_sha256: zeroHash} = model.fields.record(reply,
       ["target", "review", "at_zero", "zero_sha256"], "Antwort");
@@ -689,6 +716,39 @@
       get("past-text").value = "";
       clearRevisionInputs();
     }
+    const pairCheck = get("pair-check"), pairStatus = get("pair-status"), pairResult = get("pair-result");
+    function pairMessage(message, error = false, result = "") {
+      pairResult.textContent = result;
+      pairResult.hidden = !result;
+      pairStatus.dataset.error = String(error);
+      pairStatus.textContent = message;
+    }
+    pairCheck.addEventListener("click", async () => {
+      if (pairCheck.disabled || !available() || src.graphic) return;
+      const start = generation;
+      const valid = () => generation === start && available();
+      pairCheck.disabled = true;
+      try {
+        const accepted = browser.confirm("Vollständiges V2-ST-Original und aktuelle Kanaldatei an den " +
+          "Simulatorserver dieser Seite senden? Nur statische Prüfung. Keine Übersetzung, Übernahme oder Busverbindung.");
+        if (!valid()) return;
+        if (!accepted) return pairMessage("Paarprüfung abgebrochen.");
+        pairMessage("ST-Original und Kanäle werden geprüft …");
+        pairStatus.focus();
+        if (!valid()) return;
+        const response = await post(browser, "/api/profile-map-original", {source:src.text, mapping:text});
+        if (!valid()) return;
+        const data = await response.json();
+        if (!valid()) return;
+        if (!response.ok) throw Error(typeof data?.error === "string" ? data.error : "Paarprüfung abgelehnt.");
+        const result = await verifyOriginal(data, src, text, plan, browser.crypto?.subtle);
+        if (valid()) pairMessage("Alle verwendeten E/A passen. Kein Scan, keine Übernahme.", false, result);
+      } catch (error) {
+        if (valid()) pairMessage("Paarprüfung fehlgeschlagen: " + error.message, true);
+      } finally {
+        if (start === generation) pairCheck.disabled = !available();
+      }
+    });
     function clear(keepReview = false) {
       generation++;
       reading = false;
@@ -708,7 +768,9 @@
       bindGraph(active, keepReview);
       get("review").hidden = !reviewed;
       get("edit").hidden = get("load").disabled = get("save").disabled = !active;
-      get("check").hidden = !!src?.graphic;
+      get("pair").hidden = get("check-hint").hidden = get("check").hidden = !!src?.graphic;
+      pairCheck.disabled = !active || !!src?.graphic;
+      if (!keepReview || pairCheck.disabled || pairResult.hidden) pairMessage("");
       get("check").disabled = !active || !!src?.graphic;
       return active;
     }
@@ -720,7 +782,7 @@
       if (!clear()) return say("Plan nicht bestätigt. Gebundenen Plan wiederherstellen oder Projekt neu wählen.", true);
       if (draftOnly()) return say("Plan passt · FUP nur als Kanalentwurf, nicht prüfbar.");
       say(src.graphic ? "Plan passt · " + src.graphic.language + "-Prüfung am Terminal."
-        : "Plan passt · Übersetzung erneut prüfen.");
+        : "Plan passt · Original oder Übersetzung erneut prüfen.");
     });
     function options(select, label, rows) {
       select.replaceChildren(...[["", label], ...rows].map(([value, name]) => {
@@ -775,7 +837,7 @@
       get("links").replaceChildren(...links.map(link => {
         const row = el("div");
         const from = channel(src.symbols.find(s => s.name === link.symbol));
-        const label = link.symbol + " · " + from + " → " + channel(link);
+        const label = format ? link.symbol + " · " + from + " → " + channel(link) : signalPath(link, from);
         const remove = el("button", "Lösen");
         remove.type = "button";
         remove.setAttribute("aria-label", label + " lösen");
@@ -789,7 +851,7 @@
       }));
     }
     function focusNext() {
-      (symbol.disabled ? get(src.graphic ? "save" : "check") : symbol).focus();
+      (symbol.disabled ? get(src.graphic ? "save" : "pair-check") : symbol).focus();
     }
     function change(next) {
       clear();
@@ -799,7 +861,7 @@
       text = raw;
       dirty = true;
       render();
-      say("Zuordnung geändert · ungeprüft.");
+      say(src.graphic ? "Zuordnung geändert · ungeprüft." : "Kanalzuordnung lokal geändert.");
       focusNext();
     }
     symbol.addEventListener("change", selectSymbol);
@@ -929,6 +991,7 @@
         get("check").disabled = true;
         say("Übersetzung wird geprüft …");
         status.focus();
+        if (!valid()) return;
         const response = await post(browser, "/api/profile-map-preview", {source: src.text, mapping: text});
         if (!valid()) return;
         const data = await response.json();
@@ -958,7 +1021,7 @@
     });
   }
 
-  if (common) module.exports = {source, kopSource, mapping, verify, comparePackage, compareGraphPackage, compareGraph, mount};
+  if (common) module.exports = {source, kopSource, mapping, verify, verifyOriginal, comparePackage, compareGraphPackage, compareGraph, mount};
   else {
     const root = document.getElementById("mp-map");
     if (root) mount(root, window.SentinelMixedDraft, window);

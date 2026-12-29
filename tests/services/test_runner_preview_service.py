@@ -2,6 +2,7 @@
 
 import builtins
 from contextlib import ExitStack
+from hashlib import sha256
 from http.client import parse_headers
 import io
 import json
@@ -26,6 +27,7 @@ ROUTE = "/api/runner-preview"
 PROFILE = "/api/profile-check"
 USAGE = "/api/profile-usage"
 MAPPING = "/api/profile-map-preview"
+ORIGINAL = "/api/profile-map-original"
 PROBE = "/api/profile-map-probe"
 HOST = "192.0.2.1:8080"
 MAX_BYTES = 1024 * 1024
@@ -119,6 +121,91 @@ class RunnerPreviewServiceTest(unittest.TestCase):
             self.assertIsInstance(value["error"], str)
             self.assertTrue(value["error"].strip())
         return value
+
+    def _original(self, *, program=None, edit=None, size=0):
+        source = EXAMPLE.with_name("zeitzaehler.json").read_bytes()
+        if program is not None:
+            source = encoded(dict(json.loads(source), program=program))
+        source = source.ljust(size)
+        channels = json.loads(EXAMPLE.with_name("zeitzaehler.kanaele.json").read_bytes())
+        channels["project_sha256"] = sha256(source).hexdigest()
+        if edit is not None:
+            edit(channels["links"])
+        return dict(source=source.decode(), mapping=encoded(channels).ljust(size).decode())
+
+    def test_original_pair_static_exact_bytes_and_no_scan_or_translation(self):
+        for size in (0, 65536):
+            data = self._original(size=size)
+            with ExitStack() as stack:
+                for obj, attr in ((Runtime, "scan"), (Runtime, "set_mode"), (Runtime, "enable_rust_scan"),
+                                  (profile_map, "_verified"), (profile_map, "_translate"), (ProfileScan, "__init__")):
+                    stack.enter_context(patch.object(obj, attr, side_effect=AssertionError(attr)))
+                result = self.request(path=ORIGINAL, raw=encoded(data), status=200)
+            self.assertEqual(result, dict(
+                project_sha256=sha256(data["source"].encode()).hexdigest(),
+                mapping_sha256=sha256(data["mapping"].encode()).hexdigest(),
+                master=0, stations=[[5, 2, 2], [6, 2, 2], [7, 4, 0]],
+                inputs=[["S7.I31", "S5.I0"], ["S5.I0", "S5.I1"], ["S6.I15", "S5.I2"]],
+                outputs=[["S5.Q0", "S6.Q15"], ["S5.Q1", "S5.Q3"]]))
+            self.request(path=MAPPING, raw=encoded(data), status=400, diagnostic=True)
+
+    def test_original_pair_function_in_fb_pin_and_unused_alias(self):
+        program = """FUNCTION Pruefen : BOOL
+VAR_INPUT Aktiv : BOOL; END_VAR
+Pruefen := Aktiv;
+END_FUNCTION
+FUNCTION_BLOCK Halten
+VAR_INPUT Eingang : BOOL; END_VAR
+VAR_OUTPUT Aktiv : BOOL; END_VAR
+Aktiv := Eingang OR Aktiv;
+END_FUNCTION_BLOCK
+VAR Merker : Halten; END_VAR
+Merker(Eingang := Pruefen(Aktiv := Start));
+ZeitFertig := Merker.Aktiv;
+"""
+        def check(indices, status):
+            def select(links):
+                links[:] = [links[i] for i in indices]
+            data = self._original(program=program, edit=select)
+            return self.request(path=ORIGINAL, raw=encoded(data), status=status)
+
+        result = check([3, 0], 200)
+        self.assertEqual(result["inputs"], [["S7.I31", "S5.I0"]])
+        self.assertEqual(result["outputs"], [["S5.Q0", "S6.Q15"]])
+        self.assertIn("Start", check([3], 400)["error"])
+        self.assertIn("Zaehlimpuls", check([0, 1, 3], 400)["error"])
+
+    def test_original_pair_refuses_nonmatching_bindings_and_used_core(self):
+        for edit in (lambda rows: rows.pop(2), lambda rows: rows[0].update(bit=32),
+                     lambda rows: rows[4].update(address=7), lambda rows: rows[2].update(port="Q"),
+                     lambda rows: rows[1].update(address=7, bit=31), lambda rows: rows.append(rows[0])):
+            self.request(path=ORIGINAL, raw=encoded(self._original(edit=edit)), status=400)
+        for program in ("VAR RETAIN M : BOOL; END_VAR ZeitFertig := Start;",
+                        "ZeitFertig := Start; ZeitFertig := Reset;", "ZeitFertig := S5.I7;"):
+            self.request(path=ORIGINAL, raw=encoded(self._original(program=program)), status=400, diagnostic=True)
+        for name, value in (("_scan_seq", 1), ("_outputs", {5: 1}), ("_has_stop_scan", True)):
+            def changed(core):
+                used = channels(core)
+                setattr(core, name, value)
+                return used
+            channels = Runtime.st_bool_channels
+            with patch.object(Runtime, "st_bool_channels", changed):
+                result = self.request(path=ORIGINAL, raw=encoded(self._original()), status=400)
+            self.assertIn("STOP", result["error"])
+
+    def test_original_pair_only_exact_simulator_post(self):
+        data = self._original()
+        raw = encoded(data)
+        self.request(path=ORIGINAL, raw=raw, status=404, handler_type=MemoryLiveHandler,
+                     headers={"Origin": "https://" + HOST}, consumed=0)
+        self.request(path=ORIGINAL, raw=raw, method="GET", status=404, consumed=0)
+        self.request(path=ORIGINAL + "?x", raw=raw, status=400, consumed=0)
+        self.request(path=ORIGINAL, raw=raw, headers={"Origin": "null"}, status=403, consumed=0)
+        for bad in (raw[:-1] + b',"mapping":"x"}', encoded(dict(data, path="x")), b"\xff",
+                    encoded(dict(data, source=data["source"] + "\n")), encoded(dict(data, mapping=None)),
+                    encoded(self._original(size=65537)), encoded(dict(data, mapping=data["mapping"].ljust(65537))),
+                    b'{"source":"x","mapping":"\\ud800"}'):
+            self.request(path=ORIGINAL, raw=bad, status=400)
 
     def test_symbolic_mapping_matches_cli_and_zero_scan_without_io(self):
         source = EXAMPLE.with_name("symbolik.json").read_bytes()

@@ -423,12 +423,18 @@ def _report(source, mapping, job, comparison):
     return raw, "\n".join(lines), review
 
 
-def _request(body, fields):
+def mapping_request(body, fields="source mapping"):
+    """Originaltexte lesen, ohne Übersetzung oder Ausführung auszulösen."""
     data = parse_project_json(body.decode("utf-8"))
     _fields(data, fields, "Mischprofil-Vorschau")
     if type(data["source"]) is not str or type(data["mapping"]) is not str:
         raise ValueError("Projekt und Kanaldatei als UTF-8-Text erforderlich.")
-    return data, _verified(data["source"].encode("utf-8"), data["mapping"].encode("utf-8"))
+    return data, data["source"].encode("utf-8"), data["mapping"].encode("utf-8")
+
+
+def _request(body, fields):
+    data, source, mapping = mapping_request(body, fields)
+    return data, _verified(source, mapping)
 
 
 def preview_request(body):

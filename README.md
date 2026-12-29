@@ -777,6 +777,12 @@ unabhängig. [Prüfungen und Messungen](docs/RUST.md#projektkanal-für-ein-ea-pa
 
 ## V2-ST direkt am gemischten E/A-Abbild prüfen
 
+Vor dem ersten Lauf im Engineering unter **ET 200L · Mischprofil** die
+[statische Paarprüfung](docs/PROFIBUS.md#v2-original-und-kanäle-ohne-übersetzung-prüfen)
+mit **Original und Kanäle prüfen** wählen. Nach Bestätigung prüft der
+Simulatorserver beide Dateitexte einschließlich der verwendeten Baustein-E/A.
+Dabei wird kein Programm gestartet oder übernommen.
+
 [mapped_cycle.py](mapped_cycle.py) führt das **unveränderte** V2-ST-Projekt
 im Speicher aus. Die [Kanaldatei](examples/zeitzaehler.kanaele.json)
 bestimmt ausdrücklich, wie die gemischten Stationsbilder an die

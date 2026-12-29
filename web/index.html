@@ -748,7 +748,18 @@ S5.Q0 := M.Aktiv;</code></pre>
             </div>
             <div class="actions">
               <button id="pm-save" type="button" disabled>Kanaldatei herunterladen</button>
+            </div>
+            <section id="pm-pair" hidden aria-labelledby="pm-pair-title">
+              <strong id="pm-pair-title">V2-ST im Original · Offline-Prüfung</strong>
+              <p>Nur verwendete BOOL-Signale verbinden. Auch für Timer, Zähler und eigene Bausteine.
+                Kein RETAIN, kein Ziel-ST, kein Probelauf.</p>
+              <button id="pm-pair-check" type="button" disabled>Original und Kanäle prüfen</button>
+              <p id="pm-pair-status" role="status" aria-atomic="true" tabindex="-1"></p>
+              <pre id="pm-pair-result" hidden></pre>
+            </section>
+            <div class="actions">
               <button id="pm-check" type="button" disabled>Übersetzung vorprüfen</button>
+              <span id="pm-check-hint">Nur für zustandsloses ST ohne Bausteine.</span>
             </div>
           </div>
           <p id="pm-status" role="status" aria-atomic="true" tabindex="-1">Noch kein Projekt gewählt.</p>

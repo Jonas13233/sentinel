@@ -7,7 +7,7 @@ import sys
 from typing import Callable, NamedTuple
 
 from dp_profile import Plan
-from profile_map import _bound_mapping, _digest, _resolve, _same_words
+from profile_map import _bound_mapping, _digest, _resolve, _same_words, mapping_request
 from project_versions import read_regular_file
 from runner_preview import _bindings, _check_usage, _list, _name
 from runtime import Runtime, ScanError
@@ -210,6 +210,29 @@ def prepare_project(source, mapping):
         f"Projekt SHA-256 {digest}", f"Kanaldatei SHA-256 {channel_hash}",
         f"Master {plan.master} · Bytes E/A: {stations}", *lines])
     return MappedProject(core, guard, plan, incoming, outgoing, digest, channel_hash, description)
+
+
+def check_request(body):
+    """Statischer Abgleich am ST-Original. Nur die beiden Texte aus der Anfrage."""
+    _, source, mapping = mapping_request(body)
+    project = prepare_project(source, mapping)
+    core, plan = project.core, project.plan
+
+    def connections(route, port):
+        return [[_name((a, port, mask)), _name((b, port, bit))]
+                for a, mask, b, bit in route.channels]
+
+    result = {
+        "project_sha256": project.digest, "mapping_sha256": project.channel_hash,
+        "master": plan.master,
+        "stations": [[a, layout.input_bytes, layout.output_bytes] for a, layout in plan.stations],
+        "inputs": connections(project.incoming, "I"),
+        "outputs": connections(project.outgoing, "Q"),
+    }
+    if (core.native_scan_bound or project.guard(core, reset=True) is not True
+            or core.confirms_start(core.addresses) is not True):
+        raise ValueError("Unbenutzter ST-Kern in STOP nicht bestätigt.")
+    return result
 
 
 def session(path, channels, reader, writer, backend=None, *, rust_io=False):

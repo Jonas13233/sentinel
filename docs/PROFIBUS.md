@@ -55,7 +55,7 @@ Herstellerunterlagen, einer GSD oder einer Geräteerkennung:
 Die Bitbereiche bezeichnen das Datenabbild, nicht physische Klemmen. Die
 Sollausgänge sind keine Messwerte. Das Profil ist nicht mit dem getrennten
 Live-Prüfstand gleichzusetzen: Dort sind [Master `0` und Stationen `2`
-(`0x0017`) und `3` (`0x0015`)](../sentinel/profibus/live_wire.py#L13-L15) festgelegt. Eine
+(`0x0017`) und `3` (`0x0015`)](../sentinel/profibus/live_wire.py#L16-L18) festgelegt. Eine
 Übereinstimmung einzelner Werte ist kein Nachweis der Eignung oder Freigabe.
 
 Der Simulator kann diese Quellwerte als [separaten Offline-Busentwurf V2](BUSPLAN.md#festes-runner-profil-als-eigenen-plan-anlegen)
@@ -783,15 +783,65 @@ CLI-Prüfsumme `review`, geordnete Ausgangswörter `at_zero` (ohne Ausgänge:
 `null`) und `zero_sha256` für den Abgleich von Prüfsumme und Nullbild.
 Keine Dateipfade, keine Übernahme, kein Buszugriff.
 
+### V2-Original und Kanäle ohne Übersetzung prüfen
+
+Für ST mit Zustand, etwa mit TON, CTU oder eigenen Funktionsbausteinen,
+**Original und Kanäle prüfen** wählen, nicht **Übersetzung vorprüfen**.
+Der Simulator kompiliert das Original in einem eigenen, unbenutzten
+STOP-Kern. Er führt **keinen Scan** aus, auch nicht mit Nulleingängen.
+
+1. Im Projektbaum **ET 200L · Mischprofil → Beispiel laden** wählen und
+   den Stationsplan kontrollieren: Master 0, S5 und S6 mit je 16 DI/DO,
+   S7 mit 32 DI. Unter **ST-, KOP-, FUP- und SFC-Symbole auf
+   Mischprofilkanäle legen** das [V2-Projekt](../examples/zeitzaehler.json)
+   und dann die [Kanaldatei](../examples/zeitzaehler.kanaele.json) öffnen.
+   Alternativ die Bits von Hand zuordnen. Maßgeblich sind diese beiden
+   Dateitexte, nicht der offene ST-Editor oder die Prüfbytes.
+2. **Original und Kanäle prüfen** anklicken. Erst nach Bestätigung gehen
+   beide vollständigen Texte an den Simulatorserver dieser Seite. Nur mit
+   einem vertrauten Server verwenden. Die Anzeige vergleicht beide SHA-256,
+   den Master, die geordneten E/A-Bytebreiten und jede Signalrichtung.
+   Für das Beispiel müssen folgende Verbindungen erscheinen:
+
+   | Mischprofil → Programm | Programm → Mischprofil |
+   |---|---|
+   | S7.I31 → Start (S5.I0) | ZeitFertig (S5.Q0) → S6.Q15 |
+   | S5.I0 → Zaehlimpuls (S5.I1) | ZaehlerFertig (S5.Q1) → S5.Q3 |
+   | S6.I15 → Reset (S5.I2) | |
+
+3. Bei **Reset** auf **Lösen** klicken: Das Ergebnis verschwindet.
+   Erneutes Prüfen meldet `Zuordnung für Reset (S5.I2) fehlt.` Den Eingang
+   wieder mit S6.I15 verbinden, neu prüfen und die Kanaldatei herunterladen.
+   Die Prüfsumme kann sich durch die neue Formatierung ändern. Für den
+   [separaten Speicherlauf](../README.md#v2-st-direkt-am-gemischten-ea-abbild-prüfen)
+   immer die tatsächlich gespeicherten Dateien abgleichen.
+
+Jedes im kompilierten Hauptprogramm verwendete BOOL-Bit braucht genau
+ein Symbol und eine Verbindung. Funktionsargumente und Bausteinanschlüsse
+zählen mit. Nicht verwendete Symbole dürfen unverbunden bleiben; überzählige
+Verbindungen, mehrere Schreiber auf dasselbe Bit, RETAIN und Wortoperationen
+sind nicht zulässig. Keine Aussage über zeitliches Verhalten, Verdrahtung
+oder reale Ausgänge. Kein Ziel-ST, Paket, Versand an einen Empfänger, RUN
+oder Buszugriff. Die Prüfung ersetzt weder den Vergleich vor der Übernahme
+noch die separate Startentscheidung.
+
+`POST /api/profile-map-original` erwartet ausschließlich `source` und
+`mapping` als UTF-8-Dateitexte (je 1 Byte bis 64 KiB). Die Antwort enthält
+`project_sha256`, `mapping_sha256`, `master`, `stations` als geordnete
+Tripel aus Adresse und E/A-Bytezahlen sowie `inputs` und `outputs` als
+Adresspaare in Signalrichtung, je Richtung in der Reihenfolge der Kanaldatei.
+Eine fehlerhafte Zuordnung ergibt HTTP 400 ohne Teilergebnis. Änderungen
+am Plan, Original oder an den Verbindungen verwerfen das Prüfergebnis.
+
 ### V2-Paket im Engineering herunterladen
 
 Die [V2-Vorprüfung](#v2-symbole-im-mischprofil-zuordnen) muss erfolgreich
 sein. Für das Beispiel **Beispiel laden**, dann **V2-Projekt öffnen**
 mit [symbolik.json](../examples/symbolik.json), **Kanaldatei öffnen** mit
 [mischprofil.kanaele.json](../examples/mischprofil.kanaele.json) und
-**Übersetzung vorprüfen**. Nur die Vorprüfung sendet diese zwei Dateien
-nach Rückfrage an den Simulatorserver. Zum Paketexport ist keine weitere
-Anfrage nötig.
+**Übersetzung vorprüfen**. Diese Vorprüfung sendet beide Dateien nach
+Rückfrage an den Simulatorserver. Die statische Originalprüfung reicht
+für ein Paket nicht aus. Zum Paketexport ist keine weitere Anfrage nötig.
 
 1. Master, Stationen, Zuordnung, Ziel-ST und Nullbild prüfen. Bei
    **Warnung: Ausgänge EIN!** die Ursache klären. Der Download ist keine
@@ -3732,7 +3782,7 @@ vollständig lassen. Die einfache ST-Nachschau ist kein Revisionsvergleich.
    Kanalzuordnung **V2-Projekt öffnen**, **KOP V3 öffnen** oder
    **FUP V4 öffnen**, danach **Kanaldatei öffnen**. Die beiden
    Originaldateien verwenden: Schon geänderte Leerzeichen zählen.
-2. Bei V2 **Übersetzung vorprüfen**. Nur diese Vorschau sendet Projekt und
+2. Bei V2 **Übersetzung vorprüfen**. Diese Vorschau sendet Projekt und
    Kanaldatei an den Simulator. Bei KOP/FUP stattdessen **ST-Export wählen**
    und die zugehörige `mischprofil.shadow.json` auswählen. Der Vergleich
    verwendet dieses Ziel, nicht das direkte ST aus dem Mischprofil-Editor.

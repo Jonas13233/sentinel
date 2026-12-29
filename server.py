@@ -22,6 +22,7 @@ from sentinel.profibus.hardware_report import read_hardware_report
 from sentinel.protocols.modbus_read import ModbusReader, reply as modbus_reply, report_to_stderr
 from sentinel.protocols.mqtt_publish import MqttPublisher, telemetry_packet
 from sentinel.protocols.opcua_read import OpcUaReader
+from mapped_cycle import check_request as check_original_pair
 from profile_map import preview_request as preview_profile_map, probe_request as probe_profile_map
 from sentinel.projects.project_store import (build_runtime, load_project, parse_project_json, project_of,
                                              save_project, validate_project)
@@ -37,6 +38,7 @@ ROOT = Path(__file__).parent / "web"
 _PREVIEW_ROUTES = {
     "/api/profile-check": check_profile,
     "/api/profile-usage": channel_usage,
+    "/api/profile-map-original": check_original_pair,
     "/api/profile-map-preview": preview_profile_map,
     "/api/profile-map-probe": probe_profile_map,
     "/api/runner-preview": preview_runner,
