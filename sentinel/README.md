@@ -17,7 +17,7 @@ Python-Dateien hier sind Module, keine eigenständigen Startprogramme.
 ## Einstiegspunkte im Hauptverzeichnis
 
 - [Gemeinsamer Laufzeitkern](../runtime.py) und [Engineering-Simulator](../server.py)
-- [Zyklischer ST-Speicherlauf ohne Browser](../st_cycle.py)
+- [Zyklischer Speicherlauf ohne Browser für ST, KOP, FUP und SFC](../st_cycle.py)
 - [HMI-Bedienung](../hmi_service.py) und [separater Live-Prüfstand](../live_service.py)
 - [Projektversionen](../project_versions.py) und [lokaler Projektkanal](../profile_transfer.py)
 - [Profilprüfung](../dp_profile.py), [Kanalübersetzung](../profile_map.py),

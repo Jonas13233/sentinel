@@ -540,6 +540,57 @@ die tatsächlichen monotonen Scanstarts, nicht die Nummer des Scans.
   Die Bereitschaftsmeldung nennt den gewählten Kern. [Vergleichsmessung](docs/RUST.md#direkter-st-speicherlauf).
   Offline-Prüfung: `python3 -B -m unittest tests.projects.test_st_cycle tests.projects.test_profile_memory`.
 
+## KOP, FUP und SFC ohne Browser ausführen
+
+`st_cycle.py --grafik SPRACHE PROJEKT` lädt den **Originalgraphen** auf
+dem gemeinsamen Simulatorkern. Keine ST-Übersetzung, keine Kanaldatei,
+kein PROFIBUS. Der Schalter und der Startbefehl müssen zur gespeicherten
+Sprache passen. Ohne `--grafik` bleibt der Aufruf ausschließlich für ST.
+
+| Sprache | Datei | Erstes Bild | Vier berechnete S5-Wörter |
+|---|---|---|---|
+| KOP (V3) | [kontaktplan.json](examples/kontaktplan.json) | `bild S5:0300` | 1 → 1 → 1 → 1 |
+| FUP (V4) | [funktionsplan.json](examples/funktionsplan.json) | `bild S5:0400` | 1 → 1 → 1 → 1 |
+| SFC (V5) | [schrittkette.json](examples/schrittkette.json) | `bild S5:0300` | 0 → 1 → 4 → 4 |
+| SFC (V5) | dieselbe Datei, neuer Aufruf | `bild S5:0200` | 0 → 2 → 4 → 4 |
+
+1. Gewünschte Projektdatei und deren SHA-256 prüfen. Für die Schrittkette:
+
+   ```sh
+   sha256sum examples/schrittkette.json
+   python3 -B st_cycle.py --grafik SFC examples/schrittkette.json
+   ```
+
+2. Sprache, Stationen und Dateiprüfsumme abgleichen. Dann
+   `grafik-start SPRACHE SHA256 TAKT_MS ANZAHL` eingeben.
+   Für die unveränderte Beispielkette:
+
+   ```text
+   grafik-start SFC f38e153fe9e3bb27b40ffa650dc8b72eaac4393d94648329ecfa5366b05e7c80 100 4
+   ```
+
+3. **Speicher bereit** abwarten, das erste Bild aus der Tabelle mit Enter
+   senden und bis zum automatischen STOP keine weitere Eingabe machen.
+   Bei KOP und FUP die jeweilige Sprache, Datei und SHA-256 einsetzen.
+   KOP: `0500` wählt den parallelen Handzweig, `0f00` sperrt beide Zweige.
+   FUP: `0300` wählt den aktiven linken Eingang, bei `0500` bleibt Q0 aus.
+4. Bei SFC zeigt jede Zeile den **ausgeführten** und den **nächsten**
+   Schritt. Im ersten Scan von `0300` sind Wahl und Weiter bereits wahr.
+   Trotzdem wechselt die Kette nur von 1 nach 2. Die Aktion von Schritt 2
+   erscheint erst im zweiten Scan, während dieser schon nach 4 verzweigt.
+   Ein neuer Aufruf beginnt wieder mit Schritt 1.
+
+Ein neues vollständiges `bild` wirkt frühestens im nächsten Scan.
+`stop` beendet vorzeitig. Es gelten dieselben [Takt-, Datei- und
+STOP-Grenzen](#grenzen-des-st-speicherlaufs) wie bei direktem ST.
+Ergebnisse nur nach bestätigtem Kern-STOP, vollständiger Abschlusszeile
+und Exit 0 verwenden. Optional `--rust-scan`: KOP/FUP wählen abhängig vom
+Plan; SFC benötigt dann eine im STOP von Rust erzeugte und geprüfte
+Schritttabelle. Kein Aufruf eines Busadapters.
+
+Prüfung: `python3 -B -m unittest tests.projects.test_graph_cycle tests.projects.test_st_cycle`
+mit lokaler [Rust-Bibliothek](docs/RUST.md#direkter-grafikspeicherlauf).
+
 ## Eingänge im E/A-Monitor umschalten
 
 Unter **E/A-Monitor → Stationsstatus** einen Eingang der simulierten

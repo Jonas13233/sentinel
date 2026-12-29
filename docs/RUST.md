@@ -647,6 +647,47 @@ Auto wählte hier immer Rust. Die einzelnen Scans waren schneller,
 aber bei nur vier Scans dauerte die komplette Sitzung mit Rust länger.
 Die Zahlen beschreiben lokale Rechenzeiten, keine Pi- oder Echtzeitleistung.
 
+### Direkter Grafikspeicherlauf
+
+Für [KOP, FUP und SFC](../README.md#kop-fup-und-sfc-ohne-browser-ausführen)
+gilt die gleiche Aufgabenteilung wie beim direkten ST-Lauf.
+`Runtime.volatile_project_guard()` bindet die gewählte Sprache, den
+Originalgraphen und den kompilierten Plan. KOP und FUP nutzen den
+bestehenden nativen Stromflusskern oberhalb der jeweiligen Schwelle.
+Mit `--rust-scan` erzeugt Rust für SFC **im STOP** die Schritttabelle.
+Python prüft und kopiert die Tabelle; im RUN liest Python die passende
+Zeile. Ohne bestätigte Tabelle kein Ersatzlauf im so gewählten SFC-Modus.
+Der Projektadapter prüft Aktion und Schrittwechsel pro Bild gegen den
+gebundenen Schrittplan und beim STOP die Rückkehr zum Initialschritt.
+Es wird kein zweites ST-Programm erzeugt.
+
+```sh
+MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B -m benchmarks.bench_st_cycle --grafik
+```
+
+Gleicher [Messweg](#direkter-st-speicherlauf) wie bei ST, mit einer
+Station S5, 256 KOP-Kontakten (vier Spulen), 64 FUP-Blöcken (62 NOT)
+oder der vierstufigen Beispielkette. KOP/FUP wiederholt IW 0, 1, 255,
+65534; SFC 1, 2, 4, 0, 2, 4 für beide Zweige mit Rückkehr zum Start.
+Vollständiger Einzelaufruf von `Runtime.scan()` einschließlich Übergabe
+bzw. gesamte Sitzung einschließlich Bindung, Scans, STOP und Textbericht.
+Median der Blockmittel in µs. Bei SFC bedeutet Rust hier immer
+**Tabellenvorbereitung**, kein nativer Aufruf pro Scan.
+
+| Sprache | Scans | Scan Python / Auto / Rust | Lauf Python / Auto / Rust |
+|---|---:|---:|---:|
+| KOP | 4 | 22,35 / 11,13 / 11,38 | 678,89 / 809,68 / 815,84 |
+| KOP | 128 | 22,72 / 9,37 / 10,49 | 6677,48 / 5218,49 / 5823,92 |
+| FUP | 4 | 6,25 / 7,26 / 7,33 | 519,18 / 562,34 / 600,30 |
+| FUP | 128 | 4,69 / 4,64 / 4,29 | 3764,80 / 4371,23 / 4099,06 |
+| SFC | 4 | 2,69 / 2,29 / 2,32 | 269,52 / 304,95 / 306,97 |
+| SFC | 128 | 1,41 / 1,22 / 1,22 | 3297,84 / 3287,26 / 3295,09 |
+
+Die Automatik wählte hier jeweils den Rust-Pfad. Alle drei kurzen
+Gesamtläufe und beide FUP-Gesamtläufe waren damit langsamer. Beim langen
+KOP-Lauf war die gesamte Sitzung kürzer, bei SFC nahezu gleich lang.
+Keine Pi-, Bus- oder Echtzeitmessung.
+
 ### ST-Verläufe ohne Revisionsbindung
 
 `profile_replay.replay()` prüft auch ohne Revisionsbeleg jede übernommene

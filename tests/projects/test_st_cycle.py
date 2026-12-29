@@ -225,7 +225,7 @@ class STCycle(unittest.TestCase):
 
     def test_no_success_on_scan_count_time_word_or_reset_corruption(self):
         scan = Runtime.scan
-        reset = st._STScan.stop
+        reset = st._ProjectScan.stop
         for issue in ("skip", "double", "time", "output", "bool", "locals", "initial"):
             def compute(core, image, *, now_ns):
                 if issue == "skip":
@@ -246,7 +246,7 @@ class STCycle(unittest.TestCase):
                     adapter.core._local_initial.clear()
 
             with (self.subTest(issue=issue), patch.object(Runtime, "scan", compute),
-                  patch.object(st._STScan, "stop", broken), self.assertRaises(ScanError)):
+                  patch.object(st._ProjectScan, "stop", broken), self.assertRaises(ScanError)):
                 self.drive(V1)
             self.assertEqual(self.core.mode, "STOP")
             self.assertNotIn("berechnet=", self.out.getvalue())

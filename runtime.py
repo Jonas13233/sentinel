@@ -1674,25 +1674,33 @@ class Runtime:
                      for address in self._addresses)
 
     def volatile_st_guard(self, *, include_engine=True):
-        """Bindet einen privaten ST-Lauf ohne RETAIN an Programm und Startwerte.
+        """Nur V1/V2, ohne implizite Zulassung grafischer Projekte."""
+        return self.volatile_project_guard("ST", include_engine=include_engine)
+
+    def volatile_project_guard(self, language, *, include_engine=True):
+        """Bindet einen privaten Lauf ohne RETAIN an Programm und Startwerte.
 
         Der Besitzer prüft RUN/STOP, Prozessabbild und Zähler getrennt.
         Die Anfangswerte sind BOOL oder unveränderliche Bausteinzustände.
         """
-        if self._graph is not None or self._profile_widths is not None:
-            raise ValueError("Direkter Speicherlauf benötigt ein ST-Projekt V1/V2.")
+        graph = self._graph
+        if self._profile_widths is not None or language != ("ST" if graph is None else graph[0]):
+            raise ValueError("Projekt passt nicht zur gewählten Sprache.")
         if self._retained_names:
             raise ValueError("RETAIN im flüchtigen ST-Lauf nicht zulässig.")
         if self.confirms_start(self._addresses) is not True or self._locals is not self._local_initial:
-            raise ValueError("Kein frischer ST-Kern in STOP.")
+            raise ValueError("Kein frischer Projektkern in STOP.")
         program, instructions, symbols = self._program, self._instructions, self._symbols
         definitions, native, addresses = self._definitions, self._native_scan, self._addresses
         initial = self._local_initial
         values = None if initial is None else initial.copy()
+        cursor = (instructions.initial, None) if language == "SFC" else None
 
         def matches(core, *, reset=False):
             if reset:
-                if self._locals is not initial:
+                if self._locals is not initial or self._sfc_cursor != cursor:
+                    return False
+                if cursor is not None and (type(self._sfc_cursor) is not tuple or type(self._sfc_cursor[0]) is not int):
                     return False
                 if values is not None and (initial.keys() != values.keys()
                                            or any(initial[k] is not v for k, v in values.items())):
@@ -1701,7 +1709,7 @@ class Runtime:
                     and self._program is program and self._instructions is instructions
                     and self._symbols is symbols and self._definitions is definitions
                     and (not include_engine or self._native_scan is native) and self._local_initial is initial
-                    and not self._retained_names and self._graph is None and self._profile_widths is None)
+                    and not self._retained_names and self._graph is graph and self._profile_widths is None)
 
         return matches
 

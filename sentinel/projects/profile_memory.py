@@ -104,7 +104,7 @@ class MemoryInput:
         return line.decode("utf-8") + "\n"
 
 
-def _report(channels, samples, timing):
+def _report(channels, samples, timing, steps=None):
     lines = [f"Speicherlauf · {len(samples)} Bilder · kein Buszugriff"]
     intervals = timing.intervals()
     if intervals is not None:
@@ -112,6 +112,9 @@ def _report(channels, samples, timing):
         lines.append("Startabstände inkl. Bedienzeit · Min/Mittel/Max [ms]: " + values)
     for n, (stamp, inputs, outputs) in enumerate(samples, 1):
         lines.append(f"Bild {n} · +{(stamp - timing.first) / 1e6:.6f} ms")
+        if steps is not None:
+            executed, following = steps[n - 1]
+            lines.append(f"SFC · ausgeführt {executed} → nächster Schritt {following}")
         for a, has_outputs in channels:
             q = f"berechnet={outputs[a]}" if has_outputs else "keine Ausgänge"
             lines.append(f"S{a} IW={inputs[a]} {q}")
@@ -119,9 +122,9 @@ def _report(channels, samples, timing):
     return "\n".join(lines)
 
 
-def schedule(cycle):
+def schedule(cycle, *, command="takt-start ID"):
     if not re.fullmatch(r"[1-9][0-9]{1,3} [1-9][0-9]{0,2}", cycle):
-        raise ValueError("takt-start ID TAKT_MS ANZAHL erforderlich.")
+        raise ValueError(f"{command} TAKT_MS ANZAHL erforderlich.")
     period, count = map(int, cycle.split())
     if not 10 <= period <= 1000 or not 2 <= count <= 256 or (count - 1) * period >= 60_000:
         raise ValueError("10–1000 ms, 2–256 Scans, letzter Start vor 60 s erforderlich.")
@@ -183,7 +186,8 @@ def run(station, identity, reader, writer, backend, *, cycle=None):
               prepare=prepare, channels=channels)
 
 
-def run_scans(scan, reader, writer, *, period, count, current, prepare, channels, before_first=None):
+def run_scans(scan, reader, writer, *, period, count, current, prepare, channels,
+              before_first=None, steps=None):
     """Ein privater Kern pro Lauf. Der Adapter prüft Ziel, Eingangsformat und Übernahmen."""
     plan = scan.plan
     timing = ScanTiming()
@@ -262,7 +266,9 @@ def run_scans(scan, reader, writer, *, period, count, current, prepare, channels
         if scan.stopped_at_zero(generation) is not True:
             raise ScanError("Kern-STOP nach Speicherlauf nicht bestätigt.")
     deadline.now()
-    report = _report(channels, samples, timing)
+    if steps is not None and len(steps) != len(samples):
+        raise ScanError("Schrittfolge unvollständig.")
+    report = _report(channels, samples, timing, steps)
     if period is not None:
         reason = "Anzahl erreicht" if len(samples) == count else "Bediener-STOP"
         report = f"Zyklischer Speicherlauf · Solltakt {period // 1_000_000} ms · {reason}\n" + report

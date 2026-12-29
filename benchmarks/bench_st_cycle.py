@@ -1,5 +1,6 @@
-"""Vollständige ST-Scans und ganze Speicherläufe mit kontrollierter Uhr, kein Bus."""
+"""Vollständige ST- oder Grafikscans und ganze Speicherläufe mit kontrollierter Uhr, kein Bus."""
 
+import argparse
 from hashlib import sha256
 from io import StringIO
 import json
@@ -10,7 +11,7 @@ from tempfile import TemporaryDirectory
 from time import perf_counter_ns
 from unittest.mock import patch
 
-from benchmarks.bench_rust_scan import pou_block_program
+from benchmarks.bench_rust_scan import flow_graph, pou_block_program
 from sentinel.native.rust_scan import RustScan
 from sentinel.projects import profile_memory
 from sentinel.projects.project_store import decode_project
@@ -37,12 +38,34 @@ class _Reader:
 def measure(path, groups, count, backends):
     addresses, program = pou_block_program(groups)
     raw = json.dumps(dict(version=1, addresses=list(addresses), program=program)).encode()
-    path.write_bytes(raw)
     # Nur FB0 pro Station setzen; alle löschen mit 0xffff (Reset hat Vorrang).
     # TON mit 2 ms bei 20 ms Abstand: Flanke ausschließlich im zweiten Scan.
     inputs = [dict.fromkeys(addresses, (1, 0, 0, 65535)[i % 4]) for i in range(count)]
     expected = [dict.fromkeys(addresses, int(i % 4 == 1)) for i in range(count)]
-    commands = [f"takt-start {sha256(raw).hexdigest()} 20 {count}\n"]
+    _measure(path, raw, inputs, expected, backends, f"{groups} Gruppen")
+
+
+def graph_measure(path, language, count, backends):
+    if language == "SFC":
+        raw = (Path(__file__).resolve().parents[1] / "examples/schrittkette.json").read_bytes()
+        iw, qw = (1, 2, 4, 0, 2, 4), (0, 1, 4, 0, 2, 4)
+    else:
+        version, size = (3, 256) if language == "KOP" else (4, 64)
+        raw = json.dumps(dict(version=version, addresses=[5], symbols=[], program="",
+                              graph=flow_graph(language, size))).encode()
+        iw = (0, 1, 255, 65534)
+        qw = (0, 0, 15, 0) if language == "KOP" else (0, 1, 1, 0)
+    inputs = [{5: iw[i % len(iw)]} for i in range(count)]
+    expected = [{5: qw[i % len(qw)]} for i in range(count)]
+    _measure(path, raw, inputs, expected, backends, language, graph=language)
+
+
+def _measure(path, raw, inputs, expected, backends, label, *, graph=None):
+    path.write_bytes(raw)
+    addresses = tuple(inputs[0])
+    count = len(inputs)
+    command = f"grafik-start {graph}" if graph else "takt-start"
+    commands = [f"{command} {sha256(raw).hexdigest()} 20 {count}\n"]
     for row in inputs:
         commands.append("bild " + " ".join(f"S{a}:{v.to_bytes(2, 'little').hex()}" for a, v in row.items()) + "\n")
     starts = list(range(0, count * 20_000_000, 20_000_000))
@@ -65,16 +88,19 @@ def measure(path, groups, count, backends):
         out = StringIO()
         with patch.object(profile_memory, "monotonic_ns", reader.now):
             begin = perf_counter_ns()
-            session(path, reader, out, backend)
+            session(path, reader, out, backend, graph=graph)
             elapsed = perf_counter_ns() - begin
         return elapsed, out.getvalue()
 
     reports = [whole(backend)[1] for backend in backends]
-    if (len({r.replace("Kern Rust", "Kern Python") for r in reports}) != 1
-            or "Kern Rust" not in reports[2] or "Anzahl erreicht" not in reports[0]
+    native = "Kern Python · Rust-SFC-Tabelle in STOP geprüft" if graph == "SFC" else "Kern Rust"
+    if (len({r.replace(native, "Kern Python") for r in reports}) != 1
+            or native not in reports[2] or "Anzahl erreicht" not in reports[0]
             or list(map(int, re.findall(r"berechnet=(\d+)", reports[0]))) != [v for row in expected for v in row.values()]):
-        raise ValueError("ST-Läufe stimmen nicht überein.")
-    auto = "Rust" if "Kern Rust" in reports[1] else "Python"
+        raise ValueError("Speicherläufe stimmen nicht überein.")
+    auto = "Rust" if native in reports[1] else "Python"
+    if graph == "SFC" and auto == "Rust":
+        auto = "Rust-Tabelle"
     repeats = 8 if count == 4 else 3
     single, total = ([[], [], []] for _ in range(2))
     for order in ((0, 1, 2), (1, 2, 0), (2, 0, 1), (2, 1, 0), (0, 2, 1), (1, 0, 2)):
@@ -88,14 +114,18 @@ def measure(path, groups, count, backends):
                 run_ns += elapsed
             single[i].append(scan_ns / repeats / 1000)
             total[i].append(run_ns / repeats / 1000)
-    print(groups, "Gruppen,", count, "Scans, Auto", auto, "· Python / Auto / Rust in µs")
+    print(label, count, "Scans, Auto", auto, "· Python / Auto / Rust in µs")
     for title, series in (("Scan", single), ("Lauf", total)):
         print(title, " / ".join(f"{median(row):.2f}" for row in series))
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--grafik", action="store_true", help="KOP, FUP und SFC statt ST")
+    args = parser.parse_args()
     engines = (None, RustScan(), RustScan(force=True))
     with TemporaryDirectory() as folder:
-        for size in (1, 21):
+        for size in (("KOP", "FUP", "SFC") if args.grafik else (1, 21)):
             for rounds in (4, 128):
-                measure(Path(folder) / "st.json", size, rounds, engines)
+                run = graph_measure if args.grafik else measure
+                run(Path(folder) / "projekt.json", size, rounds, engines)
