@@ -67,17 +67,17 @@ class _ChannelReader(_Reader):
         return f"{start} {self.identity} {code} 20 {self.count}\n"
 
 
-def measure(path, groups, count, backends, *, transfer=False):
+def measure(path, groups, count, backends, *, transfer=False, clock=False):
     addresses, program = pou_block_program(groups)
     raw = json.dumps(dict(version=1, addresses=list(addresses), program=program)).encode()
     # Nur FB0 pro Station setzen; alle löschen mit 0xffff (Reset hat Vorrang).
     # TON mit 2 ms bei 20 ms Abstand: Flanke ausschließlich im zweiten Scan.
     inputs = [dict.fromkeys(addresses, (1, 0, 0, 65535)[i % 4]) for i in range(count)]
     expected = [dict.fromkeys(addresses, int(i % 4 == 1)) for i in range(count)]
-    _measure(path, raw, inputs, expected, backends, f"{groups} Gruppen", transfer=transfer)
+    _measure(path, raw, inputs, expected, backends, f"{groups} Gruppen", transfer=transfer, clock=clock)
 
 
-def graph_measure(path, language, count, backends, *, transfer=False):
+def graph_measure(path, language, count, backends, *, transfer=False, clock=False):
     if language == "SFC":
         raw = (Path(__file__).resolve().parents[1] / "examples/schrittkette.json").read_bytes()
         iw, qw = (1, 2, 4, 0, 2, 4), (0, 1, 4, 0, 2, 4)
@@ -89,10 +89,10 @@ def graph_measure(path, language, count, backends, *, transfer=False):
         qw = (0, 0, 15, 0) if language == "KOP" else (0, 1, 1, 0)
     inputs = [{5: iw[i % len(iw)]} for i in range(count)]
     expected = [{5: qw[i % len(qw)]} for i in range(count)]
-    _measure(path, raw, inputs, expected, backends, language, graph=language, transfer=transfer)
+    _measure(path, raw, inputs, expected, backends, language, graph=language, transfer=transfer, clock=clock)
 
 
-def retain_measure(path, size, count, backends):
+def retain_measure(path, size, count, backends, *, clock=False):
     names = [f"Merker{i}" for i in range(size)]
     source = "VAR RETAIN\n" + "".join(f"{n} : BOOL := TRUE;\n" for n in names) + "END_VAR\n"
     source += "".join(f"{n} := ({n} OR S5.I0) AND NOT S5.I1;\n" for n in names)
@@ -100,10 +100,11 @@ def retain_measure(path, size, count, backends):
     raw = json.dumps(dict(version=1, addresses=[5], program=source)).encode()
     inputs = [{5: (0, 2, 0, 1)[i % 4]} for i in range(count)]
     expected = [{5: (1, 0, 0, 1)[i % 4]} for i in range(count)]
-    _measure(path, raw, inputs, expected, backends, f"{size} RETAIN", retain=True)
+    _measure(path, raw, inputs, expected, backends, f"{size} RETAIN", retain=True, clock=clock)
 
 
-def _measure(path, raw, inputs, expected, backends, label, *, graph=None, retain=False, transfer=False):
+def _measure(path, raw, inputs, expected, backends, label, *, graph=None, retain=False, transfer=False,
+             clock=False):
     if transfer:
         from cycle_transfer import session as receive
         digest = sha256(raw).hexdigest()
@@ -135,22 +136,26 @@ def _measure(path, raw, inputs, expected, backends, label, *, graph=None, retain
             raise ValueError("Unerwartete Scanfolge oder STOP.")
         return elapsed / count
 
-    def whole(backend):
+    def whole(backend, check=False):
         out = StringIO()
         reader = _ChannelReader(path, commands, out) if transfer else _Reader(commands)
         with patch.object(profile_memory, "monotonic_ns", reader.now):
             begin = perf_counter_ns()
             if transfer:
-                receive(path, graph or "ST", digest, reader, out, backend)
+                receive(path, graph or "ST", digest, reader, out, backend, rust_clock=check)
             else:
-                session(path, reader, out, backend, graph=graph, retain="warm" if retain else None)
+                session(path, reader, out, backend, graph=graph, retain="warm" if retain else None,
+                        rust_clock=check)
             elapsed = perf_counter_ns() - begin
         if retain and checkpoint_path(path).read_bytes() != checkpoint:
             raise ValueError("RETAIN-Endbild abweichend.")
         report = out.getvalue()
         if transfer:
             report = report[report.index("Speicher bereit"):]  # Keine zufälligen Dialogkennungen vergleichen.
-        return elapsed, report
+        marker = " · Taktprüfung Rust"
+        if report.count(marker) != int(check):
+            raise ValueError("Taktprüfung nicht wie gewählt.")
+        return elapsed, report.replace(marker, "")
 
     reports = [whole(backend)[1] for backend in backends]
     native = "Kern Python · Rust-SFC-Tabelle in STOP geprüft" if graph == "SFC" else "Kern Rust"
@@ -162,21 +167,29 @@ def _measure(path, raw, inputs, expected, backends, label, *, graph=None, retain
     if graph == "SFC" and auto == "Rust":
         auto = "Rust-Tabelle"
     repeats = 8 if count == 4 else 3
-    single, total = ([[], [], []] for _ in range(2))
-    for order in ((0, 1, 2), (1, 2, 0), (2, 0, 1), (2, 1, 0), (0, 2, 1), (1, 0, 2)):
+    single, total, checked = ([[], [], []] for _ in range(3))
+    orders = ((0, 1, 2), (1, 2, 0), (2, 0, 1), (2, 1, 0), (0, 2, 1), (1, 0, 2))
+    for block, order in enumerate(orders):
         for i in order:
-            scan_ns = run_ns = 0
-            for _ in range(repeats):
+            scan_ns = 0
+            run_ns = [0, 0]
+            for turn in range(repeats):
                 scan_ns += scans(backends[i])
-                elapsed, report = whole(backends[i])
-                if report != reports[i]:
-                    raise ValueError("Nicht reproduzierbarer Speicherlauf.")
-                run_ns += elapsed
+                modes = (True, False) if (block + turn) % 2 else (False, True)
+                for check in modes if clock else (False,):
+                    elapsed, report = whole(backends[i], check)
+                    if report != reports[i]:
+                        raise ValueError("Nicht reproduzierbarer Speicherlauf.")
+                    run_ns[check] += elapsed
             single[i].append(scan_ns / repeats / 1000)
-            total[i].append(run_ns / repeats / 1000)
+            total[i].append(run_ns[0] / repeats / 1000)
+            if clock:
+                checked[i].append(run_ns[1] / repeats / 1000)
     print(label, count, "Scans, Auto", auto, "· Python / Auto / Rust in µs")
     for title, series in (("Scan", single), ("Lauf", total)):
         print(title, " / ".join(f"{median(row):.2f}" for row in series))
+    if clock:
+        print("Lauf mit Rust-Takt", " / ".join(f"{median(row):.2f}" for row in checked))
 
 
 if __name__ == "__main__":
@@ -185,6 +198,7 @@ if __name__ == "__main__":
     group.add_argument("--grafik", action="store_true", help="KOP, FUP und SFC statt ST")
     group.add_argument("--retain", action="store_true", help="ST mit Warmstart und Checkpoint")
     parser.add_argument("--kanal", action="store_true", help="Projektkanal und STOP-Vergleich einbeziehen")
+    parser.add_argument("--taktvergleich", action="store_true", help="Jeden Lauf ohne und mit Rust-Taktprüfung")
     args = parser.parse_args()
     if args.retain and args.kanal:
         parser.error("Kein RETAIN über den Projektkanal.")
@@ -198,4 +212,4 @@ if __name__ == "__main__":
         for rounds in (4, 128):
             with TemporaryDirectory() as folder:
                 options = {"transfer": True} if args.kanal else {}
-                run(Path(folder) / "projekt.json", size, rounds, engines, **options)
+                run(Path(folder) / "projekt.json", size, rounds, engines, clock=args.taktvergleich, **options)

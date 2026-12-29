@@ -543,6 +543,38 @@ die tatsächlichen monotonen Scanstarts, nicht die Nummer des Scans.
   Die Bereitschaftsmeldung nennt den gewählten Kern. [Vergleichsmessung](docs/RUST.md#direkter-st-speicherlauf).
   Offline-Prüfung: `python3 -B -m unittest tests.projects.test_st_cycle tests.projects.test_profile_memory`.
 
+### Scanfenster von Originalprojekten
+
+Mit `--rust-takt` prüft Rust zusätzlich, ob Start und Bestätigung jedes
+Scans im vorgesehenen Intervall lagen. Dafür die [Bibliothek lokal bauen](docs/RUST.md#bauen-und-prüfen).
+Beim [Beispiel mit Speicher-FB](#beispiel-mit-speicher-fb-ton-und-positiver-flanke)
+nur den Aufruf ändern:
+
+```sh
+python3 -B st_cycle.py examples/zeitfreigabe.json --rust-takt
+```
+
+Denselben Hash und Startbefehl verwenden. Bei **Speicher bereit** auf
+**Taktprüfung Rust** achten. Mit `bild S5:0100` bleibt die erwartete Folge
+bei 100 ms **1 → 7 → 3 → 3**. Fehlerprobe: Bei zweimaligem `--rust-takt`
+endet der Aufruf bereits vor dem Dialog mit Exit 2.
+
+Die Option funktioniert auch mit [RETAIN](#st-mit-retain-kalt-oder-warm-starten),
+[`--grafik`](#kop-fup-und-sfc-ohne-browser-ausführen),
+[`mapped_cycle.py`](#v2-st-direkt-am-gemischten-ea-abbild-prüfen) und
+[`cycle_transfer.py`](#originalprojekt-lokal-übertragen-und-im-ram-starten)
+einschließlich [V2-Kanalpaar](#st-projekt-und-kanaldatei-gemeinsam-in-den-ram-übertragen).
+Sie setzt weder `--rust-scan` noch `--rust-ea` voraus und ändert
+keine Übernahme-, Vergleichs- oder Startbefehle. RETAIN bleibt auf den
+direkten Dateilauf beschränkt.
+
+Fehlt die Funktion in der Bibliothek, scheitert der Start vor dem
+ersten Bild. Ein vorhandener Warmstart-Checkpoint bleibt dann erhalten.
+**Nach Verbrauch des Checkpoints** kann ein Taktfehler den Lauf ohne
+neuen Checkpoint beenden. Keine Ersatzrechnung, kein Nachholen.
+Die Prüfung braucht selbst Zeit und ist kein unabhängiger Watchdog.
+[Messungen und Grenzen](docs/RUST.md#taktprüfung-bei-originalprojekten).
+
 ### ST mit RETAIN kalt oder warm starten
 
 Für V1/V2 mit `VAR RETAIN` ist **je Aufruf** entweder `--retain kalt`
@@ -661,7 +693,8 @@ STOP-Grenzen](#grenzen-des-st-speicherlaufs) wie bei direktem ST.
 Ergebnisse nur nach bestätigtem Kern-STOP, vollständiger Abschlusszeile
 und Exit 0 verwenden. Optional `--rust-scan`: KOP/FUP wählen abhängig vom
 Plan; SFC benötigt dann eine im STOP von Rust erzeugte und geprüfte
-Schritttabelle. Kein Aufruf eines Busadapters.
+Schritttabelle. [`--rust-takt`](#scanfenster-von-originalprojekten) ist
+unabhängig davon wählbar. Kein Aufruf eines Busadapters.
 
 Prüfung: `python3 -B -m unittest tests.projects.test_graph_cycle tests.projects.test_st_cycle`
 mit lokaler [Rust-Bibliothek](docs/RUST.md#direkter-grafikspeicherlauf).
@@ -718,7 +751,8 @@ erneut vergleichen. Die Kennungen trennen Bedienhandlungen und ersetzen
 keine Anmeldung. Übertragungs-, Eingabe- und Ausgabefehler beenden die
 Sitzung. Ein normales `stop` vor RUN ist kein Ausführungsnachweis.
 Optional wählt `--rust-scan` den Auswertungskern wie im direkten Dateilauf;
-der Sender selbst ist immer erforderlich.
+der Sender selbst ist immer erforderlich. Für die zusätzliche
+[Taktprüfung](#scanfenster-von-originalprojekten) `--rust-takt` ergänzen.
 [Prüfungen und Messungen](docs/RUST.md#projektkanal-für-originalprojekte).
 
 ## ST-Projekt und Kanaldatei gemeinsam in den RAM übertragen
@@ -854,6 +888,9 @@ Programmbits angeschlossen werden. Keine Übersetzung nach Ziel-ST, keine
   mit optionalem `--rust-scan`.
 
 ### Rust für die Zuordnung wählen
+
+Für eine zusätzliche [Prüfung der Scanfenster](#scanfenster-von-originalprojekten)
+`--rust-takt` beim Dateilauf oder beim Paartransfer ergänzen.
 
 Nach dem [lokalen Bau der Bibliothek](docs/RUST.md#bauen-und-prüfen):
 

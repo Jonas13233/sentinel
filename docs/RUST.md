@@ -153,7 +153,9 @@ dieses Programm vollständig in Python; reine Standard- und reine eigene
 BOOL-Bausteine verwenden weiterhin die bisherigen Schnittstellen.
 Für eigene Definitionen mit Skalierer oder PID, auch zusammen mit
 Standard-FBs, gilt dasselbe für `sentinel_pou_analog_scan_v1`.
-`rust/scan_kernel.rs` bindet `rust/scan_blocks.rs`, `rust/scan_analog.rs`, `rust/scan_dp.rs`, `rust/scan_sfc.rs`, `rust/modbus_codec.rs`,
+`rust/scan_kernel.rs` bindet unter anderem `rust/scan_clock.rs` für die
+[Taktprüfung](#absolute-taktprüfung-im-speicherlauf), `rust/scan_blocks.rs`,
+`rust/scan_analog.rs`, `rust/scan_dp.rs`, `rust/scan_sfc.rs`, `rust/modbus_codec.rs`,
 `rust/mqtt_codec.rs`, `rust/dp_diagnosis.rs`, `rust/station_image.rs`, `rust/kop_codec.rs` und
 `rust/trace_codec.rs` aus demselben Verzeichnis ein.
 Nur der [Modbus-Codec](MODBUS.md#optionaler-rust-codec) benötigt zusätzlich
@@ -672,6 +674,62 @@ Bei 32 verriegelten Zuweisungen und 128 Scans verkürzte der Rust-**Scankern**
 den Lauf mit Zusatzprüfung um rund 25 % gegenüber dem Python-Kern.
 Bei allen anderen vollständigen Läufen war Python schneller. Keine
 Aussage über reale Weckzeiten, Raspberry Pi, Bus oder Echtzeit.
+
+### Taktprüfung bei Originalprojekten
+
+[`--rust-takt`](../README.md#scanfenster-von-originalprojekten) nutzt
+dieselbe [Fensterprüfung](#absolute-taktprüfung-im-speicherlauf) in
+`st_cycle.py`, `mapped_cycle.py` und `cycle_transfer.py`. Keine zusätzliche
+ABI. Erst nach Startbestätigung bindet `run_scans` die Prüfung in STOP.
+Der Speicherlauf verwaltet weiterhin Eingaben, tatsächliche Uhr und
+Kern-STOP. Die Zeit für einen externen Projektvergleich gehört nicht
+zum Takt. Bei der Kanalzuordnung zählt dagegen auch die Projektion zum
+Intervall. Ein Abbruch davor oder währenddessen darf keine erfolgreiche
+Runde ergeben. Ein später Ausgabe- oder Speicherfehler kann eine schon
+angelegte RETAIN-Datei zurücklassen.
+
+Nach Bau der Bibliothek und des [Senders](#lokaler-v2-projektkanal):
+
+```sh
+python3 -B -m unittest tests.projects.test_project_clock tests.native.test_rust_clock
+export MALLOC_ARENA_MAX=1
+taskset -c 3 python3 -B -m benchmarks.bench_st_cycle --taktvergleich
+taskset -c 3 python3 -B -m benchmarks.bench_st_cycle --taktvergleich --retain
+taskset -c 3 python3 -B -m benchmarks.bench_st_cycle --taktvergleich --grafik
+taskset -c 3 python3 -B -m benchmarks.bench_st_cycle --taktvergleich --kanal
+taskset -c 3 python3 -B -m benchmarks.bench_st_cycle --taktvergleich --kanal --grafik
+```
+
+Linux x86-64, Python 3.14.10, rustc 1.100.1, kontrollierte 20-ms-Uhr,
+gleiche Daten und Prüfkriterien wie beim [direkten ST-Lauf](#direkter-st-speicherlauf).
+Je sechs Blöcke mit wechselnder Kernreihenfolge und abwechselnder
+Reihenfolge der beiden Läufe; je acht Wiederholungen für vier Scans,
+drei für 128. Median der Blockmittel, µs, Auswahl **Python / Automatik**.
+Scan: je vollständigem `Runtime.scan()` mit Datenübergabe. Lauf:
+gesamte Sitzung einschließlich Kernwahl, STOP und Textbericht, beim
+Warmstart mit Checkpoint, beim Projektkanal mit echtem lokalem Sender.
+Kein Warten auf Bediener. Das Messprogramm prüft zusätzlich erzwungenes
+Rust, die Sollwörter und die Berichte mit und ohne Prüfhinweis.
+
+| Projekt | Scans | Scan | Lauf ohne Zusatzprüfung | Lauf mit Zusatzprüfung |
+|---|---:|---:|---:|---:|
+| 21 ST-Gruppen | 4 | 140,32 / 16,39 | 2593,28 / 2973,16 | 2652,17 / 3025,94 |
+| 21 ST-Gruppen | 128 | 130,79 / 7,60 | 24401,55 / 8294,14 | 26203,41 / 9646,66 |
+| 64 RETAIN, warm | 128 | 67,21 / 8,39 | 18113,73 / 10860,87 | 20205,99 / 13035,45 |
+| KOP | 128 | 24,97 / 9,30 | 7577,98 / 5850,42 | 8917,90 / 7101,91 |
+| FUP | 128 | 5,69 / 5,14 | 4731,37 / 5053,17 | 6009,94 / 6375,96 |
+| SFC | 128 | 1,77 / 1,50 | 4144,77 / 4144,11 | 5534,20 / 5507,46 |
+| 21 ST-Gruppen, Kanal | 128 | 129,53 / 7,60 | 30088,06 / 12371,61 | 33058,38 / 13836,48 |
+| KOP, Kanal | 128 | 24,57 / 9,39 | 10886,00 / 9106,46 | 12562,95 / 10424,54 |
+| FUP, Kanal | 128 | 6,48 / 5,20 | 8040,58 / 7798,22 | 10268,49 / 9231,94 |
+| SFC, Kanal | 128 | 2,11 / 1,64 | 7173,69 / 6844,75 | 8704,95 / 8144,85 |
+
+Die Zusatzprüfung kostete bei allen gezeigten Läufen Zeit. Mit Prüfung
+war die automatische Kernwahl bei 21 Gruppen und 128 Scans deutlich
+schneller als Python, bei vier Scans dagegen langsamer. Auch der direkte
+FUP-Lauf war mit Automatik langsamer. Bei SFC erzeugt Rust nur die Tabelle
+im STOP. Kleine Unterschiede, insbesondere mit Prozessstart, sind kein
+belastbarer Geschwindigkeitsvorteil. Keine Pi-, Bus- oder Echtzeitmessung.
 
 ### Direkter ST-Speicherlauf
 

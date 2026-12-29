@@ -176,7 +176,7 @@ class _ProjectScan:
                 and self._reset())
 
 
-def session(path, reader, writer, backend=None, *, graph=None, retain=None):
+def session(path, reader, writer, backend=None, *, graph=None, retain=None, rust_clock=False):
     if graph is not None and graph not in ("KOP", "FUP", "SFC"):
         raise ValueError("KOP, FUP oder SFC ausdrücklich auswählen.")
     if retain is not None and (graph is not None or retain not in ("kalt", "warm")):
@@ -188,10 +188,10 @@ def session(path, reader, writer, backend=None, *, graph=None, retain=None):
     # Nicht erst nach einer nativen Bindungsprobe über Projektart und RETAIN entscheiden.
     bound = core.project_guard(language, retain=bool(retain), include_engine=False)
     with (_checkpoint(path, core, retain) if retain else nullcontext()) as checkpoint:
-        _run(path, raw, core, bound, language, reader, writer, backend, checkpoint)
+        _run(path, raw, core, bound, language, reader, writer, backend, checkpoint, rust_clock)
 
 
-def _run(path, raw, core, bound, language, reader, writer, backend, checkpoint):
+def _run(path, raw, core, bound, language, reader, writer, backend, checkpoint, rust_clock):
     graph = language if language != "ST" else None
     command = f"grafik-start {language}" if graph else "takt-start"
     info = "kein RETAIN"
@@ -223,7 +223,7 @@ def _run(path, raw, core, bound, language, reader, writer, backend, checkpoint):
             raise ValueError(f"{language}-Datei geändert. Projekt erneut prüfen.")
 
     run_bound(core, bound, language, digest, reader, writer, backend, period, count,
-              check_source=check_file, checkpoint=checkpoint)
+              check_source=check_file, checkpoint=checkpoint, rust_clock=rust_clock)
 
 
 def bind_scan(core, bound, language, digest, backend, *, retain=False):
@@ -240,7 +240,7 @@ def bind_scan(core, bound, language, digest, backend, *, retain=False):
 
 
 def run_bound(core, bound, language, digest, reader, writer, backend, period, count,
-              *, check_source, checkpoint=None):
+              *, check_source, checkpoint=None, rust_clock=False):
     """Ein autorisierter Einzellauf aus einer Datei oder einem bestätigten RAM-Stand."""
     check_source()
     scan = bind_scan(core, bound, language, digest, backend, retain=bool(checkpoint))
@@ -265,7 +265,7 @@ def run_bound(core, bound, language, digest, reader, writer, backend, period, co
     channels = tuple((a, True) for a in scan.plan.addresses)
     run_scans(scan, reader, writer, period=period, count=count, current=scan.current,
               prepare=scan.prepare, channels=channels, before_first=first, steps=scan.steps,
-              after_stop=save if checkpoint else None)
+              after_stop=save if checkpoint else None, rust_clock=rust_clock)
 
 
 def main(argv=None):
@@ -277,7 +277,11 @@ def main(argv=None):
     mode.add_argument("--retain", choices=("kalt", "warm"), action="append",
                       help="Nur für ST mit VAR RETAIN: ohne oder mit vorhandenem Checkpoint")
     parser.add_argument("--rust-scan", action="store_true", help="Optionale automatische Rust-Kernwahl")
+    parser.add_argument("--rust-takt", action="count", default=0,
+                        help="Zusätzlich das Zeitfenster jedes Scans mit Rust prüfen")
     args = parser.parse_args(argv)
+    if args.rust_takt > 1:
+        parser.error("--rust-takt nur einmal angeben.")
     if args.grafik and len(args.grafik) != 1:
         parser.error("--grafik genau einmal angeben.")
     if args.retain and len(args.retain) != 1:
@@ -290,7 +294,7 @@ def main(argv=None):
             from sentinel.native.rust_scan import RustScan
             backend = RustScan()
         session(args.project, reader, sys.stdout, backend, graph=graph,
-                retain=args.retain[0] if args.retain else None)
+                retain=args.retain[0] if args.retain else None, rust_clock=bool(args.rust_takt))
         return 0
     except (OSError, ValueError, RuntimeError, RecursionError, KeyboardInterrupt) as exc:
         detail = "Abbruch" if isinstance(exc, KeyboardInterrupt) else str(exc)

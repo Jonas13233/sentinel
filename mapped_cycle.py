@@ -194,13 +194,13 @@ class MappedProject(NamedTuple):
         original = bind_scan(self.core, self.guard, "ST", self.digest, backend)
         return _MappedScan(original, self.plan, self.incoming, self.outgoing)
 
-    def run(self, reader, writer, backend, period, count, *, rust_io, check_source):
+    def run(self, reader, writer, backend, period, count, *, rust_io, check_source, rust_clock=False):
         check_source()
         scan = self.bind(backend)
         display = tuple((a, bool(layout.output_bytes)) for a, layout in self.plan.stations)
         run_scans(scan, reader, writer, period=period, count=count, current=scan.current,
                   prepare=scan.prepare_native if rust_io else scan.prepare, channels=display,
-                  before_first=check_source, guard_projection=True)
+                  before_first=check_source, guard_projection=True, rust_clock=rust_clock)
 
 
 def prepare_project(source, mapping):
@@ -239,7 +239,7 @@ def check_request(body):
     return result
 
 
-def session(path, channels, reader, writer, backend=None, *, rust_io=False):
+def session(path, channels, reader, writer, backend=None, *, rust_io=False, rust_clock=False):
     def files():
         return read_regular_file(path, MAX_FILE_BYTES), read_regular_file(channels, MAX_FILE_BYTES)
 
@@ -261,7 +261,8 @@ def session(path, channels, reader, writer, backend=None, *, rust_io=False):
         if files() != (source, mapping):
             raise ValueError("Projekt oder Kanaldatei geändert. Erneut prüfen.")
 
-    project.run(reader, writer, backend, period, count, rust_io=rust_io, check_source=check_files)
+    project.run(reader, writer, backend, period, count, rust_io=rust_io, check_source=check_files,
+                rust_clock=rust_clock)
 
 
 def main(argv=None):
@@ -270,14 +271,19 @@ def main(argv=None):
     parser.add_argument("channels", type=Path, metavar="KANALDATEI")
     parser.add_argument("--rust-scan", action="store_true", help="Automatische Rust-Kernwahl für das ST-Original")
     parser.add_argument("--rust-ea", action="store_true", help="Beide E/A-Zuordnungen zwingend in Rust")
+    parser.add_argument("--rust-takt", action="count", default=0,
+                        help="Zusätzlich das Zeitfenster jedes Scans mit Rust prüfen")
     args = parser.parse_args(argv)
+    if args.rust_takt > 1:
+        parser.error("--rust-takt nur einmal angeben.")
     try:
         reader = MemoryInput(sys.stdin)
         backend = None
         if args.rust_scan:
             from sentinel.native.rust_scan import RustScan
             backend = RustScan()
-        session(args.project, args.channels, reader, sys.stdout, backend, rust_io=args.rust_ea)
+        session(args.project, args.channels, reader, sys.stdout, backend, rust_io=args.rust_ea,
+                rust_clock=bool(args.rust_takt))
         return 0
     except (OSError, ValueError, RuntimeError, RecursionError, KeyboardInterrupt) as exc:
         reason = "Abbruch" if isinstance(exc, KeyboardInterrupt) else str(exc)

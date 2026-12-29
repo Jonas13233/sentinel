@@ -69,7 +69,8 @@ def _receive_pair(paths, expected):
     return received, project
 
 
-def session(path, language, expected, reader, writer, backend=None, *, channels=None, rust_io=False):
+def session(path, language, expected, reader, writer, backend=None, *, channels=None, rust_io=False,
+            rust_clock=False):
     """Genau ein Angebot, ein flüchtiger Stand und höchstens ein Startversuch."""
     if language not in _LANGUAGES or not re.fullmatch(r"[a-f0-9]{64}", expected):
         raise ValueError("Sprache und Projekt-SHA-256 mit 64 kleinen Hexzeichen erforderlich.")
@@ -93,7 +94,8 @@ def session(path, language, expected, reader, writer, backend=None, *, channels=
                     or tuple(sha256(data).hexdigest() for data in files) != hashes):
                 raise ValueError("RAM-Paar vor dem Lauf geändert.")
 
-        project.run(reader, writer, backend, *cycle, rust_io=rust_io, check_source=check_pair)
+        project.run(reader, writer, backend, *cycle, rust_io=rust_io, check_source=check_pair,
+                    rust_clock=rust_clock)
         return
     if rust_io:
         raise ValueError("--rust-ea benötigt ein E/A-Paar.")
@@ -113,7 +115,8 @@ def session(path, language, expected, reader, writer, backend=None, *, channels=
         if not bound(core, reset=True) or sha256(received).hexdigest() != expected:
             raise ValueError("RAM-Projekt vor dem Lauf geändert.")
 
-    run_bound(core, bound, language, expected, reader, writer, backend, *cycle, check_source=check_ram)
+    run_bound(core, bound, language, expected, reader, writer, backend, *cycle, check_source=check_ram,
+              rust_clock=rust_clock)
 
 
 def _dialog(reader, writer, paths, files, core, bound, title, details):
@@ -198,7 +201,11 @@ def main(argv=None):
     parser.add_argument("--kanaele", action="append", nargs=2, metavar=("KANAL_SHA256", "KANALDATEI"),
                         help="Zusammen mit dem V2-ST-Original als E/A-Paar empfangen")
     parser.add_argument("--rust-ea", action="store_true", help="E/A-Paar mit Rust-Zuordnung ausführen")
+    parser.add_argument("--rust-takt", action="count", default=0,
+                        help="Zusätzlich das Zeitfenster jedes Scans mit Rust prüfen")
     args = parser.parse_args(argv)
+    if args.rust_takt > 1:
+        parser.error("--rust-takt nur einmal angeben.")
     if args.kanaele and (args.language != "ST" or len(args.kanaele) != 1):
         parser.error("--kanaele nur einmal und nur für ST verwenden.")
     if args.rust_ea and not args.kanaele:
@@ -210,7 +217,8 @@ def main(argv=None):
             from sentinel.native.rust_scan import RustScan
             backend = RustScan()
         session(args.project, args.language, args.expected, reader, sys.stdout, backend,
-                channels=args.kanaele[0] if args.kanaele else None, rust_io=args.rust_ea)
+                channels=args.kanaele[0] if args.kanaele else None, rust_io=args.rust_ea,
+                rust_clock=bool(args.rust_takt))
         return 0
     except (OSError, ValueError, RuntimeError, RecursionError, KeyboardInterrupt) as exc:
         reason = "Abbruch" if isinstance(exc, KeyboardInterrupt) else str(exc)
