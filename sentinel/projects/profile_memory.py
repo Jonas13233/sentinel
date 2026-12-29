@@ -104,7 +104,7 @@ class MemoryInput:
         return line.decode("utf-8") + "\n"
 
 
-def _report(scan, samples, timing):
+def _report(channels, samples, timing):
     lines = [f"Speicherlauf · {len(samples)} Bilder · kein Buszugriff"]
     intervals = timing.intervals()
     if intervals is not None:
@@ -112,14 +112,14 @@ def _report(scan, samples, timing):
         lines.append("Startabstände inkl. Bedienzeit · Min/Mittel/Max [ms]: " + values)
     for n, (stamp, inputs, outputs) in enumerate(samples, 1):
         lines.append(f"Bild {n} · +{(stamp - timing.first) / 1e6:.6f} ms")
-        for a, layout in scan.plan.stations:
-            q = f"berechnet={outputs[a]}" if layout.output_bytes else "keine Ausgänge"
+        for a, has_outputs in channels:
+            q = f"berechnet={outputs[a]}" if has_outputs else "keine Ausgänge"
             lines.append(f"S{a} IW={inputs[a]} {q}")
     lines.append("Speicherlauf beendet · Kern-STOP · alle Sollwörter 0")
     return "\n".join(lines)
 
 
-def _schedule(cycle):
+def schedule(cycle):
     if not re.fullmatch(r"[1-9][0-9]{1,3} [1-9][0-9]{0,2}", cycle):
         raise ValueError("takt-start ID TAKT_MS ANZAHL erforderlich.")
     period, count = map(int, cycle.split())
@@ -158,7 +158,7 @@ def _wait_frame(reader, deadline, plan, due, previous):
 
 def run(station, identity, reader, writer, backend, *, cycle=None):
     """Erst nach ID- und Paketprüfung einen eigenen Lauf zulassen. Kein Wiederanlauf."""
-    period, count = (None, None) if cycle is None else _schedule(cycle)
+    period, count = (None, None) if cycle is None else schedule(cycle)
     job = station.select(identity)
     reference = ProfileScan(job.source)
     if canonical_json(reference.document()) != job.target:
@@ -166,13 +166,29 @@ def run(station, identity, reader, writer, backend, *, cycle=None):
     scan = reference if backend is None else ProfileScan(job.target, rust_backend=backend,
                                                          expected_scan=reference)
     plan = scan.plan
-    timing = ScanTiming()
-    samples = []
-    last = dict.fromkeys(plan.addresses, 0)
 
     def current():
         if station.installed is not job or scan.plan is not plan:
             raise ScanError("RAM-Stand oder Plan während des Speicherlaufs ersetzt.")
+
+    def prepare():
+        if canonical_json(scan.document()) != job.target:
+            raise ScanError("Prüfkern passt nicht zum RAM-Ziel.")
+        header = (f"Speicher bereit · RAM-Stand {identity} · Kern {'Rust' if scan.native else 'Python'}"
+                  f" · Eingangsdekodierung {'Rust' if scan.native_inputs else 'Python'}")
+        return header, checked_rounds(scan, "Speicherlauf")
+
+    channels = tuple((a, bool(layout.output_bytes)) for a, layout in plan.stations)
+    run_scans(scan, reader, writer, period=period, count=count, current=current,
+              prepare=prepare, channels=channels)
+
+
+def run_scans(scan, reader, writer, *, period, count, current, prepare, channels, before_first=None):
+    """Ein privater Kern pro Lauf. Der Adapter prüft Ziel, Eingangsformat und Übernahmen."""
+    plan = scan.plan
+    timing = ScanTiming()
+    samples = []
+    last = dict.fromkeys(plan.addresses, 0)
 
     def confirm():
         current()
@@ -187,16 +203,12 @@ def run(station, identity, reader, writer, backend, *, cycle=None):
     complete = False
     try:
         confirm()
-        if canonical_json(scan.document()) != job.target:
-            raise ScanError("Prüfkern passt nicht zum RAM-Ziel.")
-        calculate = checked_rounds(scan, "Speicherlauf")
+        header, calculate = prepare()
         deadline = _Deadline()
         hint = ("bild S…:HEX … (vollständig) oder stop · höchstens 256 Bilder in 60 s · kein Bus"
                 if period is None else
                 f"Takt ab erstem bild · {period // 1_000_000} ms · {count} Scans oder stop · 60 s · kein Bus")
-        write_line(writer, f"Speicher bereit · RAM-Stand {identity} · Kern {'Rust' if scan.native else 'Python'}"
-                   f" · Eingangsdekodierung {'Rust' if scan.native_inputs else 'Python'}"
-                   f"\n{hint}")
+        write_line(writer, header + "\n" + hint)
         frame = due = None
         while True:
             deadline.now()
@@ -215,6 +227,8 @@ def run(station, identity, reader, writer, backend, *, cycle=None):
                     raise ScanError("Speichertakt vor STOP verpasst. Kein Nachholen.")
                 break
             replies, inputs = frame
+            if not samples and before_first is not None:
+                before_first()
             confirm()
             stamp = deadline.now()
             current()
@@ -248,7 +262,7 @@ def run(station, identity, reader, writer, backend, *, cycle=None):
         if scan.stopped_at_zero(generation) is not True:
             raise ScanError("Kern-STOP nach Speicherlauf nicht bestätigt.")
     deadline.now()
-    report = _report(scan, samples, timing)
+    report = _report(channels, samples, timing)
     if period is not None:
         reason = "Anzahl erreicht" if len(samples) == count else "Bediener-STOP"
         report = f"Zyklischer Speicherlauf · Solltakt {period // 1_000_000} ms · {reason}\n" + report

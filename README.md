@@ -475,6 +475,71 @@ print("OK: RUN, Scanfehler, STOP und erneuter RUN")
 PY
 ```
 
+## ST-Projekt zyklisch ohne Browser ausführen
+
+[st_cycle.py](st_cycle.py) führt **ein V1- oder V2-Projekt** direkt auf
+dem gemeinsamen Kern aus, ohne Server oder PROFIBUS. Es gibt keine
+Mischprofilübersetzung. Zwischen den Scans bleiben Merker, eigene FBs,
+Flanken und Timer im Arbeitsspeicher erhalten. Jeder neue Aufruf beginnt
+mit den deklarierten Startwerten. Projekte mit `VAR RETAIN` sind hier
+gesperrt; es wird kein Remanenzstand gelesen, verworfen oder angelegt.
+
+### Beispiel mit Speicher-FB, TON und positiver Flanke
+
+1. Im Projektverzeichnis die gewünschte Datei prüfen, den Sollwert der
+   **unveränderten Datei** festhalten und den Lauf in STOP öffnen:
+
+   ```sh
+   sha256sum examples/zeitfreigabe.json
+   python3 -B st_cycle.py examples/zeitfreigabe.json
+   ```
+
+2. Stationsliste und angezeigte SHA-256 mit dem erwarteten Stand vergleichen.
+   Für die mitgelieferte Version von [zeitfreigabe.json](examples/zeitfreigabe.json)
+   lautet der Startbefehl:
+
+   ```text
+   takt-start 857939f2210edd94ef542c841c2e2ca7765c2c3a642aa74ab9ecbf76dcab1f36 100 4
+   ```
+
+3. **Speicher bereit** abwarten. `bild S5:0100` eingeben, mit Enter
+   abschließen und keine weiteren Eingaben senden. Der erste Scan startet
+   sofort, die übrigen drei im 100-ms-Raster. Das Bild bleibt gültig.
+   Erwartete berechnete S5-Wörter: **1 → 7 → 3 → 3**. Q0 ist die
+   gespeicherte Freigabe. Q1 wird nach Ablauf der 20 ms im zweiten Scan
+   wahr, Q2 nur im Scan der positiven Flanke.
+4. Nur die vollständige Ausgabe bis **Speicherlauf beendet · Kern-STOP ·
+   alle Sollwörter 0** und Exit 0 zusammen bestätigen den Abschluss.
+   Ein neuer Aufruf mit demselben Startbefehl und `bild S5:0000` ergibt
+   **0 → 0 → 0 → 0**, keine gespeicherte Freigabe.
+
+Für V2 dasselbe mit [einschaltzeit.json](examples/einschaltzeit.json),
+der **zugehörigen** SHA-256, 100 ms und vier Scans ausprobieren.
+`bild S5:0100` setzt den symbolischen Eingang Start. Der 60-ms-TON
+liefert bei diesen Scanabständen **0 → 1 → 1 → 1**. Die Zeitbasis sind
+die tatsächlichen monotonen Scanstarts, nicht die Nummer des Scans.
+
+### Grenzen des ST-Speicherlaufs
+
+- `takt-start SHA256 TAKT_MS ANZAHL`: 64 kleine Hexzeichen, 10–1000 ms,
+  2–256 Scans, insgesamt unter 60 s ab Bereitschaft. Pro `bild` alle
+  Stationen angeben, je zwei Hexbytes mit dem niederwertigen Byte zuerst
+  (I0: `0100`, I15: `0080`). Keine 32-Bit-Busstationen.
+- Mit `stop` vorzeitig beenden. Nach dem ersten Bild höchstens ein
+  vollständiger Eingangstausch pro Intervall. Bei EOF, Fehler oder
+  verpasstem Takt kein erfolgreicher Bericht und kein Nachholen. Es gelten
+  die [Takt- und Eingaberegeln](docs/PROFIBUS.md#zyklischer-speicherlauf-ohne-browser)
+  des Speicherbetriebs einschließlich der Grenzen von STOP bei blockierten
+  Aufrufen. Linux-Terminal im Zeilenmodus oder eigene Pipe, kein zweiter Leser.
+- Bis 64 KiB, reguläre Datei ohne symbolischen Link am Endpunkt.
+  Die Originalbytes werden bei Bestätigung und vor dem ersten Scan erneut
+  verglichen. Kein atomarer Dateischnappschuss und kein Herkunftsnachweis.
+  Danach zählt nur das RAM-Projekt. Änderungen an der Datei werden im RUN
+  nicht übernommen. Weder Datei noch Quellcode können Hardware freigeben.
+- Optional `--rust-scan` mit [lokal gebauter Bibliothek](docs/RUST.md).
+  Die Bereitschaftsmeldung nennt den gewählten Kern. [Vergleichsmessung](docs/RUST.md#direkter-st-speicherlauf).
+  Offline-Prüfung: `python3 -B -m unittest tests.projects.test_st_cycle tests.projects.test_profile_memory`.
+
 ## Eingänge im E/A-Monitor umschalten
 
 Unter **E/A-Monitor → Stationsstatus** einen Eingang der simulierten

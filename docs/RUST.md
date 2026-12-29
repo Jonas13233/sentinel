@@ -611,6 +611,42 @@ hier insgesamt schneller (Automatik rund 28 % kürzer als Python).
 Die Automatik bei einer Zuweisung verwendet Python. Die Messung belegt
 weder Weckgenauigkeit noch Pi-, Bus- oder Echtzeitleistung.
 
+### Direkter ST-Speicherlauf
+
+[st_cycle.py](../st_cycle.py) lädt das Originalprojekt über
+`project_store.decode_project()`. Die native Auswahl im STOP und alle
+ST-Auswerter bleiben dieselben wie im Simulator. Die Dateien, Eingabeprüfung
+und absoluten Termine liegen bei dem Python-Prozess, der den einzigen
+Leser und die RUN/STOP-Entscheidung besitzt. `Runtime.volatile_st_guard()`
+bindet das geladene Programm, die gewählte Auswertung und die Startwerte
+ohne RETAIN. Kein neuer nativer ABI-Einstieg. [Bedienung](../README.md#st-projekt-zyklisch-ohne-browser-ausführen).
+
+```sh
+MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B -m benchmarks.bench_st_cycle
+```
+
+Linux x86-64, Python 3.14.10, rustc 1.100.1, CPU 3. Eine oder 21 Gruppen
+aus eigenem Speicher-FB, Funktion, TON und R_TRIG. Pro Station wiederholt
+IW 1, 0, 0, 65535 bei 20 ms Sollabstand. Erwartete QW 0, 1, 0, 0.
+Sechs Blöcke mit wechselnder Reihenfolge, je acht Wiederholungen für vier
+Scans und drei für 128 Scans. Median der Blockmittel in µs. Die Spalte
+**Scan** misst vollständige `Runtime.scan()`-Aufrufe einschließlich
+Datenübergabe und Sammlung der Ergebnisse, ohne Kompilierung und STOP.
+**Lauf** misst separat die ganze Sitzung einschließlich Dateilesen,
+Prüfung, Bindung, Scans, STOP und Textausgabe in `StringIO`. Kontrollierte
+Uhr und Leser, keine Wartezeiten oder Terminalausgabe im Messwert.
+
+| Gruppen | Scans | Scan Python / Auto / Rust | Lauf Python / Auto / Rust |
+|---|---:|---:|---:|
+| 1 | 4 | 11,09 / 7,58 / 7,66 | 446,47 / 487,70 / 499,13 |
+| 1 | 128 | 7,06 / 4,22 / 4,14 | 4649,93 / 3924,12 / 3945,13 |
+| 21 | 4 | 115,45 / 13,32 / 13,63 | 2083,97 / 2413,53 / 2419,60 |
+| 21 | 128 | 109,12 / 6,63 / 6,71 | 20187,42 / 6708,59 / 6731,34 |
+
+Auto wählte hier immer Rust. Die einzelnen Scans waren schneller,
+aber bei nur vier Scans dauerte die komplette Sitzung mit Rust länger.
+Die Zahlen beschreiben lokale Rechenzeiten, keine Pi- oder Echtzeitleistung.
+
 ### ST-Verläufe ohne Revisionsbindung
 
 `profile_replay.replay()` prüft auch ohne Revisionsbeleg jede übernommene
