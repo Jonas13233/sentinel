@@ -391,7 +391,7 @@ Kette auf den Initialschritt zurück; kein automatischer Wiederanlauf.
 V5 führt nur den Graphen aus, höchstens einen Übergang pro Scan. Der Editor
 unterscheidet den für die Ausgänge **ausgewerteten** Schritt vom Schritt für
 den **Folgezyklus**; die Browseranzeige kann Übergangsscans überspringen.
-SFC läuft nur im Simulator. Siehe [SFC: grafischer Nachbau, Signalfolge,
+SFC steuert keine realen Ausgänge. Siehe [SFC: grafischer Nachbau, Signalfolge,
 Diagnose und API](docs/SFC.md). Mit `sfc_profile.py` lässt sich dieselbe Kette
 [offline mit Mischprofilkanälen erproben](docs/SFC.md#sfc-mit-mischprofilkanälen-erproben):
 pro Eingangsbild ausgeführter Schritt, Folgeschritt und berechnete Zielwörter.
@@ -399,7 +399,9 @@ Auch bei unverändertem Schritt prüft die Probe genau eine Scanübernahme
 je Bild und das letzte Eingangsabbild beim STOP. Für einzeln eintreffende
 Bilder hält der [SFC-Speicheradapter](docs/SFC.md#einzelbilder-am-speicheradapter)
 den Schritt bis zum nächsten Aufruf. Ergebnisse erst nach STOP und
-vollständigem Abschluss. Keine ST-Übersetzung oder Busfreigabe.
+vollständigem Abschluss. Der [Mischprofil-Nullversuch](docs/PROFIBUS.md#sfc-nebenrechnung-im-nullversuch)
+kann mit `--sfc-probe` zusätzlich dieselben bestätigten Eingänge auswerten.
+Keine ST-Übersetzung, zusätzlichen Telegramme oder Busfreigabe.
 
 ## Scan-Kern offline ausprobieren
 

@@ -1042,7 +1042,8 @@ mit `sfc_profile.py` und `examples/schrittkette.kanaele.json`. Die Kanaldatei
 verwendet dasselbe Format wie KOP/FUP, aber der Zustand bleibt über alle
 Bilder im V5-Kern erhalten. Die berechneten Zielwörter sind reine
 Vergleichswerte. Kein ST-Export, keine Übernahme in die STOP-Konsole und
-kein SFC-Betrieb im Mischprofildienst.
+keine Übertragung von SFC-Ausgängen. Der Mischprofildienst kann die Kette
+optional [mit denselben Eingängen auswerten](#sfc-nebenrechnung-im-nullversuch).
 
 ## Symbolisches ST als Mischprofil exportieren
 
@@ -2309,6 +2310,67 @@ am Speicherbus Erfolg. Jetzt verhindert sowohl ein gemeinsamer Lesezugriff
 auf beide Zeilen als auch ein beim Start noch lesbares `stop` die
 Adapteröffnung. Kein Beleg, dass der frühere Fehler an einem echten
 Terminal auftrat.
+
+#### SFC-Nebenrechnung im Nullversuch
+
+**Nur die Dateien prüfen, ohne Buszugriff:** Im Projektverzeichnis ausführen:
+
+```sh
+python3 -B dp_shadow.py examples/mischprofil.shadow.json \
+  --sfc-probe examples/schrittkette.json examples/schrittkette.kanaele.json
+```
+
+Erwartet: die Plananzeige, `SFC V5 · getrennte Nebenrechnung (Python)`,
+die SHA-256-Werte beider Dateien und `Nur Plananzeige. Kein Adapter geöffnet.`
+Die [Kanaldatei](SFC.md#kanaldatei-im-browser-erstellen) muss an die exakten
+Projektbytes gebunden sein. Master, Stationen, Reihenfolge und Typen müssen
+zum ST-Profil passen. Eine andere Reihenfolge ist auch dann ein Fehler,
+wenn alle Adressen stimmen. Jede der beiden Dateien darf höchstens 64 KiB
+groß sein. Die Beispieladressen sind synthetisch, kein Anlagenplan.
+
+**Im Dienst** ist derselbe Zusatz nur einmal, zusammen mit
+`--console --service` und `--runden-pruefsumme` zulässig. Die übrigen
+Startbedingungen, insbesondere die **gesonderte Freigabe für aktiven
+Buszugriff**, gelten unverändert. Auch Nullanforderungen können abschalten.
+Es gibt keinen eigenen SFC-Start, keine Übernahme als Steuerprogramm und
+keinen zusätzlichen Buszugriff. Ohne den Zusatz bleibt der Dienst beim
+bisherigen ST-Versuch.
+
+1. Vor dem Bestätigen beide vollständigen SHA-256-Werte mit den zuvor
+   festgehaltenen Sollwerten vergleichen. Der Dienst verwendet die gelesenen
+   Dateien im Speicher, nicht spätere Änderungen an den Pfaden. Die Eingabe
+   enthält vor dem Zufallswert zusätzlich `SFC-P-PROJEKT-KANÄLE`: P für
+   Python, R für die mit `--rust-scan` erforderliche Rust-Schritttabelle,
+   dann jeweils die ersten zwölf Hexzeichen der beiden SHA-256-Werte.
+   Die Kürzel ersetzen weder den vollständigen Abgleich noch eine
+   Herkunftsprüfung. Die ST-Kernwahl wird getrennt angezeigt.
+2. Erst nach bestätigtem ST-Abbild und Aufzeichnung erhält die Schrittkette
+   eine Kopie derselben Eingangsbytes, Rundennummer und Startzeit. Der
+   Dienst prüft die Schrittfolge und die Zuordnung aller Stationswörter vor
+   der Fortschrittsmeldung. Keine SFC-Auswertung in Anlauf- oder
+   Abschlussrunden. Die Rechenzeit zählt gegen die bestehenden Fristen;
+   es gibt keinen zweiten Takt. `stand` und Standpipe liefern weder
+   Schritte noch Prozesswerte.
+3. Erst nach bestätigtem STOP beider Kerne und geschlossenem Adapter stehen
+   **vor** den ST-Zeilen die vorläufigen `SFC #`-Zeilen. Der linke Schritt
+   bestimmt die berechneten Ausgänge, der rechte den nächsten Scan.
+   **Nur bei abschließender Vergleichszeile und Prozessende mit Exit 0
+   verwenden.** Bei spätem STOP, Schreib- oder Entsperrfehler können schon
+   sichtbare Werte ungültig sein. Die Ausgabe und die letzten Prüfungen
+   sind nicht atomar.
+4. Zum Nachrechnen des ST-Verlaufs weiter erst ab `#1 +` kopieren. Die
+   V2-Rundenprüfsumme und ein etwaiger Revisionsbeleg binden **keine**
+   SFC-Dateien oder SFC-Zeilen. Bei einem normalen V2-Verlauf ohne
+   Revisionszeile lässt sich die [historische SFC-Probe](SFC.md#historische-eingänge-mit-einer-schrittkette-erproben)
+   mit demselben Paar wiederholen. Einen revisionsgebundenen Verlauf
+   unverändert mit `profile_replay.py --revision` prüfen; die historische
+   SFC-Probe unterstützt diesen Zusatz nicht.
+
+Offline-Prüfung: `python3 -B -m unittest tests.profibus.test_shadow_sfc`
+(inklusive Rust-Fällen nach lokalem Bau). Der Speicherbus liefert bei zwei
+Runden mit und ohne Zusatz dieselben 18 Nullanforderungen. STOP nach der
+ersten Rechenrunde: 15, Antwortverlust im Testfall: 11. Keine Bestätigung
+des tatsächlichen Busverhaltens, der Verdrahtung oder einer Abschaltung.
 
 #### Wenn der Busarbeiter nicht zurückkehrt
 

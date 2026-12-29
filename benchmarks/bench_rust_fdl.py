@@ -1,5 +1,6 @@
 """Komplette Mischläufe mit synthetischen Telegrammen und kontrollierter Buszeit."""
 
+from contextlib import nullcontext
 from statistics import median
 from time import perf_counter_ns
 from unittest.mock import patch
@@ -24,17 +25,23 @@ class FragmentBus(FrameBus):
         return first
 
 
-def sample(check, backend, zero=None, diag=None, setup=None, *, bus_type=FrameBus, rounds=2, prepare=None):
+def sample(check, backend, zero=None, diag=None, setup=None, *, bus_type=FrameBus, rounds=2, prepare=None,
+           sfc_paths=None):
     scan = ProfileScan(encode(), rust_backend=backend)
     if scan.native != (backend is not None):
         raise ValueError("Unerwartete Kernwahl im Vergleich.")
+    sfc = None
+    if sfc_paths is not None:
+        from sentinel.profibus.shadow_sfc import ShadowSfc
+        sfc = ShadowSfc(sfc_paths, scan, rounds, backend)
     bus = bus_type()
     link = bus.bind(dp_shadow._ShadowLink("synthetic", scan))
     link.fdl_check = check
     link.zero_check = zero
     link.diag_request_check = diag
     link.setup_check = setup
-    with (patch.object(live_wire, "monotonic", lambda: bus.now),
+    link.sfc = sfc
+    with (sfc if sfc is not None else nullcontext(), patch.object(live_wire, "monotonic", lambda: bus.now),
           patch.object(dp_shadow, "monotonic_ns", lambda: round(bus.now * 1e9))):
         try:
             start = perf_counter_ns()
@@ -44,6 +51,8 @@ def sample(check, backend, zero=None, diag=None, setup=None, *, bus_type=FrameBu
             elapsed = perf_counter_ns() - start
         finally:
             link.__exit__(None, None, None)
+    if sfc is not None:
+        sfc.confirm(trace)
     exchanges = (rounds + 4) * 3
     if (not scan.stopped_at_zero(0) or trace.count != rounds or not bus.closed
             or len(bus.requests) != exchanges + 15 or bus.dx != exchanges
@@ -129,6 +138,32 @@ def compare_plan():
                       + " / ".join(f"{median(t):.2f}" for t in totals))
 
 
+def compare_sfc():
+    """Gleicher ST-Kern und Bus, mit und ohne privaten SFC-Kern."""
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+    from tests.profibus.test_shadow_sfc import files, mapping
+
+    native = RustScan(force=True)
+    print("µs je Speicherlauf · nur ST / ST und SFC")
+    with TemporaryDirectory() as folder:
+        paths = files(Path(folder), mapping())[1:]
+        for rounds, repeats in ((2, 32), (64, 8)):
+            ref = sample(None, None, rounds=rounds)[1]
+            for backend in (None, native):
+                totals = [[], []]
+                for i in (0, 1, 1, 0) * 2:
+                    total = 0
+                    for _ in range(repeats):
+                        elapsed, result = sample(None, backend, rounds=rounds, sfc_paths=paths if i else None)
+                        if result != ref:
+                            raise ValueError("SFC verändert den ST-Verlauf oder die Busanfragen.")
+                        total += elapsed
+                    totals[i].append(total / repeats / 1000)
+                label = "Python" if backend is None else "Rust erzwungen"
+                print(f"{rounds} Runden · {label}: " + " / ".join(f"{median(t):.2f}" for t in totals))
+
+
 if __name__ == "__main__":
     from argparse import ArgumentParser
 
@@ -136,8 +171,11 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--fragments", action="store_true", help="Antworten byteweise liefern")
     mode.add_argument("--dx-plan", action="store_true", help="Null-DX mit und ohne Vorberechnung vergleichen")
+    mode.add_argument("--sfc", action="store_true", help="Nullversuch mit und ohne SFC-Nebenrechnung vergleichen")
     args = parser.parse_args()
-    if args.dx_plan:
+    if args.sfc:
+        compare_sfc()
+    elif args.dx_plan:
         compare_plan()
     else:
         compare(FragmentBus if args.fragments else FrameBus)

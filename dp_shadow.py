@@ -1,6 +1,7 @@
 """Begrenzte Mischprofil-Prüfung. Ohne Port nur offline, keine Sollausgänge ungleich null."""
 
 import argparse
+from contextlib import nullcontext
 from hashlib import sha256
 from pathlib import Path
 import secrets
@@ -224,6 +225,7 @@ class _ShadowLink(MixedDiagnosticLink):
     _standard_only = True
     zero_check = None
     dx_plan = None
+    sfc = None
     setup_check = None
 
     def __init__(self, port, scan, events=None, progress=None):
@@ -350,6 +352,9 @@ class _ShadowLink(MixedDiagnosticLink):
         trace.confirm_record(number, stamp, inputs, calculated)
         intervals = trace.intervals()
         self._guard()
+        if self.sfc is not None:
+            self.sfc.observe(replies, number, stamp, inputs)
+            self._guard()
         # Auch eine Änderung beim Aufzeichnen darf nicht im Dienststand landen.
         if self._scan.confirms_round(inputs, calculated, scans=number, now_ns=stamp) is not True:
             raise WireError("Prozessabbild nach Aufzeichnung nicht bestätigt.")
@@ -443,7 +448,11 @@ class _ShadowLink(MixedDiagnosticLink):
                     # Nur beim Abbruch relativ zum jetzigen Stand prüfen.
                     generation = self._scan.stop_generation
             finally:
-                _confirm_stop(self._scan, generation, stop=True, trace=trace)
+                try:
+                    _confirm_stop(self._scan, generation, stop=True, trace=trace)
+                finally:
+                    if uncertain and self.sfc is not None:
+                        self.sfc.stop()
         except (Exception, KeyboardInterrupt, SystemExit) as exc:
             preparation_error = exc
             raise
@@ -573,8 +582,9 @@ class _ShadowLink(MixedDiagnosticLink):
 
 def _run(port, scan, rounds, *, events=None, service=False, diagnosis=None, fdl=None,
          zero=None, diag_request=None, setup=None, terminal=None, finish=None, status_fd=None,
-         engineering=None, dx_plan=None, status_revision=None):
+         engineering=None, dx_plan=None, status_revision=None, sfc=None):
     if (service != (terminal is not None) or (status_fd is not None and not service)
+            or (sfc is not None and not service)
             or (status_revision is not None and status_fd is None)
             or (engineering is not None and (not service or status_fd is not None))):
         raise WireError("Bedienterminal passt nicht zum Dienstmodus.")
@@ -592,10 +602,15 @@ def _run(port, scan, rounds, *, events=None, service=False, diagnosis=None, fdl=
         active = progress
         if cancel():
             raise _Stop()
+        if sfc is not None:
+            sfc.ready(scan, rounds)
+            if cancel():
+                raise _Stop()
         arm()
         if cancel():
             raise _Stop()
-        with _pinned_port(port) as pinned:
+        # Die SFC-Folge erst nach Schließen von Link und Port abschließen.
+        with (sfc if sfc is not None else nullcontext()), _pinned_port(port) as pinned:
             if cancel():
                 raise _Stop()
             link = _ShadowLink(pinned, scan, events, progress)
@@ -604,6 +619,7 @@ def _run(port, scan, rounds, *, events=None, service=False, diagnosis=None, fdl=
             link.diag_request_check = diag_request
             link.zero_check = zero
             link.dx_plan = dx_plan
+            link.sfc = sfc
             link.setup_check = setup
             link._open_cancel = cancel
             with link:
@@ -641,8 +657,12 @@ def _run(port, scan, rounds, *, events=None, service=False, diagnosis=None, fdl=
             raise WireError("Anzahl der bestätigten Rechenrunden stimmt nicht.")
         _confirm_stop(scan, trace=trace)
         result = finish(trace) if finish is not None else trace
+        if sfc is not None:
+            sfc.confirm(trace)
         if service and terminal.read(0) is not None:
             raise WireError("Ausstehende Terminaleingabe nach dem Abschlussbericht.")
+        if sfc is not None:
+            sfc.confirm_stop()
         _confirm_stop(scan, trace=trace)
         return result
 
@@ -667,6 +687,8 @@ def main(argv=None):
                         help="Laufzeile V2 mit Prüfsumme über alle ausgegebenen Rechenrunden")
     parser.add_argument("--revisionsbeleg", action="append", metavar="SHA256",
                         help="Dienst mit Rundenprüfsumme an die exakte Paketrevision binden")
+    parser.add_argument("--sfc-probe", type=Path, nargs=2, action="append", metavar=("PROJEKT", "KANALDATEI"),
+                        help="SFC V5 zusätzlich prüfen; aktiv nur im Dienst mit Rundenprüfsumme")
     parser.add_argument("--rust-scan", action="store_true")
     parser.add_argument("--rust-diagnosis", action="store_true", help="Standarddiagnose zusätzlich mit Rust prüfen")
     parser.add_argument("--rust-fdl", action="store_true", help="FDL-Antworten zusätzlich mit Rust prüfen")
@@ -687,6 +709,9 @@ def main(argv=None):
     if args.rust_dx_plan > 1:
         parser.error("--rust-dx-plan nur einmal angeben.")
     active = args.port is not None or args.rounds is not None
+    if args.sfc_probe and (len(args.sfc_probe) != 1 or (not active and args.console)
+                           or (active and not (args.service and args.runden_pruefsumme))):
+        parser.error("--sfc-probe einmal zur Plananzeige oder mit --service und --runden-pruefsumme angeben.")
     if args.stand_fd is not None and (not args.service or len(args.stand_fd) != 1
                                      or not 3 <= args.stand_fd[0] <= 0x7fffffff):
         parser.error("--stand-fd nur einmal im Dienst, mit eigenem Schreibende ab 3.")
@@ -765,6 +790,11 @@ def main(argv=None):
             from sentinel.native.rust_fdl import RustDXPlan
             dx_plan = _prepare_dx(scan.plan, RustDXPlan(), zero)
             output(f"Rust-DX-Plan · {len(dx_plan)} Nullanforderungen vorbereitet und geprüft.")
+        sfc = None
+        if args.sfc_probe:
+            from sentinel.profibus.shadow_sfc import ShadowSfc
+            sfc = ShadowSfc(args.sfc_probe[0], scan, rounds if active else 1, backend)
+            output(sfc.describe())
         if not active:
             output("Nur Plananzeige. Kein Adapter geöffnet.")
             return 0
@@ -817,6 +847,8 @@ def main(argv=None):
             key += " RUST-DX"
         if binding:
             key += f" REV-{binding.number:04d}-{binding.revision[:12]}"
+        if sfc is not None:
+            key += " " + sfc.key
         key += " " + secrets.token_hex(8)
         confirmed = (terminal.confirm(key) if args.service
                      else input(f"Zum einmaligen Start exakt eingeben: {key}\n") == key)
@@ -842,10 +874,16 @@ def main(argv=None):
             if binding:
                 binding.confirm(job, installation, scan)
                 receipt = revision_receipts(binding, report, receipt, scan.plan, run_id, installation, rounds)
+            if sfc is not None:
+                lines.append(sfc.report(trace))
             lines.append(report)
             message = "\n".join(lines)
+            if sfc is not None:
+                sfc.confirm(trace)
             if args.service and terminal.read(0) is not None:
                 raise WireError("Ausstehende Terminaleingabe vor dem Abschlussbericht.")
+            if sfc is not None:
+                sfc.confirm_stop()
             _confirm_stop(scan, trace=trace)
             try:
                 output(message)
@@ -859,7 +897,7 @@ def main(argv=None):
             receipt = _run(port, scan, rounds, events=events, service=args.service, terminal=terminal,
                            diagnosis=diagnosis, fdl=fdl, zero=zero, diag_request=diag_request, setup=setup,
                            finish=finish, status_fd=status_fd, engineering=engineering, dx_plan=dx_plan,
-                           status_revision=binding if args.stand_revision else None)
+                           status_revision=binding if args.stand_revision else None, sfc=sfc)
         except (Exception, KeyboardInterrupt, SystemExit) as exc:
             events.failed(exc)
             print(events.report(), file=sys.stderr)

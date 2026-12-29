@@ -2280,6 +2280,37 @@ langsamer als die Gesamtprobe. Im neuen Adapter lag die Rust-Variante
 bei sieben Bildern über, bei beiden langen Folgen unter der Python-Zeit.
 Keine Messung am Pi oder Bus und kein Nachweis einer Zyklusfrist.
 
+### SFC im Mischprofil-Nullversuch
+
+Bei der [optionalen Nebenrechnung](PROFIBUS.md#sfc-nebenrechnung-im-nullversuch)
+nutzt `--rust-scan` dieselbe geprüfte Schritttabelle. Fehlt sie, gibt
+es keinen Ersatzlauf. Die Zuordnung zum bestätigten ST-Abbild, die
+Fristen des Busarbeiters, Abbruch, STOP und die Ausgabe nach Adapterschluss
+bleiben bei den vorhandenen Python-Objekten. Es gibt keinen zweiten
+Transport, keinen neuen nativen Zustand und keine neue ABI.
+
+Nach lokalem Bibliotheksbau:
+`MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B -m benchmarks.bench_rust_fdl --sfc`.
+Gemessen wird der komplette Aufruf von `link.run()` am Speicherbus:
+Einrichtung, zwei Anlaufrunden, alle `Runtime.scan()`-Aufrufe samt
+Datenübergabe und Abgleich, STOP und zwei Abschlussrunden. Gleiche
+synthetische Eingänge und Startzeiten, identische ST-Aufzeichnung und
+Anfragen. Ohne Dateilesen, Kernaufbau, Tabellenbindung, Adapterschluss,
+Terminal oder Bericht. Python-FDL in beiden Fällen. Je vier Blöcke pro
+Variante in wechselnder Reihenfolge mit 32 bzw. acht Läufen je Block.
+
+| Runden | Scankern | Nur ST, µs (Median) | ST und SFC, µs (Median) |
+| ---: | --- | ---: | ---: |
+| 2 | Python | 891,40 | 958,80 |
+| 2 | Rust erzwungen | 883,02 | 1 022,97 |
+| 64 | Python | 7 142,99 | 8 987,94 |
+| 64 | Rust erzwungen | 7 553,85 | 9 194,38 |
+
+Die Nebenrechnung kostet in allen vier Fällen zusätzliche Zeit. Für diese
+kleine Schrittkette war auch der kombinierte Rust-Weg langsamer als der
+kombinierte Python-Weg. Das Erzwingen des nativen ST-Kerns gilt nur im
+Vergleich. Keine Pi-, Bus- oder Echtzeitmessung.
+
 ## SFC-Schritttabelle
 
 Im [SFC-Simulatorprofil V5](SFC.md) hat ein Schritt höchstens eine Aktion

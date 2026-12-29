@@ -1,4 +1,4 @@
-# Schrittkette (SFC) · Nur Simulator
+# Schrittkette (SFC) · Simulation und Signalproben
 
 Projektversion 5 (V5) führt eine Schrittkette mit genau einem aktiven Schritt in RUN aus. Der Graph ist die einzige Programmquelle; `program` bleibt leer. Eine Aktion setzt genau einen simulierten Sollausgang. Eine Transition prüft den Pegel eines einzelnen Eingangs, direkt oder negiert; sie wartet nicht auf eine Flanke. Das ist ein begrenztes Simulatorprofil, kein vollständiges IEC‑61131‑3-SFC.
 
@@ -225,7 +225,7 @@ Erwartet: `1 2 0`, dann `2 2 32768` (ausgeführter Schritt, Folgeschritt,
 berechnetes S6.QW). Das erste Bild wählt den Linksweg, das zweite hält
 ihn, obwohl S7.I31 schon wieder 0 ist. Der Wert 32768 ist **kein
 Ausgangsbefehl**. Der Adapter öffnet keinen Anschluss, sendet auch keine
-Nulltelegramme und ist kein Modus von `dp_shadow.py`.
+Nulltelegramme und benötigt selbst keinen Dienst.
 
 - Den Eingangsplan ausdrücklich mitgeben. Master, Stationsadressen, Reihenfolge
   und Identnummern müssen genau zur Kanaldatei passen. Die Bildschlüssel
@@ -253,9 +253,12 @@ Nulltelegramme und ist kein Modus von `dp_shadow.py`.
   übergeben. Dann ist eine gebundene Rust-Schritttabelle Pflicht.
 
 `python3 -B -m unittest tests.projects.test_sfc_cycle` prüft auch einen
-synthetischen Mischprofil-Speicherbus. Nur der Test reicht Kopien bereits
-bestätigter Eingangsbytes weiter. Er vergleicht die 18 Nulltelegramme
-des unveränderten Zweirundenversuchs mit und ohne SFC-Auswertung.
+synthetischen Mischprofil-Speicherbus. Im [begrenzten Nullversuch](PROFIBUS.md#sfc-nebenrechnung-im-nullversuch)
+kann `dp_shadow.py --sfc-probe PROJEKT KANALDATEI` den Adapter ausdrücklich
+mit bestätigten Eingangsbytes versorgen. In zwei synthetischen Rechenrunden
+wählt die Kette den Linksweg und hält ihn: `1 → 2`, `2 → 2`. Das in der
+zweiten Runde berechnete Wort 32768 erreicht den Treiber nicht. Der Dienst
+sendet in diesem Beispiel mit und ohne Zusatz dieselben 18 Nulltelegramme.
 Die Abschaltung und die Scanzeiten einer realen Anlage sind nicht geprüft.
 
 ## Historische Eingänge mit einer Schrittkette erproben

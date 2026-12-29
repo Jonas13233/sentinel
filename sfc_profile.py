@@ -129,13 +129,7 @@ class _Probe:
         if self.core.mode != "RUN" or type(generation) is not int or generation != self.generation:
             raise ScanError("STOP während der SFC-Probe.")
 
-    def _scan(self, words, active, index, now_ns):
-        self._running()
-        inputs = dict.fromkeys(self.core.addresses, 0)
-        for address, bit, src, mask in self.inputs:
-            if words[address] & bit:
-                inputs[src] |= mask
-
+    def _expected(self, words, active):
         # Referenz auf den Mischprofilworten, nicht auf den umgesetzten
         # Simulator-IW. Die Aktion gehört noch zum bisherigen Schritt.
         action, transitions = self.steps[active]
@@ -147,6 +141,15 @@ class _Probe:
         expected = self.zeros.copy()
         if action is not None:
             expected[action[0]] = action[2]
+        return following, expected
+
+    def _scan(self, words, active, index, now_ns):
+        self._running()
+        inputs = dict.fromkeys(self.core.addresses, 0)
+        for address, bit, src, mask in self.inputs:
+            if words[address] & bit:
+                inputs[src] |= mask
+        following, expected = self._expected(words, active)
 
         outputs = self.core.scan(inputs.copy(), now_ns=now_ns)
         self._running()
