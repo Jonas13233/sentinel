@@ -1035,8 +1035,9 @@ Eingang danach hoch, zählt das nicht als neue Flanke.
 
 Für eine [TON-Probe mit historischen Mischprofil-Eingängen](docs/PROFIBUS.md#einschaltverzögerung-mit-historischen-eingängen-prüfen)
 gibt es `profile_replay.py --ton`: Im Beispiel erreicht die Einschaltzeit
-genau bei +150 ms den Sollwert von 60 ms. Die Probe ändert weder den
-ST-Export noch den Busbetrieb.
+genau bei +150 ms den Sollwert von 60 ms. Mit [`--tof` und `--tp`](docs/PROFIBUS.md#ausschaltverzögerung-und-impuls-mit-historischen-eingängen-prüfen)
+lassen sich Nachlauf und Impulsdauer bei derselben Eingangsfolge vergleichen.
+Die Proben ändern weder den ST-Export noch den Busbetrieb.
 
 Alle Bausteine eines Scans verwenden denselben `now_ns`-Zeitpunkt. Timer
 werden nur im Scan ausgewertet; `.ET` zeigt ganze abgelaufene Millisekunden,

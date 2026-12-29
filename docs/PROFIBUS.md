@@ -3361,6 +3361,62 @@ ist weder ein Busbefehl noch ein Nachweis einer damaligen Timer-Ausführung.
 
 Offline-Test: `python3 -B -m unittest tests.monitoring.test_ton_replay`.
 
+### Ausschaltverzögerung und Impuls mit historischen Eingängen prüfen
+
+Mit `--tof` und `--tp` lässt sich dieselbe Eingangsfolge für zwei
+unterschiedliche Zeitglieder auswerten. Es gelten die [Bedingungen der
+TON-Probe](#einschaltverzögerung-mit-historischen-eingängen-prüfen):
+eigene symbolische V2-Datei, genau ein direkt beschalteter Timer,
+zugehörige Kanaldatei, vollständiger geprüfter V2-Verlauf und identischer
+Stationsplan. **Genau einen Modus auswählen.** Der gewählte Typ muss
+zur Deklaration im Programm passen. Das Werkzeug wandelt keine Timer um.
+
+Beide Beispiele verwenden denselben synthetischen Verlauf mit sieben
+Abtastungen. Aus dem Projektordner ohne Dienst oder Gerät ausführen:
+
+```sh
+python3 -B profile_replay.py \
+  --tof examples/ausschaltzeit.json examples/ausschaltzeit.kanaele.json \
+  examples/mischprofil.shadow.json examples/schrittkette.verlauf-v2.txt
+
+python3 -B profile_replay.py \
+  --tp examples/impulszeit.json examples/impulszeit.kanaele.json \
+  examples/mischprofil.shadow.json examples/schrittkette.verlauf-v2.txt
+```
+
+Der Name der Verlaufsdatei bezeichnet nur das frühere Beispiel. Es wird
+keine Schrittkette geladen. Zuerst müssen die 14 Ausgangswörter des
+ursprünglichen ST-Profils übereinstimmen. Danach rechnet die gewählte
+Probe mit S7.I31 als IN, PT = 60 ms und S6.Q15 als berechnetem Ausgang.
+Bei Q = 1 steht deshalb im Bericht `S6 Soll-QW=32768`.
+
+| Start in ms | IN | TOF: ET in ms | TOF: Q | TP: ET in ms | TP: Q |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 1 | 0 | 1 | 0 | 1 |
+| 40,000001 | 0 | 0 | 1 | 40 | 1 |
+| 90 | 0 | 49 | 1 | 0 | 0 |
+| 150 | 0 | 60 | 0 | 0 | 0 |
+| 200 | 0 | 60 | 0 | 0 | 0 |
+| 250 | 1 | 0 | 1 | 0 | 1 |
+| 300 | 0 | 0 | 1 | 50 | 1 |
+
+- **TOF:** Die fallende Flanke startet den Nachlauf. Bei +90 ms sind
+  seitdem 49,999999 ms vergangen, also erst 49 volle Millisekunden. Ein
+  erneuter hoher Pegel beendet den Nachlauf. Bei PT = 0 folgt Q dem Eingang.
+- **TP:** Die erste steigende Flanke startet den Impuls. Ein kurzer
+  Eingangsimpuls genügt; weitere Flanken verlängern die Zeit nicht.
+  Auch im ersten Scan, der den Ablauf feststellt, startet keine neue
+  Flanke den Timer. Bei hohem Eingang bleibt ET dann auf PT, bis ein
+  niedriger Pegel erfasst wird. Bei PT = 0 gibt es keinen Impuls.
+
+Beide Rechnungen enden hier mit einem hohen letzten Rechenwert. Erst
+der nachfolgende bestätigte STOP setzt jeweils ET und Q auf null.
+Die Ausgabe ist **kein physischer Rückmeldenachweis**. Nur den vollständigen
+Bericht mit Exit 0 verwenden. Optional je Aufruf `--rust-vergleich`
+ergänzen; die separate [Rust-Gegenprobe](RUST.md#tof-und-tp-auf-historischen-eingängen)
+muss dann ebenfalls gelingen. Fehlerprobe: im zweiten Aufruf nur `--tp`
+durch `--tof` ersetzen. Erwartet: Exit 1 ohne Ergebniszeilen.
+
 ### Eingänge für eine getrennte SFC-Probe verwenden
 
 Mit [`sfc_profile.py --verlauf ST-PROFIL VERLAUF`](SFC.md#historische-eingänge-mit-einer-schrittkette-erproben)

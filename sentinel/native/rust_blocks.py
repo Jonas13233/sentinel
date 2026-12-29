@@ -44,6 +44,13 @@ class BlockImage(Mapping):
     def copy(self):
         return dict(self)
 
+    def confirms_timer(self, name, *, high, start_ns, et, q):
+        """Exakte Einzelstrecke: Q, IN, ungenutzter Reset und ein Timerdatensatz."""
+        flags = int(high) | (2 if start_ns is not None else 0)
+        expected = bytes((q, high, 0)) + _RECORD.pack(flags, et, start_ns or 0)
+        return (self.layout == {name: (0, 3, False)}
+                and type(self.data) is bytes and self.data == expected)
+
 
 def unpack_block(data, offset, q, counter):
     flags, value, start = _RECORD.unpack_from(data, offset)

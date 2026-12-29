@@ -23,8 +23,16 @@ from tests.projects.test_profile_replay import EXAMPLES, HISTORY, PROFILE, RAW, 
 
 SOURCE = (EXAMPLES / "einschaltzeit.json").read_bytes()
 CHANNELS = (EXAMPLES / "einschaltzeit.kanaele.json").read_bytes()
-ARGS = ["--ton", str(EXAMPLES / "einschaltzeit.json"), str(EXAMPLES / "einschaltzeit.kanaele.json")]
+TIMER_FILES = {"TON": "einschaltzeit", "TOF": "ausschaltzeit", "TP": "impulszeit"}
 RUST = "--rust-vergleich"
+
+
+def timer_args(kind):
+    name = TIMER_FILES[kind]
+    return ["--" + kind.lower(), str(EXAMPLES / f"{name}.json"), str(EXAMPLES / f"{name}.kanaele.json")]
+
+
+ARGS = timer_args("TON")
 
 
 def history(stamps, levels):
@@ -216,6 +224,166 @@ class TimedReplay(unittest.TestCase):
                   patch.object(backend, "_execute_blocks", return_value=status) as execute):
                 self.cli(RUST, code=1)
                 self.assertEqual(execute.call_count, calls)
+
+    def check_timer(self, kind, stamps, levels, expected_et, expected_q, *, pt=60):
+        source, channels = pair(SOURCE.replace(b"TON", kind.encode()).replace(b"60ms", f"{pt}ms".encode()))
+        checked = replay.checked_inputs(RAW, history(stamps, levels))
+        text = ton.compare(source, channels, checked, kind=kind, rust=LIBRARY.is_file())
+        rows = [line for line in text.splitlines() if line.startswith(kind + " #")]
+        self.assertEqual(len(rows), len(stamps))
+        for i, t in enumerate(stamps):
+            self.assertEqual(rows[i], f"{kind} #{i+1} +{t//1_000_000}.{t%1_000_000:06d} ms · IN={levels[i]} · "
+                             f"ET={expected_et[i]} ms · Q={expected_q[i]} · S6 Soll-QW={expected_q[i]*32768}")
+        self.assertTrue(text.endswith(f"STOP · {kind} zurückgesetzt · ET=0 ms · Q=0 · alle berechneten Ausgänge 0."))
+
+    def test_tof_falling_edge_cancel_and_restart(self):
+        self.check_timer("TOF", [0, 1, 2, 60_000_001, 60_000_002, 60_000_003, 70_000_000],
+                         [0, 1, 0, 0, 0, 0, 1], [0, 0, 0, 59, 60, 60, 0], [0, 1, 1, 1, 0, 0, 1])
+        self.check_timer("TOF", [0, 1, 1, 20_000_000, 60_000_001, 80_000_000],
+                         [1, 0, 1, 0, 0, 0], [0, 0, 0, 0, 40, 60], [1, 1, 1, 1, 1, 0])
+
+    def test_tp_short_pulse_ignores_rises_including_expiry_scan(self):
+        # Auch eine Flanke erst nach der rechnerischen Frist liegt noch
+        # im Ablaufscan, wenn zwischenzeitlich kein Scan stattgefunden hat.
+        for end in (60_000_000, 60_000_001, 100_000_000):
+            self.check_timer("TP", [0, 1, 20_000_000, 59_999_999, end, end+1, end+2, end+2, end+60_000_002],
+                             [1, 0, 1, 0, 1, 1, 0, 1, 0], [0, 0, 20, 59, 60, 60, 0, 0, 0],
+                             [1, 1, 1, 1, 0, 0, 0, 1, 0])
+        self.check_timer("TP", [0, 0, 60_000_000, 60_000_001],
+                         [1, 0, 0, 1], [0, 0, 0, 0], [1, 1, 0, 1])
+
+    def test_zero_and_maximum_preset_and_last_high(self):
+        for kind in ("TOF", "TP"):
+            self.check_timer(kind, [0, 0, 1, 2], [1, 0, 0, 1], [0]*4,
+                             [1, 0, 0, 1] if kind == "TOF" else [0]*4, pt=0)
+            stamps = [i*39_000_000 for i in range(256)]
+            elapsed = [39*max(0, i-int(kind == "TOF")) for i in range(256)]
+            self.check_timer(kind, stamps, [1] + [0]*255, elapsed, [1]*256, pt=86_400_000)
+
+    def test_examples_bound_to_explicit_mode_no_transfer(self):
+        for kind, sequence in (("TOF", "1110011"), ("TP", "1100011")):
+            args = timer_args(kind)
+            project, mapping = map(Path, args[1:])
+            data = EXAMPLES / "schrittkette.verlauf-v2.txt"
+            text = self.cli(args=args, data=data)
+            self.assertIn("14 Ausgangswörter · 0 abweichend", text)
+            self.assertIn(f"Getrennte {kind}-Probe · Python", text)
+            rows = [line for line in text.splitlines() if line.startswith(kind + " #")]
+            self.assertEqual("".join(line.split(" · Q=")[1][0] for line in rows), sequence)
+            with self.assertRaisesRegex(ValueError, "zustandslose"):
+                profile_map.preview(project.read_bytes(), mapping.read_bytes())
+            with self.assertRaises(ValueError):
+                decode_project(project.read_bytes()).ton_plan()
+            with patch.object(ton, "_run", side_effect=AssertionError):
+                for flag in {"--ton", "--tof", "--tp"} - {args[0]}:
+                    self.cli(code=1, args=[flag, *args[1:]], data=data)
+                self.cli(code=1, args=[*args[:2], ARGS[2]], data=data)
+                self.cli(code=1, args=args, data=HISTORY)
+            with patch.object(replay, "read_regular_file", side_effect=AssertionError):
+                for extra in (args, ARGS, ["--rueckmeldung", "S6.Q15", "S7.I31"], ["--rust-scan"]):
+                    self.cli(*extra, args=args, code=2)
+
+    def test_timer_restart_drops_pulse_and_previous_edge(self):
+        for backend in (None, RustScan(force=True)) if LIBRARY.is_file() else (None,):
+            for kind in ("TOF", "TP"):
+                core = decode_project(SOURCE.replace(b"TON", kind.encode()))
+                if backend:
+                    self.assertTrue(core.enable_rust_scan(backend))
+                core.set_mode("RUN")
+                for t, high in ((0, 1), (10_000_000, 0)):
+                    self.assertEqual(core.scan({5: high}, now_ns=t), {5: 1})
+                core.set_mode("STOP")
+                self.assertTrue(core.confirms_timer("T1", high=False, start_ns=None, et=0, q=False))
+                core.set_mode("RUN")
+                self.assertEqual(core.scan({5: 0}, now_ns=11_000_000), {5: 0})
+                self.assertEqual(core.scan({5: 1}, now_ns=12_000_000), {5: 1})
+                core.set_mode("STOP")
+                core.set_mode("RUN")
+                self.assertEqual(core.scan({5: 1}, now_ns=13_000_000), {5: 1})
+                self.assertTrue(core.confirms_timer("T1", high=True, start_ns=13_000_000 if kind == "TP" else None,
+                                                    et=0, q=True))
+                core.set_mode("STOP")
+
+    def test_wrong_input_memory_or_start_hidden_by_same_q_and_et(self):
+        scan = Runtime.scan
+        for kind in ("TOF", "TP"):
+            args = timer_args(kind)
+            for fault in ("edge", "start"):
+                cores = []
+
+                def compute(core, inputs, *, now_ns):
+                    result = scan(core, inputs, now_ns=now_ns)
+                    if core.addresses == (5,) and now_ns == 40_000_001:
+                        cores.append(core)
+                        state = core._locals["T1"]
+                        if fault == "edge":
+                            core._locals["T1"] = replace(state, _input_high=True)
+                        else:
+                            core._locals["T1"] = replace(state, _start_ns=state._start_ns - 1)
+                    return result
+
+                with patch.object(Runtime, "scan", compute):
+                    self.assertIn(f"{kind}-Runde 2", self.cli(code=1, args=args,
+                                                            data=EXAMPLES / "schrittkette.verlauf-v2.txt"))
+                self.assertEqual(len(cores), 1)
+                self.assertEqual(cores[0].mode, "STOP")
+                self.assertTrue(cores[0].confirms_words())
+                self.assertEqual(cores[0]._locals, {"T1": BlockState()})
+
+    @unittest.skipUnless(LIBRARY.is_file(), "Rust-Bibliothek lokal bauen")
+    def test_optional_rust_checks_both_kinds_and_stops_at_native_failure(self):
+        for kind in ("TOF", "TP"):
+            args = timer_args(kind)
+            reference = self.cli(args=args)
+            self.assertEqual(self.cli(RUST, args=args).replace("Python und Rust gleich", "Python"), reference)
+            backend = RustScan(force=True)
+            execute = backend._execute_blocks
+
+            def reject(*values):
+                return 1 if values[-1] == 150_000_000 else execute(*values)
+
+            with (patch("sentinel.native.rust_scan.RustScan", return_value=backend),
+                  patch.object(backend, "_execute_blocks", side_effect=reject) as calls):
+                self.cli(RUST, args=args, code=1)
+                self.assertEqual(calls.call_count, 4)
+
+    def test_explicit_comparison_requires_library(self):
+        for kind in TIMER_FILES:
+            args = timer_args(kind)
+            with patch("sentinel.native.rust_scan.ctypes.CDLL", side_effect=OSError):
+                self.assertIn("Rust-Scankern nicht verfügbar", self.cli(RUST, args=args, code=1))
+
+    def test_stop_with_stale_scan_time_never_confirms(self):
+        mode = Runtime.set_mode
+
+        def leave_stamp(core, command, **kwargs):
+            last = core._last_scan_ns
+            mode(core, command, **kwargs)
+            if core.addresses == (5,) and command == "STOP":
+                core._last_scan_ns = last
+
+        with patch.object(Runtime, "set_mode", leave_stamp):
+            self.assertIn("STOP", self.cli(code=1))
+
+    @unittest.skipUnless(LIBRARY.is_file(), "Rust-Bibliothek lokal bauen")
+    def test_corrupted_last_native_record_is_not_hidden_by_boolean_projection(self):
+        backend = RustScan(force=True)
+        execute = backend._execute_blocks
+        for kind in TIMER_FILES:
+            args = timer_args(kind)
+            # Q, IN, Reset, Flags und bei inaktivem Timer verdeckte Startzeit.
+            for index in (0, 1, 2, 3, 8):
+                def change(*values):
+                    rc = execute(*values)
+                    if values[-1] == 200_000_000:
+                        values[5][index] ^= 4
+                    return rc
+
+                with (self.subTest(kind=kind, index=index),
+                      patch("sentinel.native.rust_scan.RustScan", return_value=backend),
+                      patch.object(backend, "_execute_blocks", side_effect=change) as calls):
+                    self.assertIn(f"{kind}-Runde 5", self.cli(RUST, args=args, code=1))
+                    self.assertEqual(calls.call_count, 5)
 
     def test_short_write_is_not_success(self):
         class Short(StringIO):

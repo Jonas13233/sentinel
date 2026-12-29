@@ -1608,12 +1608,18 @@ class Runtime:
 
     def ton_plan(self):
         """Genau ein direkter TON-Aufruf mit einer Q-Zuweisung, kein allgemeiner ST-Export."""
-        error = "Ein TON mit direktem Eingang und genau einer Zuweisung von Instanz.Q erforderlich."
+        return self.timer_plan("TON")
+
+    def timer_plan(self, kind):
+        """Nur die ausdrücklich gewählte direkte Zeitstrecke zulassen."""
+        if kind not in ("TON", "TOF", "TP"):
+            raise ValueError("TON, TOF oder TP erforderlich.")
+        error = f"Ein {kind} mit direktem Eingang und genau einer Zuweisung von Instanz.Q erforderlich."
         if (self._graph is not None or self._definitions or self._retained_names
                 or len(self._instructions) != 2 or type(self._instructions[0]) is not _BlockCall):
             raise ValueError(error)
         call, assignment = self._instructions
-        if (call.kind != "TON" or set(self._local_initial) != {call.name}
+        if (call.kind != kind or set(self._local_initial) != {call.name}
                 or type(assignment) is not tuple or assignment[2] != (_LocalRef(call.name, "q"),)
                 or type(assignment[0]) is not int or type(assignment[1]) is not int):
             raise ValueError(error)
@@ -1624,11 +1630,24 @@ class Runtime:
         return call.name, signal[0], assignment[:2], pins["PT"]
 
     def confirms_ton(self, name, *, start_ns, et, q):
-        """Gehaltenen Zustand der Einzelprobe prüfen, auch nach dem STOP."""
+        return self.confirms_timer(name, high=start_ns is not None, start_ns=start_ns, et=et, q=q)
+
+    def confirms_timer(self, name, *, high, start_ns, et, q):
+        """Pegel und Zeitursprung getrennt prüfen: Nachlauf und Impuls auch bei IN=0."""
+        if self.mode == "STOP" and self._last_scan_ns is not None:
+            return False
+        if self.mode == "RUN" and self.native_scan_bound:
+            from sentinel.native.rust_blocks import BlockImage
+
+            # Die normale Projektion nach bool würde z.B. Q=5 und Q=1
+            # gleichsetzen. Im letzten Scan folgt keine native Eingangsprüfung.
+            if (type(self._locals) is not BlockImage
+                    or not self._locals.confirms_timer(name, high=high, start_ns=start_ns, et=et, q=q)):
+                return False
         if self._locals is None or len(self._locals) != 1 or name not in self._locals:
             return False
         state = self._locals[name]
-        return (type(state) is BlockState and state.q is q and state._input_high is (start_ns is not None)
+        return (type(state) is BlockState and state.q is q and state._input_high is high
                 and type(state.et) is int and state.et == et and type(state.cv) is int and state.cv == 0
                 and type(state._start_ns) is type(start_ns) and state._start_ns == start_ns)
 

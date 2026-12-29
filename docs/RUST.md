@@ -2370,6 +2370,45 @@ Für einen einzelnen Timer war Rust hier in beiden Fällen langsamer.
 Der CLI-Vergleich führt beide Läufe aus, er ist keine Beschleunigung.
 Lokaler x86-64-Vergleich, kein Nachweis für Pi, Bus oder Echtzeit.
 
+## TOF und TP auf historischen Eingängen
+
+Die [TOF- und TP-Probe](PROFIBUS.md#ausschaltverzögerung-und-impuls-mit-historischen-eingängen-prüfen)
+nutzt denselben Standard-FB-Kern wie TON. Der Referenzvergleich prüft
+den abgetasteten Eingang getrennt vom Startzeitpunkt: Auch bei IN = 0
+kann ein Nachlauf oder Impuls aktiv sein. Die Referenz bestimmt die
+absolute Frist aus dem Rundenstart und PT. Gerade im Ablaufscan entscheidet
+der Zustand **vor** diesem Scan, ob eine TP-Flanke zulässig ist.
+
+Bei allen drei Einzelproben prüft `BlockImage.confirms_timer` zusätzlich
+das vollständige native 16-Byte-Abbild: Q, IN, ungenutzter Reset und
+13 Bytes Timerdaten. Sonst könnten z. B. ungültige Flagbits im letzten
+Scan unbemerkt bleiben, weil der nächste native Aufruf entfällt und
+die normale Anzeige nur die genutzten Bits liest. Bei STOP muss auch
+der letzte Scanzeitstempel gelöscht sein. Die Zusatzprüfungen betreffen
+die Einzelprobe, nicht alle nativen Programme. Die gemeinsame ABI und
+die automatische Kernwahl bleiben unverändert.
+
+Der [Messbefehl für TON](#ton-auf-historischen-eingängen) führt jetzt alle
+drei Varianten aus. Je Timer wurden dieselben fünf Bilder aus
+`mischprofil.verlauf-v2.txt` und dieselbe 256er-Folge verwendet, nicht die
+sieben Bilder aus dem Bedienbeispiel. Vergleich gegen `66f9aa2` mit
+derselben optimierten Bibliothek und CPU 3, vollständige Timerläufe wie
+oben, Median in µs je Folge:
+
+| Typ | Bilder | Python vorher | Python jetzt | Rust vorher | Rust jetzt |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| TON | 5 | 64,99 | 65,68 | 99,20 | 107,57 |
+| TON | 256 | 1 840,22 | 1 950,35 | 2 731,71 | 3 319,25 |
+| TOF | 5 | – | 66,08 | – | 107,07 |
+| TOF | 256 | – | 1 868,47 | – | 3 238,31 |
+| TP | 5 | – | 66,85 | – | 107,61 |
+| TP | 256 | – | 2 028,03 | – | 3 315,08 |
+
+Die bisherigen TON-Läufe sind mit den zusätzlichen Prüfungen langsamer.
+Für TOF und TP gab es zuvor keine solche Verlaufsprobe. Bei allen drei
+Einzelstrecken dauerte der erzwungene Rust-Lauf länger als der Python-Lauf.
+Kein Pi-, Bus- oder Echtzeitnachweis.
+
 ## SFC-Schritttabelle
 
 Im [SFC-Simulatorprofil V5](SFC.md) hat ein Schritt höchstens eine Aktion
