@@ -481,8 +481,9 @@ PY
 dem gemeinsamen Kern aus, ohne Server oder PROFIBUS. Es gibt keine
 Mischprofilübersetzung. Zwischen den Scans bleiben Merker, eigene FBs,
 Flanken und Timer im Arbeitsspeicher erhalten. Jeder neue Aufruf beginnt
-mit den deklarierten Startwerten. Projekte mit `VAR RETAIN` sind hier
-gesperrt; es wird kein Remanenzstand gelesen, verworfen oder angelegt.
+mit den deklarierten Startwerten. Ohne [ausdrückliche RETAIN-Wahl](#st-mit-retain-kalt-oder-warm-starten)
+sind Projekte mit `VAR RETAIN` gesperrt; es wird kein Remanenzstand gelesen,
+verworfen oder angelegt.
 
 ### Beispiel mit Speicher-FB, TON und positiver Flanke
 
@@ -539,6 +540,78 @@ die tatsächlichen monotonen Scanstarts, nicht die Nummer des Scans.
 - Optional `--rust-scan` mit [lokal gebauter Bibliothek](docs/RUST.md).
   Die Bereitschaftsmeldung nennt den gewählten Kern. [Vergleichsmessung](docs/RUST.md#direkter-st-speicherlauf).
   Offline-Prüfung: `python3 -B -m unittest tests.projects.test_st_cycle tests.projects.test_profile_memory`.
+
+### ST mit RETAIN kalt oder warm starten
+
+Für V1/V2 mit `VAR RETAIN` ist **je Aufruf** entweder `--retain kalt`
+oder `--retain warm` erforderlich. Kein automatischer Wechsel zwischen
+den beiden Betriebsarten. Nicht mit `--grafik` kombinierbar.
+Dieser Speicherlauf hat keine Busverbindung. Ein gesetzter Merker kann
+schon im **ersten** Scan bei IW=0 einen berechneten Ausgang setzen.
+
+1. Im Projektverzeichnis eine frische, private Arbeitskopie anlegen und
+   den SHA-256-Wert der Projektdatei unabhängig prüfen:
+
+   ```sh
+   ordner=$(mktemp -d) || exit 1
+   cp examples/remanenz.json "$ordner/test.json"
+   sha256sum "$ordner/test.json"
+   python3 -B st_cycle.py --retain kalt "$ordner/test.json"
+   ```
+
+2. Für den Kaltstart darf **kein** `test.json.retain.json` vorhanden sein.
+   Im STOP die Stationsliste und den Projektwert abgleichen. Platzhalter
+   durch die jeweiligen 64 kleinen Hexzeichen ersetzen:
+
+   ```text
+   retain-start kalt PROJEKT_SHA256 100 4
+   ```
+
+   Auf **Speicher bereit** warten und `bild S5:0100` eingeben. Keine
+   weiteren Eingaben senden. Erwartet: viermal `berechnet=1`.
+   Die SHA-256 aus **RETAIN gespeichert** festhalten. Nur mit vollständiger
+   STOP-Abschlusszeile und Exit 0 weiterarbeiten.
+
+3. Im selben Verzeichnis und mit derselben Arbeitskopie den gespeicherten
+   Wert und den Projektstand vergleichen, dann einen neuen Prozess starten:
+
+   ```sh
+   sha256sum "$ordner/test.json" "$ordner/test.json.retain.json"
+   python3 -B st_cycle.py --retain warm "$ordner/test.json"
+   ```
+
+   ```text
+   retain-start warm PROJEKT_SHA256 CHECKPOINT_SHA256 100 4
+   ```
+
+   Nach Bereitschaft `bild S5:0000`: viermal 1 ohne Setzeingang.
+   In einem weiteren Warmstart mit `bild S5:0200` löschen: viermal 0.
+   Danach mit der **neuen** Checkpoint-Prüfsumme und `bild S5:0000`
+   erneut starten: viermal 0. Die Prüfsummen vergleichen Dateien, nicht
+   deren Herkunft. Ein unveränderter Merkerstand kann denselben Hash ergeben.
+
+**Wann wird gespeichert?** Die CLI nutzt dieselbe Projektsperre und dasselbe
+Dateiformat wie der [Simulator](#beispiel-remanenz-mit-setzen-und-rücksetzen).
+Nur in einem geschützten lokalen Linux-Verzeichnis arbeiten. Kein gleichzeitiger
+Simulator, keine Änderungen an Projekt, Sperrverzeichnis oder Checkpoint.
+Ein `stop` vor dem ersten Bild verbraucht und speichert nichts. Erst nach
+Bestätigung und gültigem Erstbild wird vor RUN der Warmstand einmalig geladen
+und verbraucht. Fehler danach, auch ein Abbruch vor dem ersten abgeschlossenen
+Scan, können **ohne nutzbaren Checkpoint** enden.
+
+Nach mindestens einem Scan und geordnetem STOP (Anzahl erreicht oder
+`stop`) werden nur die deklarierten RETAIN-Werte gespeichert und
+zurückgelesen. STOP setzt die übrigen Variablen auf Startwerte und Q auf 0.
+Die Projektbytes müssen auch beim Speichern noch übereinstimmen. Bei
+Zeitüberschreitung, spätem Schreib- oder Ausgabefehler kann bereits eine
+Datei vorliegen. Nichts automatisch wiederholen, löschen oder überschreiben;
+bei gestoppten Prozessen den Dateistand und ggf. die gemeldete Recoverydatei
+prüfen. Keine Stromausfallgarantie. Die [Zeitgrenzen](#grenzen-des-st-speicherlaufs)
+umfassen das Laden beim Erstbild und das Speichern, unterbrechen aber keine
+blockierten Systemaufrufe.
+
+Prüfung: `python3 -B -m unittest tests.projects.test_retain_cycle tests.projects.test_retain_store tests.projects.test_retain_service`.
+[Messung mit und ohne nativen Kern](docs/RUST.md#st-warmstart-mit-retain).
 
 ## KOP, FUP und SFC ohne Browser ausführen
 

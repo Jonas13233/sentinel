@@ -1,7 +1,5 @@
 """SENTINEL simulator. No serial device or subprocess access."""
 import argparse
-from errno import EACCES, EROFS
-from fcntl import LOCK_EX, LOCK_NB, flock
 from ipaddress import IPv4Address, IPv4Network
 import json
 import os
@@ -27,7 +25,8 @@ from sentinel.protocols.opcua_read import OpcUaReader
 from profile_map import preview_request as preview_profile_map, probe_request as probe_profile_map
 from sentinel.projects.project_store import (build_runtime, load_project, parse_project_json, project_of,
                                              save_project, validate_project)
-from sentinel.projects.retain_store import RetainError, restore_checkpoint, save_checkpoint
+from sentinel.projects.retain_store import (LockCreationDenied as _LockCreationDenied, RetainError,
+                                            lease_project as _lease_project, restore_checkpoint, save_checkpoint)
 from runner_preview import preview as preview_runner
 from runtime import ValidationError
 from sentinel.languages.st_library import preview_library
@@ -160,39 +159,6 @@ def _matches_project(expected, current):
         current = {"symbols": [], **current}
     # Compare JSON types strictly (True != 1), with list order preserved.
     return json.dumps(expected, sort_keys=True) == json.dumps(current, sort_keys=True)
-
-
-class _LockCreationDenied(RetainError):
-    pass
-
-
-def _lease_project(path):
-    # Keep the directory entry across restarts: unlinking a locked inode lets
-    # another process lock its replacement. Hold the descriptor until close.
-    lock_path = path.with_name(path.name + ".retain.lock")
-    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-    fd = None
-    try:
-        try:
-            fd = os.open(lock_path, flags)
-        except FileNotFoundError:
-            try:
-                lock_path.mkdir(mode=0o700, parents=True)
-            except FileExistsError:
-                pass  # Another start created the entry; it still has to be locked.
-            except OSError as exc:
-                if exc.errno in (EROFS, EACCES):
-                    raise _LockCreationDenied(f"Projektsperre konnte nicht angelegt werden: {exc}") from exc
-                raise
-            fd = os.open(lock_path, flags)
-        flock(fd, LOCK_EX | LOCK_NB)
-    except OSError as exc:
-        if fd is not None:
-            os.close(fd)
-        if isinstance(exc, BlockingIOError):
-            raise RetainError("Für diese Projektdatei läuft bereits ein Simulator.") from exc
-        raise RetainError(f"Projektsperre konnte nicht geöffnet werden: {exc}") from exc
-    return fd
 
 
 def _read_only_runtime(path):

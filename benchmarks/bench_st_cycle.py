@@ -15,6 +15,7 @@ from benchmarks.bench_rust_scan import flow_graph, pou_block_program
 from sentinel.native.rust_scan import RustScan
 from sentinel.projects import profile_memory
 from sentinel.projects.project_store import decode_project
+from sentinel.projects.retain_store import checkpoint_path, save_checkpoint
 from st_cycle import session
 
 
@@ -60,12 +61,28 @@ def graph_measure(path, language, count, backends):
     _measure(path, raw, inputs, expected, backends, language, graph=language)
 
 
-def _measure(path, raw, inputs, expected, backends, label, *, graph=None):
+def retain_measure(path, size, count, backends):
+    names = [f"Merker{i}" for i in range(size)]
+    source = "VAR RETAIN\n" + "".join(f"{n} : BOOL := TRUE;\n" for n in names) + "END_VAR\n"
+    source += "".join(f"{n} := ({n} OR S5.I0) AND NOT S5.I1;\n" for n in names)
+    source += f"S5.Q0 := {names[-1]};\n"
+    raw = json.dumps(dict(version=1, addresses=[5], program=source)).encode()
+    inputs = [{5: (0, 2, 0, 1)[i % 4]} for i in range(count)]
+    expected = [{5: (1, 0, 0, 1)[i % 4]} for i in range(count)]
+    _measure(path, raw, inputs, expected, backends, f"{size} RETAIN", retain=True)
+
+
+def _measure(path, raw, inputs, expected, backends, label, *, graph=None, retain=False):
     path.write_bytes(raw)
     addresses = tuple(inputs[0])
     count = len(inputs)
     command = f"grafik-start {graph}" if graph else "takt-start"
-    commands = [f"{command} {sha256(raw).hexdigest()} 20 {count}\n"]
+    approval = f"{command} {sha256(raw).hexdigest()}"
+    if retain:
+        save_checkpoint(path, decode_project(raw))
+        checkpoint = checkpoint_path(path).read_bytes()
+        approval = f"retain-start warm {sha256(raw).hexdigest()} {sha256(checkpoint).hexdigest()}"
+    commands = [f"{approval} 20 {count}\n"]
     for row in inputs:
         commands.append("bild " + " ".join(f"S{a}:{v.to_bytes(2, 'little').hex()}" for a, v in row.items()) + "\n")
     starts = list(range(0, count * 20_000_000, 20_000_000))
@@ -88,8 +105,10 @@ def _measure(path, raw, inputs, expected, backends, label, *, graph=None):
         out = StringIO()
         with patch.object(profile_memory, "monotonic_ns", reader.now):
             begin = perf_counter_ns()
-            session(path, reader, out, backend, graph=graph)
+            session(path, reader, out, backend, graph=graph, retain="warm" if retain else None)
             elapsed = perf_counter_ns() - begin
+        if retain and checkpoint_path(path).read_bytes() != checkpoint:
+            raise ValueError("RETAIN-Endbild abweichend.")
         return elapsed, out.getvalue()
 
     reports = [whole(backend)[1] for backend in backends]
@@ -121,11 +140,17 @@ def _measure(path, raw, inputs, expected, backends, label, *, graph=None):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--grafik", action="store_true", help="KOP, FUP und SFC statt ST")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--grafik", action="store_true", help="KOP, FUP und SFC statt ST")
+    group.add_argument("--retain", action="store_true", help="ST mit Warmstart und Checkpoint")
     args = parser.parse_args()
     engines = (None, RustScan(), RustScan(force=True))
-    with TemporaryDirectory() as folder:
-        for size in (("KOP", "FUP", "SFC") if args.grafik else (1, 21)):
-            for rounds in (4, 128):
-                run = graph_measure if args.grafik else measure
+    run, sizes = measure, (1, 21)
+    if args.grafik:
+        run, sizes = graph_measure, ("KOP", "FUP", "SFC")
+    elif args.retain:
+        run, sizes = retain_measure, (1, 64)
+    for size in sizes:
+        for rounds in (4, 128):
+            with TemporaryDirectory() as folder:
                 run(Path(folder) / "projekt.json", size, rounds, engines)

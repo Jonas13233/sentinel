@@ -1,7 +1,9 @@
-"""ST oder explizit gewählte Grafik zyklisch im Speicher ausführen. Kein Server, Bus oder RETAIN."""
+"""ST oder gewählte Grafik zyklisch im Speicher ausführen. Kein Server oder Bus."""
 
 import argparse
+from contextlib import contextmanager, nullcontext
 from hashlib import sha256
+import os
 from pathlib import Path
 import sys
 from typing import NamedTuple
@@ -10,6 +12,7 @@ from project_versions import read_regular_file
 from runtime import ScanError
 from sentinel.projects.profile_memory import MemoryInput, run_scans, schedule
 from sentinel.projects.project_store import MAX_FILE_BYTES, decode_project
+from sentinel.projects import retain_store as store
 from sentinel.services.console_output import write_line
 
 
@@ -25,15 +28,62 @@ class _Words(NamedTuple):
         return {a: int.from_bytes(replies[a], "little") for a in self.addresses}
 
 
-class _ProjectScan:
-    """Einzelbesitzer eines kalten Simulatorkerns, ohne DP-Plan oder Busadressen."""
+@contextmanager
+def _checkpoint(path, core, mode):
+    """Gleiche Sperre wie der Simulator, vom Abgleich bis über die Ausgabe."""
+    fd = store.lease_project(path, parents=False)
+    try:
+        yield _Checkpoint(path, core, mode, fd)
+    finally:
+        os.close(fd)
 
-    def __init__(self, core, digest, language):
+
+class _Checkpoint:
+    def __init__(self, path, core, mode, fd):
+        self.path = path
+        self.file = store.checkpoint_path(path)
+        self.fd = fd
+        self.mode = mode
+        self.raw = None
+        self.digest = None
+        self.values = core.retained_values()
+        if mode == "warm":
+            self.raw = read_regular_file(self.file, store.MAX_FILE_BYTES)
+            self.values = store.checkpoint_values(self.raw, core)
+            self.digest = sha256(self.raw).hexdigest()
+        elif os.path.lexists(self.file):
+            raise store.RetainError("Kaltstart bei vorhandenem Checkpoint gesperrt.")
+
+    def check_lease(self):
+        lock = self.path.with_name(self.path.name + ".retain.lock")
+        if not os.path.samestat(os.fstat(self.fd), lock.lstat()):
+            raise store.RetainError("Projektsperre ausgetauscht.")
+
+    def restore(self, core):
+        self.check_lease()
+        store.restore_checkpoint(self.path, core, expected=self.raw)
+        self.check_lease()
+
+    def save(self, core, preserved):
+        self.check_lease()
+        store.save_checkpoint(self.path, core)
+        raw = read_regular_file(self.file, store.MAX_FILE_BYTES)
+        if store.checkpoint_values(raw, core) != preserved:
+            raise store.RetainError("Gespeicherte RETAIN-Werte nicht bestätigt.")
+        self.check_lease()
+        return "RETAIN gespeichert · SHA-256 " + sha256(raw).hexdigest()
+
+
+class _ProjectScan:
+    """Einzelbesitzer eines Simulatorkerns, ohne DP-Plan oder Busadressen."""
+
+    def __init__(self, core, digest, language, *, retain=False):
         self.core = core
         self.digest = digest
         self.language = language
         self.plan = _Words(core.addresses)
-        self._matches = core.volatile_project_guard(language)
+        self._matches = core.project_guard(language, retain=retain)
+        self.preserved = core.retained_values() if retain else None
         self._count = 0
         self._sfc = core.sfc_plan() if language == "SFC" else None
         self.steps = [] if self._sfc is not None else None
@@ -45,9 +95,16 @@ class _ProjectScan:
     def current(self):
         if not self._matches(self.core) or self.core.addresses != self.plan.addresses:
             raise ScanError(f"{self.language}-Programm oder Kernwahl während des Laufs geändert.")
+        if self.preserved is not None:
+            actual = self.core.retained_values()
+            if actual.keys() != self.preserved.keys() or any(actual[k] is not v for k, v in self.preserved.items()):
+                raise ScanError("RETAIN-Abbild seit der Übernahme geändert.")
+
+    def _reset(self):
+        return self._matches(self.core, reset=True, preserved=self.preserved)
 
     def ready_at_zero(self):
-        return (self._matches(self.core, reset=True)
+        return (self._reset()
                 and self.core.confirms_start(self.plan.addresses) is True)
 
     def prepare(self):
@@ -88,7 +145,7 @@ class _ProjectScan:
         if not self._count:
             self.core.set_mode("RUN", expected_stop_generation=0)
             if (self.core.confirms_start(self.plan.addresses, running=True) is not True
-                    or not self._matches(self.core, reset=True)):
+                    or not self._reset()):
                 raise ScanError(f"{self.language}-Startbild nicht bestätigt.")
         outputs = self.core.scan(inputs.copy(), now_ns=now_ns)
         self._count += 1
@@ -99,6 +156,11 @@ class _ProjectScan:
             self._record_step(inputs, outputs)
         if self.confirms_round(inputs, outputs, scans=self._count, now_ns=now_ns) is not True:
             raise ScanError(f"{self.language}-Übernahme nicht bestätigt.")
+        if self.preserved is not None:
+            saved = self.core.retained_values()
+            if saved.keys() != self.preserved.keys() or any(type(v) is not bool for v in saved.values()):
+                raise ScanError("Ungültiges RETAIN-Abbild.")
+            self.preserved = saved
         return outputs
 
     def confirms_round(self, inputs, outputs, *, scans, now_ns):
@@ -111,31 +173,50 @@ class _ProjectScan:
 
     def stopped_at_zero(self, generation, *, inputs=None, scans=None):
         return (self.core.confirms_stop(self.plan.addresses, generation, inputs=inputs, scans=scans) is True
-                and self._matches(self.core, reset=True))
+                and self._reset())
 
 
-def session(path, reader, writer, backend=None, *, graph=None):
+def session(path, reader, writer, backend=None, *, graph=None, retain=None):
     if graph is not None and graph not in ("KOP", "FUP", "SFC"):
         raise ValueError("KOP, FUP oder SFC ausdrücklich auswählen.")
+    if retain is not None and (graph is not None or retain not in ("kalt", "warm")):
+        raise ValueError("RETAIN nur mit ST und ausdrücklicher Wahl kalt oder warm.")
     language = graph or "ST"
-    command = f"grafik-start {language}" if graph else "takt-start"
+    path = Path(path).absolute()
     raw = read_regular_file(path, MAX_FILE_BYTES)
     core = decode_project(raw)
     # Nicht erst nach einer nativen Bindungsprobe über Projektart und RETAIN entscheiden.
-    bound = core.volatile_project_guard(language, include_engine=False)
+    bound = core.project_guard(language, retain=bool(retain), include_engine=False)
+    with (_checkpoint(path, core, retain) if retain else nullcontext()) as checkpoint:
+        _run(path, raw, core, bound, language, reader, writer, backend, checkpoint)
+
+
+def _run(path, raw, core, bound, language, reader, writer, backend, checkpoint):
+    graph = language if language != "ST" else None
+    command = f"grafik-start {language}" if graph else "takt-start"
+    info = "kein RETAIN"
+    hashes = "SHA256"
+    if checkpoint:
+        command = f"retain-start {checkpoint.mode}"
+        info = f"RETAIN {checkpoint.mode} · nach Erstbild bei Fehler ggf. kein Checkpoint"
+        if checkpoint.digest:
+            info += f"\nCheckpoint SHA-256 {checkpoint.digest}"
+            hashes += " CHECKPOINT_SHA256"
     digest = sha256(raw).hexdigest()
     stations = " ".join(f"S{a}" for a in core.addresses)
     write_line(writer, f"STOP · {language}-Projekt SHA-256 {digest}\nStationen: {stations} · je zwei Eingangsbytes"
-               "\nNur Speicher · kein Bus · kein RETAIN"
-               f"\nNach Abgleich: {command} SHA256 TAKT_MS ANZAHL oder stop")
+               f"\nNur Speicher · kein Bus · {info}"
+               f"\nNach Abgleich: {command} {hashes} TAKT_MS ANZAHL oder stop")
     line = reader.readline(4096)
     if line == "stop\n":
         write_line(writer, f"STOP · kein {language}-Lauf gestartet.")
         return
     prefix = f"{command} {digest} "
+    if checkpoint and checkpoint.digest:
+        prefix += checkpoint.digest + " "
     if not line.startswith(prefix) or not line.endswith("\n"):
         raise ValueError(f"{language}-Start mit passender Datei-SHA-256 erforderlich.")
-    period, count = schedule(line[len(prefix):-1], command=command + " SHA256")
+    period, count = schedule(line[len(prefix):-1], command=command + " " + hashes)
 
     def check_file():
         if read_regular_file(path, MAX_FILE_BYTES) != raw:
@@ -150,21 +231,45 @@ def session(path, reader, writer, backend=None, *, graph=None):
             raise ValueError("Rust-SFC-Tabelle nicht verfügbar. Kein Ersatzlauf.")
     if not bound(core, reset=True):
         raise ValueError(f"{language}-Projekt während der Kernwahl geändert.")
-    scan = _ProjectScan(core, digest, language)
+    scan = _ProjectScan(core, digest, language, retain=bool(checkpoint))
+
+    def first():
+        check_file()
+        if checkpoint:
+            scan.current()
+            if not scan.ready_at_zero():
+                raise ScanError("Kein frischer RETAIN-Kern.")
+            checkpoint.restore(core)
+            scan.preserved = checkpoint.values
+            check_file()
+
+    def save():
+        check_file()
+        scan.current()
+        receipt = checkpoint.save(core, scan.preserved)
+        check_file()
+        return receipt
+
     channels = tuple((a, True) for a in scan.plan.addresses)
     run_scans(scan, reader, writer, period=period, count=count, current=scan.current,
-              prepare=scan.prepare, channels=channels, before_first=check_file, steps=scan.steps)
+              prepare=scan.prepare, channels=channels, before_first=first, steps=scan.steps,
+              after_stop=save if checkpoint else None)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("project", type=Path, metavar="PROJEKT")
-    parser.add_argument("--grafik", choices=("KOP", "FUP", "SFC"), action="append",
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--grafik", choices=("KOP", "FUP", "SFC"), action="append",
                         help="Dieses Originalformat statt ST ausführen, ohne Übersetzung")
+    mode.add_argument("--retain", choices=("kalt", "warm"), action="append",
+                      help="Nur für ST mit VAR RETAIN: ohne oder mit vorhandenem Checkpoint")
     parser.add_argument("--rust-scan", action="store_true", help="Optionale automatische Rust-Kernwahl")
     args = parser.parse_args(argv)
     if args.grafik and len(args.grafik) != 1:
         parser.error("--grafik genau einmal angeben.")
+    if args.retain and len(args.retain) != 1:
+        parser.error("--retain genau einmal angeben.")
     graph = args.grafik[0] if args.grafik else None
     try:
         reader = MemoryInput(sys.stdin)
@@ -172,12 +277,15 @@ def main(argv=None):
         if args.rust_scan:
             from sentinel.native.rust_scan import RustScan
             backend = RustScan()
-        session(args.project, reader, sys.stdout, backend, graph=graph)
+        session(args.project, reader, sys.stdout, backend, graph=graph,
+                retain=args.retain[0] if args.retain else None)
         return 0
     except (OSError, ValueError, RuntimeError, RecursionError, KeyboardInterrupt) as exc:
         detail = "Abbruch" if isinstance(exc, KeyboardInterrupt) else str(exc)
         try:
             safe = "".join(c if c.isprintable() else "?" for c in detail[:400])
+            if args.retain:
+                safe += " RETAIN-Dateistand vor erneutem Start prüfen."
             write_line(sys.stderr, f"{graph or 'ST'}-Lauf fehlgeschlagen: " + safe)
         except (OSError, ValueError):
             pass

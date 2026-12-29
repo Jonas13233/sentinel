@@ -187,7 +187,7 @@ def run(station, identity, reader, writer, backend, *, cycle=None):
 
 
 def run_scans(scan, reader, writer, *, period, count, current, prepare, channels,
-              before_first=None, steps=None):
+              before_first=None, steps=None, after_stop=None):
     """Ein privater Kern pro Lauf. Der Adapter prüft Ziel, Eingangsformat und Übernahmen."""
     plan = scan.plan
     timing = ScanTiming()
@@ -276,4 +276,11 @@ def run_scans(scan, reader, writer, *, period, count, current, prepare, channels
         raise ScanError("Abschlussbild des Speicherlaufs nicht bestätigt.")
     deadline.now()
     current()
+    if after_stop is not None and samples:
+        receipt = after_stop()
+        if scan.stopped_at_zero(0, inputs=last, scans=len(samples)) is not True:
+            raise ScanError("Abschlussbild nach Speicherung nicht bestätigt.")
+        deadline.now()
+        current()
+        report = receipt + "\n" + report
     write_line(writer, report)

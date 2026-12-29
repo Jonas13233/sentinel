@@ -1678,7 +1678,10 @@ class Runtime:
         return self.volatile_project_guard("ST", include_engine=include_engine)
 
     def volatile_project_guard(self, language, *, include_engine=True):
-        """Bindet einen privaten Lauf ohne RETAIN an Programm und Startwerte.
+        return self.project_guard(language, include_engine=include_engine, retain=False)
+
+    def project_guard(self, language, *, retain, include_engine=True):
+        """Bindet einen privaten Lauf an Programm, Speicherart und Startwerte.
 
         Der Besitzer prüft RUN/STOP, Prozessabbild und Zähler getrennt.
         Die Anfangswerte sind BOOL oder unveränderliche Bausteinzustände.
@@ -1686,8 +1689,11 @@ class Runtime:
         graph = self._graph
         if self._profile_widths is not None or language != ("ST" if graph is None else graph[0]):
             raise ValueError("Projekt passt nicht zur gewählten Sprache.")
-        if self._retained_names:
+        names = self._retained_names
+        if names and not retain:
             raise ValueError("RETAIN im flüchtigen ST-Lauf nicht zulässig.")
+        if retain and (language != "ST" or not names):
+            raise ValueError("RETAIN-Lauf benötigt ein ST-Projekt mit VAR RETAIN.")
         if self.confirms_start(self._addresses) is not True or self._locals is not self._local_initial:
             raise ValueError("Kein frischer Projektkern in STOP.")
         program, instructions, symbols = self._program, self._instructions, self._symbols
@@ -1696,9 +1702,17 @@ class Runtime:
         values = None if initial is None else initial.copy()
         cursor = (instructions.initial, None) if language == "SFC" else None
 
-        def matches(core, *, reset=False):
+        def matches(core, *, reset=False, preserved=None):
             if reset:
-                if self._locals is not initial or self._sfc_cursor != cursor:
+                if self._sfc_cursor != cursor:
+                    return False
+                if preserved is None:
+                    if self._locals is not initial:
+                        return False
+                elif (not names or type(preserved) is not dict or preserved.keys() != set(names)
+                      or any(type(v) is not bool for v in preserved.values())
+                      or type(self._locals) is not dict or self._locals.keys() != values.keys()
+                      or any(self._locals[k] is not preserved.get(k, v) for k, v in values.items())):
                     return False
                 if cursor is not None and (type(self._sfc_cursor) is not tuple or type(self._sfc_cursor[0]) is not int):
                     return False
@@ -1709,7 +1723,7 @@ class Runtime:
                     and self._program is program and self._instructions is instructions
                     and self._symbols is symbols and self._definitions is definitions
                     and (not include_engine or self._native_scan is native) and self._local_initial is initial
-                    and not self._retained_names and self._graph is graph and self._profile_widths is None)
+                    and self._retained_names is names and self._graph is graph and self._profile_widths is None)
 
         return matches
 

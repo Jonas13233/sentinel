@@ -38,7 +38,40 @@ class RetainError(ValueError):
     """Checkpoint konnte nicht sicher gelesen, verbraucht oder gespeichert werden."""
 
 
-def _sidecar(project_path):
+class LockCreationDenied(RetainError):
+    pass
+
+
+def lease_project(path, *, parents=True):
+    # Keep the directory entry across restarts: unlinking a locked inode lets
+    # another process lock its replacement. Hold the descriptor until close.
+    lock_path = path.with_name(path.name + ".retain.lock")
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = None
+    try:
+        try:
+            fd = os.open(lock_path, flags)
+        except FileNotFoundError:
+            try:
+                lock_path.mkdir(mode=0o700, parents=parents)
+            except FileExistsError:
+                pass  # Another start created the entry; it still has to be locked.
+            except OSError as exc:
+                if exc.errno in (errno.EROFS, errno.EACCES):
+                    raise LockCreationDenied(f"Projektsperre konnte nicht angelegt werden: {exc}") from exc
+                raise
+            fd = os.open(lock_path, flags)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        if fd is not None:
+            os.close(fd)
+        if isinstance(exc, BlockingIOError):
+            raise RetainError("Für diese Projektdatei läuft bereits ein Simulator.") from exc
+        raise RetainError(f"Projektsperre konnte nicht geöffnet werden: {exc}") from exc
+    return fd
+
+
+def checkpoint_path(project_path):
     return project_path.with_name(project_path.name + ".retain.json")
 
 
@@ -66,7 +99,7 @@ def _unique_object(pairs):
     return result
 
 
-def _decode(raw, runtime):
+def checkpoint_values(raw, runtime):
     if len(raw) > MAX_FILE_BYTES:
         raise RetainError("Datei überschreitet 64 KiB.")
     try:
@@ -122,7 +155,7 @@ def _check_unchanged(directory, name, mark):
         raise RetainError("Datei wurde während des Ladens ausgetauscht oder verändert.")
 
 
-def _restore(directory, path, entry, runtime):
+def _restore(directory, path, entry, runtime, expected):
     name = path.name
     if not stat.S_ISREG(entry.st_mode):
         raise RetainError("Nur reguläre Dateien ohne Symlink sind erlaubt.")
@@ -141,26 +174,39 @@ def _restore(directory, path, entry, runtime):
         if mark.st_size > MAX_FILE_BYTES:
             raise RetainError("Datei überschreitet 64 KiB.")
         raw = file.read(MAX_FILE_BYTES + 1)
-        values = _decode(raw, runtime)
+        if expected is not _ANY and raw != expected:
+            raise RetainError("Checkpoint seit der Freigabe geändert.")
+        values = checkpoint_values(raw, runtime)
         _check_unchanged(directory, name, mark)
-        runtime.restore_retained(values)
+        runtime.restore_retained(values.copy())
+        _check_unchanged(directory, name, mark)
+        actual = runtime.retained_values()
+        if actual.keys() != values.keys() or any(actual[k] is not v for k, v in values.items()):
+            raise RetainError("RETAIN-Übernahme nicht bestätigt.")
         _consume(directory, path, mark, raw)
 
 
-def restore_checkpoint(project_path: Path | None, runtime: Runtime) -> None:
-    """Restauriert in STOP; prüft bei fehlendem Checkpoint die RETAIN-Speicherbarkeit."""
+_ANY = object()
+
+
+def restore_checkpoint(project_path: Path | None, runtime: Runtime, *, expected=_ANY) -> None:
+    """In STOP laden. Optional exakte Bytes oder mit None einen Kaltstart verlangen."""
     if project_path is None:
         return
-    path = _sidecar(project_path)
+    path = checkpoint_path(project_path)
     context = hint = ""
     try:
-        with _directory(path.parent, missing_ok=True) as directory:
+        with _directory(path.parent, missing_ok=expected is _ANY) as directory:
             if directory is None:
                 return
             entry = _entry(directory, path.name)
             if entry is not None:
+                if expected is None:
+                    raise RetainError("Kaltstart bei vorhandenem Checkpoint gesperrt.")
                 hint = " Für einen gewollten Kaltstart vorhandene Datei manuell umbenennen."
-                _restore(directory, path, entry, runtime)
+                _restore(directory, path, entry, runtime, expected)
+            elif expected is not _ANY and expected is not None:
+                raise RetainError("Checkpoint für Warmstart fehlt.")
             elif runtime.retained_values():
                 context = "Speicherprobe fehlgeschlagen: "
                 _probe_save(directory)
@@ -265,7 +311,7 @@ def save_checkpoint(project_path: Path | None, runtime: Runtime) -> None:
     """Speichert ausschließlich markierte Werte, ohne vorhandene Dateien zu ersetzen."""
     if project_path is None:
         return
-    path = _sidecar(project_path)
+    path = checkpoint_path(project_path)
     try:
         values = runtime.retained_values()
         with _directory(path.parent, missing_ok=not values) as directory:

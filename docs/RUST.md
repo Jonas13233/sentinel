@@ -617,9 +617,10 @@ weder Weckgenauigkeit noch Pi-, Bus- oder Echtzeitleistung.
 `project_store.decode_project()`. Die native Auswahl im STOP und alle
 ST-Auswerter bleiben dieselben wie im Simulator. Die Dateien, Eingabeprüfung
 und absoluten Termine liegen bei dem Python-Prozess, der den einzigen
-Leser und die RUN/STOP-Entscheidung besitzt. `Runtime.volatile_st_guard()`
+Leser und die RUN/STOP-Entscheidung besitzt. `Runtime.project_guard()`
 bindet das geladene Programm, die gewählte Auswertung und die Startwerte
-ohne RETAIN. Kein neuer nativer ABI-Einstieg. [Bedienung](../README.md#st-projekt-zyklisch-ohne-browser-ausführen).
+an die gewählte Speicherart. Kein neuer nativer ABI-Einstieg.
+[Bedienung](../README.md#st-projekt-zyklisch-ohne-browser-ausführen).
 
 ```sh
 MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B -m benchmarks.bench_st_cycle
@@ -647,11 +648,45 @@ Auto wählte hier immer Rust. Die einzelnen Scans waren schneller,
 aber bei nur vier Scans dauerte die komplette Sitzung mit Rust länger.
 Die Zahlen beschreiben lokale Rechenzeiten, keine Pi- oder Echtzeitleistung.
 
+### ST-Warmstart mit RETAIN
+
+[Bedienung und Grenzen](../README.md#st-mit-retain-kalt-oder-warm-starten).
+Die ST-Auswertung nutzt dieselben optionalen Rust-Kerne wie der Simulator.
+Der Aufrufer prüft vor dem ersten RUN das freigegebene Abbild, zwischen
+Übernahmen die gehaltenen BOOL-Werte und nach STOP den Erhalt ausschließlich
+der markierten Felder. Python bleibt Eigentümer von Zeitfenster, Projektsperre
+und Dateizugriff. So gibt es nur einen Checkpoint- und Recoverypfad in
+`sentinel/projects/retain_store.py`; keine Dateioperation im nativen Scan.
+
+```sh
+MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B -m benchmarks.bench_st_cycle --retain
+```
+
+[Gleiche Messmethode](#direkter-st-speicherlauf) mit einem oder 64
+remanenten Setz-/Rücksetzmerkern, S5.I0 setzt und S5.I1 löscht. Alle
+starten und enden gesetzt. IW 0, 2, 0, 1 wiederholt ergibt QW 1, 0, 0, 1.
+Je Lauf derselbe gespeicherte Startinhalt. Einzelmessung: vollständiger
+`Runtime.scan()` mit Datenübergabe ab entsprechendem Anfangszustand.
+Ganze Sitzung: Warmstart samt Dateiprüfung, Sperre, Verbrauch, Scans,
+STOP, Speicherung mit Synchronisation, Rücklesen und Textbericht.
+Temporäres lokales Verzeichnis, keine reale Taktwartezeit, µs auf x86-64.
+
+| Merker | Scans | Scan Python / Auto / Rust | Lauf Python / Auto / Rust |
+|---|---:|---:|---:|
+| 1 | 4 | 4,79 / 4,82 / 6,88 | 599,34 / 599,84 / 639,98 |
+| 1 | 128 | 2,66 / 2,66 / 3,74 | 4136,47 / 4143,44 / 4521,47 |
+| 64 | 4 | 62,31 / 11,62 / 11,37 | 2097,91 / 1825,74 / 1801,74 |
+| 64 | 128 | 54,93 / 7,11 / 7,10 | 15219,93 / 8999,81 / 8972,02 |
+
+Bei einem Merker blieb Auto bei Python, erzwungenes Rust war langsamer.
+Bei 64 Merkern wählte Auto Rust; mit 128 Scans war die ganze Sitzung
+rund 41 % kürzer. Keine Aussage über Pi, SD-Karten, Bus oder Echtzeit.
+
 ### Direkter Grafikspeicherlauf
 
 Für [KOP, FUP und SFC](../README.md#kop-fup-und-sfc-ohne-browser-ausführen)
 gilt die gleiche Aufgabenteilung wie beim direkten ST-Lauf.
-`Runtime.volatile_project_guard()` bindet die gewählte Sprache, den
+`Runtime.project_guard()` bindet die gewählte Sprache, den
 Originalgraphen und den kompilierten Plan. KOP und FUP nutzen den
 bestehenden nativen Stromflusskern oberhalb der jeweiligen Schwelle.
 Mit `--rust-scan` erzeugt Rust für SFC **im STOP** die Schritttabelle.
