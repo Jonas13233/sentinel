@@ -1592,7 +1592,9 @@ installiertes Projekt und kein Startbefehl.
 [Projektkonsole in STOP](docs/KANALZUORDNUNG.md#lokalen-ram-stand-vergleichen).
 Sie übernimmt die gespeicherte Zuordnung erst nach erneuter Prüfung und
 Einmalbestätigung. Originaldatei und übersetztes Runner-Ziel lassen sich
-getrennt vergleichen. Mit `exportieren STAND ORDNER` lässt sich das erneut
+getrennt vergleichen. [`dp-vergleichen PFAD`](docs/KANALZUORDNUNG.md#ram-ziel-mit-einer-lokalen-dp-meldung-vergleichen)
+prüft Stationsfolge und V1-Zielprüfsumme gegen eine lokale Runner-Meldung.
+Auch ein inaktiver Abschluss kann passen. Mit `exportieren STAND ORDNER` lässt sich das erneut
 geprüfte [V1-Ziel als neue Datei ablegen](docs/KANALZUORDNUNG.md#v1-datei-aus-dem-ram-exportieren).
 Den Export mit `dp_runner.py DATEI --check-target --expected-target-sha256 HASH`
 [offline prüfen](docs/KANALZUORDNUNG.md#exportiertes-ziel-offline-prüfen).

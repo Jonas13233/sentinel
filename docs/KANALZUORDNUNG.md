@@ -175,8 +175,9 @@ die Mehrstationssperre kontrollieren. Zum Standvergleich dieselbe Datei verwende
 
 Die **Projektkonsole** läuft unabhängig vom Browser im lokalen Terminal.
 Sie lädt keinen früheren Stand, öffnet keinen Bus und hat keinen RUN-Befehl.
-Sie ist weder der HTTPS-Prüfstand noch ein Zugriff auf die DP-CLI oder
-deren Statusdatei. Eine Übernahme ändert **nur diesen Prozess**.
+Sie steuert weder den HTTPS-Prüfstand noch die DP-CLI. Eine Übernahme
+ändert **nur diesen Prozess**. Allein `dp-vergleichen PFAD` liest ausdrücklich
+eine lokale DP-Meldung zum Vergleich.
 
 1. Im Projektordner `python3 -B runner_service.py` ausführen. Voraussetzung:
    Linux mit vertrauenswürdigem procfs, eigene lokale Konsole und geschützter
@@ -219,6 +220,35 @@ abgebrochener oder zu langer Eingabe oder einem Ein-/Ausgabefehler der
 Konsole die Sitzung neu starten und erneut prüfen. Eine ausgebliebene
 Bestätigung ist kein Beleg für eine erfolgreiche Übernahme. `stop`
 bezieht sich nur auf diese Konsole und stoppt **keinen** anderen Prozess.
+
+## RAM-Ziel mit einer lokalen DP-Meldung vergleichen
+
+Nach der [Übernahme](#lokalen-ram-stand-vergleichen) in derselben STOP-Konsole
+zum Beispiel `dp-vergleichen Statuskopie.json` eingeben. Den Pfad zur bereits
+vorliegenden lokalen [Runner-Meldung](PROFIBUS.md#lokale-runner-meldung-lesen)
+auch bei Leerzeichen ohne Anführungszeichen angeben. Kein Browser, Server
+oder Export erforderlich. Der Befehl verwirft auch bei Fehler eine offene
+Übernahmebestätigung, ändert aber den installierten Stand nicht.
+
+Die Konsole übersetzt die übernommene Zuordnung **aus dem RAM** erneut und
+prüft das Ergebnis bytegenau gegen das gehaltene V1-Ziel. Erst danach liest
+sie die Meldung einmal. Für das [Beispiel mit S5 und S9](#v1-ziel-mit-der-dp-meldung-vergleichen)
+müssen **Stationsfolge** und **Zielprüfsumme** jeweils **gleich** sein.
+Selbst beim passenden Hash ergibt die Folge 9, 5 **V1-Ziel: abweichend**.
+Die Prüfsumme der Zuordnungsdatei ist nicht die Zielprüfsumme.
+
+Die UTC-Zeit und das aufgerundete Alter beziehen sich auf den Zeitstempel
+in der Meldung, nicht auf den Kopierzeitpunkt. Nur reguläre UTF-8-JSON-Dateien
+bis 65 536 Byte, kein Symlink am Endpunkt. Bei fehlendem `target_sha256`,
+ungültigen Daten, Zeitstempel in der Zukunft oder Alter ab 3000 ms beim Lesen
+ist der Vergleich **nicht bestätigt**. Eine alte Kopie bleibt alt. Die
+Terminalausgabe aktualisiert sich nicht und belegt keinen späteren Zustand.
+
+**STOP** bezeichnet nur die Konsole. Die Angabe zu freigegebenen Sollausgängen
+gibt getrennt das Feld `active` zur Meldezeit wieder. Das Ziel kann auch im
+Nullbetrieb oder nach Abschluss passen. Weder RUN noch sichere Abschaltung,
+physische Rückmeldung oder Herkunft sind damit nachgewiesen. Nur geschützte
+lokale Dateien verwenden: Die Meldung ist nicht authentifiziert.
 
 ## Stand mit dem ST-Original vergleichen
 
@@ -402,5 +432,5 @@ gestartet werden. Es gibt keine automatische Verbindung zum Prüfstand mit
 Master 0 und keine Aussage über zulässige reale Ausgänge.
 
 Offline-Tests: `node --test tests/web/runner-map.test.cjs tests/web/runner-map-panel.test.cjs`
-und `python3 -B -m unittest tests.services.test_engineering tests.projects.test_runner_preview tests.projects.test_runner_original tests.projects.test_runner_service tests.services.test_runner_preview_service`
+und `python3 -B -m unittest tests.services.test_engineering tests.projects.test_runner_preview tests.projects.test_runner_original tests.projects.test_runner_service tests.services.test_runner_preview_service tests.profibus.test_hardware_report`
 (Asset-Auslieferung und Prüfanfragen im Speicher ohne Listener).

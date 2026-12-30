@@ -1,5 +1,6 @@
 """Lokale Bedienkonsole für einen flüchtigen, getrennten DP-Projektstand in STOP."""
 
+from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path
@@ -10,6 +11,7 @@ from typing import NamedTuple
 
 from sentinel.services.console_output import write_line as _write
 from sentinel.projects.project_store import canonical_json
+from sentinel.profibus.hardware_report import read_hardware_report
 from project_versions import ExportUnconfirmed, _export_new, read_regular_file
 from runner_preview import MAX_MAP_BYTES, compare_original, format_report, preview
 
@@ -100,16 +102,21 @@ class Station:
         return job
 
 
-def _export_target(station, arg):
-    installation, _, directory = arg.partition(" ")
-    job = station.select(installation)
-    if not directory or directory != directory.strip() or not directory.isprintable():
-        raise ValueError("Zielordner ohne führende oder abschließende Leerzeichen angeben.")
+def _checked_report(job):
     # Die übernommene Quelle, nicht eine später geänderte Datei, erneut
     # übersetzen. preview prüft mit dem V1-Decoder auch die Befehlsfolge.
     report = preview(job.source)
     if canonical_json(report["target"]) != job.target:
         raise ValueError("V1-Ziel passt nicht zur übernommenen Zuordnung. Erneut prüfen.")
+    return report
+
+
+def _export_target(station, arg):
+    installation, _, directory = arg.partition(" ")
+    job = station.select(installation)
+    if not directory or directory != directory.strip() or not directory.isprintable():
+        raise ValueError("Zielordner ohne führende oder abschließende Leerzeichen angeben.")
+    report = _checked_report(job)
     result = _status(job) + "\n" + format_report(report)
     try:
         _export_new(Path(directory), _FILENAME, job.target)
@@ -124,6 +131,32 @@ def _status(job):
     return (f"STOP · RAM-Stand {job.installation}\n"
             f"Zuordnungsdatei SHA-256: {hashlib.sha256(job.source).hexdigest()}\n"
             f"Runner-Ziel SHA-256: {hashlib.sha256(job.target).hexdigest()}")
+
+
+def _compare_dp(job, path):
+    if not job:
+        raise ValueError("Noch kein Projekt im RAM.")
+    if not path or path != path.strip() or not path.isprintable():
+        raise ValueError("dp-vergleichen PFAD zur lokalen Runner-Meldung")
+    target = _checked_report(job)["target"]
+    expected = hashlib.sha256(job.target).hexdigest()
+    status = _status(job)
+    # Erst nach der Übersetzung lesen. Keine Meldung oder Freigabe zwischenspeichern.
+    report = read_hardware_report(Path(path))
+    if "target_sha256" not in report:
+        raise ValueError("Kein aktueller V1-Zielstand gemeldet. Vergleich nicht bestätigt.")
+    stamp = datetime.fromtimestamp(report["timestamp"], timezone.utc).isoformat(timespec="milliseconds")
+    ordered = [row["address"] for row in report["stations"]] == target["addresses"]
+    digest = report["target_sha256"] == expected
+    return "\n".join((
+        status,
+        f"DP-Meldung (UTC): {stamp.removesuffix('+00:00')}Z · Alter beim Lesen: {report['age_ms']} ms",
+        "Sollausgänge laut Meldung freigegeben: " + ("ja" if report["active"] else "nein"),
+        "Stationsfolge: " + ("gleich" if ordered else "abweichend"),
+        "Zielprüfsumme: " + ("gleich" if digest else "abweichend"),
+        "V1-Ziel: " + ("gleich" if ordered and digest else "abweichend"),
+        "Momentaufnahme · kein RUN- oder Abschaltnachweis, keine Gerätefreigabe.",
+    ))
 
 
 def _comparison(source, target):
@@ -150,6 +183,8 @@ def _command(station, line):
                 f'Nur nach Abgleich in den RAM übernehmen: uebernehmen {proposal["confirmation"]}')
     if command == "vergleichen" and arg:
         return _comparison(*station.compare(Path(arg)))
+    if command == "dp-vergleichen":
+        return _compare_dp(station.installed, arg)
     if command == "original-vergleichen":
         job = station.installed
         if not job:
@@ -179,7 +214,7 @@ def serve(reader, writer):
     exit_code = 0
     print("DP-Projektkonsole · STOP · Flüchtiger RAM-Stand, kein Bus, kein Start.\n"
           "pruefen PFAD | uebernehmen CODE | vergleichen PFAD | stand | stop | ende\n"
-          "original-vergleichen PROJEKT SOLL_SHA256 FESTPLAN LINKS\n"
+          "original-vergleichen PROJEKT SOLL_SHA256 FESTPLAN LINKS | dp-vergleichen PFAD\n"
           f"exportieren STAND ORDNER · nur neue {_FILENAME}, bei fehlender Bestätigung Ziel prüfen.",
           file=writer, flush=True)
     while True:

@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 import dp_runner
 from runner_preview import preview
-from runner_service import Station
+from runner_service import Station, _command
 from sentinel.native import rust_scan
 import server
 from runtime import Runtime
@@ -198,6 +198,32 @@ class HardwareReportTests(unittest.TestCase):
         self.assertEqual(len(hashes), 5)
         with self.assertRaisesRegex(ValueError, "Unicode"):
             dp_runner.decode_project(encode(dict(target, program="(*\ud800*)S5.Q0 := TRUE;")))
+
+    def test_stop_console_compares_actual_final_reports_not_the_map_file(self):
+        source = self.path.with_name("Entwurf.json")
+        source.write_bytes((Path(__file__).resolve().parents[2] / "examples/et200l-runner.map.json").read_bytes())
+        console = Station()
+        job = console.install(console.prepare(source)["confirmation"])
+        target = json.loads(job.target)
+        source.unlink()
+        for change, order, digest in (
+            ({}, "gleich", "gleich"),
+            (dict(program="S9.Q5 := NOT S9.I3;\n"), "gleich", "abweichend"),
+            (dict(addresses=[9, 5]), "abweichend", "abweichend"),
+        ):
+            with self.subTest(change=change):
+                self.drive_target(dict(target, **change))
+                before = self.path.read_bytes()
+                with patch("sentinel.profibus.hardware_report.time.time", return_value=NOW + 0.125):
+                    lines = _command(console, f"dp-vergleichen {self.path}").splitlines()
+                self.assertIn(f"STOP · RAM-Stand {job.installation}", lines)
+                self.assertIn("DP-Meldung (UTC): 1970-01-01T00:17:04.000Z · Alter beim Lesen: 125 ms", lines)
+                self.assertIn("Sollausgänge laut Meldung freigegeben: nein", lines)
+                self.assertIn(f"Stationsfolge: {order}", lines)
+                self.assertIn(f"Zielprüfsumme: {digest}", lines)
+                self.assertIn("V1-Ziel: " + ("abweichend" if change else "gleich"), lines)
+                self.assertEqual(self.path.read_bytes(), before)
+                self.assertIs(console.installed, job)
 
     def test_new_attempt_replaces_old_target_but_not_while_locked(self):
         target = dict(version=1, addresses=[5], program="S5.Q0 := S5.I0;")

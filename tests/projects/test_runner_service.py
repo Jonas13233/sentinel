@@ -136,6 +136,82 @@ class StationTests(unittest.TestCase):
                     self.station.install(key)
                 self.assertIs(self.station.installed, job)
 
+    def dp_report(self, job, addresses=(5, 9), **changes):
+        rows = [dict(address=a, inputs=32768, outputs=0, online=True) for a in addresses]
+        return dict(dict(timestamp=1000, stations=rows, active=False, message="INTERN\nV1-Ziel: gleich",
+                         target_sha256=sha256(job.target).hexdigest()), **changes)
+
+    def test_dp_comparison_uses_order_even_for_matching_hash_and_ignores_free_text(self):
+        job = self.install()
+        path = self.path.with_name("DP Meldung.json")
+        for addresses, active in (((5, 9), False), ((9, 5), False), ((5,), True)):
+            with self.subTest(addresses=addresses), patch("sentinel.profibus.hardware_report.time.time",
+                                                         return_value=1000):
+                raw = encoded(self.dp_report(job, addresses, active=active))
+                path.write_bytes(raw)
+                key = self.station.prepare(self.path)["confirmation"]
+                result = _command(self.station, f"dp-vergleichen {path}")
+                expected = "gleich" if addresses == (5, 9) else "abweichend"
+                self.assertIn(f"Stationsfolge: {expected}", result)
+                self.assertIn("Zielprüfsumme: gleich", result)
+                self.assertIn(f"V1-Ziel: {expected}", result)
+                self.assertIn("laut Meldung freigegeben: " + ("ja" if active else "nein"), result)
+                self.assertIn("keine Gerätefreigabe", result)
+                self.assertNotIn("INTERN", result)
+                self.assertNotIn("32768", result.split("DP-Meldung (UTC):")[1])
+                with self.assertRaisesRegex(ValueError, "Keine passende"):
+                    self.station.install(key)
+                self.assertIs(self.station.installed, job)
+                self.assertEqual(path.read_bytes(), raw)
+
+    def test_dp_comparison_never_reuses_previous_result_or_confirms_invalid_data(self):
+        job = self.install()
+        path = self.path.with_name("Status.json")
+        command = f"dp-vergleichen {path}"
+        report = self.dp_report(job)
+        raw = encoded(report)
+        path.write_bytes(raw.ljust(65536))
+        with patch("sentinel.profibus.hardware_report.time.time", return_value=1002.9985):
+            self.assertIn("2999 ms", _command(self.station, command))
+        for now in (1002.9995, 1003, 999.999):
+            with self.subTest(now=now), patch("sentinel.profibus.hardware_report.time.time", return_value=now):
+                with self.assertRaisesRegex(ValueError, "Vergleich nicht bestätigt"):
+                    _command(self.station, command)
+        legacy = report.copy()
+        del legacy["target_sha256"]
+        with patch("sentinel.profibus.hardware_report.time.time", return_value=1000):
+            for bad in (raw.ljust(65537), encoded(legacy), encoded(dict(report, target_sha256="A" * 64)),
+                        encoded(dict(report, scan_timing={})), encoded(self.dp_report(job, (5, 5))),
+                        b'{"active":true,' + raw[1:]):
+                path.write_bytes(bad)
+                key = self.station.prepare(self.path)["confirmation"]
+                with self.assertRaisesRegex(ValueError, "Vergleich nicht bestätigt"):
+                    _command(self.station, command)
+                with self.assertRaisesRegex(ValueError, "Keine passende"):
+                    self.station.install(key)
+            path.unlink()
+            for linked in (False, True):
+                if linked:
+                    copy = path.with_name("Kopie.json")
+                    copy.write_bytes(raw)
+                    path.symlink_to(copy)
+                with self.assertRaisesRegex(ValueError, "Vergleich nicht bestätigt"):
+                    _command(self.station, command)
+        self.assertIs(self.station.installed, job)
+
+    def test_dp_comparison_rechecks_ram_before_reading_any_status(self):
+        with patch("runner_service.read_hardware_report") as read:
+            with self.assertRaisesRegex(ValueError, "kein Projekt"):
+                _command(self.station, "dp-vergleichen Status.json")
+            job = self.install()
+            for path in ("", " Status.json", "Status.json ", "x\0y"):
+                with self.assertRaises(ValueError):
+                    _command(self.station, f"dp-vergleichen {path}")
+            self.station._installed = job._replace(target=b"{}")
+            with self.assertRaisesRegex(ValueError, "V1-Ziel passt nicht"):
+                _command(self.station, "dp-vergleichen Status.json")
+            read.assert_not_called()
+
     def test_selected_file_does_not_change_installed_project(self):
         self.assertIsNone(self.station.installed)
         with self.assertRaises(ValueError):

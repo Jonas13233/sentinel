@@ -2871,6 +2871,12 @@ Der [V1-Export](KANALZUORDNUNG.md#v1-datei-aus-dem-ram-exportieren) in
 in `project_versions._export_new`. Eine zweite Parser- oder Dateischnittstelle
 im Rust-Kern ist dafür nicht nötig. Beide Scanpfade lesen dasselbe V1-Ziel.
 
+Der [Vergleich mit der DP-Meldung](KANALZUORDNUNG.md#ram-ziel-mit-einer-lokalen-dp-meldung-vergleichen)
+prüft die RAM-Bytes wie der V1-Export. Für die einmalige Datei- und
+Altersprüfung nutzt die Konsole denselben Python-Leser wie der Simulator.
+So gelten dieselben Grenzen auch für fehlerhafte Stationsdaten und Zeitangaben,
+ohne einen zweiten Statusparser oder eine zusätzliche ABI im Scankern.
+
 Dieselbe Bindung prüft auch den [optionalen Sollwert](PROFIBUS.md#v1-ziel-vor-dem-start-prüfen).
 Laden, Port- und Statuspfad, Abbruchprüfung und der an die STOP-Generation
 gebundene RUN-Wechsel bleiben im Python-Aufrufer: Sie müssen schon vor
