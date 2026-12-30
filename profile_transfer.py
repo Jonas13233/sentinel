@@ -1,6 +1,7 @@
 """Lokale Übergabe von V2-, KOP- und FUP-Revisionen in STOP. Kein Hardware- oder Dienstmodus."""
 
 import argparse
+from contextlib import contextmanager
 from hashlib import sha256
 import os
 from pathlib import Path
@@ -86,8 +87,9 @@ def _send(fd, size):
                 raise RuntimeError("Ende des V2-Senders unklar. Sitzung beendet.") from None
 
 
-def send_file(path, limit, *, before_send=None):
-    """Separater lokaler Dateikanal. Ein optionaler Vorabtest liest mit pread."""
+@contextmanager
+def checked_source(path, limit, *, before_send=None):
+    """Quelle gegen Standardkanäle abgrenzen und optional ohne Versatz vorprüfen."""
     standard = [os.fstat(0), os.fstat(1)]
     if sys.stderr is not None:
         standard.append(os.fstat(2))
@@ -96,12 +98,19 @@ def send_file(path, limit, *, before_send=None):
             if not info.st_size or any(os.path.samestat(info, other) for other in standard):
                 kind = "Revisionsdatei" if before_send is None else "Projektdatei"
                 raise ValueError(f"Separate, nicht leere {kind} erforderlich.")
+            data = None
             if before_send is not None:
                 data = os.pread(fd, info.st_size + 1, 0)
                 if len(data) != info.st_size:
                     raise ValueError("Quelldatei nicht vollständig gelesen.")
                 before_send(data)
-            return _send(fd, info.st_size)
+            yield fd, info.st_size, data
+
+
+def send_file(path, limit, *, before_send=None):
+    """Separater lokaler Dateikanal. Ein optionaler Vorabtest liest mit pread."""
+    with checked_source(path, limit, before_send=before_send) as (fd, size, _):
+        return _send(fd, size)
 
 
 def receive(path, digest):

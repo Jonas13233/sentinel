@@ -1171,6 +1171,27 @@ Bestätigung über `st_cycle.run_bound()`. Der Vergleich bindet den letzten
 geprüften Dateistand, nicht dessen künftige Änderungen. Keine Datei- oder
 Senderoperation pro Scan. Keine Erweiterung des STOP-only-Revisionsdialogs.
 
+Für [getrennte Prozesse](../README.md#projekt-und-bedienung-über-getrennte-kanäle)
+prüft `--senden` zuerst die Quelle und wartet wie oben auf alle Bytes, EOF
+und den erfolgreichen Exit des Rust-Senders. Erst nach erneuter Projektprüfung
+sendet der Python-Adapter [project_pipe.py](../sentinel/projects/project_pipe.py)
+die Originalbytes über eine zweite, anonyme Pipe. Es folgen separat die
+vier Abschlussbytes `00 4f 4b 0a` und das Kanalende. Keine Pfade oder Befehle.
+Der Empfänger `--projekt-fd FD` erwartet die Länge seiner vorgeprüften
+Referenz (1–65.536 Byte), den Abschluss und EOF. Er prüft Bytegleichheit
+und baut den Kern aus den **empfangenen** Bytes auf. Vor der Übernahme
+liest er die Referenz erneut. Kein Rückgriff auf die Datei bei Kanalfehler.
+
+Die zweite Pipe nutzt je Richtung eine eigene nichtblockierende Öffnung
+über Linux-procfs und eine monotone Frist von unter fünf Sekunden, nicht
+eine gemeinsame Uhr für beide Prozesse. Die Frist gilt nicht für die
+lokale Dateiprüfung oder den STOP-Dialog. Python verwaltet die Deskriptoren
+der beiden CLIs und die Freigabe nach dem Rust-Prozessende; kein neuer
+Scan- oder Hardwarepfad. Die Markierung bestätigt weder die Identität
+noch den Exit des äußeren Senders. Ein Fehler nach ihrer Ausgabe kann
+die Übertragung nicht zurückrufen. Die Messungen unten enthalten diese
+zweite Pipe nicht.
+
 Beim [Taktbild nach der Übernahme](../README.md#taktbild-nach-der-übernahme)
 bindet der Empfänger die lokale Stationsausgabe für jeden Startdialog neu.
 Er verwendet denselben nicht blockierenden Schreibversuch und dieselben
@@ -1191,7 +1212,7 @@ Kein zusätzlicher ABI-Einstieg. Die folgenden Sitzungsmessungen gelten
 für Einzelläufe, nicht für den zweiten Kaltlauf.
 
 ```sh
-python3 -B -m unittest tests.projects.test_cycle_transfer tests.projects.test_profile_transfer
+python3 -B -m unittest tests.projects.test_cycle_transfer tests.projects.test_profile_transfer tests.projects.test_project_pipe
 MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B -m benchmarks.bench_st_cycle --kanal
 MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B -m benchmarks.bench_st_cycle --kanal --grafik
 ```

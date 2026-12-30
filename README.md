@@ -865,9 +865,48 @@ erneut vergleichen. Die Kennungen trennen Bedienhandlungen und ersetzen
 keine Anmeldung. Übertragungs-, Eingabe- und Ausgabefehler beenden die
 Sitzung. Ein normales `stop` vor RUN ist kein Ausführungsnachweis.
 Optional wählt `--rust-scan` den Auswertungskern wie im direkten Dateilauf;
-der Sender selbst ist immer erforderlich. Für die zusätzliche
+der Sender selbst ist für diesen Aufruf erforderlich. Für die zusätzliche
 [Taktprüfung](#scanfenster-von-originalprojekten) `--rust-takt` ergänzen.
 [Prüfungen und Messungen](docs/RUST.md#projektkanal-für-originalprojekte).
+
+### Projekt und Bedienung über getrennte Kanäle
+
+Ein unabhängiger Empfänger kann in STOP auf **ein** Einzelprojekt warten.
+Er startet selbst keinen Sender. Er braucht eine eigene geprüfte Referenzdatei
+und deren unabhängig festgehaltene SHA-256. Der sendende Prozess braucht
+den [Rust-Sender](docs/RUST.md#lokaler-v2-projektkanal), aber keine Bedienbefehle.
+Beispiel für Bash auf demselben Linux-Rechner, hier mit derselben Beispieldatei
+für beide Seiten. Auch getrennte, bytegleiche Kopien sind möglich:
+
+```bash
+soll=857939f2210edd94ef542c841c2e2ca7765c2c3a642aa74ab9ecbf76dcab1f36
+quelle=examples/zeitfreigabe.json
+referenz=examples/zeitfreigabe.json
+(
+  set -o pipefail
+  python3 -B cycle_transfer.py ST "$soll" "$quelle" --senden 4<&- </dev/null |
+    python3 -B cycle_transfer.py ST "$soll" "$referenz" --projekt-fd 3 --taktbild S5 3<&0 <&4 4<&-
+) 4<&0
+```
+
+Bash sichert die Bedienung auf FD 4 und gibt sie nur dem Empfänger als
+Standardeingabe zurück. FD 3 ist dort ausschließlich für Projektdaten.
+Beide Prozesse zusammen starten: Der Empfang wartet höchstens fünf Sekunden
+auf Daten und Kanalende. Keine benannten Pipes, Dateien oder Umleitung von
+Fehlermeldungen in den Projektkanal verwenden.
+
+Ab der STOP-Meldung wie oben: Angebot prüfen, `uebernehmen ANGEBOT`,
+`stand`, `vergleichen ID examples/zeitfreigabe.json`, mit dem neuen Code
+`ram-start ID CODE 100 4`. Erst nach **Speicher bereit** das Bild senden.
+Für eine manuelle [Stationsabfrage](#taktbild-nach-der-übernahme) stattdessen
+z. B. 1000 ms und 20 Bilder wählen. Bei Fehler einer Seite abbrechen,
+nicht starten und neu übertragen. `pipefail` meldet einen Fehler auch
+der Senderseite erst nach Ende der Pipeline.
+
+Nur ST, KOP, FUP oder SFC ohne RETAIN und ohne `--kanaele`. Laufoptionen
+wie `--zweiter-kaltlauf` nur rechts angeben. Kein Netzwerkdienst und kein
+Herkunftsnachweis: Beide Prozesse, Dateien und Pipe-Enden müssen unter
+eigener Kontrolle stehen. [Prüfgrenzen](docs/RUST.md#projektkanal-für-originalprojekte).
 
 ### Taktbild nach der Übernahme
 

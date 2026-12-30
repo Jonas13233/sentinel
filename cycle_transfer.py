@@ -9,9 +9,10 @@ from secrets import token_hex
 import shlex
 import sys
 
-from profile_transfer import send_file
+from profile_transfer import checked_source, send_file
 from project_versions import read_regular_file
 from sentinel.monitoring import cycle_snapshot
+from sentinel.projects import project_pipe
 from sentinel.projects.profile_memory import MemoryInput, schedule
 from sentinel.projects.project_store import MAX_FILE_BYTES, decode_project
 from sentinel.services.console_output import check_output, write_line
@@ -19,6 +20,11 @@ from st_cycle import run_bound
 
 
 _LANGUAGES = ("ST", "KOP", "FUP", "SFC")
+
+
+def _validate_target(language, expected):
+    if language not in _LANGUAGES or not re.fullmatch(r"[a-f0-9]{64}", expected):
+        raise ValueError("Sprache und Projekt-SHA-256 mit 64 kleinen Hexzeichen erforderlich.")
 
 
 def _checked(raw, language, expected):
@@ -77,15 +83,31 @@ def _rebuild_pair(received, expected, reference):
     return project
 
 
+def _single(path, language, expected, project_fd=None):
+    def verify_source(raw):
+        _checked(raw, language, expected)
+
+    if project_fd is None:
+        return send_file(path, MAX_FILE_BYTES, before_send=verify_source)
+
+    # Eigene lokale Referenz, kein Ersatzlesen bei einem Kanalfehler.
+    with checked_source(path, MAX_FILE_BYTES, before_send=verify_source) as (_, size, reference):
+        raw = project_pipe.receive(project_fd, size)
+    if raw != reference:
+        raise ValueError("Projektkanal weicht von der lokalen Referenz ab.")
+    return raw
+
+
 def session(path, language, expected, reader, writer, backend=None, *, channels=None, rust_io=False,
-            rust_clock=False, second=False, station=None):
+            rust_clock=False, second=False, station=None, project_fd=None):
     """Ein Angebot und ein flüchtiger Stand. Optional ein zweiter, getrennter Kaltlauf."""
     if type(second) is not bool:
         raise ValueError("Zweiten Kaltlauf ausdrücklich wählen.")
     if station is not None and channels is not None:
         raise ValueError("Taktbild nur für ein Einzelprojekt ohne --kanaele.")
-    if language not in _LANGUAGES or not re.fullmatch(r"[a-f0-9]{64}", expected):
-        raise ValueError("Sprache und Projekt-SHA-256 mit 64 kleinen Hexzeichen erforderlich.")
+    if project_fd is not None and channels is not None:
+        raise ValueError("Getrennter Projektkanal nur für ein Einzelprojekt.")
+    _validate_target(language, expected)
     check_output(writer)
     path = Path(path)
     if channels is not None:
@@ -102,11 +124,8 @@ def session(path, language, expected, reader, writer, backend=None, *, channels=
         if rust_io:
             raise ValueError("--rust-ea benötigt ein E/A-Paar.")
 
-        def verify_source(raw):
-            _checked(raw, language, expected)
-
         paths, hashes = (path,), (expected,)
-        files = (send_file(path, MAX_FILE_BYTES, before_send=verify_source),)
+        files = (_single(path, language, expected, project_fd),)
         core, bound = _checked(files[0], language, expected)
         project = None
         stations = " ".join(f"S{a}" for a in core.addresses)
@@ -252,6 +271,11 @@ def main(argv=None):
     parser.add_argument("language", choices=_LANGUAGES)
     parser.add_argument("expected", metavar="SHA256")
     parser.add_argument("project", type=Path, metavar="PROJEKT")
+    channel = parser.add_mutually_exclusive_group()
+    channel.add_argument("--senden", action="count", default=0,
+                         help="Nur ein geprüftes Einzelprojekt an eine anonyme Pipe auf stdout senden")
+    channel.add_argument("--projekt-fd", type=int, action="append", metavar="FD",
+                         help="Einzelprojekt auf eigener Pipe empfangen, PROJEKT als lokale Referenz prüfen")
     parser.add_argument("--rust-scan", action="store_true", help="Zusätzlich automatische Rust-Kernwahl")
     parser.add_argument("--kanaele", action="append", nargs=2, metavar=("KANAL_SHA256", "KANALDATEI"),
                         help="Zusammen mit dem V2-ST-Original als E/A-Paar empfangen")
@@ -263,6 +287,11 @@ def main(argv=None):
     parser.add_argument("--taktbild", action="append", metavar="STATION",
                         help="Ohne --kanaele: mit stand zwischen den Scans z. B. S5 beobachten")
     args = parser.parse_args(argv)
+    if args.senden and (args.senden != 1 or args.kanaele or args.rust_ea or args.rust_scan
+                        or args.rust_takt or args.zweiter_kaltlauf or args.taktbild):
+        parser.error("--senden nur einmal und ohne weitere Optionen verwenden.")
+    if args.projekt_fd and (len(args.projekt_fd) != 1 or args.kanaele or not 3 <= args.projekt_fd[0] <= 0x7fffffff):
+        parser.error("--projekt-fd nur einmal, ab 3 und ohne --kanaele verwenden.")
     if args.taktbild and (args.kanaele or len(args.taktbild) != 1):
         parser.error("--taktbild nur einmal und ohne --kanaele verwenden. Vorläufige Taktbilder verwerfen.")
     if args.zweiter_kaltlauf > 1:
@@ -274,6 +303,12 @@ def main(argv=None):
     if args.rust_ea and not args.kanaele:
         parser.error("--rust-ea benötigt --kanaele.")
     try:
+        if args.senden:
+            _validate_target(args.language, args.expected)
+            raw = _single(args.project, args.language, args.expected)
+            _checked(raw, args.language, args.expected)
+            project_pipe.send(raw)
+            return 0
         reader = MemoryInput(sys.stdin)
         backend = None
         if args.rust_scan:
@@ -282,7 +317,8 @@ def main(argv=None):
         session(args.project, args.language, args.expected, reader, sys.stdout, backend,
                 channels=args.kanaele[0] if args.kanaele else None, rust_io=args.rust_ea,
                 rust_clock=bool(args.rust_takt), second=bool(args.zweiter_kaltlauf),
-                station=args.taktbild[0] if args.taktbild else None)
+                station=args.taktbild[0] if args.taktbild else None,
+                project_fd=args.projekt_fd[0] if args.projekt_fd else None)
         return 0
     except (OSError, ValueError, RuntimeError, RecursionError, KeyboardInterrupt) as exc:
         reason = "Abbruch" if isinstance(exc, KeyboardInterrupt) else str(exc)
@@ -290,7 +326,8 @@ def main(argv=None):
             safe = "".join(c if c.isprintable() else "?" for c in reason[:400])
             if args.taktbild:
                 safe += " Vorläufige Taktbilder verwerfen."
-            write_line(sys.stderr, "RAM-Sitzung fehlgeschlagen: " + safe)
+            prefix = "Projektversand" if args.senden else "RAM-Sitzung"
+            write_line(sys.stderr, prefix + " fehlgeschlagen: " + safe)
         except (OSError, ValueError):
             pass
         return 1

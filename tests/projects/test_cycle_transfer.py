@@ -43,7 +43,7 @@ class CycleTransfer(unittest.TestCase):
             self.addCleanup(guard.stop)
             self.addCleanup(mock.assert_not_called)
 
-    def drive(self, commands, language="ST", *, backend=None, writer=None, hook=None, changes=()):
+    def drive(self, commands, language="ST", *, backend=None, writer=None, hook=None, changes=(), project_fd=None):
         feed = Feed(self.path, changes)
         feed.lines = iter(commands)
         self.out = writer if writer is not None else StringIO()
@@ -67,7 +67,8 @@ class CycleTransfer(unittest.TestCase):
         with (patch.object(ct, "token_hex", side_effect=list("ABCDE")),
               patch.object(ct, "decode_project", track),
               patch.object(memory, "monotonic_ns", lambda: feed.now)):
-            ct.session(self.path, language, sha256(self.path.read_bytes()).hexdigest(), feed, self.out, backend)
+            ct.session(self.path, language, sha256(self.path.read_bytes()).hexdigest(), feed, self.out, backend,
+                       project_fd=project_fd)
         self.assertEqual(len(cores), 2)
         self.assertIsNot(cores[0], cores[1])
         self.assertTrue(cores[0].confirms_start((5,)))
@@ -100,6 +101,48 @@ class CycleTransfer(unittest.TestCase):
             self.assertEqual(self.out.getvalue(), "")
         with patch.object(channel, "_SENDER", self.path.parent / "fehlt"), self.assertRaisesRegex(ValueError, "Rust"):
             self.drive([])
+
+    def test_receiver_keeps_source_and_start_checks_without_local_sender(self):
+        raw = self.path.read_bytes()
+        with (patch.object(ct, "send_file", side_effect=AssertionError),
+              patch.object(ct.project_pipe, "receive", return_value=raw) as receive):
+            report = self.drive([ACCEPT, self.compare, START, line(1)], project_fd=7)
+            receive.assert_called_once_with(7, len(raw))
+            self.assertTrue(report.endswith(END))
+            with self.assertRaisesRegex(ValueError, "RAM-Vergleich"):
+                self.drive([ACCEPT, START], project_fd=7)
+            with self.assertRaisesRegex(ValueError, "Quelle vor Übernahme"):
+                self.drive([ACCEPT], hook=lambda _: self.path.write_bytes(raw + b" "), project_fd=7)
+            self.assertNotIn("RAM-Stand", self.out.getvalue())
+            with self.assertRaisesRegex(ValueError, "Referenz"):
+                self.drive([], project_fd=7)
+            self.assertEqual(self.out.getvalue(), "")
+            receive.reset_mock()
+            with self.assertRaises(ValueError):
+                self.drive([], "KOP", project_fd=7)
+            receive.assert_not_called()
+
+    def test_sender_never_forwards_unconfirmed_data_or_reads_commands(self):
+        args = ["ST", sha256(self.path.read_bytes()).hexdigest(), str(self.path), "--senden"]
+        raw = self.path.read_bytes()
+        with (patch.object(ct, "MemoryInput", side_effect=AssertionError),
+              patch.object(ct.project_pipe, "send") as forward, redirect_stderr(StringIO())):
+            for data, code in ((raw, 1), (raw[:-1], 0), (b"x" + raw[1:], 0)):
+                with pipes.process(data, code):
+                    self.assertEqual(ct.main(args), 1)
+            forward.assert_not_called()
+            with pipes.process(raw):
+                self.assertEqual(ct.main(args), 0)
+            forward.assert_called_once_with(raw)
+
+    def test_separate_channel_cli_exclusions(self):
+        args = ["ST", "a" * 64, str(self.path)]
+        for options in ("--senden --senden", "--senden --projekt-fd 3", "--senden --rust-scan",
+                        "--senden --taktbild S5", "--senden --zweiter-kaltlauf", "--projekt-fd 2",
+                        "--projekt-fd 3 --projekt-fd 4", "--projekt-fd 3 --kanaele a b"):
+            with redirect_stderr(StringIO()), self.assertRaises(SystemExit) as caught:
+                ct.main(args + options.split())
+            self.assertEqual(caught.exception.code, 2)
 
     def test_path_or_core_changed_before_adoption(self):
         initial = self.path.read_bytes()
@@ -199,6 +242,48 @@ class CycleTransfer(unittest.TestCase):
         with self.assertRaises(ValueError):
             ct.session(self.path, "ST", sha256(raw).hexdigest(), StringIO(), StringIO())
 
+    def _run_until_stop(self, proc, value, expected):
+        read = pipes.Native().read_until
+        offer = read(proc, rb"uebernehmen ([a-f0-9]{16}) oder stop\n")
+        proc.stdin.write(f"uebernehmen {offer}\n".encode())
+        proc.stdin.flush()
+        identity = read(proc, rb"(?s)RAM-Stand ([a-f0-9]{16}).*PFAD .*stop\n")
+        proc.stdin.write(f"vergleichen {identity} {self.path}\n".encode())
+        proc.stdin.flush()
+        code = read(proc, rb"ram-start \S+ ([a-f0-9]{16}) TAKT_MS ANZAHL oder stop\n")
+        self.path.unlink()
+        data = f"ram-start {identity} {code} 100 4\n" + line(value) + "stop\n"
+        proc.stdin.write(data.encode())
+        proc.stdin.flush()
+        self.assertEqual(proc.wait(timeout=5), 0, proc.stderr.read())
+        report = proc.stdout.read().decode()
+        self.assertEqual(re.findall(r"berechnet=(\d+)", report), [str(expected[0])])
+        self.assertIn("Bediener-STOP", report)
+        self.assertTrue(report.endswith(END))
+
+    @unittest.skipUnless(channel._SENDER.is_file(), "Rust-Sender erforderlich")
+    def test_independent_receiver_and_sender_at_limit(self):
+        raw = V1.read_bytes().ljust(65536)
+        self.path.write_bytes(raw)
+        source = self.path.parent / "quelle.json"
+        source.write_bytes(raw)
+        args = [sys.executable, "-B", "cycle_transfer.py", "ST", sha256(raw).hexdigest()]
+        reader, writer = os.pipe()
+        with os.fdopen(reader, "rb") as project, os.fdopen(writer, "wb") as target, subprocess.Popen(
+                args + [str(self.path), "--projekt-fd", str(reader)], pass_fds=(reader,),
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+            try:
+                project.close()
+                sent = subprocess.run(args + [str(source), "--senden"], stdin=subprocess.DEVNULL,
+                                      stdout=target, stderr=subprocess.PIPE, timeout=8)
+                target.close()
+                self.assertEqual(sent.returncode, 0, sent.stderr)
+                source.unlink()
+                self._run_until_stop(proc, 1, [1])
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+
     @unittest.skipUnless(channel._SENDER.is_file(), "Rust-Sender erforderlich")
     def test_separate_cli_process_and_command_pipe(self):
         for language, source, value, expected in CASES:
@@ -208,23 +293,7 @@ class CycleTransfer(unittest.TestCase):
             with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE) as proc:
                 try:
-                    read = pipes.Native().read_until
-                    offer = read(proc, rb"uebernehmen ([a-f0-9]{16}) oder stop\n")
-                    proc.stdin.write(f"uebernehmen {offer}\n".encode())
-                    proc.stdin.flush()
-                    identity = read(proc, rb"(?s)RAM-Stand ([a-f0-9]{16}).*PFAD .*stop\n")
-                    proc.stdin.write(f"vergleichen {identity} {self.path}\n".encode())
-                    proc.stdin.flush()
-                    code = read(proc, rb"ram-start \S+ ([a-f0-9]{16}) TAKT_MS ANZAHL oder stop\n")
-                    self.path.unlink()
-                    data = f"ram-start {identity} {code} 100 4\n" + line(value) + "stop\n"
-                    proc.stdin.write(data.encode())
-                    proc.stdin.flush()
-                    self.assertEqual(proc.wait(timeout=5), 0, proc.stderr.read())
-                    report = proc.stdout.read().decode()
-                    self.assertEqual(re.findall(r"berechnet=(\d+)", report), [str(expected[0])])
-                    self.assertIn("Bediener-STOP", report)
-                    self.assertTrue(report.endswith(END))
+                    self._run_until_stop(proc, value, expected)
                 finally:
                     if proc.poll() is None:
                         proc.kill()
