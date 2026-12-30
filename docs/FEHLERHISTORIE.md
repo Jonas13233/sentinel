@@ -34,6 +34,10 @@ Ein bestätigter STOP mit derselben Historien-ID erhält die Historie. Wechselt
 dabei die Betriebsepoche, wird ein offener Abruf trotzdem abgebrochen. Auch
 beim Offline-Wechsel, beim Verlassen der Seite oder nach fünf Sekunden wird
 ein offener Abruf abgebrochen; verspätete Antworten werden nicht übernommen.
+Nach einer Offline-Meldung oder der Rückkehr zur Seite bleibt **Historie abrufen**
+gesperrt, bis ein danach gestarteter GET auf `/api/state` einen gültigen Stand
+bestätigt. Eine STOP-Antwort ersetzt diesen GET nicht. Die Liste wird nicht
+automatisch neu geladen.
 Bei derselben Historien-ID lehnt der Browser einen Rückschritt oder
 widersprüchliche Einträge im überlappenden Sequenzbereich ab.
 

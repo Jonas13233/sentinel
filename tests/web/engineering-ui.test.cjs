@@ -1210,6 +1210,81 @@ test("Signalaufzeichnung: Offline bricht offene Abrufe ab und verbindet sich ohn
   }
 });
 
+test("Verlauf nach Seitenwechsel: Abrufe abbrechen, Historie behalten, nur manuell ersetzen", async () => {
+  const f = await fixture(stateOf(), { trace: true, events: true });
+  const { $, window } = f;
+  await getTrace(f, traceData());
+  await getEvents(f, eventData());
+  const oldTrace = await beginTraceJSON(f, 5);
+  const oldEvents = await beginEventsJSON(f);
+  const checkHistory = (locked) => {
+    assert.equal($("trace-fetch").disabled, locked);
+    assert.equal($("events-fetch").disabled, locked);
+    assert.equal($("trace-result").hidden, false);
+    assert.equal($("trace-tick").options.length, 1);
+    assert.deepEqual(eventSequences(f), ["#1"]);
+    assert.equal(traceCalls(f).length, 2);
+    assert.equal(eventCalls(f).length, 2);
+  };
+  window.dispatchEvent(new Event("pagehide"));
+  assert.ok(oldTrace.request.signal.aborted, "Offener Trace beim Verlassen nicht abgebrochen");
+  assert.ok(oldEvents.request.signal.aborted);
+  checkHistory(true);
+  window.dispatchEvent(new Event("pageshow"));
+  checkHistory(true);
+  await f.poll(stateOf());
+  checkHistory(false);
+  oldTrace.body.resolve(traceData(5, [traceTick(1, 0), traceTick(2, 20)]));
+  oldEvents.body.resolve(eventData([changeEvent(1), changeEvent(2)]));
+  await flush();
+  checkHistory(false);
+  await getTrace(f, traceData(5, [traceTick(1, 0), traceTick(2, 40)]));
+  await getEvents(f, eventData([changeEvent(1), changeEvent(2, "STOP")]));
+  assert.equal($("trace-tick").options.length, 2);
+  assert.deepEqual(eventSequences(f), ["#2", "#1"]);
+});
+
+test("Verlauf nach Seitenwechsel: kein Freigeben durch alte Statusantworten", async (t) => {
+  for (const phase of ["vor pagehide", "zwischen pagehide und pageshow", "erneut verlassen"]) {
+    await t.test(phase, async () => {
+      const f = await fixture(stateOf(), { trace: true, events: true });
+      const { $, window } = f;
+      const hide = () => window.dispatchEvent(new Event("pagehide"));
+      const show = () => window.dispatchEvent(new Event("pageshow"));
+      await getTrace(f, traceData());
+      await getEvents(f, eventData());
+      const pending = deferred();
+      if (phase === "zwischen pagehide und pageshow") hide();
+      if (phase === "erneut verlassen") { hide(); show(); }
+      f.startStatePoll(pending.promise);
+      if (phase !== "zwischen pagehide und pageshow") hide();
+      show();
+      const changed = { ...BASE, program: "S5.Q0 := NOT Start;" };
+      pending.resolve(stateOf(changed, { mode: "RUN", runEpoch: RUN_EPOCH }));
+      await flush();
+      const locked = () => {
+        assert.equal($("events-fetch").disabled, true, "Alte Antwort gibt Fehlerhistorie frei");
+        assert.equal($("trace-fetch").disabled, true, "Alte Antwort gibt Trace frei");
+        assert.equal($("trace-result").hidden, true);
+        assert.equal($("events-list").hidden, true);
+      };
+      locked();
+      f.reply("mode", () => stateOf(changed, { runEpoch: NEXT_RUN_EPOCH }));
+      $("stop").click();
+      await flush();
+      assert.match($("feedback").textContent, /STOP bestätigt/);
+      locked();
+      await f.poll(new Error("Status fehlt"));
+      locked();
+      await f.poll(stateOf(changed, { runEpoch: NEXT_RUN_EPOCH }));
+      assert.equal($("trace-fetch").disabled, false);
+      assert.equal($("events-fetch").disabled, false);
+      assert.equal(traceCalls(f).length, 1);
+      assert.equal(eventCalls(f).length, 1);
+    });
+  }
+});
+
 test("Signalaufzeichnung: ein vor Offline gestarteter Zustands-GET gibt den Abruf nicht frei", async (t) => {
   for (const [name, project] of [
     ["gleiches Projekt", BASE],

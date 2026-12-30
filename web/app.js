@@ -80,7 +80,7 @@ let simulatorDraft = null;
 let simulatorAddressText;
 let sfcStatusShown = false;
 let simulatorOfflineEpoch = 0;
-let traceReadEpoch = 0;
+let historyReadCutoff = null;
 let scanConfirmation = null;
 let scanExpiryTimer = null;
 let activeScanEpoch;
@@ -1283,14 +1283,14 @@ function applyState(next, { discard = false, savedDraft = null, simulatorRead = 
   online = true;
   if (simulatorRead?.alarmVisibleAtStart && alarmPageVisible() && offlineEpoch === simulatorOfflineEpoch) alarmOnline = true;
   if (!discard) {
-    const eventsOnline = simulatorPageActive && offlineEpoch === simulatorOfflineEpoch;
-    // Even a late state response can invalidate history, but must not re-enable it after an offline signal.
-    syncEvents(eventsOnline, project, next.run_epoch, projectReplaced, stateEventProjects.get(next));
-    // Nach Offline darf nur ein danach begonnener GET den manuellen Abruf
-    // wieder freigeben. Ein Projektwechsel entwertet die Historie sofort.
-    if (simulatorRead && offlineEpoch === simulatorOfflineEpoch) traceReadEpoch = offlineEpoch;
-    syncTrace(offlineEpoch === simulatorOfflineEpoch && traceReadEpoch === simulatorOfflineEpoch,
-      project, previous, projectReplaced);
+    // Alte Antworten dürfen die Historie verwerfen, aber nicht wieder freigeben.
+    const active = simulatorPageActive && offlineEpoch === simulatorOfflineEpoch;
+    if (active && historyReadCutoff !== null && simulatorRead?.readId > historyReadCutoff) {
+      historyReadCutoff = null;
+    }
+    const historyOnline = active && historyReadCutoff === null;
+    syncEvents(historyOnline, project, next.run_epoch, projectReplaced, stateEventProjects.get(next));
+    syncTrace(historyOnline, project, previous, projectReplaced);
   }
   setText(byId("connection"), "Simulator verbunden");
   if (simulatorRead) confirmRecipeMonitor(simulatorRead, next);
@@ -2786,12 +2786,17 @@ window.addEventListener("pagehide", () => {
   simulatorPageActive = false;
   invalidateStationMonitor(true);
   syncEvents(false);
+  syncTrace(false);
   invalidateSimulatorPage();
 });
 window.addEventListener("pageshow", () => {
   const wasActive = simulatorPageActive;
   simulatorPageActive = true;
-  if (!wasActive) invalidateAlarmConfirmation();
+  if (!wasActive) {
+    // Auch ein während der Abwesenheit begonnener GET ist zu alt.
+    historyReadCutoff = simulatorReadCount;
+    invalidateAlarmConfirmation();
+  }
   showScanObservation();
 });
 window.addEventListener("offline", () => {
@@ -2799,6 +2804,7 @@ window.addEventListener("offline", () => {
   invalidateStationMonitor(true);
   // A later GET can still reach the local simulator regardless of browser online status.
   simulatorOfflineEpoch++;
+  historyReadCutoff = simulatorReadCount;
   alarmOnline = false;
   invalidateAlarmConfirmation();
   clearSimulatorConfirmation();

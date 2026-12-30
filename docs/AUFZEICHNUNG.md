@@ -35,7 +35,9 @@ Bei Stationswechsel oder erkanntem Projektwechsel wird ein offener Abruf abgebro
 
 Auch Verbindungsverlust bricht einen offenen Abruf ab. Eine bereits angezeigte Aufnahme bleibt als Historie lesbar, der Abruf ist bis zu einem bestätigten Simulatorstand gesperrt. Abbrüche werden gemeldet, nicht automatisch wiederholt; verspätete Antworten werden nicht angezeigt. HTTP-Fehler, ungültige oder widersprüchliche Daten und die eigene Abruffrist von **5 s** werden im Abschnitt gemeldet, ohne eine vorhandene Aufnahme zu überschreiben oder STOP zu sperren. Einen internen Recorderfehler weist der Abschnitt ausdrücklich aus, auch in der historischen Ansicht und ohne technische Fehlerdetails. Meldet der Server HTTP `503`, kennzeichnet die Ansicht die Aufzeichnung als wegen eines Recorderfehlers nicht verfügbar. Gewöhnliche `ERROR`-Einträge bei Scanfehlern oder Messlücken lösen für sich genommen keinen Recorderfehler-Hinweis aus.
 
-Nach dem **Offline-Ereignis des Browsers** bleibt **Aufzeichnung abrufen**
+Auch beim Verlassen der Seite (`pagehide`) bricht der Browser einen offenen
+Abruf ab. Nach der Rückkehr aus dem Zurück-/Vorwärts-Cache (`pageshow`)
+oder einem **Offline-Ereignis** bleibt **Aufzeichnung abrufen**
 gesperrt, bis ein danach gestarteter GET auf `/api/state` einen gültigen
 Stand liefert. Eine ältere Statusantwort darf die Historie bei einem
 erkannten Projektwechsel verwerfen, aber den Abruf nicht freigeben.
