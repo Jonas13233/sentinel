@@ -132,6 +132,59 @@ class RunnerOriginalTests(unittest.TestCase):
             self.export()
         self.assertEqual(list(self.directory.iterdir()), [])
 
+    def compare(self, raw, **kwargs):
+        return runner_preview.compare_original(
+            raw, self.project, self.expected_sha, self.plan, self.links, **kwargs)
+
+    def test_comparison_preserves_all_parts_not_just_compiled_target(self):
+        with patch("project_versions._export_new", side_effect=AssertionError("Kein Export")):
+            for change, expected in (
+                ("format", (True, True, True, True)),
+                ("space", (False, True, True, True)),
+                ("logic", (False, True, True, False)),
+                ("station-id", (True, False, False, True)),
+                ("unused-id", (True, False, True, True)),
+                ("station-order", (True, False, True, False)),
+                ("link-order", (True, True, False, True)),
+                ("output", (True, True, False, False)),
+            ):
+                with self.subTest(change=change):
+                    doc = json.loads(self.reference)
+                    stations = doc["plan"]["stations"]
+                    if change == "space":
+                        doc["project"]["program"] += " "
+                    elif change == "logic":
+                        doc["project"]["program"] = "Lampe := NOT Start;"
+                    elif change == "station-id":
+                        stations[1]["id"] = 42
+                        for link in doc["links"]:
+                            link["stationId"] = 42
+                    elif change == "unused-id":
+                        stations[0]["id"] = 42
+                    elif change == "station-order":
+                        stations.reverse()
+                    elif change == "link-order":
+                        doc["links"].reverse()
+                    elif change == "output":
+                        doc["links"][1]["bit"] = 15
+                    raw = json.dumps(doc, sort_keys=True).encode()
+                    self.assertEqual(self.compare(raw), expected)
+        self.assertEqual(list(self.directory.iterdir()), [])
+
+    def test_comparison_checks_both_maps_and_installed_target(self):
+        limit = runner_preview.MAX_MAP_BYTES
+        self.assertTrue(all(self.compare(self.reference.ljust(limit, b" "))))
+        for raw in (self.reference.ljust(limit + 1, b" "), self.reference.replace(b'"bit": 3', b'"bit": 3.0'),
+                    self.reference.replace(b'"master": 2', b'"master": 2, "master": 2')):
+            with self.assertRaises(ValueError):
+                self.compare(raw)
+        with self.assertRaisesRegex(ValueError, "V1-Ziel"):
+            self.compare(self.reference, installed_target=b"{}")
+        self.links.write_bytes(b"[]")
+        with self.assertRaisesRegex(ValueError, "Zuordnung.*fehlt"):
+            self.compare(self.reference)
+        self.assertEqual(list(self.directory.iterdir()), [])
+
     def test_refuses_directory_replaced_after_preview(self):
         original = self.root / "vorher"
         preview = runner_preview.preview

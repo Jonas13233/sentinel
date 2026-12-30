@@ -1578,6 +1578,11 @@ prüft auch die Sollausgänge bei Eingängen 0, installiert oder startet aber ni
 das V2-ST-Original gegen seinen Sollhash prüfen und zusammen mit Festplan
 und expliziter Kanalliste als neue `runner.map.json` ablegen. Kein Buszugriff.
 
+**Stand ohne erneuten Export prüfen:** [`--original-vergleichen`](docs/KANALZUORDNUNG.md#stand-mit-dem-st-original-vergleichen)
+vergleicht eine gespeicherte Zuordnung mit ST-Original, Festplan und Bindungen.
+In der STOP-Konsole prüft `original-vergleichen` stattdessen den übernommenen RAM-Stand.
+Gleicher V1-Zieltext allein genügt nicht.
+
 **Zieltext ohne Bus prüfen:** `python3 -B runner_preview.py < examples/et200l-runner.map.json`
 zeigt für den eingebetteten Stand `S9.Q5 := S9.I3;` und die Mehrstationssperre.
 Das ist ein [Prüfbericht](docs/KANALZUORDNUNG.md#zieltext-offline-prüfen), kein

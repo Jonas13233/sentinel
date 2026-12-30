@@ -1,9 +1,11 @@
 """Lokale Runner-Konsole: synthetische Projekte, keine Listener oder Geräte."""
 
+from hashlib import sha256
 import io
 import json
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -12,7 +14,7 @@ import unittest
 from unittest.mock import patch
 
 from runner_preview import MAX_MAP_BYTES, preview
-from runner_service import Station, main, serve
+from runner_service import Station, _command, main, serve
 from tests.projects.test_runner_preview import encoded, example
 
 
@@ -32,6 +34,107 @@ class StationTests(unittest.TestCase):
     def install(self):
         offer = self.station.prepare(self.path)
         return self.station.install(offer["confirmation"])
+
+    def original_files(self):
+        examples = Path(__file__).resolve().parents[2] / "examples"
+        paths = []
+        for name in ("symbolik.json", "et200l-runner.bus.json", "et200l-runner.links.json"):
+            path = self.path.with_name(f"Original mit Leerzeichen {name}")
+            path.write_bytes((examples / name).read_bytes())
+            paths.append(path)
+        return paths
+
+    def original_args(self, project, plan, links):
+        return ["original-vergleichen", str(project), sha256(project.read_bytes()).hexdigest(),
+                str(plan), str(links)]
+
+    def assert_original_comparison(self, job, args, differing=()):
+        lines = _command(self.station, shlex.join(args)).splitlines()
+        self.assertIn(f"STOP · RAM-Stand {job.installation}", lines)
+        for label in ("ST-Entwurf", "Festplan", "Bindungen", "Runner-Ziel", "Gesamtstand"):
+            status = "abweichend" if label in differing else "gleich"
+            self.assertEqual([line for line in lines if line.startswith(f"{label}:")],
+                             [f"{label}: {status}"])
+        self.assertIs(self.station.installed, job)
+
+    def test_original_compare_matches_ram_after_map_change_or_removal(self):
+        paths = self.original_files()
+        args = self.original_args(*paths)
+        job = self.install()
+        key = self.station.prepare(self.path)["confirmation"]
+        self.path.write_bytes(job.source.replace(b"Start;", b"NOT Start;"))
+        self.assert_original_comparison(job, args)
+        # Die frühere Angebotsdatei wieder gültig machen, damit nicht erst deren
+        # erneute Prüfung den alten Code ablehnt.
+        self.path.write_bytes(job.source)
+        with self.assertRaises(ValueError):
+            self.station.install(key)
+        self.path.unlink()
+        self.assert_original_comparison(job, args)
+        self.assertCountEqual(self.path.parent.iterdir(), paths)
+
+    def test_original_compare_distinguishes_components_even_with_equal_runner_target(self):
+        paths = self.original_files()
+        originals = [path.read_bytes() for path in paths]
+        job = self.install()
+        self.path.unlink()
+        for case, differing in (
+            ("station-id", ("Festplan", "Bindungen")),
+            ("plan-order", ("Festplan", "Runner-Ziel")),
+            ("binding-bit", ("Bindungen", "Runner-Ziel")),
+            ("logic", ("ST-Entwurf", "Runner-Ziel")),
+        ):
+            with self.subTest(case=case):
+                project, plan, links = map(json.loads, originals)
+                if case == "station-id":
+                    plan["stations"][1]["id"] = 42
+                    for link in links:
+                        link["stationId"] = 42
+                elif case == "plan-order":
+                    plan["stations"].reverse()
+                elif case == "binding-bit":
+                    links[0]["bit"] = 4
+                else:
+                    project["program"] = "Lampe := NOT Start;\n"
+                for path, doc in zip(paths, (project, plan, links)):
+                    path.write_bytes(encoded(doc))
+                self.assert_original_comparison(job, self.original_args(*paths),
+                                                (*differing, "Gesamtstand"))
+
+    def test_original_compare_rejections_discard_confirmation_without_replacing_ram(self):
+        project, plan, links = self.original_files()
+        args = self.original_args(project, plan, links)
+        key = self.station.prepare(self.path)["confirmation"]
+        with self.assertRaises(ValueError):
+            _command(self.station, shlex.join(args))
+        with self.assertRaises(ValueError):
+            self.station.install(key)
+        self.assertIsNone(self.station.installed)
+
+        job = self.install()
+        broken_project = project.with_name("Ungültiges Projekt.json")
+        broken_project.write_bytes(encoded(dict(version=1)))
+        broken_plan = plan.with_name("Ungültiger Festplan.json")
+        broken_plan.write_bytes(encoded({}))
+        broken_links = links.with_name("Ungültige Bindungen.json")
+        broken_links.write_bytes(encoded([]))
+        for line, error in (
+            (shlex.join(args[:-1]), ValueError),
+            (shlex.join(args + ["zu viel"]), ValueError),
+            (shlex.join(args) + " '", ValueError),
+            (shlex.join([*args[:2], "0" * 64, *args[3:]]), ValueError),
+            (shlex.join(self.original_args(broken_project, plan, links)), ValueError),
+            (shlex.join(self.original_args(project, broken_plan, links)), ValueError),
+            (shlex.join(self.original_args(project, plan, broken_links)), ValueError),
+            (shlex.join([*args[:-1], str(links.with_name("Datei fehlt.json"))]), OSError),
+        ):
+            with self.subTest(line=line):
+                key = self.station.prepare(self.path)["confirmation"]
+                with self.assertRaises(error):
+                    _command(self.station, line)
+                with self.assertRaises(ValueError):
+                    self.station.install(key)
+                self.assertIs(self.station.installed, job)
 
     def test_selected_file_does_not_change_installed_project(self):
         self.assertIsNone(self.station.installed)

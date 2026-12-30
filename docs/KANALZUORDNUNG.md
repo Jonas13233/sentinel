@@ -220,6 +220,50 @@ Konsole die Sitzung neu starten und erneut prüfen. Eine ausgebliebene
 Bestätigung ist kein Beleg für eine erfolgreiche Übernahme. `stop`
 bezieht sich nur auf diese Konsole und stoppt **keinen** anderen Prozess.
 
+## Stand mit dem ST-Original vergleichen
+
+**Gespeicherte Zuordnung:** Im Projektordner ausführen. Die letzte Datei
+kann auch ein Browserexport sein. Es wird keine neue Datei angelegt.
+
+```sh
+python3 -B runner_preview.py --original-vergleichen examples/symbolik.json \
+  e680230aa028b366bee00b962235d078471aa692371f1ba0bb38b46bccea5809 \
+  examples/et200l-runner.bus.json examples/et200l-runner.links.json examples/et200l-runner.map.json
+```
+
+Exitcode **0** bedeutet gleicher Gesamtstand, **2** eine festgestellte
+Abweichung, **1** keine Bestätigung (z. B. falscher Sollhash oder ungültige
+Zuordnung). Die SHA-256 im Bericht bezeichnet die tatsächlich gelesene
+Zuordnungsdatei. Für das ST-Original gelten derselbe separate Sollhash und
+dieselben Eingabegrenzen wie [beim Erstellen](#zuordnung-aus-dem-st-original-erstellen).
+Die Prüfung vergleicht die gelesenen Stände; Dateien währenddessen nicht ändern.
+
+**Übernommener Stand:** Nach der [Übernahme in der STOP-Konsole](#lokalen-ram-stand-vergleichen)
+diese Zeile eingeben:
+
+```text
+original-vergleichen examples/symbolik.json e680230aa028b366bee00b962235d078471aa692371f1ba0bb38b46bccea5809 examples/et200l-runner.bus.json examples/et200l-runner.links.json
+```
+
+Bei diesem Befehl Pfade mit Leerzeichen einzeln in Anführungszeichen setzen.
+Die Konsole prüft den RAM-Stand einschließlich des dort gehaltenen V1-Ziels,
+ohne die früher übernommene Datei erneut zu öffnen. Maßgeblich sind die
+angezeigte Standkennung und der Bericht, nicht der Exitcode der Sitzung.
+Auch ein abgelehnter Vergleich verwirft eine offene Übernahmebestätigung.
+Er ändert weder den installierten Stand noch eine Datei und startet nichts.
+
+Beide Wege prüfen die zwei Zuordnungen vollständig und vergleichen **ST-Entwurf**,
+**Festplan**, **Bindungen** und **Runner-Ziel** getrennt. Nur vier Treffer
+ergeben **Gesamtstand: gleich**. JSON-Einrückung und Reihenfolge der Objektfelder
+sind unerheblich, Listenreihenfolge und ST-Text zählen. Anders als bei
+`vergleichen PFAD` ist dies kein Bytevergleich der Zuordnungsdateien.
+
+**Gegenprobe:** In Kopien von Festplan und Linkliste die Stations-ID 2
+auf 42 ändern (im Plan nur das Feld `id`, in beiden Links `stationId`).
+Adresse 9 und Master 2 bleiben unverändert. Gegen die ursprüngliche Zuordnung
+sind jetzt Festplan, Bindungen und Gesamtstand abweichend, ST-Entwurf und
+Runner-Ziel gleich. Das ist keine Prüfung eines angeschlossenen Geräts.
+
 ## V1-Datei aus dem RAM exportieren
 
 Der Export ist ein eigener Schritt **nach** der bestätigten Übernahme.
@@ -358,5 +402,5 @@ gestartet werden. Es gibt keine automatische Verbindung zum Prüfstand mit
 Master 0 und keine Aussage über zulässige reale Ausgänge.
 
 Offline-Tests: `node --test tests/web/runner-map.test.cjs tests/web/runner-map-panel.test.cjs`
-und `python3 -B -m unittest tests.services.test_engineering tests.projects.test_runner_preview tests.projects.test_runner_original tests.services.test_runner_preview_service`
+und `python3 -B -m unittest tests.services.test_engineering tests.projects.test_runner_preview tests.projects.test_runner_original tests.projects.test_runner_service tests.services.test_runner_preview_service`
 (Asset-Auslieferung und Prüfanfragen im Speicher ohne Listener).

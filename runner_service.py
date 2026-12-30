@@ -4,13 +4,14 @@ import hashlib
 import json
 from pathlib import Path
 import secrets
+import shlex
 import sys
 from typing import NamedTuple
 
 from sentinel.services.console_output import write_line as _write
 from sentinel.projects.project_store import canonical_json
 from project_versions import ExportUnconfirmed, _export_new, read_regular_file
-from runner_preview import MAX_MAP_BYTES, format_report, preview
+from runner_preview import MAX_MAP_BYTES, compare_original, format_report, preview
 
 
 _FILENAME = "runner-v1.json"
@@ -149,6 +150,18 @@ def _command(station, line):
                 f'Nur nach Abgleich in den RAM übernehmen: uebernehmen {proposal["confirmation"]}')
     if command == "vergleichen" and arg:
         return _comparison(*station.compare(Path(arg)))
+    if command == "original-vergleichen":
+        job = station.installed
+        if not job:
+            raise ValueError("Noch kein Projekt im RAM.")
+        try:
+            files = shlex.split(arg)
+        except ValueError:
+            raise ValueError("Ungültige Pfadangabe für den Originalvergleich.") from None
+        if len(files) != 4 or not all(files):
+            raise ValueError("original-vergleichen PROJEKT SOLL_SHA256 FESTPLAN LINKS")
+        result = compare_original(job.source, *files, installed_target=job.target)
+        return _status(job) + "\n" + result.describe()
     if line in ("stand", "stop"):
         job = station.installed
         status = _status(job)
@@ -166,6 +179,7 @@ def serve(reader, writer):
     exit_code = 0
     print("DP-Projektkonsole · STOP · Flüchtiger RAM-Stand, kein Bus, kein Start.\n"
           "pruefen PFAD | uebernehmen CODE | vergleichen PFAD | stand | stop | ende\n"
+          "original-vergleichen PROJEKT SOLL_SHA256 FESTPLAN LINKS\n"
           f"exportieren STAND ORDNER · nur neue {_FILENAME}, bei fehlender Bestätigung Ziel prüfen.",
           file=writer, flush=True)
     while True:
@@ -187,7 +201,8 @@ def serve(reader, writer):
             _write(writer, f"Export nicht bestätigt: {exc} Sitzung beendet.")
             return 130 if isinstance(exc.__cause__, KeyboardInterrupt) else 1
         except OSError:
-            result = "Abgelehnt: Lokale Zuordnungsdatei nicht lesbar."
+            result = ("Abgelehnt: Datei des Originalvergleichs nicht lesbar."
+                      if line.startswith("original-vergleichen ") else "Abgelehnt: Lokale Zuordnungsdatei nicht lesbar.")
         except ValueError as exc:
             # Keine Steuerzeichen aus Dateiinhalten an die Konsole reichen.
             message = "".join(c if c.isprintable() else "?" for c in str(exc)[:400])

@@ -3,6 +3,7 @@
 import hashlib
 import json
 import sys
+from typing import NamedTuple
 
 import dp_runner as dp
 from sentinel.projects.bench_transfer import render_expression
@@ -150,6 +151,10 @@ def _read_json(raw):
 
 def preview(raw: bytes) -> dict:
     """Keine Installation oder Freigabe. Prüft nur die beiden eingebetteten Stände."""
+    return _checked_map(raw)[1]
+
+
+def _checked_map(raw):
     if not isinstance(raw, bytes) or not 0 < len(raw) <= MAX_MAP_BYTES:
         raise ValueError("Zuordnungsdatei muss 1 Byte bis 2 MiB groß sein.")
     doc = _read_json(raw)
@@ -173,28 +178,56 @@ def preview(raw: bytes) -> dict:
     zeros = dict.fromkeys(addresses, 0)
     starts_on = [_name((a, "Q", mask)) for a, mask, steps in actual if _evaluate(steps, zeros)]
     channels = [dict(symbol=names[s], source=_name(s), target=_name(mapped[s])) for s in sorted(mapped)]
-    return dict(target=target, channels=channels, starts_on=starts_on, multi_station=len(addresses) > 1)
+    return doc, dict(target=target, channels=channels, starts_on=starts_on, multi_station=len(addresses) > 1)
+
+
+def _original_bytes(project_path, expected_sha256, plan_path, links_path):
+    from project_versions import read_regular_file
+
+    source = read_regular_file(project_path, MAX_FILE_BYTES)
+    if hashlib.sha256(source).hexdigest() != expected_sha256:
+        raise ValueError("SHA-256 des ST-Originals stimmt nicht mit dem Sollwert überein.")
+    project = _read_json(source)
+    _fields(project, "version addresses program symbols", "ST-Original")
+    if project.pop("version") != 2:
+        raise ValueError("ST-Original in Version 2 erforderlich.")
+    plan = _read_json(read_regular_file(plan_path, MAX_MAP_BYTES))
+    links = _read_json(read_regular_file(links_path, MAX_MAP_BYTES))
+    return canonical_json(dict(format="sentinel-runner-map", version=1,
+                               project=project, plan=plan, links=links))
 
 
 def from_original(project_path, expected_sha256, plan_path, links_path, directory):
     """Nur die vorab geprüften Map-Bytes veröffentlichen, kein Runner-Import."""
-    from project_versions import _directory, _export_new, read_regular_file
+    from project_versions import _directory, _export_new
 
     with _directory(directory) as dest:
-        source = read_regular_file(project_path, MAX_FILE_BYTES)
-        if hashlib.sha256(source).hexdigest() != expected_sha256:
-            raise ValueError("SHA-256 des ST-Originals stimmt nicht mit dem Sollwert überein.")
-        project = _read_json(source)
-        _fields(project, "version addresses program symbols", "ST-Original")
-        if project.pop("version") != 2:
-            raise ValueError("ST-Original in Version 2 erforderlich.")
-        plan = _read_json(read_regular_file(plan_path, MAX_MAP_BYTES))
-        links = _read_json(read_regular_file(links_path, MAX_MAP_BYTES))
-        raw = canonical_json(dict(format="sentinel-runner-map", version=1,
-                                  project=project, plan=plan, links=links))
+        raw = _original_bytes(project_path, expected_sha256, plan_path, links_path)
         report = preview(raw)
         _export_new(directory, _MAP_NAME, raw, expected_dir=dest)
         return report, hashlib.sha256(raw).hexdigest()
+
+
+class OriginalComparison(NamedTuple):
+    project: bool
+    plan: bool
+    links: bool
+    target: bool
+
+    def describe(self):
+        labels = ("ST-Entwurf", "Festplan", "Bindungen", "Runner-Ziel", "Gesamtstand")
+        return "\n".join(label + (": gleich" if same else ": abweichend")
+                         for label, same in zip(labels, (*self, all(self))))
+
+
+def compare_original(raw, project_path, expected_sha256, plan_path, links_path, *, installed_target=None):
+    """Die V1-Übersetzung allein enthält weder Stations-IDs noch Symbolbindungen."""
+    actual, report = _checked_map(raw)
+    if installed_target is not None and canonical_json(report["target"]) != installed_target:
+        raise ValueError("V1-Ziel passt nicht zur übernommenen Zuordnung. Erneut prüfen.")
+    expected, reference = _checked_map(_original_bytes(project_path, expected_sha256, plan_path, links_path))
+    return OriginalComparison(actual["project"] == expected["project"], actual["plan"] == expected["plan"],
+                              actual["links"] == expected["links"], report["target"] == reference["target"])
 
 
 def format_report(report):
@@ -214,25 +247,38 @@ def format_report(report):
 
 def main():
     exporting = sys.argv[1:2] == ["--aus-original"]
+    comparing = sys.argv[1:2] == ["--original-vergleichen"]
     try:
-        if len(sys.argv) == 1:
-            report = preview(sys.stdin.buffer.read(MAX_MAP_BYTES + 1))
-            receipt = ""
+        status = 0
+        if comparing and len(sys.argv) == 7:
+            from project_versions import read_regular_file
+
+            raw = read_regular_file(sys.argv[6], MAX_MAP_BYTES)
+            result = compare_original(raw, *sys.argv[2:6])
+            output = (f"Offline-Vergleich · Zuordnungsdatei SHA-256: {hashlib.sha256(raw).hexdigest()}\n"
+                      + result.describe() + "\n")
+            status = 0 if all(result) else 2
+        elif len(sys.argv) == 1:
+            output = format_report(preview(sys.stdin.buffer.read(MAX_MAP_BYTES + 1)))
         elif exporting and len(sys.argv) == 7:
             report, digest = from_original(*sys.argv[2:])
-            receipt = f"Neu angelegt: {_MAP_NAME} · SHA-256: {digest}\n"
+            output = f"Neu angelegt: {_MAP_NAME} · SHA-256: {digest}\n" + format_report(report)
         else:
             raise ValueError("Aufruf: python3 -B runner_preview.py < Zuordnungsdatei oder "
-                             "python3 -B runner_preview.py --aus-original "
-                             "PROJEKT SOLL_SHA256 FESTPLAN LINKS ZIELORDNER")
-        sys.stdout.buffer.write((receipt + format_report(report)).encode("utf-8"))
+                             "--aus-original PROJEKT SOLL_SHA256 FESTPLAN LINKS ZIELORDNER oder "
+                             "--original-vergleichen PROJEKT SOLL_SHA256 FESTPLAN LINKS ZUORDNUNG")
+        data = output.encode("utf-8")
+        if sys.stdout.buffer.write(data) != len(data):
+            raise OSError("Unvollständige Ausgabe.")
         sys.stdout.buffer.flush()
     except (ValueError, OSError, KeyboardInterrupt) as exc:
         prefix = "Export nicht bestätigt, Ziel prüfen" if exporting else "Vorschau abgelehnt"
+        if comparing:
+            prefix = "Vergleich nicht bestätigt"
         reason = "".join(c if c.isprintable() else "?" for c in str(exc)[:400])
         sys.stderr.buffer.write(f"{prefix}: {reason}\n".encode("utf-8", errors="backslashreplace"))
         return 130 if isinstance(exc, KeyboardInterrupt) else 1
-    return 0
+    return status
 
 
 if __name__ == "__main__":

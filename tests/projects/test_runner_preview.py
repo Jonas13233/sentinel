@@ -352,6 +352,42 @@ class PreviewCommandTest(unittest.TestCase):
             self.assertEqual((code, out), (1, ""))
             self.assertIn("existiert bereits", err)
 
+    def test_original_comparison_distinguishes_difference_from_rejection(self):
+        examples = Path(__file__).resolve().parents[2] / "examples"
+        project = examples / "symbolik.json"
+        args = ["--original-vergleichen", str(project), sha256(project.read_bytes()).hexdigest(),
+                str(examples / "et200l-runner.bus.json"), str(examples / "et200l-runner.links.json")]
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "Browser Export.json"
+            doc = example()
+            path.write_bytes(encoded(doc))
+            code, out, err = self.invoke(b"", *args, str(path))
+            self.assertEqual((code, err), (0, ""))
+            self.assertIn(sha256(path.read_bytes()).hexdigest(), out)
+            self.assertIn("Gesamtstand: gleich", out)
+            doc["links"].reverse()
+            path.write_bytes(encoded(doc))
+            code, out, err = self.invoke(b"", *args, str(path))
+            self.assertEqual((code, err), (2, ""))
+            self.assertIn("Bindungen: abweichend\nRunner-Ziel: gleich\nGesamtstand: abweichend", out)
+            for invalid in (args, [*args, str(project)], [*args[:2], "0" * 64, *args[3:], str(path)]):
+                code, out, err = self.invoke(encoded(example()), *invalid)
+                self.assertEqual((code, out), (1, ""))
+                self.assertIn("Vergleich nicht bestätigt", err)
+            self.assertEqual(list(Path(folder).iterdir()), [path])
+            self.assertEqual(path.read_bytes(), encoded(doc))
+
+    def test_short_comparison_output_never_confirms_match(self):
+        examples = Path(__file__).resolve().parents[2] / "examples"
+        project = examples / "symbolik.json"
+        argv = ["runner_preview.py", "--original-vergleichen", str(project), sha256(project.read_bytes()).hexdigest(),
+                str(examples / "et200l-runner.bus.json"), str(examples / "et200l-runner.links.json"),
+                str(examples / "et200l-runner.map.json")]
+        with patch.object(sys, "argv", argv), patch.object(sys, "stdout") as out, patch.object(sys, "stderr") as err:
+            out.buffer.write.return_value = 1
+            self.assertEqual(main(), 1)
+            self.assertIn(b"Unvollst", err.buffer.write.call_args.args[0])
+
     def test_invalid_cli_emits_no_partial_target(self):
         for raw, args in [(b"", ()), (b"[" * 1500, ()), (bytes(MAX_MAP_BYTES + 1), ()),
                           (encoded(example()), ("--run",)), (encoded({**example(), "links": []}), ())]:
