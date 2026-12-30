@@ -1210,6 +1210,78 @@ test("Signalaufzeichnung: Offline bricht offene Abrufe ab und verbindet sich ohn
   }
 });
 
+test("Signalaufzeichnung: ein vor Offline gestarteter Zustands-GET gibt den Abruf nicht frei", async (t) => {
+  for (const [name, project] of [
+    ["gleiches Projekt", BASE],
+    ["anderes Projekt bei gleicher Stationsliste", { ...BASE, program: "S5.Q0 := NOT Start;" }],
+  ]) {
+    await t.test(name, async () => {
+      const f = await fixture(stateOf(), { trace: true });
+      const { $, window } = f;
+      const fetchButton = $("trace-fetch");
+      const result = $("trace-result");
+      const readCapture = () => ({
+        info: $("trace-info").textContent,
+        ticks: $("trace-tick").options.map(({ value, textContent }) => [value, textContent]),
+        selected: $("trace-tick-info").textContent,
+        bits: traceBits(f),
+      });
+      await getTrace(f, traceData(5, [traceTick(1, 0), traceTick(2, 20, { outputs: 1 })]));
+      assert.equal(result.hidden, false);
+      assert.equal(fetchButton.disabled, false);
+      assert.equal(traceCalls(f).length, 1);
+      const historical = readCapture();
+      const assertHistorical = () => {
+        assert.equal(result.hidden, false);
+        assert.deepEqual(readCapture(), historical);
+      };
+      const assertAfterReply = () => {
+        if (project === BASE) assertHistorical();
+        else {
+          assert.equal(result.hidden, true, "Fremde Historie muss bereits mit der späten Antwort verschwinden");
+          assert.equal($("trace-tick").options.length, 0);
+        }
+      };
+
+      const late = deferred();
+      f.startStatePoll(late.promise);
+      window.navigator.onLine = false;
+      window.dispatchEvent(new Event("offline"));
+      assert.equal(fetchButton.disabled, true);
+      assertHistorical();
+
+      late.resolve(stateOf(project, { mode: "RUN", runEpoch: RUN_EPOCH }));
+      await flush();
+      assertAfterReply();
+      assert.equal(fetchButton.disabled, true, "Eine vor Offline gestartete Antwort darf nicht freigeben");
+      assert.equal(traceCalls(f).length, 1, "Kein automatischer Abruf durch die späte Antwort");
+
+      f.reply("mode", () => stateOf(project, { runEpoch: NEXT_RUN_EPOCH }));
+      $("stop").click();
+      await flush();
+      assert.match($("feedback").textContent, /STOP bestätigt/);
+      assert.equal(fetchButton.disabled, true, "STOP bleibt möglich, ersetzt aber keinen frischen GET");
+      assertAfterReply();
+
+      window.navigator.onLine = true;
+      window.dispatchEvent(new Event("online"));
+      assert.equal(fetchButton.disabled, true, "Das Online-Ereignis allein darf nicht freigeben");
+      const fresh = deferred();
+      f.startStatePoll(fresh.promise);
+      await flush();
+      assert.equal(fetchButton.disabled, true, "Auch ein neuer GET muss zuerst erfolgreich antworten");
+      assertAfterReply();
+      assert.equal(traceCalls(f).length, 1);
+
+      fresh.resolve(stateOf(project, { runEpoch: NEXT_RUN_EPOCH }));
+      await flush();
+      assert.equal(fetchButton.disabled, false);
+      assertAfterReply();
+      assert.equal(traceCalls(f).length, 1, "Die Wiederverbindung löst keinen automatischen Trace-Abruf aus");
+    });
+  }
+});
+
 test("Signalaufzeichnung: HTTP-, Format-, Stale- und Fristfehler bleiben lokal; STOP und Prüfung funktionieren", async () => {
   const running = stateOf(BASE, { mode: "RUN", runEpoch: RUN_EPOCH });
   const f = await fixture(running, { trace: true });

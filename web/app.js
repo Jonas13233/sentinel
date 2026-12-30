@@ -80,6 +80,7 @@ let simulatorDraft = null;
 let simulatorAddressText;
 let sfcStatusShown = false;
 let simulatorOfflineEpoch = 0;
+let traceReadEpoch = 0;
 let scanConfirmation = null;
 let scanExpiryTimer = null;
 let activeScanEpoch;
@@ -1285,7 +1286,11 @@ function applyState(next, { discard = false, savedDraft = null, simulatorRead = 
     const eventsOnline = simulatorPageActive && offlineEpoch === simulatorOfflineEpoch;
     // Even a late state response can invalidate history, but must not re-enable it after an offline signal.
     syncEvents(eventsOnline, project, next.run_epoch, projectReplaced, stateEventProjects.get(next));
-    syncTrace(true, project, previous, projectReplaced);
+    // Nach Offline darf nur ein danach begonnener GET den manuellen Abruf
+    // wieder freigeben. Ein Projektwechsel entwertet die Historie sofort.
+    if (simulatorRead && offlineEpoch === simulatorOfflineEpoch) traceReadEpoch = offlineEpoch;
+    syncTrace(offlineEpoch === simulatorOfflineEpoch && traceReadEpoch === simulatorOfflineEpoch,
+      project, previous, projectReplaced);
   }
   setText(byId("connection"), "Simulator verbunden");
   if (simulatorRead) confirmRecipeMonitor(simulatorRead, next);
