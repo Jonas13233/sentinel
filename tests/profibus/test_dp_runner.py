@@ -786,7 +786,28 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {"active": True})
         self.assertEqual(set(path.parent.iterdir()), {path, self.path})
 
+    def test_last_zero_poll_must_finish_strictly_before_deadline(self):
+        for delta in (-0.000001, 0, 0.000001):
+            with self.subTest(delta=delta):
+                self.bus = FakeBus()
+                poll = self.bus.poll
+
+                def delayed(*args, **kwargs):
+                    result = poll(*args, **kwargs)
+                    start = self.bus.null_start
+                    if start is not None and len(self.bus.calls) == start + 60:
+                        self.bus.now = self.bus.calls[start][0] + dp.ZERO_SECONDS + delta
+                    return result
+
+                self.bus.poll = delayed
+                code, message = self.drive(True)
+                self.assertEqual(code, int(delta >= 0), message)
+                self.assertEqual("Zeitgrenze der Nullphase erreicht" in message, delta >= 0)
+                self.assert_null_phase()
+
     def test_pyprofibus_master_with_in_memory_phy(self):
+        from time import monotonic, sleep
+
         try:
             from pyprofibus import phy_serial
             from pyprofibus.dp import (DpTelegram, DpTelegram_DataExchange_Req,
@@ -835,7 +856,30 @@ class RunnerTest(unittest.TestCase):
                     self.assertEqual(prm.wdFact1 * prm.wdFact2 * 10, 1000)
                     self.assertTrue(prm.stationStatus & prm.STA_WD)
                     self.assertEqual(prm.minTSDR, 30)
-                code, message = dp.run(bus, runtime, addresses, 1, enable_outputs=True)
+                # Der DPM1 taktet weiter mit realer Zeit. Nur die Runner-Uhr
+                # der Nullphase in ganzen Pausenschritten voranstellen, damit
+                # der letzte Poll nicht zufällig über die Grenze läuft.
+                zero_start = None
+                steps = 0
+
+                def clock():
+                    nonlocal zero_start
+                    if not bus.closing:
+                        return monotonic()
+                    if zero_start is None:
+                        zero_start = monotonic()
+                    return zero_start + steps / 1000
+
+                def pause(delay):
+                    nonlocal steps
+                    sleep(delay)
+                    if bus.closing:
+                        self.assertEqual(delay, 0.001)
+                        steps += 1
+
+                code, message = dp.run(bus, runtime, addresses, 1, enable_outputs=True,
+                                       clock=clock, pause=pause)
+                self.assertEqual(steps, 600, message)
             self.assertTrue(bus.phy.closed)
 
         self.assertEqual(code, 0, message)
