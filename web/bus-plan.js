@@ -434,14 +434,38 @@
     return id;
   }
 
+  function matchType(copy, model) {
+    const candidate = withInputDiagnosis(() => new Snapshot().type(model, "Ausgewählter Gerätetyp"),
+      "Die Daten des ausgewählten Gerätetyps konnten nicht gelesen werden.");
+    const existing = copy.types.find((type) => type.ident === candidate.ident);
+    // Beide Seiten sind vollständige, normalisierte Snapshots, nie externe Getter.
+    const changes = existing
+      ? TYPE_KEYS.filter((key) => JSON.stringify(existing[key]) !== JSON.stringify(candidate[key]))
+      : [];
+    return { candidate, existing, changes };
+  }
+
+  function compareType(plan, model) {
+    const copy = validate(plan);
+    if (isFixed(copy)) fail("Das feste DP-Runner-Profil enthält keinen GSD-Typstand.");
+    const { candidate, existing, changes } = matchType(copy, model);
+    const addresses = copy.stations.filter((station) => station.ident === candidate.ident)
+      .map((station) => station.address);
+    const modules = [];
+    if (changes.includes("modules")) {
+      for (let i = 0; i < Math.max(existing.modules.length, candidate.modules.length); i++) {
+        if (JSON.stringify(existing.modules[i]) !== JSON.stringify(candidate.modules[i])) modules.push(i + 1);
+      }
+    }
+    return { ident: candidate.ident, addresses, changes, modules, equal: Boolean(existing) && !changes.length };
+  }
+
   function addStation(plan, model, address) {
     const copy = validate(plan);
     if (isFixed(copy)) fail("GSD-Gerätetypen und das feste DP-Runner-Profil dürfen nicht gemischt werden.");
     if (copy.stations.length >= MAX_STATIONS) fail(`Der Busentwurf ist auf ${MAX_STATIONS} Stationen begrenzt.`);
-    const candidate = withInputDiagnosis(() => new Snapshot().type(model, "Ausgewählter Gerätetyp"),
-      "Die Daten des ausgewählten Gerätetyps konnten nicht gelesen werden.");
-    const existing = copy.types.find((type) => type.ident === candidate.ident);
-    if (existing && JSON.stringify(existing) !== JSON.stringify(candidate)) {
+    const { candidate, existing, changes } = matchType(copy, model);
+    if (changes.length) {
       fail(`Für Identnummer ${candidate.ident} verwendet der Busentwurf bereits einen anderen Typstand.`);
     }
     const id = nextStationId(copy.stations);
@@ -481,7 +505,7 @@
   }
 
   const api = Object.freeze({ MAX_BYTES, empty, validate, encode, decode, addStation, removeStation, readStrictJson,
-    addFixedStation, isFixed, RUNNER_TYPE });
+    addFixedStation, isFixed, RUNNER_TYPE, compareType });
   if (typeof module === "object" && module?.exports) module.exports = api;
   if (typeof window !== "undefined") window.SentinelBusPlan = api;
 })();

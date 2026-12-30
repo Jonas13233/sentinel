@@ -59,6 +59,34 @@ keine Typen in den Sitzungskatalog. Die Busplanung prüft Struktur, Referenzen
 und Werte, keine Geräteauslegung. Sie nutzt keine API, sucht keine Geräte und
 überträgt nichts an Bus oder Livesystem.
 
+## Typstand mit dem Busentwurf vergleichen
+
+1. Im **PROFIBUS-Busentwurf** über **Busentwurf laden (.json)** die
+   [Lernstationen](../examples/lernstation.bus.json) öffnen und **Datei
+   übernehmen und Busentwurf ersetzen** wählen. Eigene Entwürfe vorher sichern.
+2. Im **GSD-Gerätekatalog** die [Lernstation](../examples/lernstation.gsd)
+   auswählen. In der Vorschau **Typstand mit Busentwurf vergleichen**
+   drücken. Erwartet: **0x5A31 · S5, S9: GSD-Typstand stimmt überein.**
+   Der Vergleich legt keine Station an und ändert weder Plan noch Katalog.
+   Er funktioniert auch bei vollem Plan oder bereits belegter Identnummer.
+3. In einer Kopie der GSD `GSD_Revision=2` auf `3` und
+   `Module="8 DO" 0x20` auf `Module="8 DO" 0x21` ändern. Neu auswählen
+   und vergleichen. Erwartet: **GSD-Revision · Moduldefinitionen Nr. 2**.
+   Die Nummer zählt ab 1 in der GSD, nicht nach bestücktem Steckplatz.
+   Die Anzeige nennt bis zu acht abweichende Definitionen und die Zahl
+   weiterer Unterschiede bei den Modulen.
+
+Verglichen wird das vom Parser gelesene Modell mit der im übernommenen
+V1-Entwurf gespeicherten Typkopie derselben Identnummer. Dazu gehören auch
+die Reihenfolge der Module, deren Namen und Konfigurationsbytes, die
+Parametervorgabe und alle erfassten Obergrenzen. Die abweichenden
+Stationsparameter von S9 im Beispiel sind **kein Typunterschied**.
+Nicht erfasste Dateiinhalte, die tatsächliche Bestückung und die E/A-Belegung
+werden nicht verglichen. Eine nicht verwendete Identnummer wird gesondert
+gemeldet. Offene Eingaben und eine ausstehende Stations- oder Dateiauswahl
+im Busentwurf sperren den Vergleich. Nach Planänderungen erneut vergleichen.
+Das feste Runner-Profil V2 hat keinen GSD-Typstand, auch bei gleicher Identnummer.
+
 ## Parserumfang
 
 - **Datei:** Die Oberfläche akzeptiert `.gsd`, `.gsg` und `.gse` ohne

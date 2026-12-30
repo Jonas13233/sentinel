@@ -746,7 +746,12 @@
     renderStations();
     updateNotice();
     for (const control of [load, download, reset]) control.disabled = false;
-    return { planStation, getDiagnosisPlan, isFixedPlan, onDiagnosisPlanChange };
+    function compareType(model) {
+      if (diagnosisBlocked()) return null;
+      return api.compareType(plan, model);
+    }
+
+    return { planStation, getDiagnosisPlan, isFixedPlan, onDiagnosisPlanChange, compareType };
   }
 
   if (typeof module === "object" && module.exports) {

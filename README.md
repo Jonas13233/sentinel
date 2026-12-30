@@ -1225,6 +1225,9 @@ Im Simulator im Projektbaum **GSD-Gerätekatalog → GSD-Datei auswählen**
 Die Datei ist ein synthetisches ASCII-Lernbeispiel, keine Herstellerdatei
 und nicht zur Übertragung auf den Bus bestimmt. Nach **Teilumfang geprüft**
 zeigt die Vorschau die Lernstation `0x5A31` mit drei Moduldefinitionen.
+Mit **Typstand mit Busentwurf vergleichen** lassen sich die
+[Typdaten des V1-Entwurfs prüfen](docs/GSD.md#typstand-mit-dem-busentwurf-vergleichen),
+ohne Stationen hinzuzufügen.
 Erst **In Sitzungskatalog übernehmen** legt den Eintrag an. Aufklappen zeigt
 seine Details, **Entfernen** löscht ihn; beim Neuladen ist der Katalog leer.
 

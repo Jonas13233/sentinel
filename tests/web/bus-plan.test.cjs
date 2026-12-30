@@ -38,6 +38,52 @@ function rejectsEdits(cases, fresh = planFromFile) {
   }
 }
 
+test('GSD-Vergleich prüft den ganzen Typstand, nicht individuelle Stationsparameter', () => {
+  const plan = planFromFile();
+  const model = modelFromGsd();
+  const equal = { ident: 23089, addresses: [5, 9], changes: [], modules: [], equal: true };
+  assert.deepEqual(bus.compareType(plan, reverseKeys(model)), equal);
+  const missing = bus.compareType(plan, { ...model, ident: 1 });
+  assert.deepEqual(missing, { ident: 1, addresses: [], changes: [], modules: [], equal: false });
+  for (const [key, value] of Object.entries({
+    name: 'Anders', vendor: 'Beispiel', revision: 3, userPrmData: [0, 3, 16], maxUserPrmDataLen: 3,
+    maxModules: 5, maxInputLen: 0, maxOutputLen: null, maxDataLen: 17,
+  })) {
+    const changed = { ...model, [key]: value };
+    assert.deepEqual(bus.compareType(plan, changed), { ...equal, equal: false, changes: [key] });
+    assert.throws(() => bus.addStation(plan, changed, 11), /anderen Typstand/);
+  }
+  const other = modelFromGsd();
+  other.modules[0].config[0]++;
+  other.modules[1].name = 'Neu';
+  other.modules.pop();
+  assert.deepEqual(bus.compareType(plan, other), { ...equal, equal: false, changes: ['modules'], modules: [1, 2, 3] });
+  assert.deepEqual(bus.compareType(plan, { ...model, modules: [...model.modules].reverse() }).modules, [1, 3]);
+  assert.deepEqual(plan, planFromFile());
+  assert.deepEqual(model, modelFromGsd());
+});
+
+test('Typvergleich bei vollem Plan, abweichendem Format und ungültigen Daten', () => {
+  const model = modelFromGsd();
+  let plan = bus.empty();
+  for (let i = 3; i < 35; i++) plan = bus.addStation(plan, model, i);
+  const result = bus.compareType(plan, model);
+  assert.equal(result.equal, true);
+  assert.equal(result.addresses.length, 32);
+  result.addresses.pop();
+  assert.equal(plan.stations.length, 32);
+  assert.throws(() => bus.addStation(plan, model, 35), /32 Stationen/);
+  assert.throws(() => bus.compareType(bus.addFixedStation(bus.empty(), 5), { ...model, ident: 23 }), /DP-Runner/);
+  rejects(() => bus.compareType(plan, { ...model, modular: false }));
+  rejects(() => bus.compareType(plan, { ...model, maxModules: 65 }));
+  rejects(() => bus.compareType(plan, { ...model, extra: true }));
+  rejects(() => bus.compareType({ ...plan, master: 3 }, model));
+  let touched = false;
+  const getter = { ...model, get revision() { touched = true; return model.revision; } };
+  rejects(() => bus.compareType(plan, getter));
+  assert.equal(touched, false);
+});
+
 test('Node-Roundtrip: Beispieldatei, vollständiger Snapshot aus echter GSD und kanonischer Download', () => {
   const expected = {
     format: 'sentinel-dp-plan', version: 1, master: 2, types: [modelFromGsd()],

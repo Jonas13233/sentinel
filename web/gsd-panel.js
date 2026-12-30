@@ -1,4 +1,4 @@
-// Lokaler Sitzungskatalog. Nur „Station planen“ übergibt ein geprüftes Modell an den Offline-Entwurf.
+// Lokaler Sitzungskatalog. Der Typvergleich liest nur; erst „Station planen“ öffnet die Auswahl.
 (() => {
   "use strict";
 
@@ -6,7 +6,7 @@
   const hex = (value, width) => `0x${value.toString(16).toUpperCase().padStart(width, "0")}`;
   const bytesText = (values) => values.length ? values.map((value) => hex(value, 2)).join(" ") : "Keine Bytes angegeben.";
 
-  function mount(panel, parser, onPlan) {
+  function mount(panel, parser, onPlan, bus) {
     const find = (id) => panel.querySelector(`#${id}`);
     const input = find("gsd-file");
     const choose = find("gsd-choose");
@@ -14,6 +14,8 @@
     const status = find("gsd-status");
     const preview = find("gsd-preview");
     const previewBody = find("gsd-preview-body");
+    const compare = find("gsd-compare");
+    const comparison = find("gsd-comparison");
     const accept = find("gsd-accept");
     const catalogTitle = find("gsd-entries-title");
     const catalogList = find("gsd-entries");
@@ -85,8 +87,49 @@
         `“${error ? (line === null ? " (Dateiebene)" : `, Zeile ${line}`) : ""}: ${message}`);
     }
 
+    function showComparison(text, error = false) {
+      comparison.dataset.error = String(error);
+      comparison.textContent = text;
+    }
+
+    function comparePreview() {
+      const model = selection?.model;
+      if (!model) return;
+      try {
+        const result = bus.compareType(model);
+        if (!result) {
+          showComparison("Zuerst offene Eingaben, Stations- oder Dateiauswahl im Busentwurf übernehmen oder verwerfen.", true);
+          return;
+        }
+        const ident = hex(result.ident, 4);
+        if (!result.addresses.length) {
+          showComparison(`${ident} ist im Busentwurf nicht vorhanden.`);
+          return;
+        }
+        const stations = result.addresses.map((address) => `S${address}`).join(", ");
+        const prefix = `${ident} · ${stations}: `;
+        if (result.equal) {
+          showComparison(prefix + "GSD-Typstand stimmt überein.");
+          return;
+        }
+        const labels = {
+          name: "Modellname", vendor: "Hersteller", revision: "GSD-Revision",
+          userPrmData: "Parameterbytes", maxModules: "Modulplätze",
+          maxUserPrmDataLen: "Parameterlänge", maxInputLen: "Eingabelänge",
+          maxOutputLen: "Ausgabelänge", maxDataLen: "Gesamtdatenlänge",
+          modules: "Moduldefinitionen Nr. " + result.modules.slice(0, 8).join(", ")
+            + (result.modules.length > 8 ? ` und ${result.modules.length - 8} weitere` : ""),
+        };
+        const changes = result.changes.map((key) => labels[key] ?? key);
+        showComparison(prefix + "GSD-Typstand weicht ab: " + changes.join(" · ") + ".", true);
+      } catch (error) {
+        showComparison("Kein Typvergleich: " + error.message, true);
+      }
+    }
+
     function resetSelection() {
       selection = null;
+      if (comparison) showComparison("");
       input.value = "";
       discard.disabled = true;
       accept.disabled = true;
@@ -214,6 +257,14 @@
       return;
     }
     choose.disabled = false;
+    if (compare && comparison && typeof bus?.compareType === "function"
+        && typeof bus.onDiagnosisPlanChange === "function") {
+      bus.onDiagnosisPlanChange(() => {
+        if (comparison.textContent) showComparison("Busentwurf geändert. Bitte erneut vergleichen.");
+      });
+      compare.addEventListener("click", comparePreview);
+      compare.disabled = false;
+    }
     refreshCatalog();
     choose.addEventListener("click", () => {
       resetSelection(); // Opening the picker supersedes the old preview, even if canceled.
@@ -242,6 +293,6 @@
     module.exports = { mount };
   } else {
     const panel = document.getElementById("gsd-catalog");
-    if (panel) mount(panel, window.SentinelGSD, window.SentinelBusPanel?.planStation);
+    if (panel) mount(panel, window.SentinelGSD, window.SentinelBusPanel?.planStation, window.SentinelBusPanel);
   }
 })();
