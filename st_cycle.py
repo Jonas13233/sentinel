@@ -257,13 +257,18 @@ def bind_scan(core, bound, language, digest, backend, *, retain=False):
 
 
 def run_bound(core, bound, language, digest, reader, writer, backend, period, count,
-              *, check_source, checkpoint=None, rust_clock=False, capture_stop=False):
+              *, check_source, checkpoint=None, rust_clock=False, capture_stop=False, snapshot=None):
     """Bestätigten Stand ohne Dateiexport der Prozessdaten ausführen."""
     if capture_stop and checkpoint is not None:
         raise ValueError("Zweiter Kaltlauf nur ohne RETAIN.")
+    if snapshot is not None:
+        if checkpoint is not None:
+            raise ValueError("Taktbild nur ohne RETAIN.")
+        if not callable(snapshot):
+            raise ValueError("Taktbild-Ausgabe fehlt.")
     return _execute(core, bound, language, digest, reader, writer, backend, period, count,
                     check_source=check_source, checkpoint=checkpoint, rust_clock=rust_clock,
-                    publish=None, capture_stop=capture_stop)
+                    publish=None, capture_stop=capture_stop, snapshot=snapshot)
 
 
 def _execute(core, bound, language, digest, reader, writer, backend, period, count,

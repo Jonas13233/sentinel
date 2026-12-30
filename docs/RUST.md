@@ -1171,6 +1171,13 @@ Bestätigung über `st_cycle.run_bound()`. Der Vergleich bindet den letzten
 geprüften Dateistand, nicht dessen künftige Änderungen. Keine Datei- oder
 Senderoperation pro Scan. Keine Erweiterung des STOP-only-Revisionsdialogs.
 
+Beim [Taktbild nach der Übernahme](../README.md#taktbild-nach-der-übernahme)
+bindet der Empfänger die lokale Stationsausgabe für jeden Startdialog neu.
+Er verwendet denselben nicht blockierenden Schreibversuch und dieselben
+Frist- und STOP-Prüfungen wie der Dateilauf. Die Abfrage liest das
+bestätigte Bild, ohne einen weiteren Scan oder Aufruf des Rust-Senders.
+Der Sender kennt weder Stationsauswahl noch Prozesswerte.
+
 Beim optionalen [zweiten Kaltlauf](../README.md#zweiter-kaltlauf-desselben-ram-projekts)
 bleibt der Rust-Sender auf die ursprüngliche Übertragung beschränkt.
 Der Python-Prozess besitzt die unveränderlichen Bytes, den Befehlsleser

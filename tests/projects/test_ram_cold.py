@@ -2,18 +2,20 @@
 
 from contextlib import redirect_stderr
 from io import StringIO
+import os
 from pathlib import Path
 import re
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import cycle_transfer as ct
 import mapped_cycle
 import profile_transfer
 from runtime import Runtime, ScanError
+from sentinel.monitoring import cycle_snapshot
 from sentinel.native.rust_scan import LIBRARY, RustScan
 from sentinel.projects import profile_memory as memory
 from tests.projects.test_cycle_transfer import ACCEPT, CASES, START
@@ -26,6 +28,9 @@ from tests.projects.test_st_cycle import END, Feed, OFF, ON, V1
 
 COLD = "kalt-start B D 20 4\n"
 FLAG = "--zweiter-kaltlauf"
+SNAPSHOT = "--taktbild"
+LABEL = "Taktbild vorläufig"
+QUERY = "stand\n"
 SENTINEL = "weiterer Befehl\n"
 
 
@@ -46,7 +51,7 @@ class ColdRun(unittest.TestCase):
             self.addCleanup(mock.assert_not_called)
 
     def drive(self, commands, *, source=None, language="ST", links=None, native=False, changes=(),
-              second=True, writer=None, hook=None):
+              second=True, writer=None, hook=None, station=None):
         path = source or self.path
         self.out = writer if writer is not None else StringIO()
         self.feed = Feed(path, changes)
@@ -74,10 +79,95 @@ class ColdRun(unittest.TestCase):
               patch.object(memory, "monotonic_ns", lambda: self.feed.now)):
             ct.session(path, language, digest(path), self.feed, self.out, RustScan(force=True) if native else None,
                        second=second, channels=(digest(links), links) if links else None,
-                       rust_io=native and links is not None, rust_clock=native)
+                       rust_io=native and links is not None, rust_clock=native, station=station)
         self.assertEqual(send.call_count, 2 if links else 1)
         self.assertEqual(next(self.feed.lines), SENTINEL)
-        return self.out.getvalue()
+        if isinstance(self.out, StringIO):
+            return self.out.getvalue()
+
+    def taktbild(self, commands, changes=(), *, station="S5", hook=None):
+        r, w = os.pipe()
+        with os.fdopen(r, "r", encoding="utf-8") as reader:
+            try:
+                with os.fdopen(w, "w", encoding="utf-8") as writer:
+                    self.drive(commands, changes=changes, writer=writer, station=station, hook=hook)
+            finally:
+                self.report = reader.read()
+        return re.findall(r"^Taktbild vorläufig · (.*) · nur Speicher$", self.report, re.MULTILINE)
+
+    def test_taktbild_stand_then_operator_stop(self):
+        rows = self.taktbild([ACCEPT, QUERY, *self.first[1:]], [
+            (1, OFF), (2, QUERY), (20_000_000, None), (21_000_000, QUERY), (22_000_000, "stop\n"),
+        ])
+        self.assertEqual(rows, [
+            "Bild 1 · +0 ns · S5 IW=1 Soll-QW=1",
+            "Bild 2 · +20000000 ns · S5 IW=0 Soll-QW=7",
+        ])
+        before_start = self.report.split("ram-start B C", 1)[0].split("STOP · RAM-Stand B")
+        self.assertEqual(len(before_start), 3)  # Dialog und STOP-stand.
+        for status in before_start[1:]:
+            self.assertIn("Taktbild S5", status)
+            self.assertIn("Prozessdaten", status)
+        self.assertIn("Bediener-STOP", self.report)
+        self.assertNotIn("kalt-vergleichen", self.report)
+        self.assertEqual(len(self.cores), 2)
+        self.assertTrue(self.cores[-1].confirms_stop((5,), 0, inputs={5: 0}, scans=2))
+
+    def test_taktbild_rebound_and_reset_for_second_cold_run(self):
+        with patch.object(cycle_snapshot, "bind", wraps=cycle_snapshot.bind) as bind:
+            def check_binding(command):
+                if command in (self.first[1], self.match):
+                    self.assertEqual(bind.call_count, 1 if command == self.first[1] else 2)
+
+            rows = self.taktbild([*self.first, self.match, COLD, OFF], [
+                (1, QUERY), (20_000_000, None), (21_000_000, QUERY),
+                (40_000_000, None), (60_000_000, None),
+                (60_000_001, QUERY), (80_000_000, None), (81_000_000, QUERY),
+                (100_000_000, None), (120_000_000, None),
+            ], hook=check_binding)
+        self.assertEqual(bind.call_args_list, [call(self.out, "S5", (5,))] * 2)
+        self.assertEqual(rows, [
+            "Bild 1 · +0 ns · S5 IW=1 Soll-QW=1",
+            "Bild 2 · +20000000 ns · S5 IW=1 Soll-QW=7",
+            "Bild 1 · +0 ns · S5 IW=0 Soll-QW=0",
+            "Bild 2 · +20000000 ns · S5 IW=0 Soll-QW=0",
+        ])
+        first, cold, tail = self.report.split(END)
+        self.assertEqual((first.count(LABEL), cold.count(LABEL)), (2, 2))
+        self.assertIn("ram-start B C TAKT_MS ANZAHL", first)
+        self.assertRegex(cold, r"(?s)kalt-vergleichen B PFAD.*bytegleich.*kalt-start B D TAKT_MS ANZAHL")
+        self.assertEqual(tail, "")
+        self.assertEqual(self.report.count("Anzahl erreicht"), 2)
+        _, old, new = self.cores
+        self.assertIsNot(old, new)
+        self.assertTrue(old.confirms_stop((5,), 0, inputs={5: 1}, scans=4))
+        self.assertTrue(new.confirms_stop((5,), 0, inputs={5: 0}, scans=4))
+
+    def test_taktbild_bad_station_and_double_query_do_not_offer_cold_run(self):
+        with (patch.object(Runtime, "scan", side_effect=AssertionError),
+              self.assertRaisesRegex(ValueError, "Projektstation")):
+            self.taktbild(self.first, station="S6")
+        self.assertNotIn("ram-start", self.report)
+        self.assertNotIn("Speicher bereit", self.report)
+        self.assertNotIn(LABEL, self.report)
+        self.assertNotIn("kalt-vergleichen", self.report)
+
+        with self.assertRaisesRegex(ValueError, "eine Taktbild-Abfrage je Intervall"):
+            self.taktbild(self.first, [(1, QUERY), (2, QUERY)])
+        self.assertEqual(self.report.count(LABEL), 1)
+        self.assertNotIn(END, self.report)
+        self.assertNotIn("kalt-vergleichen", self.report)
+        self.assertTrue(self.cores[-1].confirms_stop((5,), 0, inputs={5: 1}, scans=1))
+
+    def test_taktbild_cli_conflicts_before_project_access(self):
+        for extra in ([SNAPSHOT, "S5"], ["--kanaele", "b" * 64, "nicht-vorhandene-kanaele.json"]):
+            with (self.subTest(extra=extra), redirect_stderr(StringIO()) as err,
+                  patch.object(ct, "MemoryInput", side_effect=AssertionError),
+                  patch.object(ct, "session", side_effect=AssertionError),
+                  self.assertRaises(SystemExit) as caught):
+                ct.main(["ST", "a" * 64, "nicht-vorhandenes-projekt.json", SNAPSHOT, "S5", *extra])
+            self.assertEqual(caught.exception.code, 2)
+            self.assertIn(SNAPSHOT, err.getvalue())
 
     def originals(self, native):
         for language, path, value, expected in CASES:
@@ -169,6 +259,8 @@ class ColdRun(unittest.TestCase):
             report = self.drive(commands, second=second, changes=changes)
             self.assertEqual(len(self.cores), 2)
             self.assertNotIn("kalt-vergleichen", report)
+            self.assertNotIn("Taktbild", report)
+            self.assertNotIn("Prozessdaten", report)
             self.assertEqual(report.count(END), 1)
         for before in ([], [self.match], [self.match, COLD]):
             report = self.drive([*self.first, *before, "stop\n"])

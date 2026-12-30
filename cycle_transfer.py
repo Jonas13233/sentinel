@@ -1,6 +1,7 @@
 """Ein Originalprojekt lokal in STOP empfangen und getrennt im RAM starten. Kein Bus."""
 
 import argparse
+from contextlib import nullcontext
 from hashlib import sha256
 from pathlib import Path
 import re
@@ -10,6 +11,7 @@ import sys
 
 from profile_transfer import send_file
 from project_versions import read_regular_file
+from sentinel.monitoring import cycle_snapshot
 from sentinel.projects.profile_memory import MemoryInput, schedule
 from sentinel.projects.project_store import MAX_FILE_BYTES, decode_project
 from sentinel.services.console_output import check_output, write_line
@@ -76,10 +78,12 @@ def _rebuild_pair(received, expected, reference):
 
 
 def session(path, language, expected, reader, writer, backend=None, *, channels=None, rust_io=False,
-            rust_clock=False, second=False):
+            rust_clock=False, second=False, station=None):
     """Ein Angebot und ein flüchtiger Stand. Optional ein zweiter, getrennter Kaltlauf."""
     if type(second) is not bool:
         raise ValueError("Zweiten Kaltlauf ausdrücklich wählen.")
+    if station is not None and channels is not None:
+        raise ValueError("Taktbild nur für ein Einzelprojekt ohne --kanaele.")
     if language not in _LANGUAGES or not re.fullmatch(r"[a-f0-9]{64}", expected):
         raise ValueError("Sprache und Projekt-SHA-256 mit 64 kleinen Hexzeichen erforderlich.")
     check_output(writer)
@@ -127,15 +131,23 @@ def session(path, language, expected, reader, writer, backend=None, *, channels=
                 previous()
             _fresh(core, bound)
 
-        cycle = _dialog(reader, writer, files, identity, status, fresh, cold=previous is not None)
-        if cycle is None:
-            return
-        capture = second and previous is None
-        if project is not None:
-            return project.run(reader, writer, backend, *cycle, rust_io=rust_io, check_source=check_ram,
-                               rust_clock=rust_clock, capture_stop=capture)
-        return run_bound(core, bound, language, expected, reader, writer, backend, *cycle,
-                         check_source=check_ram, rust_clock=rust_clock, capture_stop=capture)
+        target = cycle_snapshot.bind(writer, station, core.addresses) if station is not None else nullcontext()
+        with target as snapshot:
+            details = status
+            if station is not None:
+                if not callable(snapshot):
+                    raise ValueError("Taktbild-Ausgabe fehlt.")
+                details += f"\nTaktbild {station} auf Anfrage (Prozessdaten)"
+            cycle = _dialog(reader, writer, files, identity, details, fresh, cold=previous is not None)
+            if cycle is None:
+                return
+            capture = second and previous is None
+            if project is not None:
+                return project.run(reader, writer, backend, *cycle, rust_io=rust_io, check_source=check_ram,
+                                   rust_clock=rust_clock, capture_stop=capture)
+            return run_bound(core, bound, language, expected, reader, writer, backend, *cycle,
+                             check_source=check_ram, rust_clock=rust_clock, capture_stop=capture,
+                             snapshot=snapshot)
 
     stopped = launch(core, bound, project)
     if not second or stopped is None:
@@ -248,7 +260,11 @@ def main(argv=None):
                         help="Zusätzlich das Zeitfenster jedes Scans mit Rust prüfen")
     parser.add_argument("--zweiter-kaltlauf", action="count", default=0,
                         help="Nach Erreichen der Scananzahl einen neuen Vergleich und Kaltstart anbieten")
+    parser.add_argument("--taktbild", action="append", metavar="STATION",
+                        help="Ohne --kanaele: mit stand zwischen den Scans z. B. S5 beobachten")
     args = parser.parse_args(argv)
+    if args.taktbild and (args.kanaele or len(args.taktbild) != 1):
+        parser.error("--taktbild nur einmal und ohne --kanaele verwenden. Vorläufige Taktbilder verwerfen.")
     if args.zweiter_kaltlauf > 1:
         parser.error("--zweiter-kaltlauf nur einmal angeben.")
     if args.rust_takt > 1:
@@ -265,13 +281,16 @@ def main(argv=None):
             backend = RustScan()
         session(args.project, args.language, args.expected, reader, sys.stdout, backend,
                 channels=args.kanaele[0] if args.kanaele else None, rust_io=args.rust_ea,
-                rust_clock=bool(args.rust_takt), second=bool(args.zweiter_kaltlauf))
+                rust_clock=bool(args.rust_takt), second=bool(args.zweiter_kaltlauf),
+                station=args.taktbild[0] if args.taktbild else None)
         return 0
     except (OSError, ValueError, RuntimeError, RecursionError, KeyboardInterrupt) as exc:
         reason = "Abbruch" if isinstance(exc, KeyboardInterrupt) else str(exc)
         try:
-            write_line(sys.stderr, "RAM-Sitzung fehlgeschlagen: "
-                       + "".join(c if c.isprintable() else "?" for c in reason[:400]))
+            safe = "".join(c if c.isprintable() else "?" for c in reason[:400])
+            if args.taktbild:
+                safe += " Vorläufige Taktbilder verwerfen."
+            write_line(sys.stderr, "RAM-Sitzung fehlgeschlagen: " + safe)
         except (OSError, ValueError):
             pass
         return 1

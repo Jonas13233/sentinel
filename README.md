@@ -547,8 +547,9 @@ die tatsächlichen monotonen Scanstarts, nicht die Nummer des Scans.
 
 Mit `--taktbild S5` lässt sich zwischen zwei Scans das **zuletzt bestätigte
 Bild** von S5 abfragen. Die Station muss im Originalprojekt enthalten sein.
-Nur bei direktem ST-, KOP-, FUP- oder SFC-Lauf ohne RETAIN, nicht am Bus.
-Ohne diese Option bleibt `stand` hier ungültig.
+Für ST, KOP, FUP oder SFC ohne RETAIN, direkt oder nach
+[Übernahme in den RAM](#taktbild-nach-der-übernahme), nicht am Bus.
+Ohne diese Option bleibt `stand` während des Takts ungültig.
 
 ```sh
 sha256sum examples/zeitfreigabe.json
@@ -867,6 +868,29 @@ Optional wählt `--rust-scan` den Auswertungskern wie im direkten Dateilauf;
 der Sender selbst ist immer erforderlich. Für die zusätzliche
 [Taktprüfung](#scanfenster-von-originalprojekten) `--rust-takt` ergänzen.
 [Prüfungen und Messungen](docs/RUST.md#projektkanal-für-originalprojekte).
+
+### Taktbild nach der Übernahme
+
+Für ein einzelnes Original, nicht mit `--kanaele`, den Übertragungsbefehl
+um **eine** Projektstation ergänzen:
+
+```sh
+python3 -B cycle_transfer.py ST PROJEKT_SHA256 examples/zeitfreigabe.json --taktbild S5
+```
+
+Nach der Übernahme zeigt `stand` in STOP die RAM-ID, die Prüfsumme und
+die gewählte Station. Wie oben vergleichen und mit `ram-start ID CODE 1000 20`
+bestätigen. Nach **Speicher bereit** das Erstbild `bild S5:0100` eingeben.
+Jetzt zeigt `stand` das [zuletzt bestätigte Stationsbild](#stationsbild-während-des-speicherlaufs-abfragen)
+statt der Projektkennung. Dieselben Ausgabe- und Zeitgrenzen gelten:
+höchstens eine Abfrage je Intervall, keine neue Abtastung. Bei Fehler
+alle vorläufigen Bilder verwerfen.
+
+`stop` beendet die Sitzung mit dem Nullabschluss, ohne weiteren Start.
+Bei `--zweiter-kaltlauf` und vollständig erreichtem ersten Lauf gilt
+`stand` zunächst wieder dem STOP-Stand. Erst nach neuem Vergleich,
+Startcode und neuem Erstbild beginnt die Bildnummer wieder bei 1.
+Kein Export, keine Fernbedienung und keine physische Rückmeldung.
 
 ## ST-Projekt und Kanaldatei gemeinsam in den RAM übertragen
 
