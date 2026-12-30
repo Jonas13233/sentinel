@@ -11,7 +11,7 @@ from typing import NamedTuple
 
 from sentinel.services.console_output import check_output, write_line
 from sentinel.profibus.dp_diagnosis import MixedDiagnosticLink, RustDiagnosis, standard
-from dp_profile import MAX_BYTES, ProfileScan
+from dp_profile import MAX_BYTES, ProfileScan, _plan
 from sentinel.profibus.live_wire import _pinned_port, _Stop, WireError
 from sentinel.projects.project_store import parse_project_json
 from project_versions import read_regular_file
@@ -40,7 +40,7 @@ class Observation(NamedTuple):
 
 
 class _ProfileLink(MixedDiagnosticLink):
-    """Genau zwei Diagnoserunden, kein Suchlauf außerhalb des Plans."""
+    """Zwei Prüfrunden, nur bei einer Einzelstation optional fünf Voranfragen."""
 
     def __init__(self, port, plan):
         super().__init__(port, plan)
@@ -58,26 +58,36 @@ class _ProfileLink(MixedDiagnosticLink):
         self.recording.observe(address, du)
         return result
 
-    def identify(self, cancel):
+    def identify(self, cancel, *, warmup=None):
         with self._exclusive():
             if self._used:
                 raise WireError("Diagnoseversuch bereits beendet.")
             self._used = True
+            if warmup is not None and (type(warmup) is not list or warmup
+                                       or len(self._plan.stations) != 1 or self.recording is not None):
+                raise WireError("Vorlauf nur für eine Einzelstation ohne Aufzeichnung.")
             self._cycle_write_cancel = cancel
             try:
                 self._start(cancel)
                 seen = {a: [] for a in self._plan.addresses}
-                for _ in range(2):
+                lead = 5 if warmup is not None else 0
+                for index in range(lead + 2):
                     if self.recording is not None:
                         self.recording.begin()
                     for address in seen:
                         self._stop(cancel)
                         diag = self._diag(address)
                         self._stop(cancel)
+                        if lead and diag is not None and diag.ident != self._plan.stations[0][1].ident:
+                            raise WireError(f"S{address}: Unerwartete Identnummer 0x{diag.ident:04X} "
+                                            f"bei Anfrage {index + 1}.")
                         if diag is None and self.recording is not None:
                             self.recording.observe(address, None)
                         seen[address].append(diag)
-                return tuple(Observation(a, layout.ident, tuple(seen[a]))
+                if lead:
+                    # Kein Vorlaufergebnis kann eine fehlende Kontrollantwort ersetzen.
+                    warmup.extend(seen[self._plan.addresses[0]][:lead])
+                return tuple(Observation(a, layout.ident, tuple(seen[a][lead:]))
                              for a, layout in self._plan.stations)
             finally:
                 self._cycle_write_cancel = None
@@ -141,11 +151,11 @@ def _report(raw, rows, *, historical=False, emit=print):
         emit(f"S{row.address} erwartet 0x{row.expected:04X}: {readings} · {row.result()}")
     emit("Nur Typabgleich. Kein Nachweis für Betriebsbereitschaft, eindeutige Belegung oder sichere Ausgänge.")
     emit("Verspätete doppelte Antworten sind nicht sicher unterscheidbar.")
-    if not historical:
+    if not historical and raw is not None:
         emit(_comparison_line(raw, rows))
 
 
-def _probe(port, plan, *, check=None, fdl=None, diag_request=None, recording=None):
+def _probe(port, plan, *, check=None, fdl=None, diag_request=None, recording=None, warmup=None):
     stopped = False
 
     def stop(signum, frame):
@@ -171,7 +181,7 @@ def _probe(port, plan, *, check=None, fdl=None, diag_request=None, recording=Non
             link.diag_request_check = diag_request
             link._open_cancel = cancelled
             with link:
-                rows = link.identify(cancelled)
+                rows = link.identify(cancelled) if warmup is None else link.identify(cancelled, warmup=warmup)
     finally:
         for sig, old in previous.items():
             signal.signal(sig, old)
@@ -182,7 +192,11 @@ def _probe(port, plan, *, check=None, fdl=None, diag_request=None, recording=Non
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("profile", type=Path, help="Lokales sentinel-dp-shadow-Profil")
+    parser.add_argument("profile", type=Path, nargs="?", help="Lokales sentinel-dp-shadow-Profil")
+    parser.add_argument("--einzelstation", action="append", nargs=3, metavar=("MASTER", "ADRESSE", "IDENT"),
+                        help="Statt Profil nur ein Diagnoseziel, dezimal, ohne ST oder Prozessdaten")
+    parser.add_argument("--autobaud-vorlauf", action="count", default=0,
+                        help="Nur Einzelstation: fünf zusätzliche Slave_Diag vor den zwei Prüfrunden")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--port", type=Path, action="append", help="Aktive Diagnose nach Bestätigung am Terminal")
     mode.add_argument("--replay", type=Path, action="append", help="Historische Vergleichszeile offline prüfen")
@@ -193,6 +207,14 @@ def main(argv=None):
     parser.add_argument("--rust-diag-request", action="store_true",
                         help="Serialisierte Slave_Diag-Anfragen zusätzlich mit Rust prüfen")
     args = parser.parse_args(argv)
+    if args.autobaud_vorlauf and (args.autobaud_vorlauf != 1 or not args.einzelstation):
+        parser.error("--autobaud-vorlauf nur einmal und nur mit --einzelstation.")
+    if args.einzelstation:
+        if (len(args.einzelstation) != 1 or args.profile is not None or args.replay or args.dpdiag
+                or not all(re.fullmatch(r"0|[1-9][0-9]{0,2}", v) for v in args.einzelstation[0])):
+            parser.error("--einzelstation einmal mit drei Dezimalzahlen, ohne Profil, --replay oder --dpdiag.")
+    elif args.profile is None:
+        parser.error("Prüfprofil oder --einzelstation erforderlich.")
     if args.dpdiag is not None and (len(args.dpdiag) != 1 or args.port is None):
         parser.error("--dpdiag genau einmal und nur mit --port angeben.")
     if args.rust_fdl and args.replay is not None:
@@ -210,7 +232,12 @@ def main(argv=None):
     try:
         if args.dpdiag is not None:
             check_output(output)
-        raw = read_regular_file(args.profile, MAX_BYTES)
+        if args.einzelstation:
+            master, address, ident = map(int, args.einzelstation[0])
+            plan = _plan(master, [{"address": address, "ident": ident}])
+            raw = None  # Kein Profil, keine Vergleichszeile für einen ST-Stand.
+        else:
+            raw = read_regular_file(args.profile, MAX_BYTES)
         fdl = None
         if args.rust_fdl and args.dpdiag is None:
             from sentinel.native.rust_fdl import RustFDL
@@ -232,10 +259,15 @@ def main(argv=None):
             print("Plan und ST: gleich · Profildatei: " + ("gleich" if same else "abweichend"))
             _report(raw, rows, historical=True)
             return 0 if all(row.matches() for row in rows) else 1
-        plan = ProfileScan(raw).plan
+        if raw is not None:
+            plan = ProfileScan(raw).plan
+        else:
+            emit("Einzelstation · nur Typabgleich ohne ST und ohne Prozessdaten")
         emit(f"Sollplan · Master {plan.master} · 19200 Baud 8E1")
         for a, layout in plan.stations:
             emit(f"S{a} erwartet 0x{layout.ident:04X}")
+        if args.autobaud_vorlauf:
+            emit("AutoBaud-Vorlauf: 5 Voranfragen + 2 Kontrollabfragen · feste Baudrate")
         if args.port is None:
             print("Nur Plananzeige. Kein Adapter geöffnet, keine Station abgefragt.")
             return 0
@@ -252,11 +284,18 @@ def main(argv=None):
             emit("Export auch bei Timeout oder Typabweichung. Nicht unterstützte Diagnoseblöcke oder")
             emit("mehr als 16384 Einzelmeldungen verhindern den Export. Abschluss und Exitcode prüfen.")
         emit(f"Adapter: {str(port)!r}")
-        emit("AKTIVER BUSZUGRIFF: zweimal Slave_Diag pro Planadresse. Keine Parametrierung oder E/A.")
+        if args.autobaud_vorlauf:
+            emit("AKTIVER BUSZUGRIFF: siebenmal Slave_Diag an eine Adresse. Keine Parametrierung oder E/A.")
+        else:
+            emit("AKTIVER BUSZUGRIFF: zweimal Slave_Diag pro Planadresse. Keine Parametrierung oder E/A.")
         emit("Nur mit Freigabe, bestätigtem Adapter, isoliertem Prüfstand, freier Masteradresse,")
         emit("getrennten Lasten, unabhängiger Abschaltung und ohne weiteren Master oder Live-Dienst.")
         # Frischer Dialog pro Aufruf für den angezeigten, nicht erneut geladenen Plan und Port.
         confirmation = f"DIAGNOSE M{plan.master} " + " ".join(f"S{a}" for a in plan.addresses)
+        if args.einzelstation:
+            confirmation += " EINZEL"
+        if args.autobaud_vorlauf:
+            confirmation += " VORLAUF5"
         if recording is not None:
             confirmation += " DPDIAG"
         confirmation += " " + secrets.token_hex(4)
@@ -271,7 +310,13 @@ def main(argv=None):
             return 1
         if recording is not None:
             recording.prepare()
-        rows = _probe(port, plan, check=check, fdl=fdl, diag_request=diag_request, recording=recording)
+        warmup = [] if args.autobaud_vorlauf else None
+        rows = _probe(port, plan, check=check, fdl=fdl, diag_request=diag_request,
+                      recording=recording, warmup=warmup)
+        if warmup is not None:
+            for number, result in enumerate(warmup, 1):
+                emit(f"Vorlauf {number}/5 · {_describe(result)}")
+            emit("Typabgleich nur aus den beiden Kontrollabfragen:")
         if recording is not None:
             _report(raw, rows, emit=emit)
             matched = all(row.matches() for row in rows)

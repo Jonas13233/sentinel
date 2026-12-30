@@ -431,7 +431,7 @@ class IdentifyTests(unittest.TestCase):
                 self.assertEqual(identify.call_count, int(moment == "restore"))
                 self.assertEqual(handlers, {cli.signal.SIGINT: None, cli.signal.SIGTERM: None})
 
-    def invoke(self, args, *, tty=False, answer="", raw=None):
+    def invoke(self, args, *, tty=False, answer="", raw=None, profile=True):
         stdout, stderr = io.StringIO(), io.StringIO()
         stdout.isatty = lambda: tty
         temp = tempfile.TemporaryDirectory()
@@ -446,7 +446,7 @@ class IdentifyTests(unittest.TestCase):
               patch.object(cli._ProfileLink, "__enter__", lambda link: self.medium.bind(link)),
               patch.object(cli.signal, "signal") as signal):
             try:
-                status = cli.main([str(plan), *args])
+                status = cli.main([str(plan), *args] if profile else args)
             except SystemExit as exc:
                 status = exc.code
         return status, stdout.getvalue(), stderr.getvalue(), device.call_count, signal.call_count
@@ -464,6 +464,110 @@ class IdentifyTests(unittest.TestCase):
             self.assertNotIn("SENTINEL-MISCHDIAG", text)
             self.assertEqual((checks, handlers), (0, 0))
             self.assertEqual(self.medium.sent, [])
+
+    def test_input_only_station_no_program_and_exactly_two_diagnoses(self):
+        args = ["--einzelstation", "0", "3", "21"]
+        with patch.object(cli, "ProfileScan", side_effect=AssertionError):
+            code, out, _, checks, handlers = self.invoke(args, profile=False)
+            self.assertEqual((code, checks, handlers), (0, 0, 0))
+            self.assertIn("S3 erwartet 0x0015", out)
+            self.assertIn("Kein Adapter geöffnet", out)
+            for ident in (21, 23, None):
+                self.medium = Medium()
+                self.medium.ident[3] = ident
+                code, out, err, checks, handlers = self.invoke(
+                    [*args, "--port", "/fake"], profile=False, tty=True, answer="DIAGNOSE M0 S3 EINZEL 11223344")
+                self.assertEqual((code, checks, handlers), (0 if ident == 21 else 1, 1, 4), err)
+                self.assertEqual(self.medium.sent, [(3, 0), (3, 0)])
+                self.assertNotIn("SENTINEL-MISCHDIAG", out)
+
+    def test_single_diagnosis_real_codec_with_memory_transport(self):
+        try:
+            from pyprofibus import dp, fdl
+        except ImportError:
+            self.skipTest("Optionaler pyprofibus-Codec fehlt")
+
+        class CodecMedium(Medium):
+            def bind(self, link):
+                link._serial, link._dp, link._fdl = self, dp, fdl
+                return link
+
+            def write(self, raw):
+                self.sent.append(self.capture_diag(raw))
+                # SD2 mit sechs Standardbytes einer ungebundenen Eingangsstation.
+                body = bytes.fromhex("80 83 08 3E 3C 00 04 00 FF 00 15")
+                self.rx = bytes.fromhex("68 0B 0B 68") + body + bytes((sum(body) % 256, 22))
+                return len(raw)
+
+        self.medium = CodecMedium()
+        code, out, err, checks, _ = self.invoke(
+            ["--einzelstation", "0", "3", "21", "--port", "/fake"],
+            profile=False, tty=True, answer="DIAGNOSE M0 S3 EINZEL 11223344")
+        self.assertEqual((code, checks), (0, 1), err)
+        self.assertEqual(self.medium.sent, [(3, 0), (3, 0)])
+        self.assertEqual(self.medium.diag_frames, [Medium.diag_bytes(3, 0, fc) for fc in (0x6D, 0x5D)])
+        self.assertEqual(out.count("0x0015 Master=FF Status=00 04 00"), 2)
+
+    def test_single_diagnosis_rejects_mixed_authority_and_wrong_confirmation(self):
+        one = ["--einzelstation", "0", "3", "21"]
+        port = ["--port", "/fake"]
+        yes = "DIAGNOSE M0 S3 EINZEL 11223344"
+        for args, profile, answer in (
+                (one + port, True, yes), (one + one + port, False, yes),
+                (one + ["--replay", "alt"], False, yes), (one + port + ["--dpdiag", "ziel"], False, yes),
+                (one + port, False, "DIAGNOSE M0 S3 11223344"),
+                (one + port, False, "DIAGNOSE M0 S3 EINZEL 11223345"),
+                (["--einzelstation", "3", "3", "21"] + port, False, yes),
+                (["--einzelstation", "0", "126", "21"] + port, False, yes),
+                (["--einzelstation", "0", "03", "21"] + port, False, yes),
+                (["--einzelstation", "0", "3", "22"] + port, False, yes)):
+            with self.subTest(args=args, answer=answer):
+                code, _, _, checks, handlers = self.invoke(args, profile=profile, tty=True, answer=answer)
+                self.assertNotEqual(code, 0)
+                self.assertEqual((checks, handlers), (0, 0))
+                self.assertEqual(self.medium.sent, [])
+
+    def test_five_preliminary_requests_never_count_as_checks(self):
+        args = ["--einzelstation", "0", "3", "21", "--autobaud-vorlauf", "--port", "/fake"]
+        for last in ([21, 21], [None, 21], [21, None], [None, None]):
+            self.medium = Medium()
+            self.medium.ident[3] = [None, 21, 21, 21, 21, *last]
+            code, out, err, checks, _ = self.invoke(args, profile=False, tty=True,
+                                                   answer="DIAGNOSE M0 S3 EINZEL VORLAUF5 11223344")
+            self.assertEqual((checks, code), (1, int(None in last)), err)
+            self.assertEqual(self.medium.sent, [(3, 0)] * 7)
+            self.assertIn("Vorlauf 1/5 · Timeout", out)
+            self.assertIn("Vorlauf 5/5 · 0x0015", out)
+            self.assertEqual(out.split("Kontrollabfragen:")[-1].count("Timeout"), last.count(None))
+            self.assertNotIn("SENTINEL-MISCHDIAG", out)
+
+    def test_warmup_requires_own_confirmation_and_single_station(self):
+        args = ["--einzelstation", "0", "3", "21", "--port", "/fake"]
+        flag = "--autobaud-vorlauf"
+        yes = "DIAGNOSE M0 S3 EINZEL VORLAUF5 11223344"
+        for flags, profile, answer in (([flag], True, yes), (args, False, yes),
+                                       (args + [flag, flag], False, yes),
+                                       (args + [flag], False, yes.replace(" VORLAUF5", ""))):
+            code, _, _, checks, _ = self.invoke(flags, profile=profile, tty=True, answer=answer)
+            self.assertNotEqual(code, 0)
+            self.assertEqual((checks, self.medium.sent), (0, []))
+        with self.assertRaises(wire.WireError):
+            self.medium.bind(cli._ProfileLink("fake", self.plan)).identify(lambda: False, warmup=[])
+        self.assertEqual(self.medium.sent, [])
+
+    def test_warmup_aborts_on_wrong_identity_or_stop_in_every_window(self):
+        plan = cli._plan(0, [{"address": 3, "ident": 21}])
+        for n in range(1, 8):
+            for stop in (False, True):
+                self.medium = Medium()
+                self.medium.ident[3] = [21] * (n - 1) + [21 if stop else 23]
+                link = self.medium.bind(cli._ProfileLink("fake", plan))
+                lead = []
+                with self.assertRaises(wire._Stop if stop else wire.WireError):
+                    link.identify(lambda: stop and len(self.medium.sent) == n, warmup=lead)
+                self.assertEqual(self.medium.sent, [(3, 0)] * n)
+                self.assertEqual(lead, [])
+                self.assertIsNone(link._cycle_write_cancel)
 
     def test_explicit_mock_cli_complete_and_timeout(self):
         for ok in (True, False):

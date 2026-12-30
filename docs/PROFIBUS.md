@@ -370,12 +370,48 @@ ST und zeigt die erwarteten Typen, ohne den Adapter zu öffnen:
 python3 -B dp_identify.py examples/mischprofil.shadow.json
 ```
 
+Für **nur eine Station** ist kein ausführbares ST-Profil erforderlich.
+Das ist insbesondere für reine Eingangsstationen sinnvoll, die keine
+Ausgangszuweisung zulassen. Beispiel einer **Offline-Plananzeige**:
+
+```sh
+python3 -B dp_identify.py --einzelstation 0 7 21
+```
+
+Die drei Dezimalzahlen stehen für die freie Masteradresse, die eindeutige
+Zieladresse (je 0–125, verschieden) und die erwartete Identnummer
+(21 für `0x0015` oder 23 für `0x0017`). Der Modus akzeptiert weder eine
+Profildatei noch `--replay` oder `--dpdiag`. Er erzeugt keine Vergleichszeile
+für ein ST-Projekt. Die Option allein öffnet keinen Port.
+Im gesondert freigegebenen aktiven Betrieb gelten dieselben Voraussetzungen
+und Prüfungen wie unten. Die Bestätigungszeile enthält zusätzlich `EINZEL`.
+Eine Einzelabfrage umfasst standardmäßig zwei Diagnosefenster **nur für diese Adresse**.
+Sie liest keinen Schalterzustand und erfüllt keine Parametrieranforderung.
+
+**Optionaler AutoBaud-Vorlauf:** Manche Teilnehmer antworten nicht im
+ersten Fenster. Für die Einzelstation lässt sich mit `--autobaud-vorlauf`
+ein gesondert zu bestätigender Versuch mit fünf zusätzlichen `Slave_Diag`
+vor den beiden Kontrollabfragen planen. Die Baudrate bleibt fest. Anders
+als die Suche des [Live-Dienstes](../sentinel/profibus/live_wire.py)
+fragt der Vorlauf keine weiteren Adressen ab. Er ändert weder Zeitgrenzen
+noch Telegrammfolge bei ausbleibender Antwort: erst nach einer gültigen
+Antwort wechselt das Steuerbyte. Ein Timeout allein belegt keine Ursache.
+
+Mit Port sind dafür bis zu sieben Anfragen an das eine Ziel freizugeben;
+die Bestätigungszeile enthält dann auch `VORLAUF5`. Der Bericht trennt
+alle fünf Voranfragen von der Wertung. Eine abweichende Identnummer
+bricht diesen Versuch sofort ab, auch im Vorlauf. Eine fehlende Antwort
+in einem der letzten beiden Fenster lässt sich nicht durch frühere
+Antworten ausgleichen. Nur wenn **beide** Kontrollantworten passen,
+ist der Typabgleich bestanden, auch wenn die Station noch Parametrierung
+anfordert.
+
 **Davon getrennt: aktive Diagnose.** Die Zusatzoption `--port` mit einem
 absoluten, vor Ort geprüften Adapterpfad ist nur nach gesonderter Freigabe
 für diesen Adapter und die konkret aufgeführten Stationen zulässig.
 Das Programm sendet auf dem Bus, auch wenn es keinen Ausgang anfordert.
 Keinen Beispielplan ungeprüft verwenden. Exklusiver, sicherer Prüfaufbau
-wie oben, jedoch mit der **im Mischprofil angegebenen freien Masteradresse**;
+wie oben, jedoch mit der **im jeweiligen Plan angegebenen freien Masteradresse**;
 keinen parallelen Live-Dienst, DP-Runner oder anderen Master betreiben.
 
 1. Eigenen Plan zuerst ohne Port prüfen. Adapter, Verdrahtung, eindeutige
@@ -395,7 +431,8 @@ keinen parallelen Live-Dienst, DP-Runner oder anderen Master betreiben.
    Öffnen erkannter Abbruch verhindert den Aufruf. Ein bereits begonnener
    Systemaufruf lässt sich damit nicht zurücknehmen.
 3. Der Versuch sendet ausschließlich `Slave_Diag` an die im Plan genannten
-   Adressen in zwei Runden. Keine Suche außerhalb des Plans, keine
+   Adressen in zwei Runden, ggf. mit dem oben beschriebenen Vorlauf.
+   Keine Suche außerhalb des Plans, keine
    Adressvergabe, Parametrierung, Konfiguration oder Prozessdaten.
    Bei Abbruch, unerwartetem Verkehr oder uneindeutigen Rahmen gibt es
    keinen Teilbefund. Ein bereits begonnener Schreibvorgang ist nicht
@@ -412,8 +449,9 @@ keinen parallelen Live-Dienst, DP-Runner oder anderen Master betreiben.
 
 Der Typabgleich startet kein Folgeprogramm und legt keine Zuordnung an.
 Die separaten Werkzeuge für [aufgezeichnete Diagnosen](DIAGNOSE.md)
-bleiben rein offline. Der neue Transportpfad ist bislang nur mit
-synthetischen Codec- und seriellen Testdoubles geprüft.
+bleiben rein offline. `tests.profibus.test_dp_identify` prüft die
+Einzelstation mit einem Speichertreiber und, falls installiert, auch
+mit dem echten pyprofibus-Codec. Das ist kein physischer Busnachweis.
 
 ### Beide Diagnoserunden aufzeichnen
 
