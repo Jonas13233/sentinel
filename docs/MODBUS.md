@@ -7,6 +7,19 @@ Es gibt keinen impliziten Modbus-Port. Der Adapter unterstützt ausschließlich
 Ausgänge, startet keinen Zyklus und greift nicht auf Live, PROFIBUS-DP, Bus
 oder Hardware zu. Die Web-API bleibt davon getrennt.
 
+## Gemeinsame Offline-Referenz für drei Protokolle
+
+Im Projektordner `python3 -B -m unittest -v tests.protocols.test_shared_words`
+ausführen. Der [Vergleich](../tests/protocols/test_shared_words.py) übergibt
+dieselben zwei gespeicherten Zustände an FC04, [MQTT](MQTT.md) und
+[OPC UA](OPCUA.md). Nach einem Scan von S125 stehen im Register 250
+das IW 65535 und im Register 251 das Soll-QW 32769 (hex `80 01`).
+STOP hält das IW und setzt das Soll-QW ohne weiteren Scan auf 0.
+Geprüft werden beide vollständigen FC04-Antworten, die MQTT-PUBLISH-Pakete
+und die UInt16-Werte mit Status Good im OPC-UA-Testdoppel. Kein Netzwerk,
+keine echte SDK-Verbindung oder physische Rückmeldung. Im Betrieb lesen die
+Adapter unabhängig voneinander, nicht zwangsläufig im gleichen Zyklus.
+
 ## Bedienung (manuell; hier nicht ausgeführt)
 
 Den Simulator im Projektverzeichnis zum Beispiel so starten:
