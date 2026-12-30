@@ -20,6 +20,23 @@ und die UInt16-Werte mit Status Good im OPC-UA-Testdoppel. Kein Netzwerk,
 keine echte SDK-Verbindung oder physische Rückmeldung. Im Betrieb lesen die
 Adapter unabhängig voneinander, nicht zwangsläufig im gleichen Zyklus.
 
+Mit der [lokal gebauten Rust-Bibliothek](RUST.md#bauen-und-prüfen) führt
+derselbe Testbefehl zusätzlich zwei Prüfungen aus. Ohne Bibliothek sind
+sie als übersprungen markiert:
+
+- Der Test erzwingt den nativen BOOL-Scan für das kurze Programm und prüft
+  die tatsächlichen Aufrufe der Rust-Codecs für FC04 und MQTT. Beide
+  erhalten dieselben Worttripel aus Adresse, IW und Soll-QW. Es gelten
+  dieselben festen Antwortbytes und OPC-UA-Sollwerte wie für Python.
+- Nach der Aufnahme des RUN-Bilds simuliert der Test eine Ablehnung des
+  nächsten Scans an der Rust-Schnittstelle. Das neue IW 0 wird nicht
+  übernommen. Der Kern geht in STOP und löscht das Soll-QW. Auch nach
+  einem **expliziten** Wechsel zurück in RUN ohne weiteren Scan bleibt
+  das vorherige RUN-Bild gesperrt: keine alte FC04-Datenantwort, kein
+  altes PUBLISH, keine weitere Freigabe der alten OPC-UA-Wertgruppe.
+  Neue Abfragen liefern IW 65535 und Soll-QW 0. Geprüft wird die Freigabe
+  vor der Übergabe, nicht der Rückruf bereits gesendeter Daten.
+
 ## Bedienung (manuell; hier nicht ausgeführt)
 
 Den Simulator im Projektverzeichnis zum Beispiel so starten:
