@@ -146,6 +146,14 @@ verwenden den bestehenden Python-Prüflauf, damit für das Modell keine
 zweite Freigabelogik entsteht. Keine Änderung der Hardwarepfade oder des
 Scankerns; die virtuellen Abstände sind **kein** Leistungsvergleich.
 
+Bei [`--ea-probe` am Speicherbus](PROFIBUS.md#v2-st-original-am-speicherbus)
+sind auch der Rust-Scan des V2-Originals und beide nativen Bitprojektionen
+Pflicht. Eine fehlende Bindung führt nicht zum Python-Ersatzlauf.
+Der Python-Adapter verwendet wie der Nullversuch `ShadowMapped`: Er übergibt
+nur bestätigte Rechenrunden und prüft nach Erstellung des Berichts nochmals
+die Eingänge, Startzeiten und beide STOP-Zustände. Keine zweite Implementierung
+der Phasenfolge und keine Ausgabe der Rechenergebnisse an den Transport.
+
 ## Bauen und prüfen
 
 Nur im vertrauenswürdigen, vor fremden Schreibzugriffen geschützten

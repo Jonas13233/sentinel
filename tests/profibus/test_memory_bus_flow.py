@@ -14,6 +14,7 @@ from sentinel.profibus import memory_bus as bus
 
 PROFILE = Path("examples/mischprofil.shadow.json")
 SCRIPT = Path("examples/mischprofil.speicherbus.json")
+EA = (Path("examples/zeitzaehler.json"), Path("examples/zeitzaehler.kanaele.json"))
 
 
 def encode(doc):
@@ -55,6 +56,16 @@ class ScriptTests(unittest.TestCase):
         for bad in (b"", b"\xff", b" "*131073, b"["*2000, b'{"version":1,' + encode(doc)[1:]):
             with self.assertRaises(ValueError):
                 bus._script(bad, raw)
+
+    def test_only_one_complete_probe_option_before_any_read(self):
+        option = ["--ea-probe", *map(str, EA)]
+        for extra in (option[:-1], option * 2, ["--ea", *option[1:]]):
+            with patch.object(bus.sys, "argv", ["memory_bus", str(PROFILE), str(SCRIPT), *extra]), \
+                    patch.object(bus.sys, "stderr", io.StringIO()), patch.object(bus, "read_regular_file") as read:
+                with self.assertRaises(SystemExit) as result:
+                    bus.main()
+                self.assertEqual(result.exception.code, 2)
+                read.assert_not_called()
 
     def test_no_port_option_or_driver_fallback(self):
         with patch.object(bus.sys, "argv", ["memory_bus", str(PROFILE), str(SCRIPT), "--port", "x"]), \
@@ -118,6 +129,32 @@ class FlowTests(unittest.TestCase):
             self.assertIn(f"{count} vollständige Scans", report)
             self.assertIn("#1 +0.000000 ms · S5 IW=0 berechnet=0 · S6 IW=1 berechnet=0", report)
             self.assertEqual("Kein auswertbarer" in report, count == 1)
+
+    def test_ea_probe_at_round_limit(self):
+        doc = expanded(256)
+        expected = []
+        for number in range(1, 257):
+            s5, s6, s7 = doc["pairs"][21 + 3 * (number - 1):24 + 3 * (number - 1)]
+            # S5.I0: gehaltene Impulse, Flanken bei 1/5/8; nach Reset bei 250/252/256.
+            s5[2] = changed(s5[2], 7, int(number in (1, 2, 3, 5, 6, 8, 9, 10, 250, 252, 256)))
+            s6[2] = changed(s6[2], 8, 0x80 if number == 10 else 0)  # S6.I15: Reset
+            s7[2] = changed(s7[2], 10, 0x80)  # S7.I31: Start ab Runde 1
+
+            # Drei Antworten à 1 µs + 10 ms Schutzzeit ergeben 30,003 ms pro Runde.
+            ms, fraction = divmod((number - 1) * 30_003_000, 1_000_000)
+            ctu = 8 if number in (8, 9, 256) else 0  # PV=3, S5.Q3
+            ton = 32768 if number >= 35 else 0  # S6.Q15: #34 bei 990,099 ms, #35 bei 1020,102 ms
+            expected.append(f"E/A #{number} +{ms}.{fraction:06d} ms · S5 Soll-QW={ctu} · S6 Soll-QW={ton} · S7 ohne Q")
+        expected.append("E/A-STOP · alle berechneten Ausgänge 0.")
+
+        script = encode(doc)
+        base = bus.replay(self.profile, script).splitlines()
+        lines = bus.replay(self.profile, script, ea_probe=EA).splitlines()
+        self.assertEqual(lines[:len(base) - 1] + lines[-1:], base)
+        probe = lines[len(base) - 1:-1]
+        self.assertTrue(probe and probe[0].startswith("V2-ST-Original · getrennte Nebenrechnung"))
+        self.assertEqual([line for line in probe if line.startswith(("E/A #", "E/A-STOP"))], expected)
+        self.assertEqual(probe[-len(expected):], expected)
 
     def test_short_profile_requires_exact_end_and_matches_original(self):
         doc = deepcopy(self.doc)
@@ -217,6 +254,77 @@ class FlowTests(unittest.TestCase):
         with patch.object(bus.ProfileScan, "stopped_at_zero", return_value=False), \
                 self.assertRaisesRegex(bus.WireError, "STOP"):
             bus.replay(self.profile, encode(self.doc))
+
+    def test_probe_cli_single_round_and_unconfirmed_shutdown(self):
+        argv = ["memory_bus", str(PROFILE), str(SCRIPT), "--ea-probe", *map(str, EA)]
+        doc = expanded(1)
+        for complete in (True, False):
+            if not complete:
+                doc["pairs"][-1][2] = ""
+            with patch.object(bus.sys, "argv", argv), \
+                    patch.object(bus, "read_regular_file", side_effect=[self.profile, encode(doc)]), \
+                    patch.object(bus.sys, "stdout", io.StringIO()) as out, \
+                    patch.object(bus.sys, "stderr", io.StringIO()) as err:
+                self.assertEqual(bus.main(), 0 if complete else 1, err.getvalue())
+            if complete:
+                output = out.getvalue()
+                self.assertIn("Kern Rust, E/A Rust", output)
+                for path in EA:
+                    self.assertIn(sha256(path.read_bytes()).hexdigest(), output)
+                self.assertEqual(output.count("E/A #"), 1)
+                self.assertIn("E/A #1 +0.000000 ms · S5 Soll-QW=0 · S6 Soll-QW=0 · S7 ohne Q", output)
+                self.assertIn("E/A-STOP · alle berechneten Ausgänge 0.\nKern-STOP", output)
+            else:
+                self.assertEqual(out.getvalue(), "")
+                self.assertIn("Abschluss-Nulltransfer nicht bestätigt", err.getvalue())
+
+    def test_probe_rejects_pair_or_kernel_change_before_first_request(self):
+        source, mapping = (p.read_bytes() for p in EA)
+        wrong = json.loads(mapping)
+        wrong["stations"].reverse()
+        for files in ([source + b" ", mapping], [source, encode(wrong)],
+                      [source, mapping, source, mapping + b" "]):
+            with patch.object(bus.ShadowMapped, "_read", side_effect=[tuple(files[:2]), tuple(files[2:])]), \
+                    patch.object(bus._Tape, "write") as send, self.assertRaises(bus.WireError):
+                bus.replay(self.profile, encode(self.doc), ea_probe=EA)
+            send.assert_not_called()
+        for method in ("sentinel.native.rust_mapped.bind_routes", "sentinel.native.rust_scan.RustScan.compile_blocks"):
+            with patch(method, return_value=None), patch.object(bus._Tape, "write") as send, \
+                    self.assertRaises(bus.WireError):
+                bus.replay(self.profile, encode(self.doc), ea_probe=EA)
+            send.assert_not_called()
+
+    def test_probe_failure_discards_even_completed_rows_and_stops_both_cores(self):
+        for fault in ("observe", "late", "row", "ack"):
+            doc = deepcopy(self.doc)
+            if fault == "ack":
+                doc["pairs"][-1][2] = ""
+            observe, render = bus.ShadowMapped.observe, bus.report_lines
+            probes = []
+
+            def sample(probe, replies, number, stamp, inputs):
+                probes.append(probe)
+                result = observe(probe, replies, number, stamp, inputs)
+                return False if fault == "observe" and number == 2 else result
+
+            def report(rows):
+                lines = render(rows)
+                if fault == "late":
+                    probes[0]._project.core.set_mode("STOP")
+                if fault == "row":
+                    probes[0]._samples.reverse()
+                return lines
+
+            with self.subTest(fault=fault), patch.object(bus.ShadowMapped, "observe", sample), \
+                    patch.object(bus, "report_lines", report), patch.object(bus, "_MemoryLink", wraps=bus._MemoryLink) as link:
+                with self.assertRaises(bus.WireError):
+                    bus.replay(self.profile, encode(doc), ea_probe=EA)
+                self.assertTrue(link.call_args.args[0].stopped_at_zero(0))
+                self.assertEqual(len(probes), 2 if fault == "observe" else 3)
+                self.assertTrue(probes[0]._reset())
+                self.assertFalse(probes[0]._records)
+                with self.assertRaises(ValueError):
+                    probes[0].result()
 
     def test_no_partial_success_on_last_missing_ack(self):
         self.doc["pairs"][-1][2] = ""

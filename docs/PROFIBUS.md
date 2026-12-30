@@ -253,6 +253,45 @@ S7 nur Eingang. Min/Mittel/Max der virtuellen Startabstände:
 48 / 49,5 / 51 ms. Die DX-Anfragen enthalten unabhängig davon nur Nullen
 oder bei reinen Eingängen keine Nutzdaten. Kein Signal wird geschaltet.
 
+### V2-ST-Original am Speicherbus
+
+Nach dem Rust-Bau oben lässt sich ein Original mit Merkern, Timern oder
+Zählern auf genau denselben virtuellen Rechenrunden prüfen:
+
+```sh
+python3 -B -m sentinel.profibus.memory_bus \
+  examples/mischprofil.shadow.json examples/mischprofil.speicherbus.json \
+  --ea-probe examples/zeitzaehler.json examples/zeitzaehler.kanaele.json
+```
+
+Die **36 Paare** und die Berechnungen des Mischprofils bleiben unverändert.
+Zusätzlich zeigt der Bericht **Kern Rust, E/A Rust**, beide SHA-256-Werte,
+die Signalwege und drei Zeilen **E/A #** bei 0, 48 und 99 ms. Im
+[Original](../examples/zeitzaehler.json) wird der Start an S7.I31 nicht
+eine Sekunde gehalten und S5.I0 liefert keine Zählimpulse. Deshalb bleiben
+S5.Q3 und S6.Q15 aus, obwohl das getrennte Mischprofil bereits in Runde 1
+von null verschiedene Werte berechnet. Es gibt keine Rückführung der
+berechneten Werte in die Anfragen.
+
+Einmal `--ea-probe PROJEKT KANALDATEI` angeben. Wie beim
+[V2-Originalpaar](#v2-originalpaar-im-nullversuch) sind je Datei höchstens
+64 KiB erlaubt, kein RETAIN. Die Kanaldatei bindet die Projektbytes;
+Master, Reihenfolge und Stationstypen müssen zum Mischprofil passen.
+Beide Dateien werden vor der ersten Anfrage erneut bytegenau geprüft,
+danach gelten die Kopien im Speicher. Die Profilprüfsumme der Folge
+bestätigt weder das Originalpaar noch seine Ergebnisse.
+
+Nur bei **E/A-STOP**, der anschließenden **Kern-STOP**-Schlusszeile und
+Exit 0 auswerten. Bei Fehler die gesamte Ausgabe verwerfen. Gegenprobe:
+Mit `examples/impulszeit.kanaele.json` statt der Kanaldatei des Beispiels
+muss der Aufruf vor der ersten Anfrage mit Exit 1 abbrechen.
+
+Der Offline-Test `tests.profibus.test_memory_bus_flow.FlowTests.test_ea_probe_at_round_limit`
+ändert nur die synthetischen Antwortdaten der Rechenrunden einer
+256-Runden-Folge mit 30,003 ms Abstand: Der CTU setzt S5.Q3 in Runde 8,
+Reset löscht es in Runde 10, in Runde 256 ist es erneut gesetzt. Der TON
+setzt S6.Q15 bei durchgehendem Start erstmals in Runde 35 (1020,102 ms).
+
 ### Eigene synthetische Folge
 
 Zwei lokale reguläre Dateien, keine symbolischen Endpunkte. Das Profil

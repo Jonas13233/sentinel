@@ -1,18 +1,21 @@
 """Mischprofil mit vorgegebenen FDL-Paaren und virtueller Uhr, ohne Port oder Treiber."""
 
 import argparse
+from contextlib import nullcontext
 from hashlib import sha256
 import sys
 
 from dp_profile import MAX_BYTES, ProfileScan
 from dp_shadow import _ShadowLink, _confirm_stop, _prepare_diag, _prepare_dx, _prepare_setup
 from project_versions import read_regular_file
+from sentinel.monitoring.mapped_probe import report_lines
 from sentinel.native.rust_fdl import (RustDiagPlan, RustDiagRequest, RustDXInput, RustDXPlan,
                                       RustFDL, RustSetup, RustSetupPlan, RustZeroDX)
 from sentinel.native.rust_scan import RustScan
 from sentinel.profibus.dp_diagnosis import RustDiagnosis, _Reply, _foreign, standard
 from sentinel.profibus.live_wire import _GUARD, _Stop, WireError
 from sentinel.profibus.shadow_events import reason
+from sentinel.profibus.shadow_mapped import ShadowMapped
 from sentinel.projects.project_store import parse_project_json
 from sentinel.services.console_output import write_line
 from runtime import ScanError
@@ -176,11 +179,16 @@ class _MemoryLink(_ShadowLink):
             self._activity(f"S{address}: Fremde Masterbindung oder Master-Sperre.")
         return standard(frame.du, self._master, self.diagnosis_check)
 
-    def replay(self, rounds):
+    def replay(self, rounds, *, probe=None):
         diag = _prepare_diag(self._plan, RustDiagPlan(), self.diag_request_check)
         setup = _prepare_setup(self._plan, RustSetupPlan(), self.setup_check)
+        if probe is not None:
+            probe.check_files()
+            probe.ready(self._scan, rounds)
+            self.companion = probe
         try:
-            trace = self.run(rounds, lambda: False, setup_plan=setup, diag_plan=diag)
+            with (probe if probe is not None else nullcontext()):
+                trace = self.run(rounds, lambda: False, setup_plan=setup, diag_plan=diag)
         except (WireError, ScanError, _Stop) as exc:
             if self._failure is None:
                 raise
@@ -193,6 +201,11 @@ class _MemoryLink(_ShadowLink):
                 or tape.index != len(self._stations) * (rounds + 9) or trace.count != rounds):
             raise WireError("Folge nicht vollständig oder überzählige Paare.")
         report = trace.report()
+        if probe is not None:
+            report = "\n".join((report, probe.describe(), *report_lines(probe.confirmed_rows())))
+            # Auch nach der Formatierung die ganze Folge samt STOP prüfen,
+            # nicht nur das letzte E/A-Bild.
+            probe.confirm(trace)
         _confirm_stop(self._scan, trace=trace)
         return "\n".join((
             "OFFLINE · Speicherbus · virtuelle Zeit · keine Hardware",
@@ -202,23 +215,40 @@ class _MemoryLink(_ShadowLink):
         ))
 
 
-def replay(profile, script):
-    scan = ProfileScan(profile, rust_backend=RustScan(force=True))
+def replay(profile, script, *, ea_probe=None):
+    backend = RustScan(force=True)
+    scan = ProfileScan(profile, rust_backend=backend)
     if not scan.native or not scan.native_inputs or len(scan.plan.stations) > 3:
         raise ValueError("Nativer Mischprofilscan mit 1–3 Stationen erforderlich.")
     rounds, pairs = _script(script, profile)
-    return _MemoryLink(scan, pairs).replay(rounds)
+    link = _MemoryLink(scan, pairs)
+    if ea_probe is None:
+        return link.replay(rounds)
+    if not isinstance(ea_probe, (tuple, list)) or len(ea_probe) != 2:
+        raise ValueError("Genau ein V2-ST-Original und eine Kanaldatei erforderlich.")
+    probe = ShadowMapped(ea_probe, scan, rounds, backend, rust_io=True)
+    try:
+        if not probe._native:
+            raise WireError("Rust-Scankern der E/A-Probe nicht gebunden. Kein Ersatzlauf.")
+        return link.replay(rounds, probe=probe)
+    except BaseException:
+        probe.discard_finished()
+        raise
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("profil")
     parser.add_argument("folge")
+    parser.add_argument("--ea-probe", nargs=2, action="append", metavar=("PROJEKT", "KANALDATEI"),
+                        help="V2-ST-Original mit Rust-Kern und Rust-E/A getrennt auf denselben Bildern prüfen")
     args = parser.parse_args()
+    if args.ea_probe and len(args.ea_probe) != 1:
+        parser.error("--ea-probe nur einmal angeben.")
     try:
         profile = read_regular_file(args.profil, MAX_BYTES)
         script = read_regular_file(args.folge, _LIMIT)
-        write_line(sys.stdout, replay(profile, script))
+        write_line(sys.stdout, replay(profile, script, ea_probe=args.ea_probe[0] if args.ea_probe else None))
     except (ValueError, OSError, WireError, ScanError, _Stop, KeyboardInterrupt) as exc:
         detail = reason(WireError(str(exc))) if isinstance(exc, ValueError) else reason(exc)
         print(f"Speicherbus abgebrochen: {detail}", file=sys.stderr)

@@ -984,6 +984,11 @@ Das Beispiel ergibt drei Scans und endet nach zwei bestätigten
 Abschlussrunden im Speicher. Kein Port, keine Busfreigabe. Die Zeitwerte
 sind vorgegeben, die berechneten Ausgänge keine physische Rückmeldung.
 
+Mit `--ea-probe examples/zeitzaehler.json examples/zeitzaehler.kanaele.json`
+am Ende desselben Befehls läuft das [V2-ST-Original am Speicherbus](docs/PROFIBUS.md#v2-st-original-am-speicherbus)
+auf denselben Eingangsbildern. Die zusätzlichen E/A-Zeilen zeigen die
+getrennt berechneten Sollwerte, nicht den Inhalt der Nullanforderungen.
+
 ## V2-ST direkt am gemischten E/A-Abbild prüfen
 
 Vor dem ersten Lauf im Engineering unter **ET 200L · Mischprofil** die
