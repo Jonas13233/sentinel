@@ -8,9 +8,11 @@ import re
 from secrets import token_hex
 import shlex
 import sys
+from typing import Callable, NamedTuple
 
 from profile_transfer import checked_source, send_file
 from project_versions import read_regular_file
+from runtime import Runtime
 from sentinel.monitoring import cycle_snapshot
 from sentinel.projects import project_pipe
 from sentinel.projects.profile_memory import MemoryInput, schedule
@@ -98,9 +100,71 @@ def _single(path, language, expected, project_fd=None):
     return raw
 
 
+def _title(language, expected, core):
+    stations = " ".join(f"S{a}" for a in core.addresses)
+    return f"{language} empfangen · SHA-256 {expected}\nStationen: {stations}"
+
+
+class _Replacement(NamedTuple):
+    identity: str
+    language: str
+    expected: str
+    raw: bytes
+    core: Runtime
+    bound: Callable
+
+
+class _Rejected(ValueError):
+    """Nur Fehler des neuen Angebots; weder Konsolen- noch Bestandsfehler."""
+
+
+def _replace(line, reader, writer, identity, station, fresh):
+    parts = line.split(" ", 4)
+    if len(parts) != 5 or parts[1] != identity or not parts[4]:
+        raise _Rejected("Aktuelle RAM-ID, Sprache, SHA-256 und Pfad erforderlich.")
+    _, _, language, expected, name = parts
+    path = Path(name)
+    try:
+        _validate_target(language, expected)
+        raw = _single(path, language, expected)
+        core, bound = _checked(raw, language, expected)
+        _fresh(core, bound)
+        if station is not None and station not in {f"S{a}" for a in core.addresses}:
+            raise ValueError("Taktbild-Station fehlt im neuen Projekt.")
+    except (OSError, ValueError, RecursionError) as exc:
+        raise _Rejected(str(exc)) from exc
+
+    fresh()
+    offer = token_hex(8)
+    write_line(writer, f"STOP · Wechselangebot · {_title(language, expected, core)}"
+               f"\nNach Prüfung: ersetzen {identity} {offer} oder verwerfen oder stop")
+    answer = _command(reader)
+    fresh()
+    if answer == "stop":
+        write_line(writer, "STOP · kein RAM-Start.")
+        return
+    if answer == "verwerfen":
+        raise _Rejected("Angebot verworfen.")
+    if answer != f"ersetzen {identity} {offer}":
+        raise _Rejected("Wechsel nicht bestätigt.")
+    try:
+        if _read((path,)) != (raw,):
+            raise ValueError("Quelle vor Übernahme geändert.")
+        _fresh(core, bound)
+    except (OSError, ValueError) as exc:
+        raise _Rejected(str(exc)) from exc
+    new_id = token_hex(8)
+    if new_id == identity:
+        raise _Rejected("Neue RAM-ID nicht eindeutig.")
+    fresh()
+    return _Replacement(new_id, language, expected, raw, core, bound)
+
+
 def session(path, language, expected, reader, writer, backend=None, *, channels=None, rust_io=False,
-            rust_clock=False, second=False, station=None, project_fd=None):
-    """Ein Angebot und ein flüchtiger Stand. Optional ein zweiter, getrennter Kaltlauf."""
+            rust_clock=False, second=False, station=None, project_fd=None, change=False):
+    """Ein flüchtiger Stand. Optionaler Projektwechsel vor RUN und zweiter Kaltlauf."""
+    if type(change) is not bool or (change and channels is not None):
+        raise ValueError("Projektwechsel nur ausdrücklich und für Einzelprojekte.")
     if type(second) is not bool:
         raise ValueError("Zweiten Kaltlauf ausdrücklich wählen.")
     if station is not None and channels is not None:
@@ -128,8 +192,7 @@ def session(path, language, expected, reader, writer, backend=None, *, channels=
         files = (_single(path, language, expected, project_fd),)
         core, bound = _checked(files[0], language, expected)
         project = None
-        stations = " ".join(f"S{a}" for a in core.addresses)
-        title = f"{language} empfangen · SHA-256 {expected}\nStationen: {stations}"
+        title = _title(language, expected, core)
         status = f"{language} · SHA-256 {expected}"
 
     if second:
@@ -157,9 +220,10 @@ def session(path, language, expected, reader, writer, backend=None, *, channels=
                 if not callable(snapshot):
                     raise ValueError("Taktbild-Ausgabe fehlt.")
                 details += f"\nTaktbild {station} auf Anfrage (Prozessdaten)"
-            cycle = _dialog(reader, writer, files, identity, details, fresh, cold=previous is not None)
-            if cycle is None:
-                return
+            cycle = _dialog(reader, writer, files, identity, details, fresh, cold=previous is not None,
+                            change=change, station=station)
+            if cycle is None or isinstance(cycle, _Replacement):
+                return cycle
             capture = second and previous is None
             if project is not None:
                 return project.run(reader, writer, backend, *cycle, rust_io=rust_io, check_source=check_ram,
@@ -168,7 +232,14 @@ def session(path, language, expected, reader, writer, backend=None, *, channels=
                              check_source=check_ram, rust_clock=rust_clock, capture_stop=capture,
                              snapshot=snapshot)
 
-    stopped = launch(core, bound, project)
+    while True:
+        stopped = launch(core, bound, project)
+        if not isinstance(stopped, _Replacement):
+            break
+        # Erst nach der Bestätigung und außerhalb der bisherigen Taktbildbindung.
+        identity, language, expected, raw, core, bound = stopped
+        files, hashes = (raw,), (expected,)
+        status = f"{language} · SHA-256 {expected}"
     if not second or stopped is None:
         return
     # Kein erneutes Senden oder Laden vom ursprünglichen Dateipfad.
@@ -212,7 +283,7 @@ def _adopt(reader, writer, paths, files, core, bound, title):
     return token_hex(8)
 
 
-def _dialog(reader, writer, files, identity, details, fresh, *, cold):
+def _dialog(reader, writer, files, identity, details, fresh, *, cold, change, station):
     fresh()
     pair = len(files) == 2
     prefix = "ea-" if pair else ""
@@ -222,7 +293,10 @@ def _dialog(reader, writer, files, identity, details, fresh, *, cold):
     status = f"STOP · RAM-Stand {identity} · {details}"
     if cold:
         status += "\nZweiter Kaltlauf · frischer Kern · erneuter Vergleich erforderlich"
-    write_line(writer, status + f"\nstand · {compare} {identity} {arguments} · stop")
+    elif change:
+        status += f"\nProjektwechsel lokal: wechseln {identity} SPRACHE SHA256 PFAD"
+    prompt = status + f"\nstand · {compare} {identity} {arguments} · stop"
+    write_line(writer, prompt)
     approval = None
     while True:
         line = _command(reader)
@@ -233,6 +307,15 @@ def _dialog(reader, writer, files, identity, details, fresh, *, cold):
         if line == "stand":
             write_line(writer, status)
             continue
+        if change and not cold and line.partition(" ")[0] == "wechseln":
+            approval = None
+            try:
+                return _replace(line, reader, writer, identity, station, fresh)
+            except _Rejected as exc:
+                fresh()
+                reason = "".join(c if c.isprintable() else "?" for c in str(exc)[:400])
+                write_line(writer, f"Wechsel abgelehnt: {reason}\nRAM unverändert · Start gesperrt\n{prompt}")
+                continue
         prefix = f"{compare} {identity} "
         if line.startswith(prefix):
             approval = None
@@ -276,6 +359,8 @@ def main(argv=None):
                          help="Nur ein geprüftes Einzelprojekt an eine anonyme Pipe auf stdout senden")
     channel.add_argument("--projekt-fd", type=int, action="append", metavar="FD",
                          help="Einzelprojekt auf eigener Pipe empfangen, PROJEKT als lokale Referenz prüfen")
+    parser.add_argument("--projektwechsel", action="count", default=0,
+                        help="Vor dem ersten Start lokale Einzelprojekte in STOP ersetzen dürfen")
     parser.add_argument("--rust-scan", action="store_true", help="Zusätzlich automatische Rust-Kernwahl")
     parser.add_argument("--kanaele", action="append", nargs=2, metavar=("KANAL_SHA256", "KANALDATEI"),
                         help="Zusammen mit dem V2-ST-Original als E/A-Paar empfangen")
@@ -287,6 +372,8 @@ def main(argv=None):
     parser.add_argument("--taktbild", action="append", metavar="STATION",
                         help="Ohne --kanaele: mit stand zwischen den Scans z. B. S5 beobachten")
     args = parser.parse_args(argv)
+    if args.projektwechsel and (args.projektwechsel != 1 or args.kanaele or args.senden):
+        parser.error("--projektwechsel nur einmal und ohne --kanaele oder --senden verwenden.")
     if args.senden and (args.senden != 1 or args.kanaele or args.rust_ea or args.rust_scan
                         or args.rust_takt or args.zweiter_kaltlauf or args.taktbild):
         parser.error("--senden nur einmal und ohne weitere Optionen verwenden.")
@@ -318,7 +405,8 @@ def main(argv=None):
                 channels=args.kanaele[0] if args.kanaele else None, rust_io=args.rust_ea,
                 rust_clock=bool(args.rust_takt), second=bool(args.zweiter_kaltlauf),
                 station=args.taktbild[0] if args.taktbild else None,
-                project_fd=args.projekt_fd[0] if args.projekt_fd else None)
+                project_fd=args.projekt_fd[0] if args.projekt_fd else None,
+                change=bool(args.projektwechsel))
         return 0
     except (OSError, ValueError, RuntimeError, RecursionError, KeyboardInterrupt) as exc:
         reason = "Abbruch" if isinstance(exc, KeyboardInterrupt) else str(exc)

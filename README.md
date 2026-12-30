@@ -872,7 +872,7 @@ der Sender selbst ist für diesen Aufruf erforderlich. Für die zusätzliche
 ### Projekt und Bedienung über getrennte Kanäle
 
 Ein unabhängiger Empfänger kann in STOP auf **ein** Einzelprojekt warten.
-Er startet selbst keinen Sender. Er braucht eine eigene geprüfte Referenzdatei
+Für den Erstempfang startet er keinen Sender. Er braucht eine geprüfte Referenzdatei
 und deren unabhängig festgehaltene SHA-256. Der sendende Prozess braucht
 den [Rust-Sender](docs/RUST.md#lokaler-v2-projektkanal), aber keine Bedienbefehle.
 Beispiel für Bash auf demselben Linux-Rechner, hier mit derselben Beispieldatei
@@ -907,6 +907,40 @@ Nur ST, KOP, FUP oder SFC ohne RETAIN und ohne `--kanaele`. Laufoptionen
 wie `--zweiter-kaltlauf` nur rechts angeben. Kein Netzwerkdienst und kein
 Herkunftsnachweis: Beide Prozesse, Dateien und Pipe-Enden müssen unter
 eigener Kontrolle stehen. [Prüfgrenzen](docs/RUST.md#projektkanal-für-originalprojekte).
+
+### Projekt vor dem ersten Start wechseln
+
+Für lokale Einzelprojekte die Empfängerseite ausdrücklich mit
+`--projektwechsel` starten. Ohne diese Option bleibt die Sitzung an ein
+Original gebunden. Auch nach einem Erstempfang mit `--projekt-fd` verwendet
+der Wechsel **einen neuen lokalen Rust-Sender auf dem Empfängerrechner**,
+nicht die verbrauchte Pipe. Nur in einer vertrauenswürdigen Bedienkonsole
+verwenden. Keine Kanalpaare, kein RETAIN und kein Zugriff auf den Bus.
+
+1. Wie [oben](#originalprojekt-lokal-übertragen-und-im-ram-starten) übernehmen
+   und in STOP die RAM-ID mit `stand` prüfen. Beispiel für ein neues Projekt:
+   [Schrittkette](examples/schrittkette.json) prüfen und deren SHA-256
+   unabhängig bestimmen. Die Platzhalter ersetzen, den Pfad auch bei
+   Leerzeichen ohne zusätzliche Anführungszeichen eingeben:
+
+   ```text
+   wechseln ID SFC SHA256 examples/schrittkette.json
+   ```
+
+2. Sprache, Stationen und SHA-256 prüfen. Mit `ersetzen ID ANGEBOT` bestätigen,
+   mit `verwerfen` beim bisherigen Projekt bleiben oder mit `stop` beenden.
+   Erst nach Bestätigung und erneuter Dateiprüfung wechselt die RAM-ID.
+3. **Jeder Wechselversuch löscht die Startfreigabe.** Nach einer Ablehnung
+   mit der bisherigen ID neu vergleichen. Nach erfolgreichem Wechsel etwa
+   `vergleichen NEUE_ID examples/schrittkette.json` und dann
+   `ram-start NEUE_ID NEUER_CODE 100 4`. Nach **Speicher bereit** ergibt
+   `bild S5:0300` die Sollwörter 0 → 1 → 4 → 4.
+
+Ein falscher Dateistand oder ein verworfenes Angebot ersetzt den alten
+Kern nicht. Ein nicht mehr bestätigter STOP, unklarer Senderabschluss oder
+Bedienkanalfehler beendet dagegen die Sitzung. Eine für `--taktbild`
+gewählte Station muss auch im neuen Projekt vorkommen. Weitere Wechsel
+sind nur vor dem ersten Start möglich, nicht in RUN oder beim zweiten Kaltlauf.
 
 ### Taktbild nach der Übernahme
 

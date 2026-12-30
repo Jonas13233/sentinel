@@ -1192,6 +1192,14 @@ noch den Exit des äußeren Senders. Ein Fehler nach ihrer Ausgabe kann
 die Übertragung nicht zurückrufen. Die Messungen unten enthalten diese
 zweite Pipe nicht.
 
+Beim [Projektwechsel](../README.md#projekt-vor-dem-ersten-start-wechseln)
+prüft der Python-Dialog den bisherigen STOP und verwirft den Startcode
+vor jedem neuen Angebot. Der vorhandene Rust-Sender überträgt das neue
+Original über eine eigene lokale Pipe. Nur der bestätigte Ersatz verlässt
+den bisherigen Dialog mit einem neuen Kern. Die Stationsausgabe wird dann
+neu gebunden. Kein Transport während eines Scans, keine Änderung der ABI.
+Die Sitzungsmessungen unten enthalten keine Wechsel.
+
 Beim [Taktbild nach der Übernahme](../README.md#taktbild-nach-der-übernahme)
 bindet der Empfänger die lokale Stationsausgabe für jeden Startdialog neu.
 Er verwendet denselben nicht blockierenden Schreibversuch und dieselben
@@ -1200,7 +1208,7 @@ bestätigte Bild, ohne einen weiteren Scan oder Aufruf des Rust-Senders.
 Der Sender kennt weder Stationsauswahl noch Prozesswerte.
 
 Beim optionalen [zweiten Kaltlauf](../README.md#zweiter-kaltlauf-desselben-ram-projekts)
-bleibt der Rust-Sender auf die ursprüngliche Übertragung beschränkt.
+ist für das zuletzt bestätigte Projekt kein erneuter Versand erforderlich.
 Der Python-Prozess besitzt die unveränderlichen Bytes, den Befehlsleser
 und den ersten STOP-Nachweis. Erst nach Erreichen der geplanten Anzahl,
 vollständiger Berichtsausgabe und erneuter STOP- und Fristprüfung baut
@@ -1213,6 +1221,7 @@ für Einzelläufe, nicht für den zweiten Kaltlauf.
 
 ```sh
 python3 -B -m unittest tests.projects.test_cycle_transfer tests.projects.test_profile_transfer tests.projects.test_project_pipe
+python3 -B -m unittest tests.projects.test_ram_change tests.projects.test_ram_cold
 MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B -m benchmarks.bench_st_cycle --kanal
 MALLOC_ARENA_MAX=1 taskset -c 3 python3 -B -m benchmarks.bench_st_cycle --kanal --grafik
 ```
