@@ -970,6 +970,20 @@ beenden die Sitzung ohne weiteren Lauf. Auch bei zwei vollständigen
 Läufen gibt es keinen dritten Start.
 Offline-Test: `python3 -B -m unittest tests.projects.test_ram_cold`.
 
+## Mischprofil mit vollständiger Telegrammfolge offline prüfen
+
+Der [Speicherbus](docs/PROFIBUS.md#vollständige-nullfolge-am-speicherbus)
+prüft Diagnose, Einrichtung, Nullanforderungen, ST-Scans und Abschluss
+an zwei lokalen Dateien. Nach dem dort beschriebenen Rust-Bau:
+
+```sh
+python3 -B -m sentinel.profibus.memory_bus examples/mischprofil.shadow.json examples/mischprofil.speicherbus.json
+```
+
+Das Beispiel ergibt drei Scans und endet nach zwei bestätigten
+Abschlussrunden im Speicher. Kein Port, keine Busfreigabe. Die Zeitwerte
+sind vorgegeben, die berechneten Ausgänge keine physische Rückmeldung.
+
 ## V2-ST direkt am gemischten E/A-Abbild prüfen
 
 Vor dem ersten Lauf im Engineering unter **ET 200L · Mischprofil** die

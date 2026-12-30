@@ -132,6 +132,20 @@ Python-Ausgabe. Dieselbe Prüfung nutzen Projektkonsole und Versionierung.
 Eine zweite Ausgabeschicht in Rust könnte den Zustand dieser Textpuffer
 nicht selbst bestätigen. Kein zusätzlicher Aufruf im Zyklus.
 
+## Speicherbus für Mischprofile
+
+Beim getrennten [Offline-Ablauf](PROFIBUS.md#vollständige-nullfolge-am-speicherbus)
+sind die vorhandenen Rust-Pläne und Gegenprüfungen für Diagnose,
+Einrichtung und Null-DX, FDL-Länge und -Antwort, Standarddiagnose,
+DX-Eingänge sowie der native Mischprofilscan ausdrücklich erforderlich.
+Keine Ausweichwahl bei fehlender Bibliothek. Der Python-Adapter hält die
+begrenzte Dateifolge und die virtuelle Uhr. Sein schmaler E5-/SD2-Leser
+liefert die unabhängige Referenz für den Rust-Abgleich statt eines
+Gerätetreibers. Die Phasen, Fristen, STOP-Generation und der Bericht
+verwenden den bestehenden Python-Prüflauf, damit für das Modell keine
+zweite Freigabelogik entsteht. Keine Änderung der Hardwarepfade oder des
+Scankerns; die virtuellen Abstände sind **kein** Leistungsvergleich.
+
 ## Bauen und prüfen
 
 Nur im vertrauenswürdigen, vor fremden Schreibzugriffen geschützten

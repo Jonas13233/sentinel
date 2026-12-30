@@ -10,6 +10,8 @@ data/
 *.sentinel-rev
 *.sfcprobe
 *.taktspur
+*.speicherbus.json
+!/examples/mischprofil.speicherbus.json
 # Diagnoseexporte enthalten möglicherweise Betriebsdaten.
 typabgleich.dpdiag
 !/examples/typabgleich.dpdiag

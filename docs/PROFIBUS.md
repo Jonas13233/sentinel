@@ -231,6 +231,65 @@ Das Programm läuft auf einem getrennten Kern für die Beispielrunde und
 endet in STOP. Fehler liefern Exitcode 1 ohne Teilbericht. Keine Übernahme
 in Simulator, Live-Dienst, Projektkonsole oder die V1-DP-CLI.
 
+## Vollständige Nullfolge am Speicherbus
+
+Anders als die reine Eingangsprobe oben prüft der
+[Speicherbus](../sentinel/profibus/memory_bus.py) auch die Anfragen, die
+Einrichtung und den Abschluss. Er hat **keine Portoption** und verwendet
+weder pySerial noch pyprofibus. Alle Antworten stammen aus der
+[synthetischen Folge](../examples/mischprofil.speicherbus.json), nicht von
+Stationen. Auf Linux im vertrauenswürdigen Projektordner:
+
+```sh
+rustc --edition=2021 -D warnings -O --crate-type cdylib rust/scan_kernel.rs -o libsentinel_scan.so
+python3 -B -m sentinel.profibus.memory_bus examples/mischprofil.shadow.json examples/mischprofil.speicherbus.json
+python3 -B -m unittest tests.profibus.test_memory_bus_flow
+```
+
+Nur bei Exit 0 und vollständiger Schlusszeile **Kern-STOP · beide
+Abschlussrunden bestätigt · nur Speicher** auswerten. Im Beispiel:
+36 Paare, drei Scans, S5 berechnet 32768 → 0 → 0, S6 berechnet 1 → 0 → 1,
+S7 nur Eingang. Min/Mittel/Max der virtuellen Startabstände:
+48 / 49,5 / 51 ms. Die DX-Anfragen enthalten unabhängig davon nur Nullen
+oder bei reinen Eingängen keine Nutzdaten. Kein Signal wird geschaltet.
+
+### Eigene synthetische Folge
+
+Zwei lokale reguläre Dateien, keine symbolischen Endpunkte. Das Profil
+wie oben, hier mit 1–3 Stationen. Zweite Datei: UTF-8-JSON bis 128 KiB mit
+genau `format: "sentinel-memory-bus"`, `version: 1`, `profile_sha256`
+(kleiner Hexwert von `sha256sum` über die exakten Profilbytes, einschließlich
+Zeilenenden), `rounds` (1–256 Rechenrunden) und `pairs`. Keine doppelten
+Felder. Die Prüfsumme bindet die Eingabedatei, nicht die Herkunft.
+
+- Jedes Paar ist `[Anfrage, Verzögerung_us, Antwort]`. Vollständige
+  FDL-Rahmen als kleine Hexziffern ohne Trenner; Verzögerung ganzzahlig
+  1–1 000 000 µs. Die Anfrage muss bytegleich dem unabhängig aus dem
+  Profil erstellten Auftrag einschließlich Steuerfeld und FCS sein.
+  `""` als Antwort bedeutet Ausfall, nicht ein Nullbild.
+- Reihenfolge: zweimal Slave_Diag über alle Stationen in Planreihenfolge.
+  Dann je Station Set_Prm und Chk_Cfg mit je E5 sowie Slave_Diag mit
+  Masterbindung und Watchdog. Nur sechs Standarddiagnosebytes. Danach
+  je zwei DX-Vorrunden, die Rechenrunden und zwei DX-Abschlussrunden
+  nach Kern-STOP, jeweils in Planreihenfolge. Pro Station insgesamt
+  `rounds + 9` Paare. Nur die Rechenrunden liefern Programmwerte.
+- Virtuelle Uhr: 300 ms anfängliche Ruhe. Jede Antwort kommt in einem
+  Stück vor 55 ms, danach 10 ms Nachlauf (außerhalb der Diagnose
+  höchstens bis zum Fensterende). Bei Ausfall verstreicht das gesamte
+  Fenster. Die erste Bereitschaftsanforderung startet bereits das
+  300-ms-Frischefenster. Für Vor- und Rechenrunden zusammen gelten
+  zusätzlich 10 s, für den Abschluss 600 ms. Fristgleichheit genügt nicht.
+- Fehlerprobe auf einer Kopie: in Paar 24 die Verzögerung auf 55000
+  ändern. Der Befehl muss mit Fehler statt Scanbericht enden. Bei einem
+  Abbruch können die nun erforderlichen Abschlussanfragen von der
+  verbleibenden Folge abweichen. Keine automatische Ergänzung oder
+  Wiederholung; auch für einen neuen Versuch beide Dateien neu laden.
+
+Die virtuelle Zeit enthält weder Rechnerlaufzeit noch reale Leitungszeiten.
+Das Modell prüft keine Teilrahmen, elektrische Busruhe, Treiber,
+physische Rückmeldung oder Abschaltung. Es erzeugt keine Startfreigabe.
+Eigene Folgen mit Prozesswerten nicht veröffentlichen.
+
 ## Stationstypen mit dem Mischprofil vergleichen
 
 Die **Plananzeige** ist offline. Sie prüft das Mischprofil einschließlich
