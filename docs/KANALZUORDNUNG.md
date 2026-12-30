@@ -129,6 +129,48 @@ passendes geladenes Ziel melden. Das beweist weder RUN noch die Identität
 von Zuordnungsdatei, Quellprojekt, RAM-Installation oder physischem Aufbau.
 Die Meldung ist nicht authentifiziert. Keine Freigabe und kein Startbefehl.
 
+## Zuordnung aus dem ST-Original erstellen
+
+Ohne Browser lässt sich derselbe Stand aus drei lokalen Dateien erzeugen.
+Für das Beispiel im Projektordner unter Linux mit vertrauenswürdigem procfs
+und einem Dateisystem mit `O_TMPFILE`:
+
+```sh
+mkdir -m 700 beispiel-zuordnung &&
+python3 -B runner_preview.py --aus-original examples/symbolik.json \
+  e680230aa028b366bee00b962235d078471aa692371f1ba0bb38b46bccea5809 \
+  examples/et200l-runner.bus.json examples/et200l-runner.links.json beispiel-zuordnung
+```
+
+Der Sollwert gilt für die **exakten Bytes** von [symbolik.json](../examples/symbolik.json).
+Bei eigenen Projekten die separat notierte SHA-256 des freigegebenen Originals
+verwenden (64 kleine Hexzeichen). Selbst ein zusätzlicher Zeilenumbruch
+ändert den Wert. Er bestätigt weder die Herkunft noch den Plan oder die
+Verdrahtung. Den [Festplan](../examples/et200l-runner.bus.json) und die
+[Linkliste](../examples/et200l-runner.links.json) deshalb gesondert prüfen.
+Die Liste enthält pro Bindung Stations-ID, Richtung, Bit und Symbol. Hier
+steht ID 2 für Adresse 9: `Start → S9.I3`, `Lampe → S9.Q5`.
+
+Alle drei Eingaben müssen reguläre Dateien sein, kein Symlink am Endpunkt.
+V2-ST bis 64 KiB, Plan und Liste je bis 2 MiB. Anders als beim Speichern
+eines Entwurfs müssen bereits alle Bedingungen der
+[Zielvorschau](#zieltext-offline-prüfen) erfüllt sein. Unvollständige oder
+überzählige Bindungen, ein Mischprofil und zustandsbehaftete Programme
+wie TON werden abgewiesen. Die Dateiprüfung verwendet denselben Python-Parser
+und Übersetzungsvergleich wie die Vorschau. Es gibt keinen Scan oder Buslauf.
+
+Die neue `runner.map.json` (0600) im eigenen Ordner (0700) enthält den
+ST-Text und den Plan. Privat aufbewahren. Keine bestehende Datei wird ersetzt.
+Bei Abbruch oder fehlender Exportbestätigung zuerst den Zielordner prüfen:
+Die Datei kann bereits vorliegen. Die gemeldete SHA-256 gehört zur **Zuordnung**,
+nicht zum ST-Original oder zum späteren V1-Ziel. Die kompakte JSON-Schreibweise
+weicht byteweise von der formatierten Beispieldatei ab.
+
+In der [STOP-Konsole](#lokalen-ram-stand-vergleichen) mit
+`pruefen beispiel-zuordnung/runner.map.json` fortfahren. Vor der Übernahme
+die Prüfsumme der Zuordnung, Stationsfolge 5, 9, `S9.Q5 := S9.I3;` und
+die Mehrstationssperre kontrollieren. Zum Standvergleich dieselbe Datei verwenden.
+
 ## Lokalen RAM-Stand vergleichen
 
 Die **Projektkonsole** läuft unabhängig vom Browser im lokalen Terminal.
@@ -316,5 +358,5 @@ gestartet werden. Es gibt keine automatische Verbindung zum Prüfstand mit
 Master 0 und keine Aussage über zulässige reale Ausgänge.
 
 Offline-Tests: `node --test tests/web/runner-map.test.cjs tests/web/runner-map-panel.test.cjs`
-und `python3 -B -m unittest tests.services.test_engineering tests.projects.test_runner_preview tests.services.test_runner_preview_service`
+und `python3 -B -m unittest tests.services.test_engineering tests.projects.test_runner_preview tests.projects.test_runner_original tests.services.test_runner_preview_service`
 (Asset-Auslieferung und Prüfanfragen im Speicher ohne Listener).

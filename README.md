@@ -1574,6 +1574,10 @@ gesamten Entwurf inkl. Quelltext zum Simulator dieser Seite. Nur mit einem
 dafür freigegebenen Server verwenden. Die [Zielvorschau](docs/KANALZUORDNUNG.md#aktuellen-entwurf-am-simulatorserver-prüfen)
 prüft auch die Sollausgänge bei Eingängen 0, installiert oder startet aber nichts.
 
+**Zuordnung ohne Browser erstellen:** Mit [`runner_preview.py --aus-original`](docs/KANALZUORDNUNG.md#zuordnung-aus-dem-st-original-erstellen)
+das V2-ST-Original gegen seinen Sollhash prüfen und zusammen mit Festplan
+und expliziter Kanalliste als neue `runner.map.json` ablegen. Kein Buszugriff.
+
 **Zieltext ohne Bus prüfen:** `python3 -B runner_preview.py < examples/et200l-runner.map.json`
 zeigt für den eingebetteten Stand `S9.Q5 := S9.I3;` und die Mehrstationssperre.
 Das ist ein [Prüfbericht](docs/KANALZUORDNUNG.md#zieltext-offline-prüfen), kein

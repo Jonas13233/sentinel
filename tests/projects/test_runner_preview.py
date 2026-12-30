@@ -1,10 +1,12 @@
 """Runner-Vorschau und CLI auf Speicherstreams, ohne Geräte oder Bus."""
 
+from hashlib import sha256
 import io
 from itertools import product
 import json
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -333,6 +335,22 @@ class PreviewCommandTest(unittest.TestCase):
         self.assertEqual((code, err), (0, ""))
         self.assertIn("WARNUNG", out)
         self.assertIn("bereits EIN: S9.Q5", out)
+
+    def test_from_original_uses_files_not_standard_input_and_reports_map_digest(self):
+        examples = Path(__file__).resolve().parents[2] / "examples"
+        project = examples / "symbolik.json"
+        with TemporaryDirectory() as folder:
+            args = ["--aus-original", str(project), sha256(project.read_bytes()).hexdigest(),
+                    str(examples / "et200l-runner.bus.json"), str(examples / "et200l-runner.links.json"), folder]
+            code, out, err = self.invoke(b"kein Entwurf", *args)
+            self.assertEqual((code, err), (0, ""))
+            raw = (Path(folder) / "runner.map.json").read_bytes()
+            receipt, report = out.split("\n", 1)
+            self.assertIn(sha256(raw).hexdigest(), receipt)
+            self.assertEqual(self.invoke(raw), (0, report, ""))
+            code, out, err = self.invoke(raw, *args)
+            self.assertEqual((code, out), (1, ""))
+            self.assertIn("existiert bereits", err)
 
     def test_invalid_cli_emits_no_partial_target(self):
         for raw, args in [(b"", ()), (b"[" * 1500, ()), (bytes(MAX_MAP_BYTES + 1), ()),

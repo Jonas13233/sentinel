@@ -1,15 +1,19 @@
 """Prüft einen lokalen Kanalentwurf und übersetzt ihn in eine reine DP-Vorschau."""
 
+import hashlib
 import json
 import sys
 
 import dp_runner as dp
 from sentinel.projects.bench_transfer import render_expression
-from sentinel.projects.project_store import build_runtime, parse_project_json, validate_project
+from sentinel.projects.project_store import (
+    MAX_FILE_BYTES, build_runtime, canonical_json, parse_project_json, validate_project,
+)
 from runtime import _evaluate
 
 
 MAX_MAP_BYTES = 2 * 1024 * 1024
+_MAP_NAME = "runner.map.json"
 
 
 def _fields(value, names, label):
@@ -135,15 +139,20 @@ def _render(instructions, mapped):
     return "".join(lines), tuple(expected)
 
 
-def preview(raw: bytes) -> dict:
-    """Keine Installation oder Freigabe. Prüft nur die beiden eingebetteten Stände."""
-    if not isinstance(raw, bytes) or not 0 < len(raw) <= MAX_MAP_BYTES:
-        raise ValueError("Zuordnungsdatei muss 1 Byte bis 2 MiB groß sein.")
+def _read_json(raw):
     try:
         doc = parse_project_json(raw.decode("utf-8"))
     except (UnicodeError, json.JSONDecodeError, RecursionError) as exc:
         raise ValueError("Ungültige oder zu tief verschachtelte UTF-8-JSON-Datei.") from exc
     _check_types(doc)
+    return doc
+
+
+def preview(raw: bytes) -> dict:
+    """Keine Installation oder Freigabe. Prüft nur die beiden eingebetteten Stände."""
+    if not isinstance(raw, bytes) or not 0 < len(raw) <= MAX_MAP_BYTES:
+        raise ValueError("Zuordnungsdatei muss 1 Byte bis 2 MiB groß sein.")
+    doc = _read_json(raw)
     _fields(doc, "format version plan project links", "Kanalzuordnung")
     if doc["format"] != "sentinel-runner-map" or doc["version"] != 1:
         raise ValueError("Kanalzuordnung sentinel-runner-map Version 1 erforderlich.")
@@ -167,6 +176,27 @@ def preview(raw: bytes) -> dict:
     return dict(target=target, channels=channels, starts_on=starts_on, multi_station=len(addresses) > 1)
 
 
+def from_original(project_path, expected_sha256, plan_path, links_path, directory):
+    """Nur die vorab geprüften Map-Bytes veröffentlichen, kein Runner-Import."""
+    from project_versions import _directory, _export_new, read_regular_file
+
+    with _directory(directory) as dest:
+        source = read_regular_file(project_path, MAX_FILE_BYTES)
+        if hashlib.sha256(source).hexdigest() != expected_sha256:
+            raise ValueError("SHA-256 des ST-Originals stimmt nicht mit dem Sollwert überein.")
+        project = _read_json(source)
+        _fields(project, "version addresses program symbols", "ST-Original")
+        if project.pop("version") != 2:
+            raise ValueError("ST-Original in Version 2 erforderlich.")
+        plan = _read_json(read_regular_file(plan_path, MAX_MAP_BYTES))
+        links = _read_json(read_regular_file(links_path, MAX_MAP_BYTES))
+        raw = canonical_json(dict(format="sentinel-runner-map", version=1,
+                                  project=project, plan=plan, links=links))
+        report = preview(raw)
+        _export_new(directory, _MAP_NAME, raw, expected_dir=dest)
+        return report, hashlib.sha256(raw).hexdigest()
+
+
 def format_report(report):
     lines = ["Offline-Vorschau · keine Übertragung, kein Start, keine Gerätefreigabe",
              "DP-Stationen in Planreihenfolge: " + ", ".join(map(str, report["target"]["addresses"]))]
@@ -183,15 +213,25 @@ def format_report(report):
 
 
 def main():
+    exporting = sys.argv[1:2] == ["--aus-original"]
     try:
-        if len(sys.argv) != 1:
-            raise ValueError("Aufruf: python3 -B runner_preview.py < Zuordnungsdatei")
-        report = preview(sys.stdin.buffer.read(MAX_MAP_BYTES + 1))
-        sys.stdout.buffer.write(format_report(report).encode("utf-8"))
+        if len(sys.argv) == 1:
+            report = preview(sys.stdin.buffer.read(MAX_MAP_BYTES + 1))
+            receipt = ""
+        elif exporting and len(sys.argv) == 7:
+            report, digest = from_original(*sys.argv[2:])
+            receipt = f"Neu angelegt: {_MAP_NAME} · SHA-256: {digest}\n"
+        else:
+            raise ValueError("Aufruf: python3 -B runner_preview.py < Zuordnungsdatei oder "
+                             "python3 -B runner_preview.py --aus-original "
+                             "PROJEKT SOLL_SHA256 FESTPLAN LINKS ZIELORDNER")
+        sys.stdout.buffer.write((receipt + format_report(report)).encode("utf-8"))
         sys.stdout.buffer.flush()
-    except (ValueError, OSError) as exc:
-        sys.stderr.buffer.write(f"Vorschau abgelehnt: {exc}\n".encode("utf-8", errors="backslashreplace"))
-        return 1
+    except (ValueError, OSError, KeyboardInterrupt) as exc:
+        prefix = "Export nicht bestätigt, Ziel prüfen" if exporting else "Vorschau abgelehnt"
+        reason = "".join(c if c.isprintable() else "?" for c in str(exc)[:400])
+        sys.stderr.buffer.write(f"{prefix}: {reason}\n".encode("utf-8", errors="backslashreplace"))
+        return 130 if isinstance(exc, KeyboardInterrupt) else 1
     return 0
 
 

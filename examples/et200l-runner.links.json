@@ -1,0 +1,4 @@
+[
+  {"stationId": 2, "port": "I", "bit": 3, "symbol": "Start"},
+  {"stationId": 2, "port": "Q", "bit": 5, "symbol": "Lampe"}
+]

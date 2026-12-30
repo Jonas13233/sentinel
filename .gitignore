@@ -10,6 +10,7 @@ data/
 *.sentinel-rev
 *.sfcprobe
 *.taktspur
+runner.map.json
 *.speicherbus.json
 !/examples/mischprofil.speicherbus.json
 # Diagnoseexporte enthalten möglicherweise Betriebsdaten.
