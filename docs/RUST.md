@@ -2248,6 +2248,15 @@ Keine Beschleunigung oder Aussage zu Raspberry Pi und realer Leitung.
 
 ## DX-Eingangsdaten
 
+Für die getrennte [32-Bit-Eingangsprüfung](PROFIBUS.md#32-eingänge-einer-reinen-eingangsstation-prüfen)
+sind `RustDiagRequest`, `RustDiagnosis`, `RustSetup`, `RustZeroDX` (Breite 0),
+`RustFDL` und `RustDXInput` gemeinsam Pflicht. Keine Ersatzfreigabe
+bei fehlender Bibliothek. Der Python-Transport behält den unabhängigen
+pyprofibus-Vergleich, Gerätesperre, Signale und Fristen. Die Auswertung
+von höchstens 256 Bildern liegt außerhalb des Buslaufs; sie erzeugt nur
+Text und hat keinen Rückkanal. Kein neuer Scanpfad oder Geschwindigkeitsgewinn
+behauptet.
+
 Bei [dieser Empfangsoption](PROFIBUS.md#eingangsdaten-der-dx-antwort)
 dekodiert `rust/fdl_reply.rs:sentinel_fdl_dx_input_v1` genau einen
 11 oder 13 Byte langen Rahmen aus dem unveränderten Empfang. Die

@@ -39,6 +39,67 @@ kann am realen Bus aktive Ausgänge abschalten.
   [geschützte Sperrordner](#wiederanlaufsperre-des-festen-runners)
   erforderlich. Die Offline-Vorschau und die STOP-Konsole benötigen ihn nicht.
 
+## 32 Eingänge einer reinen Eingangsstation prüfen
+
+`python3 -B dp_inputs.py` zeigt nur den Plan, ohne Adapterzugriff. Dies ist
+ein eigener, zeitlich begrenzter Test, kein SPS-Start, Live-Reset oder
+Suchlauf. Fester Aufbau: freier Master 0, 19 200 Baud 8E1, S1 und S2
+je 0x0017 **nur für Diagnose**, S3 0x0015 mit vier Eingangsbytes und
+keinen Ausgangsbytes. Nicht den Runner mit Master 2 an diesem Bus starten.
+
+Für einen **aktiven** Versuch müssen genau diese Adressen, Typen,
+Verdrahtung und der konkrete Adapter vor Ort abgeglichen sein. Nur am
+isolierten Prüfstand mit getrennten Lasten, ohne andere Master, Dienste
+oder Verbraucher, mit zugänglicher unabhängiger Abschaltung und gesonderter
+Freigabe für alle Schritte. Auch ohne Ausgangsbytes wird S3 umparametriert.
+
+1. Linux mit procfs, pyprofibus 1.13, pySerial 3.5 und die [Rust-Bibliothek](RUST.md)
+   verwenden. Im geschützten, unveränderten Installationsverzeichnis neben
+   `dp_inputs.py` einmalig `mkdir -m 700 .sentinel-eingang` als ausführender
+   Benutzer. Nur eine feste Installation verwenden: Die Sperre gilt nicht
+   für andere Kopien, Geräte oder Dienste.
+2. Nur mit Freigabe `--port` und den absoluten, geprüften Adapterpfad
+   ergänzen. Plan und Port lesen, dann die neue Bestätigungszeile vollständig
+   am lokalen Terminal eingeben. Erst danach legt das Werkzeug exklusiv
+   `.sentinel-eingang/eingang.lockout` an und hält den aufgelösten
+   Zeichengerätepfad beim Öffnen fest. Kein automatischer Versuch beim Start.
+3. Nach 300 ms Busruhe fünf Diagnoserunden zum Anlauf und zwei Kontrollen
+   in der Folge S1, S2, S3. Nur im Vorlauf dürfen Antworten fehlen.
+   Jede Antwort muss zum Typ passen und ungebunden sein (Master FF,
+   Standardstatus 00/02, 04/05, 00). Nur S3 erhält anschließend
+   `Set_Prm` (Watchdog 1 s, minTSDR 30, fünf Nullparameter) und
+   `Chk_Cfg` (00 13). Beide benötigen eine einzelne Kurzquittung.
+   Danach muss S3 Master 0 und Status 00 0C 00 bestätigen.
+4. Zwei Eingangsrunden verwerfen, dann 256 Bilder mit je vier Bytes lesen.
+   Die Anforderung ist SD1 **ohne Nutzdaten**. Den Schalter während
+   der Erfassung von Hand einmal betätigen und zurückstellen. Bit 0 des
+   ersten Bytes ist S3.I0, Bit 7 des vierten S3.I31. Der Bericht nennt
+   Anfangs- und Endbild, Richtungen erkannter Wechsel und Min/Mittel/Max
+   der Abstände nach geprüften Antworten. Keine Erkennung von Impulsen
+   zwischen Bildern, keine Aussage über die Klemme ohne Vergleich vor Ort.
+5. Keine weiteren Eingangsanfragen. Nach mindestens 1,25 s beobachteter
+   Ruhe nochmals fünf Voranfragen und zwei Kontrollen **nur S3**;
+   ungebundenen Zustand verlangen. Das ist keine Messung der exakten
+   Watchdogzeit und kein Beweis einer physischen Abschaltung. Erst nach
+   bestätigtem Abschluss und Schließen des Adapters erscheint der Bericht.
+   Ein neuer Versuch benötigt einen neuen Prozess und eine neue Bestätigung.
+
+Für Einrichtung und Abschluss gelten jeweils weniger als vier Sekunden,
+ab Bereitschaftsanfrage zunächst zusätzlich unter 300 ms, für alle
+Eingangsrunden zusammen unter zehn Sekunden und je Bild unter 300 ms.
+Ein bereits begonnener Systemaufruf lässt sich nicht zurückrufen. Ctrl+C,
+SIGTERM, SIGHUP, Fremdverkehr, unklare Antworten oder Fristfehler beenden
+den Versuch ohne weitere Aufträge. Bei Fehler nach dem Anlegen bleibt die
+Sperre normalerweise bestehen; ein später Fehler etwa beim Synchronisieren
+nach dem Löschen kann die Sperre bereits aufgehoben haben. Prüfstand
+unabhängig sichern, Zustand und Ursache vor Ort prüfen. Erst nach Klärung
+darf der zuständige Bediener den eigenen Sperreintrag manuell entfernen.
+Keine automatische Entsperrung nach Absturz, keine Wiederholung bei Timeout.
+
+`tests.profibus.test_dp_inputs` prüft den Ablauf mit echtem Codec und
+Rust am Speichertreiber. `tests.profibus.test_input_report` prüft die
+Bit- und Zeitauswertung. Beide sind keine Geräteabnahme.
+
 ## Festes Profil der DP-CLI
 
 Die folgenden Werte stammen aus [`dp_runner.py`](../dp_runner.py), nicht aus

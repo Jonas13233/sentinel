@@ -294,7 +294,78 @@ def _require_ready(scan, cancel=None, *, shutdown_pending=False):
     raise WireError(message)
 
 
-class _ShadowLink(MixedDiagnosticLink):
+class _SetupLink(MixedDiagnosticLink):
+    """Gemeinsame Stationskonfiguration und Prüfung der DX-Antwortbytes."""
+
+    def _ack(self, request, expected):
+        frame = self._exchange(request, expected=expected, short_ack=True)
+        if frame is None:
+            raise WireError(f"S{expected.da}: Kurzquittung fehlt.")
+        self._accepted(expected)
+
+    def _configure(self, address, layout, setup_plan):
+        if type(address) is not int or (address, layout) not in self._plan.stations:
+            raise WireError("Einrichtungsziel nicht im Prüfplan.")
+        dp = self._dp
+        expected = _SetupRequest(address, self._plan.master, self._fc.get(address, 0x6D),
+                                 61, layout, self.setup_check)
+        if setup_plan is None:
+            prm = dp.DpTelegram_SetPrm_Req(address, self._master)
+            prm.identNumber = layout.ident
+            prm.stationStatus |= prm.STA_WD
+            prm.wdFact1, prm.wdFact2, prm.minTSDR = 100, 1, 30
+            prm.addUserPrmData(bytes(5))
+        else:
+            prm = _PlannedService(address, expected.dsap, setup_plan)
+        self._ack(prm, expected)
+        self._guard()
+        expected = _SetupRequest(address, self._plan.master, self._fc.get(address, 0x6D),
+                                 62, layout, self.setup_check)
+        if setup_plan is None:
+            cfg = dp.DpTelegram_ChkCfg_Req(address, self._master)
+            for value in layout.config:
+                cfg.addCfgDataElement(dp.DpCfgDataElement(value))
+        else:
+            cfg = _PlannedService(address, expected.dsap, setup_plan)
+        self._ack(cfg, expected)
+
+    def _frames(self, raw, address):
+        decode = self._dx_input
+        if decode is not self._start_dx_input:
+            self._activity("Rust-DX-Empfang während des Prüflaufs geändert.")
+        frame = super()._frames(raw, address)
+        # Nur die beiden als Eingangsdaten nutzbaren DX-Formate. Fehlende
+        # oder zu kurze Antworten behandelt weiterhin _round als DP-Fehler.
+        raw_dx = (len(raw) in (11, 13) and raw[0] == 0x68
+                  and raw[4:7] == bytes((self._master, address, 8)))
+        if frame.fc != 8 or frame.dae or frame.sae or len(frame.du or b"") not in (2, 4):
+            if raw_dx:
+                self._activity(f"S{address}: DX-Antwort vom Decoder nicht bestätigt.")
+            return frame
+        # SD2 ohne SAPs, Gegenrichtung zur Nullanforderung. Nicht allein
+        # auf die veränderliche DU des Decoders oder optionale FFI vertrauen.
+        du = frame.du
+        if type(du) not in (bytes, bytearray) or len(du) not in (2, 4):
+            self._activity("Ungültiges DX-Datenfeld.")
+        payload = bytes(du)
+        size = len(payload) + 3
+        if (type(frame.sd) is not int or frame.sd != 0x68
+                or len(raw) != size + 6 or raw[:4] != bytes((0x68, size, size, 0x68))
+                or raw[4:7] != bytes((self._master, address, 8)) or raw[7:-2] != payload
+                or raw[-2] != sum(raw[4:-2]) % 256 or raw[-1] != 0x16):
+            self._activity(f"S{address}: DX-Eingangsdaten widersprechen dem Empfangsrahmen.")
+        if decode is not None:
+            try:
+                native = decode(bytes(raw), self._master, address)
+            except Exception as exc:
+                raise WireError(f"S{address}: Rust-DX-Empfang fehlgeschlagen.") from exc
+            if self._dx_input is not decode or type(native) is not bytes or native != payload:
+                self._activity(f"S{address}: DX-Eingangsdaten nicht durch Rust bestätigt.")
+            payload = native
+        return _Reply(0x68, self._master, address, 8, b"", b"", payload)
+
+
+class _ShadowLink(_SetupLink):
     """Eigener, einmaliger Buskontext. Die E/A-Methode nimmt keinen Sollwert an."""
 
     _standard_only = True
@@ -365,73 +436,6 @@ class _ShadowLink(MixedDiagnosticLink):
                 raise WireError(f"S{a}: Betriebsbereitschaft/Watchdog nicht bestätigt.")
         elif d.phase() != UNBOUND:
             raise WireError(f"S{a}: bereits gebunden oder unklarer Ausgangszustand.")
-
-    def _ack(self, request, expected):
-        frame = self._exchange(request, expected=expected, short_ack=True)
-        if frame is None:
-            raise WireError(f"S{expected.da}: Kurzquittung fehlt.")
-        self._accepted(expected)
-
-    def _configure(self, address, layout, setup_plan):
-        if type(address) is not int or (address, layout) not in self._plan.stations:
-            raise WireError("Einrichtungsziel nicht im Prüfplan.")
-        dp = self._dp
-        expected = _SetupRequest(address, self._plan.master, self._fc.get(address, 0x6D),
-                                 61, layout, self.setup_check)
-        if setup_plan is None:
-            prm = dp.DpTelegram_SetPrm_Req(address, self._master)
-            prm.identNumber = layout.ident
-            prm.stationStatus |= prm.STA_WD
-            prm.wdFact1, prm.wdFact2, prm.minTSDR = 100, 1, 30
-            prm.addUserPrmData(bytes(5))
-        else:
-            prm = _PlannedService(address, expected.dsap, setup_plan)
-        self._ack(prm, expected)
-        self._guard()
-        expected = _SetupRequest(address, self._plan.master, self._fc.get(address, 0x6D),
-                                 62, layout, self.setup_check)
-        if setup_plan is None:
-            cfg = dp.DpTelegram_ChkCfg_Req(address, self._master)
-            for value in layout.config:
-                cfg.addCfgDataElement(dp.DpCfgDataElement(value))
-        else:
-            cfg = _PlannedService(address, expected.dsap, setup_plan)
-        self._ack(cfg, expected)
-
-    def _frames(self, raw, address):
-        decode = self._dx_input
-        if decode is not self._start_dx_input:
-            self._activity("Rust-DX-Empfang während des Prüflaufs geändert.")
-        frame = super()._frames(raw, address)
-        # Nur die beiden als Eingangsdaten nutzbaren DX-Formate. Fehlende
-        # oder zu kurze Antworten behandelt weiterhin _round als DP-Fehler.
-        raw_dx = (len(raw) in (11, 13) and raw[0] == 0x68
-                  and raw[4:7] == bytes((self._master, address, 8)))
-        if frame.fc != 8 or frame.dae or frame.sae or len(frame.du or b"") not in (2, 4):
-            if raw_dx:
-                self._activity(f"S{address}: DX-Antwort vom Decoder nicht bestätigt.")
-            return frame
-        # SD2 ohne SAPs, Gegenrichtung zur Nullanforderung. Nicht allein
-        # auf die veränderliche DU des Decoders oder optionale FFI vertrauen.
-        du = frame.du
-        if type(du) not in (bytes, bytearray) or len(du) not in (2, 4):
-            self._activity("Ungültiges DX-Datenfeld.")
-        payload = bytes(du)
-        size = len(payload) + 3
-        if (type(frame.sd) is not int or frame.sd != 0x68
-                or len(raw) != size + 6 or raw[:4] != bytes((0x68, size, size, 0x68))
-                or raw[4:7] != bytes((self._master, address, 8)) or raw[7:-2] != payload
-                or raw[-2] != sum(raw[4:-2]) % 256 or raw[-1] != 0x16):
-            self._activity(f"S{address}: DX-Eingangsdaten widersprechen dem Empfangsrahmen.")
-        if decode is not None:
-            try:
-                native = decode(bytes(raw), self._master, address)
-            except Exception as exc:
-                raise WireError(f"S{address}: Rust-DX-Empfang fehlgeschlagen.") from exc
-            if self._dx_input is not decode or type(native) is not bytes or native != payload:
-                self._activity(f"S{address}: DX-Eingangsdaten nicht durch Rust bestätigt.")
-            payload = native
-        return _Reply(0x68, self._master, address, 8, b"", b"", payload)
 
     def _round(self):
         replies = {}

@@ -1,5 +1,6 @@
 __pycache__/
 /libsentinel_scan.so
+/.sentinel-eingang/
 /sentinel-v2-send
 data/
 *.py[cod]
