@@ -92,6 +92,12 @@ class ShadowSfc(SfcCycle):
         self.confirm(trace)
         lines = [self.describe(), "Vorläufige SFC-Rechenwerte · keine Busbefehle · nicht Teil der ST-Rundenprüfsumme",
                  "Nur nach abschließender Vergleichszeile und Exit 0 verwenden."]
+        lines.extend(self._report_lines())
+        return "\n".join(lines)
+
+    def _report_lines(self):
+        """Nur nach confirm(trace); die Beleggrenzen hängen vom Aufrufer ab."""
+        lines = []
         first = self._records[0][0]
         for number, (stamp, sample) in enumerate(self._records, 1):
             ms, fraction = divmod(stamp - first, 1_000_000)
@@ -100,4 +106,4 @@ class ShadowSfc(SfcCycle):
             lines.append(f"SFC #{number} +{ms}.{fraction:06d} ms Schritt "
                          f"{sample.executed} → {sample.following} · {words}")
         lines.append(f"SFC-STOP · Schritt {self._job.initial} · alle berechneten Ausgänge 0.")
-        return "\n".join(lines)
+        return lines

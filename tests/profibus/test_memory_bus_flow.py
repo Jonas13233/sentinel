@@ -15,6 +15,7 @@ from sentinel.profibus import memory_bus as bus
 PROFILE = Path("examples/mischprofil.shadow.json")
 SCRIPT = Path("examples/mischprofil.speicherbus.json")
 EA = (Path("examples/zeitzaehler.json"), Path("examples/zeitzaehler.kanaele.json"))
+SFC = (Path("examples/schrittkette.json"), Path("examples/schrittkette.kanaele.json"))
 
 
 def encode(doc):
@@ -59,7 +60,8 @@ class ScriptTests(unittest.TestCase):
 
     def test_only_one_complete_probe_option_before_any_read(self):
         option = ["--ea-probe", *map(str, EA)]
-        for extra in (option[:-1], option * 2, ["--ea", *option[1:]]):
+        sfc = ["--sfc-probe", *map(str, SFC)]
+        for extra in (option[:-1], option * 2, ["--ea", *option[1:]], sfc[:-1], sfc * 2, option + sfc):
             with patch.object(bus.sys, "argv", ["memory_bus", str(PROFILE), str(SCRIPT), *extra]), \
                     patch.object(bus.sys, "stderr", io.StringIO()), patch.object(bus, "read_regular_file") as read:
                 with self.assertRaises(SystemExit) as result:
@@ -155,6 +157,101 @@ class FlowTests(unittest.TestCase):
         self.assertTrue(probe and probe[0].startswith("V2-ST-Original · getrennte Nebenrechnung"))
         self.assertEqual([line for line in probe if line.startswith(("E/A #", "E/A-STOP"))], expected)
         self.assertEqual(probe[-len(expected):], expected)
+
+    def test_sfc_probe_at_round_limit(self):
+        doc = expanded(256)
+        # Laut Beispielgraph wirkt die Aktion des ausgeführten Schritts:
+        # Links/Rechts auf S6.Q15/Q0, Fertig auf S5.Q3.
+        # Wahl, Weiter, Reset | Schritt, Folgeschritt, S5-QW, S6-QW
+        cases = [
+            (1, 0, 0, 1, 2, 0, 0),
+            (0, 0, 0, 2, 2, 0, 32768),
+            (0, 1, 0, 2, 4, 0, 32768),
+            (0, 1, 0, 4, 4, 8, 0),
+            (0, 0, 1, 4, 1, 8, 0),
+            (0, 1, 1, 1, 3, 0, 0),
+            (1, 0, 0, 3, 3, 0, 1),
+            (1, 1, 1, 3, 4, 0, 1),  # Kein sofortiger Reset im Folgeschritt.
+        ] + [(0, 0, 0, 4, 4, 8, 0)] * 248
+        source, mapping = (sha256(path.read_bytes()).hexdigest() for path in SFC)
+        expected = [
+            "SFC V5 · getrennte Nebenrechnung (Rust-Tabelle) · keine Ausgabe an den Bus",
+            f"SFC-Projekt SHA-256: {source}",
+            f"SFC-Kanaldatei SHA-256: {mapping}",
+        ]
+        for number, (wahl, weiter, reset, step, following, q5, q6) in enumerate(cases, 1):
+            s5, _, s7 = doc["pairs"][21 + 3 * (number - 1):24 + 3 * (number - 1)]
+            s5[2] = changed(s5[2], 7, weiter)  # S5.I0
+            s7[2] = changed(changed(s7[2], 10, wahl << 7), 9, reset)  # S7.I31/I16
+            # Drei Antworten à (1 µs + 10 ms Schutzzeit) zwischen Rundenstarts.
+            ms, fraction = divmod((number - 1) * 30_003_000, 1_000_000)
+            expected.append(f"SFC #{number} +{ms}.{fraction:06d} ms Schritt {step} → {following}"
+                            f" · S5 Soll-QW={q5} · S6 Soll-QW={q6} · S7 ohne Q")
+        expected.append("SFC-STOP · Schritt 1 · alle berechneten Ausgänge 0.")
+
+        script = encode(doc)
+        base = bus.replay(self.profile, script).splitlines()
+        lines = bus.replay(self.profile, script, sfc_probe=SFC).splitlines()
+        self.assertEqual(lines, base[:-1] + expected + base[-1:])
+
+    def test_sfc_rejects_wrong_pair_file_change_or_missing_table_before_requests(self):
+        script = encode(self.doc)
+        with patch.object(bus._Tape, "write") as send:
+            for args in (dict(sfc_probe=SFC, ea_probe=EA), dict(sfc_probe=()), dict(sfc_probe=EA),
+                         dict(sfc_probe=(SFC[0], EA[1]))):
+                with self.subTest(args=args), self.assertRaises(ValueError):
+                    bus.replay(self.profile, script, **args)
+            for changed_file in SFC:
+                with patch.object(bus, "read_regular_file", side_effect=[
+                        path.read_bytes() + (b" " if path == changed_file else b"") for path in SFC]), \
+                        self.assertRaisesRegex(bus.WireError, "vor der ersten Anfrage geändert"):
+                    bus.replay(self.profile, script, sfc_probe=SFC)
+            with patch.object(bus.RustScan, "compile_sfc", return_value=None), \
+                    self.assertRaisesRegex(ValueError, "Schritttabelle"):
+                bus.replay(self.profile, script, sfc_probe=SFC)
+            send.assert_not_called()
+
+    def test_sfc_cli_one_round_and_no_report_after_late_failure(self):
+        argv = ["memory_bus", str(PROFILE), str(SCRIPT), "--sfc-probe", *map(str, SFC)]
+        for fault in (None, "ack", "stop", "run", "row", "table"):
+            doc = expanded(1)
+            if fault == "ack":
+                doc["pairs"][-1][2] = ""
+            probes = []
+            observe, render = bus._MemorySfc.observe, bus._MemorySfc._report_lines
+
+            def sample(probe, *args):
+                probes.append(probe)
+                return observe(probe, *args)
+
+            def report(probe):
+                lines = render(probe)
+                if fault in ("stop", "run"):
+                    probe._job.core.set_mode(fault.upper())
+                elif fault == "row":
+                    probe._samples.clear()
+                elif fault == "table":
+                    probe._job.core._native_scan = None
+                return lines
+
+            with self.subTest(fault=fault), patch.object(bus.sys, "argv", argv), \
+                    patch.object(bus, "read_regular_file", side_effect=[self.profile, encode(doc),
+                                 *(p.read_bytes() for p in SFC)]), \
+                    patch.object(bus._MemorySfc, "observe", sample), patch.object(bus._MemorySfc, "_report_lines", report), \
+                    patch.object(bus.sys, "stdout", io.StringIO()) as out, patch.object(bus.sys, "stderr", io.StringIO()) as err:
+                self.assertEqual(bus.main(), int(bool(fault)), err.getvalue())
+                self.assertEqual(len(probes), 1)
+                probe = probes[0]
+                probe._job._confirm_stop()
+                if fault:
+                    self.assertEqual(out.getvalue(), "")
+                    self.assertIn("Speicherbus abgebrochen", err.getvalue())
+                    self.assertFalse(probe._records)
+                    with self.assertRaises(ValueError):
+                        probe.result()
+                else:
+                    self.assertIn("SFC #1 +0.000000 ms Schritt 1 → 2", out.getvalue())
+                    self.assertIn("SFC-STOP · Schritt 1 · alle berechneten Ausgänge 0.\nKern-STOP", out.getvalue())
 
     def test_short_profile_requires_exact_end_and_matches_original(self):
         doc = deepcopy(self.doc)

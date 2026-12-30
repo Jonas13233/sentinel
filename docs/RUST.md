@@ -154,6 +154,15 @@ nur bestätigte Rechenrunden und prüft nach Erstellung des Berichts nochmals
 die Eingänge, Startzeiten und beide STOP-Zustände. Keine zweite Implementierung
 der Phasenfolge und keine Ausgabe der Rechenergebnisse an den Transport.
 
+Die [SFC-Alternative](PROFIBUS.md#sfc-schrittkette-am-speicherbus) verlangt
+die Rust-Schritttabelle. Rust berechnet in STOP für jeden Schritt beide
+Pegel, Python prüft sie vor der Bindung gegen den Graphen. Der gemeinsame
+Kern nutzt danach die Tabelle, **kein Rust-Aufruf je Schritt**. Der
+Speicherbus übernimmt aus `ShadowSfc` die Prüfung von Schrittfolge,
+Eingängen und Sollwerten. Nur der Offline-Aufrufer prüft vor der ersten
+Anfrage zusätzlich die Dateihashes und verwirft bei spätem Fehler auch
+das abgeschlossene Ergebnis. Der Dienst behält seinen bisherigen Ablauf.
+
 ## Bauen und prüfen
 
 Nur im vertrauenswürdigen, vor fremden Schreibzugriffen geschützten

@@ -292,6 +292,38 @@ Der Offline-Test `tests.profibus.test_memory_bus_flow.FlowTests.test_ea_probe_at
 Reset löscht es in Runde 10, in Runde 256 ist es erneut gesetzt. Der TON
 setzt S6.Q15 bei durchgehendem Start erstmals in Runde 35 (1020,102 ms).
 
+### SFC-Schrittkette am Speicherbus
+
+Nach demselben Rust-Bau statt `--ea-probe` genau einmal `--sfc-probe`
+mit dem V5-Original und seiner Kanaldatei angeben:
+
+```sh
+python3 -B -m sentinel.profibus.memory_bus \
+  examples/mischprofil.shadow.json examples/mischprofil.speicherbus.json \
+  --sfc-probe examples/schrittkette.json examples/schrittkette.kanaele.json
+```
+
+Die beiden Dateien (je höchstens 64 KiB) müssen wie bei der
+[SFC-Nebenrechnung](#sfc-nebenrechnung-im-nullversuch) zusammen und zum
+Stationsplan passen. Vor der ersten synthetischen Anfrage werden beide
+Dateien erneut gelesen und ihre SHA-256-Werte mit den geladenen Ständen
+verglichen. Danach zählen die Kopien im Speicher. Die Profilprüfsumme
+der Folge ist kein Beleg für die Schrittkette.
+
+**SFC #1** zeigt bei 0 ms **1 → 2**: S7.I31 wählt den linken Zweig.
+Der linke Schritt der Anzeige bestimmt die Aktion, deshalb bleibt S6
+zunächst bei 0. Bei 48 und 99 ms zeigt **2 → 2** das Warten auf S5.I0;
+S6 hat jeweils Soll-QW 32768. Die 36 Anfragen bleiben unverändert.
+Nur bei **SFC-STOP · Schritt 1 · alle berechneten Ausgänge 0**, der
+anschließenden **Kern-STOP**-Schlusszeile und Exit 0 auswerten.
+Eine fehlende Rust-Schritttabelle, ein unbestätigtes Bild oder eine
+fehlende Abschlussantwort entwerten die gesamte Folge.
+
+Gegenprobe: Die V2-Dateien der E/A-Probe an `--sfc-probe` übergeben
+(Exit 1). Der Test `tests.profibus.test_memory_bus_flow.FlowTests.test_sfc_probe_at_round_limit`
+prüft auch den rechten Zweig (S6.Q0), den Endschritt (S5.Q3), Reset
+über S7.I16 und alle Zeitstempel über 256 Runden.
+
 ### Eigene synthetische Folge
 
 Zwei lokale reguläre Dateien, keine symbolischen Endpunkte. Das Profil

@@ -16,6 +16,7 @@ from sentinel.profibus.dp_diagnosis import RustDiagnosis, _Reply, _foreign, stan
 from sentinel.profibus.live_wire import _GUARD, _Stop, WireError
 from sentinel.profibus.shadow_events import reason
 from sentinel.profibus.shadow_mapped import ShadowMapped
+from sentinel.profibus.shadow_sfc import ShadowSfc
 from sentinel.projects.project_store import parse_project_json
 from sentinel.services.console_output import write_line
 from runtime import ScanError
@@ -113,6 +114,36 @@ class _MemoryFDL:
     FdlError = WireError
 
 
+class _MemorySfc(ShadowSfc):
+    """Dateiabgleich und Ergebnisfreigabe nur für die synthetische Folge."""
+
+    def __init__(self, paths, scan, rounds, backend):
+        self._paths = tuple(paths)
+        super().__init__(self._paths, scan, rounds, backend)
+
+    def check_files(self):
+        hashes = tuple(sha256(read_regular_file(path, MAX_BYTES)).hexdigest() for path in self._paths)
+        if hashes != (self._source, self._mapping):
+            raise WireError("SFC-Projekt oder Kanaldatei vor der ersten Anfrage geändert.")
+
+    def confirm(self, trace):
+        super().confirm(trace)
+        if not self._job.core.sfc_table_bound:
+            raise WireError("Rust-Schritttabelle nicht mehr gebunden.")
+
+    def discard_finished(self):
+        self._records.clear()
+        if self._state == "finished":
+            # SfcCycle.stop() lässt regulär abgeschlossene Folgen lesbar.
+            # Hier kann aber auch die gemeinsame Abschlussprüfung scheitern.
+            self._state = "discarded"
+            self._samples.clear()
+            try:
+                self._job._confirm_stop()
+            except ScanError:
+                self._job._stop()
+
+
 class _MemoryLink(_ShadowLink):
     """Erbt Phasenfolge, Auftragsprüfung, Empfangsabgleich, Fristen und STOP."""
 
@@ -202,7 +233,12 @@ class _MemoryLink(_ShadowLink):
             raise WireError("Folge nicht vollständig oder überzählige Paare.")
         report = trace.report()
         if probe is not None:
-            report = "\n".join((report, probe.describe(), *report_lines(probe.confirmed_rows())))
+            if isinstance(probe, _MemorySfc):
+                probe.confirm(trace)
+                lines = probe._report_lines()
+            else:
+                lines = report_lines(probe.confirmed_rows())
+            report = "\n".join((report, probe.describe(), *lines))
             # Auch nach der Formatierung die ganze Folge samt STOP prüfen,
             # nicht nur das letzte E/A-Bild.
             probe.confirm(trace)
@@ -215,21 +251,27 @@ class _MemoryLink(_ShadowLink):
         ))
 
 
-def replay(profile, script, *, ea_probe=None):
+def replay(profile, script, *, ea_probe=None, sfc_probe=None):
+    if ea_probe is not None and sfc_probe is not None:
+        raise ValueError("Nur eine Nebenrechnung pro Speicherbusfolge.")
     backend = RustScan(force=True)
     scan = ProfileScan(profile, rust_backend=backend)
     if not scan.native or not scan.native_inputs or len(scan.plan.stations) > 3:
         raise ValueError("Nativer Mischprofilscan mit 1–3 Stationen erforderlich.")
     rounds, pairs = _script(script, profile)
     link = _MemoryLink(scan, pairs)
-    if ea_probe is None:
+    paths = ea_probe if sfc_probe is None else sfc_probe
+    if paths is None:
         return link.replay(rounds)
-    if not isinstance(ea_probe, (tuple, list)) or len(ea_probe) != 2:
-        raise ValueError("Genau ein V2-ST-Original und eine Kanaldatei erforderlich.")
-    probe = ShadowMapped(ea_probe, scan, rounds, backend, rust_io=True)
+    if not isinstance(paths, (tuple, list)) or len(paths) != 2:
+        raise ValueError("Genau ein Original und eine Kanaldatei erforderlich.")
+    if sfc_probe is not None:
+        probe = _MemorySfc(paths, scan, rounds, backend)
+    else:
+        probe = ShadowMapped(paths, scan, rounds, backend, rust_io=True)
     try:
         if not probe._native:
-            raise WireError("Rust-Scankern der E/A-Probe nicht gebunden. Kein Ersatzlauf.")
+            raise WireError("Rust-Kern der Nebenrechnung nicht gebunden. Kein Ersatzlauf.")
         return link.replay(rounds, probe=probe)
     except BaseException:
         probe.discard_finished()
@@ -240,15 +282,21 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("profil")
     parser.add_argument("folge")
-    parser.add_argument("--ea-probe", nargs=2, action="append", metavar=("PROJEKT", "KANALDATEI"),
-                        help="V2-ST-Original mit Rust-Kern und Rust-E/A getrennt auf denselben Bildern prüfen")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--ea-probe", nargs=2, action="append", metavar=("PROJEKT", "KANALDATEI"),
+                       help="V2-ST-Original mit Rust-Kern und Rust-E/A getrennt auf denselben Bildern prüfen")
+    group.add_argument("--sfc-probe", nargs=2, action="append", metavar=("PROJEKT", "KANALDATEI"),
+                       help="V5-Schrittkette mit Rust-Schritttabelle auf denselben Bildern prüfen")
     args = parser.parse_args()
     if args.ea_probe and len(args.ea_probe) != 1:
         parser.error("--ea-probe nur einmal angeben.")
+    if args.sfc_probe and len(args.sfc_probe) != 1:
+        parser.error("--sfc-probe nur einmal angeben.")
     try:
         profile = read_regular_file(args.profil, MAX_BYTES)
         script = read_regular_file(args.folge, _LIMIT)
-        write_line(sys.stdout, replay(profile, script, ea_probe=args.ea_probe[0] if args.ea_probe else None))
+        write_line(sys.stdout, replay(profile, script, ea_probe=args.ea_probe[0] if args.ea_probe else None,
+                                      sfc_probe=args.sfc_probe[0] if args.sfc_probe else None))
     except (ValueError, OSError, WireError, ScanError, _Stop, KeyboardInterrupt) as exc:
         detail = reason(WireError(str(exc))) if isinstance(exc, ValueError) else reason(exc)
         print(f"Speicherbus abgebrochen: {detail}", file=sys.stderr)

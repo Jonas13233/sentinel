@@ -989,6 +989,10 @@ am Ende desselben Befehls läuft das [V2-ST-Original am Speicherbus](docs/PROFIB
 auf denselben Eingangsbildern. Die zusätzlichen E/A-Zeilen zeigen die
 getrennt berechneten Sollwerte, nicht den Inhalt der Nullanforderungen.
 
+Alternativ zeigt `--sfc-probe examples/schrittkette.json examples/schrittkette.kanaele.json`
+für jede Runde der [SFC-Schrittkette](docs/PROFIBUS.md#sfc-schrittkette-am-speicherbus)
+den ausgeführten Schritt, den Folgeschritt und die berechneten Sollwörter.
+
 ## V2-ST direkt am gemischten E/A-Abbild prüfen
 
 Vor dem ersten Lauf im Engineering unter **ET 200L · Mischprofil** die
