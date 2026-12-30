@@ -57,6 +57,17 @@ Nach jeder Einstellung auf das stabile Bild warten. Beobachtet werden die **Soll
 | 2 | `2 Linksweg` / `3 Rechtsweg` | `4 Ende` / `4 Ende` | `Q0` / `Q1` |
 | 3 | `4 Ende` | `4 Ende` / `4 Ende` | `Q2` / `Q2` |
 
+**Wiederanlauf mit derselben Runtime prüfen:** Im Projektordner
+`python3 -B -m unittest -v tests.projects.test_graph_restart` ausführen.
+Der [Offline-Test](../tests/projects/test_graph_restart.py) vergleicht die
+Originalbeispiele für KOP, FUP und SFC mit jeweils eigenem ST und einer
+festen Solltabelle. Nach dem [Rust-Bau](RUST.md#bauen-und-prüfen) läuft
+auch die zweite Variante mit bestätigter nativer Bindung.
+Bei SFC ergibt dreimal IW 3 die Sollwörter 0, 1, 4. Erneutes RUN und ein
+Scan mit IW 3 halten 4. STOP löscht QW sofort. Ein STOP-Scan mit IW 6
+ändert nur das Eingangsbild. Nach RUN folgt für IW 6, 6, 6, 5, 4 die
+Ausgabe 0, 2, 4, 0, 1. Keine erneute Projektübernahme, keine Busausgabe.
+
 ## Kanaldatei im Browser erstellen
 
 1. **ET 200L · Mischprofil → Beispiel laden** wählen und den Ersatz des
